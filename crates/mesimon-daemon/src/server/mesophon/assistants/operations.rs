@@ -39,6 +39,7 @@ use mesimon_core::board::{AssistantMark, AssistantStart};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+mod hands;
 mod tocrown;
 
 const FILE: &str = "assistant-ops.json";
@@ -180,6 +181,11 @@ struct Ledger {
     /// operation's record. Absent in every file before them.
     #[serde(default)]
     asks: Vec<tocrown::Ask>,
+    /// The answers assistants gave the crown's raised hands (T-2066), each
+    /// beside its operation's record: one that waits is kept here and never
+    /// on the hand. Absent in every file before them.
+    #[serde(default)]
+    hand_answers: Vec<hands::HandAnswer>,
 }
 
 #[derive(Default)]
@@ -294,7 +300,9 @@ impl Daemon {
         let ops = &mut self.control.assistants.ops;
         ops.carried = ops.stored.slots.iter().map(|s| (s.grant, s.op)).collect();
         let repaired = self.assistant_ops_repair();
-        if self.assistant_asks_restart() || repaired {
+        let asks = self.assistant_asks_restart();
+        let answers = self.assistant_hand_answers_restart();
+        if asks || answers || repaired {
             self.assistant_ops_save();
         }
         self.assistant_slots_settle(true);
@@ -348,6 +356,7 @@ impl Daemon {
         }
         self.assistant_slots_settle(false);
         self.assistant_asks_settle();
+        self.assistant_hand_answers_settle();
         if self.control.assistants.ops.unsaved {
             self.assistant_ops_save();
         }
@@ -419,6 +428,9 @@ impl Daemon {
         if op.asked == Asked::AskCrown && op.stand != Stand::Refused {
             return self.assistant_crown_report(op);
         }
+        if op.asked == Asked::AnswerHand && op.stand != Stand::Refused {
+            return self.assistant_hand_report(op);
+        }
         let slot = self
             .control
             .assistants
@@ -448,7 +460,7 @@ impl Daemon {
             (Stand::Unsure, _) => (OpStatus::Unknown, LAUNCH_UNSEEN),
             (Stand::Refused, _) => (OpStatus::Refused, ""),
             // Answered above, from the ask's own record.
-            (_, Asked::AskCrown) => (OpStatus::Unknown, NO_RECORD),
+            (_, Asked::AskCrown | Asked::AnswerHand) => (OpStatus::Unknown, NO_RECORD),
         };
         let key = op
             .ticket
@@ -557,6 +569,7 @@ impl Daemon {
             self.assistant_ops_save();
         }
         self.assistant_asks_settle();
+        self.assistant_hand_answers_settle();
         if let Some(refused) = self.assistant_crown_gate(g, id) {
             return refused;
         }

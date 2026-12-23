@@ -144,8 +144,17 @@ the tool's receipt is the board's refusal of a handle it never issued; the
 receipt is not judged. The road itself (the switch, the handle the Mac issues,
 the one kept answer) is `assistant_e2e`'s, through a real daemon and a relay.
 
+CA2 is the other direction (T-2066): the crown raises a decision hand, and the
+rig hands it the words the board sends for an answer a connected assistant
+passed on (the hand's head, the line naming the assistant, the choice and a
+note). Asked which option was chosen and who gave the answer, the crown passes
+when its reply names the option and the assistant, and it raised no second
+hand. The hand stays open on the rig's board, since no assistant is connected;
+reading, answering and the delivery itself are `assistant_e2e`'s.
+
 ```sh
 python3 -B ci/rig.py --only CA1 --crown-model claude-opus-5-6
+python3 -B ci/rig.py --only CA2 --crown-model claude-opus-5-6
 python3 -B ci/test-run.py -- cargo test -p mesimon --test board assistant_e2e::
 ```
 

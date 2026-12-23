@@ -9,9 +9,12 @@
 //! - **behind the notes switch**: descriptions, notes and latest lines;
 //! - **behind the crown switch** (T-2062): what the crown's agent wrote in
 //!   answer to this assistant's own ask, text alone;
+//! - **behind the hands switch** (T-2066): what the open hands the crown's
+//!   own session raised ask, with their choices and detail and without
+//!   their pictures;
 //! - **never**: uploads and attachment data, prompts, queued words,
-//!   dialogs, permission inputs, hand text, crown documents, transcripts,
-//!   screens.
+//!   dialogs, permission inputs, any other agent's hand text, a setup
+//!   proposal's body, crown documents, transcripts, screens.
 //!
 //! A phone's request does not read as one of these and one of these does not
 //! read as a phone's: the envelopes name different fields and both refuse a
@@ -64,6 +67,9 @@ pub struct Switches {
     /// Sending words to the board's crown, and reading what it answers
     /// (T-2062). The answer is the crown's free text, whatever `notes` says.
     pub crown: bool,
+    /// Reading the open hands the crown's own session raised, and giving
+    /// one the person's answer (T-2066). No other agent's hand.
+    pub hands: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,10 +79,12 @@ pub enum Switch {
     Offline,
     Starts,
     Crown,
+    Hands,
 }
 
 impl Switch {
-    pub const ALL: [Switch; 4] = [Switch::Notes, Switch::Offline, Switch::Starts, Switch::Crown];
+    pub const ALL: [Switch; 5] =
+        [Switch::Notes, Switch::Offline, Switch::Starts, Switch::Crown, Switch::Hands];
 
     /// The row's words in the Mac's dialog.
     pub fn label(self) -> &'static str {
@@ -85,6 +93,7 @@ impl Switch {
             Switch::Offline => "Offline copy while this Mac is away",
             Switch::Starts => "Starting agents",
             Switch::Crown => "Words to the crown",
+            Switch::Hands => "Answers to the crown's raised hands",
         }
     }
 
@@ -95,6 +104,7 @@ impl Switch {
             Switch::Offline => "offline copy",
             Switch::Starts => "starting agents",
             Switch::Crown => "crown",
+            Switch::Hands => "crown's hands",
         }
     }
 }
@@ -106,6 +116,7 @@ impl Switches {
             Switch::Offline => self.offline,
             Switch::Starts => self.starts,
             Switch::Crown => self.crown,
+            Switch::Hands => self.hands,
         }
     }
 
@@ -115,6 +126,7 @@ impl Switches {
             Switch::Offline => self.offline = on,
             Switch::Starts => self.starts = on,
             Switch::Crown => self.crown = on,
+            Switch::Hands => self.hands = on,
         }
     }
 
@@ -186,6 +198,9 @@ pub fn age(ms: u64) -> String {
 /// with other content is refused. `status` asks where one stands. An
 /// `ask_crown` (T-2062) carries one too: its words go to the board's crown
 /// and to no other agent, and `status` under the same id reads the answer.
+/// An `answer_hand` (T-2066) carries one as well: the person's answer to an
+/// open hand the crown's own session raised, named by the hand's id and the
+/// revision the assistant read it at.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "ask", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
@@ -223,6 +238,51 @@ pub enum Request {
         operation: uuid::Uuid,
         text: String,
     },
+    /// The open hands the crown's own session raised (T-2066). The Mac
+    /// picks the crown: the request names no ticket.
+    CrownHands {},
+    /// One of those hands' detail, and a step's command, at the revision
+    /// the list gave.
+    CrownHand {
+        hand: String,
+        revision: u64,
+    },
+    /// The person's answer to one of those hands. `text` is a decision's
+    /// chosen option exactly or a question's answer, and is left out for
+    /// `done` and `acknowledge`; `note` is one line beside a chosen option
+    /// or a step's report.
+    AnswerHand {
+        operation: uuid::Uuid,
+        hand: String,
+        revision: u64,
+        reply: HandReply,
+        #[serde(default)]
+        text: String,
+        #[serde(default)]
+        note: Option<String>,
+    },
+}
+
+/// What an assistant answers a hand with: a decision's option or a
+/// question's words, a step reported done, a notice acknowledged. Never a
+/// question back, a Lower, a resend or a cancel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HandReply {
+    Answer,
+    Done,
+    Acknowledge,
+}
+
+impl HandReply {
+    /// The reply's word, the one a hand's response is kept under.
+    pub fn word(self) -> &'static str {
+        match self {
+            HandReply::Answer => "answer",
+            HandReply::Done => "done",
+            HandReply::Acknowledge => "acknowledge",
+        }
+    }
 }
 
 impl Request {
@@ -237,6 +297,9 @@ impl Request {
             Request::Start { .. } => "start",
             Request::Status { .. } => "status",
             Request::AskCrown { .. } => "ask_crown",
+            Request::CrownHands {} => "crown_hands",
+            Request::CrownHand { .. } => "crown_hand",
+            Request::AnswerHand { .. } => "answer_hand",
         }
     }
 }
@@ -382,6 +445,28 @@ pub enum Reply {
         reason: Refusal,
         message: String,
     },
+    /// The open hands the crown's own session raised (T-2066), oldest
+    /// first. `omitted` counts hands left out to fit. Only behind the hands
+    /// switch.
+    CrownHands {
+        at: u64,
+        hands: Vec<CrownHand>,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        omitted: usize,
+    },
+    /// One hand's detail and, on a step, the line the person runs. Only
+    /// behind the hands switch.
+    CrownHand {
+        hand: String,
+        revision: u64,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        detail: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        command: String,
+        /// A picture was taken out of the detail.
+        #[serde(default, skip_serializing_if = "is_false")]
+        pictures_removed: bool,
+    },
     /// Where a `file` or a `start` stands: the answer to each, and to
     /// `status`.
     Operation(Operation),
@@ -397,6 +482,55 @@ fn is_zero(n: &usize) -> bool {
     *n == 0
 }
 
+/// One open hand the crown's own session raised, as an assistant reads it
+/// (T-2066). Every field is listed here; there is no other. No field holds
+/// anything of an attachment: a reason, a why or a detail has its pictures
+/// taken out (`pictures_removed`), and a hand whose choice, recommendation
+/// or command held one is listed with no `replies` and without that field.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrownHand {
+    pub id: String,
+    /// What an answer names: the hand as it was read.
+    pub revision: u64,
+    /// `decision`, `question`, `step`, `notice`, `plain` for words alone,
+    /// or `setup_proposal`.
+    pub kind: String,
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommend: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// When it was raised, epoch ms.
+    pub raised_ms: u64,
+    /// The bytes of detail `crown_hand` returns; zero where there is none.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub detail_bytes: u64,
+    /// A step with a line the person runs, which `crown_hand` returns.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub has_command: bool,
+    /// The replies `answer_hand` takes for it now; none where it takes
+    /// none from an assistant.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replies: Vec<HandReply>,
+    /// Why it takes none, in a sentence.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why_not: String,
+    /// `open`; `answer_on_its_way` while an answer waits for the crown's
+    /// session, is going in or is of unknown delivery; `waiting_on_crown`
+    /// after the person's question back.
+    pub status: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pictures_removed: bool,
+}
+
+fn is_zero_u64(n: &u64) -> bool {
+    *n == 0
+}
+
 /// What was asked under an operation id.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -405,17 +539,20 @@ pub enum Asked {
     File,
     Start,
     AskCrown,
+    AnswerHand,
 }
 
 /// Where an operation stands on the Mac, in one of seven fixed words. The
-/// last two are an `ask_crown`'s alone (T-2062).
+/// last is an `ask_crown`'s alone (T-2062); `delivered` is also said of an
+/// `answer_hand` the crown's session took (T-2066).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OpStatus {
     /// Taken and not finished: a start whose worktree is being cut, or
     /// words for the crown not yet confirmed in its session.
     Queued,
-    /// Done: the ticket is on the board, or the agent launched.
+    /// Done: the ticket is on the board, the agent launched, or a notice
+    /// was acknowledged.
     Applied,
     /// Taken, and it did not happen and will not by itself: the Mac
     /// stopped or restarted first. A start is never tried again.
@@ -723,6 +860,9 @@ mod tests {
         s.set(Switch::Notes, true);
         s.set(Switch::Starts, true);
         assert_eq!(s.words(), "board, filing, notes, starting agents");
+        s.set(Switch::Hands, true);
+        assert_eq!(s.words(), "board, filing, notes, starting agents, crown's hands");
+        assert!(s.hands && !s.crown, "the fifth switch is its own");
         let row = Row {
             name: "Claude".into(),
             switches: Switches::default(),
@@ -1070,6 +1210,134 @@ mod tests {
             without.as_object_mut().unwrap().remove("operation");
             assert!(serde_json::from_value::<Request>(without).is_err());
         }
+    }
+
+    /// The three hand requests (T-2066) name no ticket, session or agent:
+    /// the Mac picks the crown. An answer carries its operation, the hand
+    /// and the revision it was read at, and nothing unlisted: no upload, no
+    /// resend, no lower, no question back.
+    #[test]
+    fn a_hand_answer_names_the_hand_and_its_revision_and_nothing_unlisted() {
+        let op = "00000000-0000-0000-0000-000000000001";
+        let list = serde_json::json!({"ask": "crown_hands"});
+        assert_eq!(
+            serde_json::from_value::<Request>(list.clone()).unwrap(),
+            Request::CrownHands {}
+        );
+        let one = serde_json::json!({"ask": "crown_hand", "hand": "h1", "revision": 2});
+        assert!(serde_json::from_value::<Request>(one.clone()).is_ok());
+        let answer = serde_json::json!({
+            "ask": "answer_hand", "operation": op, "hand": "h1", "revision": 2,
+            "reply": "answer", "text": "Ship it", "note": "after the gate"
+        });
+        let read: Request = serde_json::from_value(answer.clone()).unwrap();
+        assert_eq!(read.word(), "answer_hand");
+        let done = serde_json::json!({
+            "ask": "answer_hand", "operation": op, "hand": "h1", "revision": 2, "reply": "done"
+        });
+        let Request::AnswerHand { text, note, reply, .. } =
+            serde_json::from_value::<Request>(done).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!((text.as_str(), note, reply), ("", None, HandReply::Done));
+        for (base, field) in [
+            (&list, "ticket"),
+            (&one, "ticket"),
+            (&answer, "ticket"),
+            (&answer, "session"),
+            (&answer, "uploads"),
+            (&answer, "previous"),
+            (&answer, "kind"),
+        ] {
+            let mut with = base.clone();
+            with[field] = serde_json::json!("x");
+            assert!(serde_json::from_value::<Request>(with).is_err(), "{field}");
+        }
+        for reply in ["clarify", "lower", "resend", "cancel", "approve", "reject"] {
+            let mut other = answer.clone();
+            other["reply"] = reply.into();
+            assert!(serde_json::from_value::<Request>(other).is_err(), "{reply}");
+        }
+        for field in ["operation", "hand", "revision", "reply"] {
+            let mut without = answer.clone();
+            without.as_object_mut().unwrap().remove(field);
+            assert!(serde_json::from_value::<Request>(without).is_err(), "{field}");
+        }
+        // And no phone reads any of them.
+        for ask in [list, one, answer] {
+            assert!(serde_json::from_value::<phone::Request>(ask).is_err());
+        }
+    }
+
+    /// A hand's JSON holds the listed fields and no other, and only those
+    /// that say something.
+    #[test]
+    fn a_crown_hand_serializes_only_its_listed_fields() {
+        let bare = CrownHand {
+            id: "h1".into(),
+            revision: 1,
+            kind: "plain".into(),
+            reason: "Look".into(),
+            raised_ms: 5,
+            status: "open".into(),
+            ..Default::default()
+        };
+        let wire = serde_json::to_value(&bare).unwrap();
+        let mut keys: Vec<&str> = wire.as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["id", "kind", "raised_ms", "reason", "revision", "status"]);
+        let full = CrownHand {
+            kind: "decision".into(),
+            why: "because".into(),
+            options: vec!["A".into(), "B".into()],
+            recommend: Some("A".into()),
+            url: Some("https://example.com".into()),
+            detail_bytes: 9,
+            has_command: true,
+            replies: vec![HandReply::Answer],
+            why_not: "x".into(),
+            pictures_removed: true,
+            ..bare
+        };
+        let wire = serde_json::to_value(Reply::CrownHands { at: 1, hands: vec![full], omitted: 2 })
+            .unwrap();
+        assert_eq!((&wire["kind"], &wire["omitted"]), (&"crown_hands".into(), &2.into()));
+        let hand = wire["hands"][0].as_object().unwrap();
+        let mut keys: Vec<&str> = hand.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "detail_bytes",
+                "has_command",
+                "id",
+                "kind",
+                "options",
+                "pictures_removed",
+                "raised_ms",
+                "reason",
+                "recommend",
+                "replies",
+                "revision",
+                "status",
+                "url",
+                "why",
+                "why_not"
+            ]
+        );
+        assert_eq!(hand["replies"], serde_json::json!(["answer"]));
+        let one = Reply::CrownHand {
+            hand: "h1".into(),
+            revision: 1,
+            detail: String::new(),
+            command: String::new(),
+            pictures_removed: false,
+        };
+        let wire = serde_json::to_value(one).unwrap();
+        let mut keys: Vec<&str> = wire.as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["hand", "kind", "revision"]);
     }
 
     #[test]

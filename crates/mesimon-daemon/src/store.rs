@@ -105,8 +105,16 @@ pub const TICKET_SCHEMA_ANSWERS: u32 = 9;
 /// v10 carries the helpers' marks for the crown, `[[helper_hands]]` (T-2032),
 /// whatever else the ticket holds. A v9 build would drop them at its next save,
 /// and with them the crown's word of the hand and the merge it holds. Written
-/// only while one is up. The newest this build reads.
+/// only while one is up.
 pub const TICKET_SCHEMA_HELPERS: u32 = 10;
+/// v11 carries a hand's response that came through a connected assistant and
+/// has not been confirmed with its asker (T-2066): `assistant` on the
+/// response. A v10 build would drop that field at its next save and deliver
+/// the words as the person's own, past a switch turned off or an assistant
+/// disconnected since. Written only while such a response stands, so that
+/// build skips the ticket with its future-version notice and leaves the file
+/// alone. The newest this build reads.
+pub const TICKET_SCHEMA_ASSISTANT: u32 = 11;
 /// `tiers.toml`, the machine's agent tiers (T-443) — one file under the
 /// state root that every board's daemon reads and writes. Its own counter,
 /// on the same doctrine: newer than ours is left untouched and not written.
@@ -823,9 +831,9 @@ fn load_ticket(tp: &Path, notices: &mut Vec<Notice>) -> Option<Ticket> {
             },
             Ok(v) => {
                 let found = v.get("schema_version").and_then(|s| s.as_integer()).unwrap_or(1);
-                match verdict(found as u32, TICKET_SCHEMA_HELPERS) {
+                match verdict(found as u32, TICKET_SCHEMA_ASSISTANT) {
                     Verdict::Newer(n) => {
-                        notices.push(future_notice(tp, n, TICKET_SCHEMA_HELPERS));
+                        notices.push(future_notice(tp, n, TICKET_SCHEMA_ASSISTANT));
                         return None;
                     }
                     Verdict::Load => match v.try_into::<TicketFile>() {
@@ -1867,7 +1875,9 @@ fn finish_rekey(dir: &Path, base: &Path, notices: &mut Vec<Notice>) -> Option<st
 
 fn save_ticket_at(path: &Path, t: &Ticket) -> Result<()> {
     std::fs::create_dir_all(path.parent().expect("a ticket file has a directory"))?;
-    let schema_version = if t.names_helpers() {
+    let schema_version = if t.open_hands.iter().any(|h| h.assistant_undelivered()) {
+        TICKET_SCHEMA_ASSISTANT
+    } else if t.names_helpers() {
         TICKET_SCHEMA_HELPERS
     } else if t
         .open_hands
@@ -3547,12 +3557,90 @@ order = "a0"
 
         // A build that skips a ticket leaves its file as it was.
         let body = ticket_body("T-1", "TODO");
-        let newer = format!("schema_version = {}\n{body}", TICKET_SCHEMA_HELPERS + 1);
+        let newer = format!("schema_version = {}\n{body}", TICKET_SCHEMA_ASSISTANT + 1);
         write(&tp, &newer);
         let loaded = load(&paths).unwrap();
         assert!(loaded.board.tickets.is_empty());
         assert_eq!(loaded.notices[0].kind, "future_version");
         assert_eq!(std::fs::read_to_string(&tp).unwrap(), newer);
+        cleanup(&dir, &paths);
+    }
+
+    /// T-2066: a ticket whose hand holds an assistant's answer not yet
+    /// confirmed with its asker is stamped past every build that would drop
+    /// whose answer it is, and takes its earlier stamp back once the answer
+    /// is delivered or off the hand.
+    #[test]
+    fn only_a_ticket_with_an_assistants_undelivered_answer_is_stamped_past_an_older_build() {
+        use mesimon_core::person_hand::{
+            AskSpec, AssistantHandOrigin, HandResponse, HandStatus, OpenHand,
+        };
+        let (dir, paths) = scratch("assistant-hands");
+        let tp = ticket_path(&paths, "T-1");
+        let response = |assistant: bool| HandResponse {
+            paired: None,
+            assistant: assistant.then(|| AssistantHandOrigin {
+                grant: "aa".into(),
+                device: "bb".into(),
+                assistant: "01A".into(),
+                name: "Claude".into(),
+                operation: uuid::Uuid::from_u128(7),
+            }),
+            kind: "answer".into(),
+            text: "Ship it".into(),
+            operation: uuid::Uuid::from_u128(8),
+            revision: 1,
+            recipient: None,
+            position: 0,
+            queued_ms: 5,
+            frame: None,
+            pane: None,
+            note: None,
+            wire_key: None,
+            sent_ms: Some(6),
+        };
+        let hand = |assistant: bool, status: HandStatus| {
+            let mut hand = OpenHand { id: "h1".into(), ..Default::default() };
+            hand.details.ask = Some(AskSpec {
+                kind: "question".into(),
+                why: "it decides the key".into(),
+                options: Vec::new(),
+                url: None,
+                context_url: None,
+                recommend: None,
+                forge_target: None,
+            });
+            hand.details.revision = 2;
+            hand.details.status = status;
+            hand.details.responses = vec![response(assistant)];
+            hand
+        };
+        let body = ticket_body("T-1", "TODO");
+        let mut t = toml::from_str::<TicketFile>(&body).unwrap().ticket;
+        for status in [HandStatus::Sending, HandStatus::DeliveryUnknown, HandStatus::Queued] {
+            t.open_hands = vec![hand(true, status.clone())];
+            save_ticket(&paths, &t).unwrap();
+            assert_eq!(stamp_toml(&tp), TICKET_SCHEMA_ASSISTANT, "{status:?}");
+            // The build before this one read up to 10: it skips the ticket
+            // and leaves the file as it is.
+            assert!(matches!(verdict(stamp_toml(&tp), TICKET_SCHEMA_HELPERS), Verdict::Newer(11)));
+            let loaded = load(&paths).unwrap();
+            assert!(loaded.notices.is_empty(), "{:?}", loaded.notices);
+            assert_eq!(loaded.board.tickets[0].open_hands, t.open_hands, "the origin round-trips");
+            // The person's own answer at the same stage asks for nothing.
+            t.open_hands = vec![hand(false, status)];
+            save_ticket(&paths, &t).unwrap();
+            assert_eq!(stamp_toml(&tp), TICKET_SCHEMA_ANSWERS);
+        }
+        // Delivered, or open again with the answer off the hand: back.
+        t.open_hands = vec![hand(true, HandStatus::Delivered)];
+        save_ticket(&paths, &t).unwrap();
+        assert_eq!(stamp_toml(&tp), TICKET_SCHEMA_ANSWERS);
+        let mut open = hand(false, HandStatus::Open);
+        open.details.responses.clear();
+        t.open_hands = vec![open];
+        save_ticket(&paths, &t).unwrap();
+        assert_eq!(stamp_toml(&tp), TICKET_SCHEMA_ANSWERS);
         cleanup(&dir, &paths);
     }
 

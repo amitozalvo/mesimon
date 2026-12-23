@@ -1,11 +1,11 @@
  BOARD   mesimon › kanban-tui   6 tickets ∙ remote
-
-   TODO╭─ CONNECT AN ASSISTANT ─────────────────────────────────────────╮2   0
-       │ NEW ASSISTANT                                                  │
-   Deca│   Notes, descriptions and latest lines: on                     │R   D
-       │   Offline copy while this Mac is away: off                     │E   O
-   Keym│   Starting agents: off                                         │V   N
-       │   Words to the crown: off                                      │I   E
+       ╭─ CONNECT AN ASSISTANT ─────────────────────────────────────────╮
+   TODO│ NEW ASSISTANT                                                  │2   0
+       │   Notes, descriptions and latest lines: on                     │
+   Deca│   Offline copy while this Mac is away: off                     │R   D
+       │   Starting agents: off                                         │E   O
+   Keym│   Words to the crown: off                                      │V   N
+       │   Answers to the crown's raised hands: off                     │I   E
        │   Make a pairing code                                          │E
        │ WAITING FOR YOU                                                │W
        │   only words your own assistant showed you in your own chat,   │
@@ -15,10 +15,10 @@
        │     Offline copy while this Mac is away: off                   │
        │     Starting agents: off                                       │
        │     Words to the crown: off                                    │
+       │     Answers to the crown's raised hands: off                   │
        │     Disconnect Claude                                          │
        │                                                                │
        │     it reads nothing until you do ∙ dropped in 9 min           │
        ╰────────────────────────────────────── enter save ∙ esc cancel ─╯
-
 
  ASSISTANTS  enter save ∙ esc cancel

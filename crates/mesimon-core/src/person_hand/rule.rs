@@ -242,6 +242,8 @@ pub enum Road {
     PhoneAnswer,
     /// A held answer reworded, which its holder already checked.
     PhoneReply,
+    /// A connected assistant's answer to the crown's own hand (T-2066).
+    Assistant,
 }
 
 /// Why a write is refused: the first reason, in the order the writers give
@@ -429,6 +431,26 @@ impl Facts {
         }
     }
 
+    /// The replies a connected assistant gives a hand the crown's own
+    /// session raised (T-2066), which is also its write allowlist: a
+    /// decision's option, a question's answer, a step reported done, a
+    /// notice acknowledged, on an ask that is open on the computer that
+    /// holds its ticket. Never a question back, an answer in a step's
+    /// place, a hand of words alone, or anything about words on their way.
+    /// Whose hand it is and where its agent sits are the daemon's to judge
+    /// (`assistant_crown_seat`): a notice is acknowledged whatever the seat.
+    pub fn assistant_replies(&self) -> Acts {
+        if self.viewer || !self.held || self.status != HandStatus::Open {
+            return Acts::NONE;
+        }
+        match self.kind {
+            Kind::Decision | Kind::Question => Acts::of(&[Act::Answer]),
+            Kind::Notice => Acts::of(&[Act::Acknowledge]),
+            Kind::Step => Acts::of(&[Act::Done]),
+            Kind::Plain | Kind::DecisionOdd | Kind::DecisionEmpty | Kind::Unknown => Acts::NONE,
+        }
+    }
+
     /// The older page's one button: a decision's option, typed into the pane
     /// of the conversation that asked.
     pub fn phone_decision(&self) -> bool {
@@ -478,6 +500,7 @@ impl Facts {
         let offered = match road {
             Road::PhoneAnswer => act.is_some_and(|a| self.phone_replies().has(a)),
             Road::PhoneDecision => act == Some(Act::Answer) && self.phone_decision(),
+            Road::Assistant => act.is_some_and(|a| self.assistant_replies().has(a)),
             Road::Board | Road::PhoneReply => true,
         };
         if !offered {
@@ -723,6 +746,49 @@ mod tests {
     #[test]
     fn the_rule_allows_and_shows_exactly_what_the_table_pins_in_every_cell() {
         walk(&table::asks(), include_str!("../../testdata/hand_rule_asks.tsv"));
+    }
+
+    /// An assistant's replies (T-2066) in every cell of the fact space, read
+    /// against what the table pins for the board and the phone: never an
+    /// act beyond the three, never one the board's own writer would refuse
+    /// for the hand's kind and status, and wherever the phone is offered
+    /// replies, the phone's without the question back and without a typed
+    /// answer in a step's place. A set that grew fails here.
+    #[test]
+    fn an_assistants_replies_are_the_phones_without_the_question_back_in_every_cell() {
+        use super::super::HandStatus;
+        use super::{Act, Acts, Kind, Road};
+        let space = table::asks();
+        let three = Acts::of(&[Act::Answer, Act::Done, Act::Acknowledge]);
+        let mut offered = 0;
+        for c in space.cells() {
+            let f = table::facts(&c);
+            let ours = f.assistant_replies();
+            assert!(ours.beyond(three).is_empty(), "{}: {ours:?}", space.words(&c));
+            if !ours.is_empty() {
+                offered += 1;
+                assert!(
+                    f.status == HandStatus::Open && f.held && !f.viewer && f.kind != Kind::Plain,
+                    "{}",
+                    space.words(&c)
+                );
+            }
+            for act in Act::ALL {
+                let admitted = f.reply_refusal(Road::Assistant, Some(*act)).is_none();
+                // Its road admits nothing it is not offered.
+                assert!(!admitted || ours.has(*act), "{} {act:?}", space.words(&c));
+            }
+            let phone = f.phone_replies();
+            if phone.is_empty() || phone == Acts::of(&[Act::Clarify]) {
+                continue;
+            }
+            let mut want = phone.beyond(Acts::of(&[Act::Clarify]));
+            if f.kind == Kind::Step {
+                want = want.beyond(Acts::of(&[Act::Answer]));
+            }
+            assert_eq!(ours, want, "{}", space.words(&c));
+        }
+        assert!(offered > 0);
     }
 
     #[test]

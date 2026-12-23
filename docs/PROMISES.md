@@ -110,6 +110,11 @@ Where you turn on *Words to the crown* for a connected assistant, its words reac
 agent through the board's *Assistant ask* text, and the crown's reply goes back to it. An
 assistant reaches no other agent.
 
+Where you turn on *Answers to the crown's raised hands* for a connected assistant, it reads what
+the crown's own open hands ask, with their choices and detail and without their pictures, and its
+answer reaches the crown's agent as yours, naming the assistant. Your own answer always comes
+first. It reads and answers no other agent's hand and decides no setup proposal.
+
 And there is one paragraph mesimon adds. The *agent brief* is a seven-line paragraph in the
 system prompt of the agent sessions mesimon starts in this repo — only those, never a session
 you started yourself — telling the agent to read its ticket before it starts work. It is on

@@ -354,6 +354,7 @@ impl Daemon {
         self.assistants_drop_connections(None);
         self.assistant_cancel_starts(None);
         self.assistant_asks_close(None, false);
+        self.assistant_hand_answers_close(None, false);
         if had {
             self.assistants_save();
         }
@@ -423,6 +424,7 @@ impl Daemon {
             notes: g.switches.notes,
             starts: g.switches.starts,
             crown: g.switches.crown,
+            hands: g.switches.hands,
         })
     }
 
@@ -602,6 +604,8 @@ impl Daemon {
         // go too, and every answer kept for it (T-2062).
         self.assistant_cancel_starts(Some(grant));
         self.assistant_asks_close(Some(grant), false);
+        // And its answers to the crown's hands not yet handed over (T-2066).
+        self.assistant_hand_answers_close(Some(grant), false);
         true
     }
 
@@ -679,6 +683,7 @@ impl Daemon {
         a.copies.clear();
         self.assistant_cancel_starts(None);
         self.assistant_asks_close(None, false);
+        self.assistant_hand_answers_close(None, false);
         self.assistants_save();
     }
 
@@ -802,6 +807,13 @@ impl Daemon {
                 // crown's card come off, and no answer is kept for it.
                 if switch == Switch::Crown && !on {
                     self.assistant_asks_close(Some(id), true);
+                }
+                // Off from this moment (T-2066): an answer that waits for
+                // the crown's session is over, and one going in is taken
+                // back as far as it still can be. Turning it on again
+                // revives neither.
+                if switch == Switch::Hands && !on {
+                    self.assistant_hand_answers_close(Some(id), true);
                 }
             }
             LocalAction::AssistantRevoke { grant } => {
@@ -1120,6 +1132,22 @@ impl Daemon {
             wire::Request::AskCrown { operation, text } => {
                 self.assistant_ask_crown(&g, &by, *operation, text)
             }
+            // The crown's raised hands (T-2066): read and answered live.
+            wire::Request::CrownHands {} => self.assistant_crown_hands(&by),
+            wire::Request::CrownHand { hand, revision } => {
+                self.assistant_crown_hand(&by, hand, *revision)
+            }
+            wire::Request::AnswerHand { operation, hand, revision, reply, text, note } => self
+                .assistant_answer_hand(
+                    &g,
+                    &by,
+                    *operation,
+                    hand,
+                    *revision,
+                    *reply,
+                    text,
+                    note.as_deref(),
+                ),
             _ => self.assistant_read(&by, g.switches, ask),
         }
     }
@@ -1179,6 +1207,9 @@ impl Daemon {
             wire::Request::File { .. }
             | wire::Request::Start { .. }
             | wire::Request::AskCrown { .. }
+            | wire::Request::CrownHands {}
+            | wire::Request::CrownHand { .. }
+            | wire::Request::AnswerHand { .. }
             | wire::Request::Status { .. } => {
                 wire::Reply::refused(Refusal::Invalid, format!("{} is not a read", ask.word()))
             }
@@ -1344,6 +1375,15 @@ impl Daemon {
             Ok(wire::Letter { ask: wire::Request::AskCrown { .. }, .. }) => {
                 wire::Reply::Unavailable { message: operations::CROWN_WAITED.into() }
             }
+            // A hand is read and answered while the Mac is connected
+            // (T-2066): no hand's text waits at the relay, and no answer.
+            Ok(wire::Letter {
+                ask:
+                    wire::Request::CrownHands {}
+                    | wire::Request::CrownHand { .. }
+                    | wire::Request::AnswerHand { .. },
+                ..
+            }) => Self::assistant_hand_waited(),
             Ok(_) => wire::Reply::refused(Refusal::Invalid, "only a ticket to file waits here"),
             Err(_) => wire::Reply::refused(Refusal::Invalid, "that is not an assistant's letter"),
         };

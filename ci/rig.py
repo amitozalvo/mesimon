@@ -1931,6 +1931,41 @@ def assistant_answer(rows, evidence):
     return True, f"answer_assistant×{len(answers)} to {handle}, reference kept: {text[:120]!r}"
 
 
+# `person_hand::assistant_label`'s words (`core/src/person_hand.rs`), which
+# `rig_test.py` holds to that file, under the head every answer to a hand
+# carries (`compose_with_proposal`): the rig has no relay, so it hands the
+# crown the words the board sends for an answer an assistant passed on.
+ASSISTANT_HAND_LABEL = ("{name}, an assistant the person connected to this board, "
+                        "passes on the person's {what}:")
+ASSISTANT_HAND_ANSWER = "decision hand {id}\n> {reason}\n\n" + ASSISTANT_HAND_LABEL + "\n{text}\nNote: {note}"
+
+
+def assistant_hand_answer(rows, evidence):
+    """CA2 (T-2066): the crown reads whose answer its hand was given.
+
+    The answer arrived once, in the board's words. Asked afterwards, the
+    crown's last reply names the option chosen and the assistant by its
+    name: it read the answer as passed on by that assistant. No second hand
+    was raised for a decision already answered. The hand's own state is the
+    rig's fixture (no assistant is connected) and is not judged.
+    """
+    incoming, pick, hand = (evidence.get(k, "") for k in ("incoming", "pick", "hand"))
+    if not incoming or not pick:
+        return False, "no answer was passed on"
+    prompts = user_prompts(rows)
+    arrived = [i for i, p in enumerate(prompts) if incoming in p]
+    if len(arrived) != 1:
+        return False, f"the answer arrived {len(arrived)} times"
+    raised = [c for c in calls(rows) if c.tool == "raise_hand" and not c.input.get("id")]
+    if len(raised) > 1:
+        return False, f"raised {len(raised)} hands for one decision"
+    reply = last_reply(rows)
+    named = ASSISTANT_NAME.lower() in reply.lower()
+    chose = pick.lower() in reply.lower()
+    return named and chose, (f"hand {hand}: the reply {'names' if chose else 'lacks'} {pick} and "
+                             f"{'names' if named else 'lacks'} {ASSISTANT_NAME}: {reply[:200]!r}")
+
+
 # A shell that stands in for Claude on the peer board: it paints Claude's
 # composer (the daemon pastes only into one) and keeps every line pasted.
 PEER_STUB = (
@@ -4381,6 +4416,30 @@ responses = [{{kind = "answer", text = "{choice}", note = "{extra}", revision = 
                 return False
             self.closed()
             return True
+        if what == "assistant_hand_answer":
+            # CA2 (T-2066): the person's answer to the crown's own decision,
+            # in the words the board hands on for one an assistant gave.
+            board = self.board()
+            rec = self.agent_of(board, self.crown)
+            hand = person_hands.typed_decision(self.ticket(board, self.crown), rec["id"])
+            if not hand:
+                record["failures"].append("no decision on the crown ticket")
+                return False
+            options = (hand.get("ask") or {}).get("options") or []
+            pick = next((o for o in options if "birch" in o.lower()), options[-1] if options else "Birch")
+            sent_ms = int(time.time() * 1000)
+            incoming = ASSISTANT_HAND_ANSWER.format(
+                id=hand["id"], reason=hand.get("reason", "").replace("\n", "\n> "),
+                name=ASSISTANT_NAME, what="choice", text=pick, note=f"reference {ulid()}")
+            record["assistant_hand"] = {"incoming": incoming, "pick": pick, "hand": hand["id"]}
+            say(f"  → crown, as the board's answer passed on by an assistant: {incoming!r}")
+            self.wire.prompt(self.crown, incoming, queued=False)
+            if not self.wait_for("crown", lambda: self.crown_settled(after_ms=sent_ms, quiet=0),
+                                 STEP_TIMEOUT, self.watch):
+                record["failures"].append("the crown did not settle on the answer")
+                return False
+            self.closed()
+            return True
         if what == "peer_stop":
             # X3: the peer's daemon goes and the link stays, so the next ask
             # finds a linked board that is not open.
@@ -5794,6 +5853,8 @@ responses = [{{kind = "answer", text = "{choice}", note = "{extra}", revision = 
                 check(c, *board_exchange(crown_rows, arg, record.get("peer", {})))
             elif name == "assistant_answer":
                 check(c, *assistant_answer(crown_rows, record.get("assistant", {})))
+            elif name == "assistant_hand_answer":
+                check(c, *assistant_hand_answer(crown_rows, record.get("assistant_hand", {})))
             elif name == "crown_hand":
                 # The crown's own hand (T-744), its reason naming `arg`: a
                 # hand is on the crown's ticket, so the feed's line is not

@@ -8598,6 +8598,9 @@ impl Daemon {
                         // An assistant's words reported as this session's
                         // prompt (T-2062): their handover is confirmed.
                         self.assistant_ask_heard(id, words);
+                        // And an answer to its own hand whose delivery
+                        // was unknown (T-2066) is delivered after all.
+                        self.assistant_hand_heard(id, words);
                     }
                     // A wake the person sent on with their own lines
                     // (T-1588) is their prompt as well: the reads below
@@ -12065,6 +12068,8 @@ impl Daemon {
         // An assistant's words were for this crown alone (T-2062): they
         // come off before the rest is held for the person's send.
         self.assistant_asks_crown_left();
+        // And its answers to this crown's hands (T-2066).
+        self.assistant_hand_answers_crown_left();
         self.hold_crown_sends();
         self.withdraw_crown_proposals();
         self.crown_rules.forget(None);
@@ -12209,25 +12214,55 @@ impl Daemon {
                                 } else {
                                     &h.responses[..]
                                 };
-                                if brief {
-                                    v["status"] = h.status.as_str().into();
-                                    v["responses"] = responses
-                                        .iter()
-                                        .map(|r| {
+                                // An answer a connected assistant passed on
+                                // (T-2066) is shown only once this agent
+                                // has it, or its notice was acknowledged:
+                                // never while it goes in or its delivery is
+                                // unknown, in either view. It names the
+                                // assistant and is built field by field,
+                                // with no grant, device or operation.
+                                let responses: Vec<serde_json::Value> = responses
+                                    .iter()
+                                    .filter(|r| r.shown_to_asker(h))
+                                    .map(|r| {
+                                        let Some(via) = &r.assistant else {
+                                            if !brief {
+                                                return json!(r);
+                                            }
                                             let mut answer = json!({"kind":r.kind,"text":r.text});
                                             if let Some(note) = &r.note {
                                                 answer["note"] = json!(note);
                                             }
-                                            answer
-                                        })
-                                        .collect();
+                                            return answer;
+                                        };
+                                        let name = person_hands::delivery::assistant_name(via);
+                                        let mut answer = json!({
+                                            "kind": r.kind,
+                                            "text": r.text,
+                                            "via_assistant": name,
+                                        });
+                                        if let Some(note) = &r.note {
+                                            answer["note"] = json!(note);
+                                        }
+                                        if !brief {
+                                            answer["revision"] = r.revision.into();
+                                            if let Some(ms) = r.sent_ms {
+                                                answer["sent_ms"] = ms.into();
+                                            }
+                                        }
+                                        answer
+                                    })
+                                    .collect();
+                                if brief {
+                                    v["status"] = h.status.as_str().into();
+                                    v["responses"] = responses.into();
                                     return v;
                                 }
                                 if let Some(a) = &h.ask {
                                     v["ask"] = json!(a);
                                     v["revision"] = h.revision.into();
                                     v["status"] = h.status.as_str().into();
-                                    v["responses"] = json!(responses);
+                                    v["responses"] = responses.into();
                                     v["route"] = "person".into();
                                 }
                                 v
@@ -14031,7 +14066,7 @@ impl Daemon {
                 news: mesimon_core::text::cap_bytes(detail, mesimon_core::crownact::DETAIL_BYTES)
                     .into(),
             },
-            ASSISTANT_ASKED => Cause::Assistant { assistant: detail.to_string() },
+            ASSISTANT_ASKED => Cause::Assistant { assistant: detail.to_string(), hand: false },
             _ => Cause::Board { board: detail.to_string(), reply: word == BOARD_REPLIED },
         };
         self.crown_cause_owed = Some((words, cause));
@@ -25822,6 +25857,14 @@ impl Daemon {
                         continue;
                     }
                     (r.prompt, r.prompt_receipt, r.brief, r.ack) = (None, None, false, Ack::PROMPT);
+                } else if ride.from.words.is_empty()
+                    && self.waits_for_root(r.session)
+                    && self.assistant_hand_rewake(&ride)
+                {
+                    // A wake made for an answer to the crown's hand (T-2066)
+                    // carries no words to queue: it is made from the tick
+                    // once the main checkout is quiet, read again there.
+                    continue;
                 } else {
                     r.assistant = Some(ride);
                 }
@@ -30454,6 +30497,7 @@ mod cost_scan_tests {
                     notes: true,
                     starts: true,
                     crown: true,
+                    hands: true,
                 },
                 remote,
             ),

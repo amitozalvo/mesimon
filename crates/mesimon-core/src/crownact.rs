@@ -55,8 +55,13 @@ pub enum Cause {
         reply: bool,
     },
     /// A connected assistant's ask (T-2062), by the name its dialog row
-    /// wears.
-    Assistant { assistant: String },
+    /// wears. `hand` where the words were the person's answer to the
+    /// crown's own raised hand, passed on by that assistant (T-2066).
+    Assistant {
+        assistant: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        hand: bool,
+    },
 }
 
 /// The longest `detail` a line keeps.
@@ -86,6 +91,9 @@ pub const REPLIED_BOARD: &str = "replied_board";
 /// out to it (T-2062): `detail` is the assistant's name.
 pub const ASSISTANT_ASKED: &str = "assistant_asked";
 pub const ANSWERED_ASSISTANT: &str = "answered_assistant";
+/// The person's answer to the crown's own raised hand, passed on by a
+/// connected assistant (T-2066): `detail` is the assistant's name.
+pub const ASSISTANT_ANSWERED_HAND: &str = "assistant_answered_hand";
 
 /// The words' key, as both ends see them: the text as sent, and the
 /// transcript's row of it, compare whitespace-blind. FNV-1a, stable across
@@ -107,6 +115,9 @@ pub fn words_head(act: &CrownAct) -> Option<String> {
         BOARD_ASKED => format!("the {} board's crown asked", act.detail),
         BOARD_REPLIED => format!("the {} board's crown replied", act.detail),
         ASSISTANT_ASKED => format!("the assistant {} asked", act.detail),
+        ASSISTANT_ANSWERED_HAND => {
+            format!("the assistant {} passed on an answer to the crown's hand", act.detail)
+        }
         _ => return None,
     })
 }
@@ -183,6 +194,9 @@ pub fn sentence(act: &CrownAct, s: &Subject) -> Option<String> {
         BOARD_REPLIED => format!("the {d} board's crown replied"),
         ASSISTANT_ASKED => format!("the assistant {d} asked the crown"),
         ANSWERED_ASSISTANT => format!("crown answered the assistant {d}"),
+        ASSISTANT_ANSWERED_HAND => {
+            format!("the assistant {d} passed on an answer to the crown's hand")
+        }
         _ => return None,
     };
     Some(said)
@@ -205,7 +219,12 @@ pub fn cause_line(cause: &Cause) -> String {
         Cause::Wake { news } => format!("after the board told the crown: {news}"),
         Cause::Board { board, reply: false } => format!("after the {board} board's crown asked"),
         Cause::Board { board, reply: true } => format!("after the {board} board's crown replied"),
-        Cause::Assistant { assistant } => format!("after the assistant {assistant} asked"),
+        Cause::Assistant { assistant, hand: false } => {
+            format!("after the assistant {assistant} asked")
+        }
+        Cause::Assistant { assistant, hand: true } => {
+            format!("after the assistant {assistant} passed on an answer to the crown's hand")
+        }
     }
 }
 

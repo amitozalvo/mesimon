@@ -288,9 +288,28 @@ impl PersonHand {
 /// agent that asked (`asker` is its kind's word). The time in the form the
 /// row gives its raise time (`ui::transcript::when`: the local clock, or
 /// an age once old), so one row never reads two clocks.
-pub(crate) fn closed_clause(by: &str, closed_by: &str, closed_ms: u64, asker: &str) -> String {
-    let when = crate::ui::transcript_when(Some(closed_ms), mesimon_core::clock::now_ms());
-    if closed_by == "local" {
+///
+/// An answer a connected assistant passed on (T-2066) names it: the person
+/// did not type it at the board, and the head is where they learn so.
+pub(crate) fn closed_clause(c: &mesimon_core::person_hand::ClosedHand, asker: &str) -> String {
+    let (by, closed_by) = (c.hand.by.as_str(), c.closed_by.as_str());
+    let when = crate::ui::transcript_when(Some(c.closed_ms), mesimon_core::clock::now_ms());
+    let assistant = c.hand.responses.last().and_then(|r| r.assistant.as_ref()).map(|a| {
+        let name = mesimon_core::text::scrub_cells(&a.name, false);
+        if name.trim().is_empty() {
+            "an assistant".to_string()
+        } else {
+            name
+        }
+    });
+    if let Some(name) = assistant {
+        let what = if closed_by == mesimon_core::person_hand::ANSWERED {
+            "answered"
+        } else {
+            "acknowledged"
+        };
+        format!("{what} through {name} {when}")
+    } else if closed_by == "local" {
         format!("lowered by you {when}")
     } else if closed_by == mesimon_core::person_hand::DISMISSED {
         format!("dismissed by you {when}")
@@ -392,7 +411,7 @@ pub(crate) fn person_hands_of(
     };
     let clause = |c: &mesimon_core::person_hand::ClosedHand, a: Asker| {
         let word = a.word(asker).unwrap_or("its agent");
-        closed_clause(&c.hand.by, &c.closed_by, c.closed_ms, word)
+        closed_clause(c, word)
     };
     let mut out: Vec<(PersonHand, Asker)> = t
         .open_hands
@@ -777,7 +796,7 @@ pub(crate) fn unheld_hands(board: &mesimon_core::board::Board, ticket: ulid::Uli
         .chain(t.closed_hands.iter().filter(|c| off(&c.hand.by)).flat_map(|c| {
             let asker = asker_of(board, &c.hand.by);
             let word = asker.word("").filter(|w| !w.is_empty()).unwrap_or("its agent");
-            let clause = closed_clause(&c.hand.by, &c.closed_by, c.closed_ms, word);
+            let clause = closed_clause(c, word);
             PersonHand::occurrences(&c.hand, Some(clause)).into_iter().map(move |o| (o, asker))
         }))
         .collect();
@@ -1623,6 +1642,34 @@ pub(crate) mod tests {
 
     fn row(at: u64, kind: RowKind, text: &str) -> TranscriptRow {
         TranscriptRow { at, kind, text: text.into(), ms: None }
+    }
+
+    /// T-2066: a hand an assistant answered or acknowledged says so on its
+    /// closed head, by the name the answer kept; the person's own answer
+    /// reads as before.
+    #[test]
+    fn a_closed_hand_names_the_assistant_that_passed_on_its_answer() {
+        use mesimon_core::person_hand::{AssistantHandOrigin, ClosedHand, HandResponse, ANSWERED};
+        let closed = |closed_by: &str, name: Option<&str>| {
+            let mut c =
+                ClosedHand { closed_by: closed_by.into(), closed_ms: 1, ..Default::default() };
+            c.hand.by = "agent:a".into();
+            let assistant =
+                name.map(|n| AssistantHandOrigin { name: n.into(), ..Default::default() });
+            let response: HandResponse = serde_json::from_value(serde_json::json!({
+                "revision": 1, "kind": "answer", "text": "Ship",
+            }))
+            .expect("a response");
+            c.hand.details.responses.push(HandResponse { assistant, ..response });
+            c
+        };
+        let said = |c: &ClosedHand| closed_clause(c, "claude");
+        assert!(said(&closed(ANSWERED, Some("Claude"))).starts_with("answered through Claude "));
+        assert!(said(&closed("assistant:g", Some("Claude")))
+            .starts_with("acknowledged through Claude "));
+        assert!(said(&closed(ANSWERED, Some(""))).starts_with("answered through an assistant "));
+        let own = said(&closed(ANSWERED, None));
+        assert!(own.starts_with("answered ") && !own.contains("through"), "{own}");
     }
 
     /// The crown's own conversation names the ticket each act touched and

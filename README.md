@@ -84,9 +84,10 @@ encrypted. [Remote Control](https://mesimon.dev/relay/) is optional.
 ## Your board, from your assistant
 
 Connect an AI assistant you already chat with, and it can read the board's cards and file
-tickets. Four more things are switches, off until you turn them on: reading descriptions, notes
-and agents' latest lines, keeping an offline copy, starting agents, and sending words to the
-board's crown and reading its replies. A ticket it files carries its name. *Remote Control › Connect an assistant* makes the code, and *Disconnect* there
+tickets. Five more things are switches, off until you turn them on: reading descriptions, notes
+and agents' latest lines, keeping an offline copy, starting agents, sending words to the
+board's crown and reading its replies, and reading the crown's raised hands and answering them
+for you. A ticket it files carries its name. *Remote Control › Connect an assistant* makes the code, and *Disconnect* there
 revokes it.
 
 This connection is separate from the phone's and is not end-to-end encrypted. The Remote Control

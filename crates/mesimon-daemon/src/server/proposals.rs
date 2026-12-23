@@ -809,6 +809,7 @@ impl Daemon {
         let status = if dest.is_some() { HandStatus::Queued } else { HandStatus::AskerUnavailable };
         h.details.responses.push(HandResponse {
             paired,
+            assistant: None,
             kind: kind.into(),
             text,
             operation,

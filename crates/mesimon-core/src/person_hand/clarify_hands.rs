@@ -19,6 +19,7 @@ fn hand(id: &str, reason: &str, at_ms: u64, status: &str) -> OpenHand {
             responses: if status == "waiting" {
                 vec![HandResponse {
                     paired: None,
+                    assistant: None,
                     kind: "clarify".into(),
                     text: "Which warehouse?".into(),
                     revision: 0,

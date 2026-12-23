@@ -142,6 +142,16 @@ pub enum Action {
     /// the words to that crown's own session, and asks this again as they
     /// are handed over. No other principal holds it.
     AskCrown,
+    /// Read what the open hands the crown's own session raised ask
+    /// (T-2066), behind the grant's hands switch. The daemon picks the
+    /// ticket that wears the crown and the hands that session raised; no
+    /// other hand is read. No other principal holds it.
+    ReadCrownHand,
+    /// Give one of those hands the person's answer (T-2066), behind the
+    /// same switch: bound to the grant, the crown and its own session, and
+    /// judged again where the words are handed over. A paired phone's
+    /// `AnswerHand` is another action; no other principal holds this one.
+    AnswerCrownHand,
 }
 
 /// What it is being attempted on.
@@ -216,10 +226,14 @@ pub fn authorize(principal: &Principal, action: &Action, resource: &Resource) ->
     // Its one word to an agent (T-2062): behind its crown switch, words for
     // the ticket that wears the crown, which the daemon picks and binds; no
     // other ticket's agent is ever its to reach.
+    // Its hands (T-2066): behind its hands switch, the open hands the
+    // crown's own session raised, read and answered; which hands those are
+    // is the daemon's to pick, on the ticket that wears the crown.
     // Everything else is refused whatever its switches say: no permission,
-    // plan, hand, prompt to any other agent, key, crowning, merge, archive,
-    // setting, restart, upload or conversation.
-    if let Principal::Assistant { notes, starts, crown, .. } = principal {
+    // plan, any other agent's hand, setup proposal, prompt to any other
+    // agent, key, crowning, merge, archive, setting, restart, upload or
+    // conversation.
+    if let Principal::Assistant { notes, starts, crown, hands, .. } = principal {
         return match (action, resource) {
             (_, Resource::Session { .. }) => deny("an assistant never reads or changes a session"),
             (Action::Read, Resource::Board | Resource::Ticket { .. } | Resource::Column { .. }) => {
@@ -234,6 +248,14 @@ pub fn authorize(principal: &Principal, action: &Action, resource: &Resource) ->
             (Action::StartAgent, _) => deny("this assistant may not start agents"),
             (Action::AskCrown, Resource::Ticket { .. }) if *crown => Decision::Allow,
             (Action::AskCrown, _) => deny("this assistant may not send words to the crown"),
+            (Action::ReadCrownHand | Action::AnswerCrownHand, Resource::Ticket { .. })
+                if *hands =>
+            {
+                Decision::Allow
+            }
+            (Action::ReadCrownHand | Action::AnswerCrownHand, _) => {
+                deny("this assistant may not read or answer the crown's raised hands")
+            }
             _ => deny("an assistant reads the board, files tickets and nothing else"),
         };
     }
@@ -241,6 +263,11 @@ pub fn authorize(principal: &Principal, action: &Action, resource: &Resource) ->
     // asks it through its link, and an agent has `ask_agent`.
     if *action == Action::AskCrown {
         return deny("only a connected assistant's words go to the crown this way");
+    }
+    // Nobody else's either (T-2066): the person answers a hand at the
+    // board, a paired phone through `AnswerHand`.
+    if matches!(action, Action::ReadCrownHand | Action::AnswerCrownHand) {
+        return deny("only a connected assistant reads and answers the crown's hands this way");
     }
     if *action == Action::ReadWords {
         return authorize(principal, &Action::Read, resource);
@@ -919,6 +946,10 @@ mod tests {
     }
 
     fn assistant_with(notes: bool, starts: bool, crown: bool) -> Principal {
+        assistant_of(notes, starts, crown, false)
+    }
+
+    fn assistant_of(notes: bool, starts: bool, crown: bool, hands: bool) -> Principal {
         Principal::Assistant {
             assistant: "01A".into(),
             grant: "grant".into(),
@@ -926,6 +957,7 @@ mod tests {
             notes,
             starts,
             crown,
+            hands,
         }
     }
 
@@ -966,6 +998,8 @@ mod tests {
             CloseTerminal,
             SetPrAside,
             AskCrown,
+            ReadCrownHand,
+            AnswerCrownHand,
         ];
         for a in &all {
             match a {
@@ -997,17 +1031,21 @@ mod tests {
                 | RestartHost
                 | CloseTerminal
                 | SetPrAside
-                | AskCrown => {}
+                | AskCrown
+                | ReadCrownHand
+                | AnswerCrownHand => {}
             }
         }
         all
     }
 
-    /// The assistant floor (T-2047, T-2050, T-2062): with every switch on it
-    /// reads the board and a ticket's words, files a ticket into a column,
-    /// starts an agent on a ticket and sends words for the crown's ticket,
-    /// and does nothing else, on any resource. Filing comes with the
-    /// connection; a start and the crown's words only behind their switches.
+    /// The assistant floor (T-2047, T-2050, T-2062, T-2066): with every
+    /// switch on it reads the board and a ticket's words, files a ticket
+    /// into a column, starts an agent on a ticket, sends words for the
+    /// crown's ticket and reads and answers the crown's hands there, and
+    /// does nothing else, on any resource. Filing comes with the
+    /// connection; a start, the crown's words and its hands only behind
+    /// their own switches, none of which gives another's.
     #[test]
     fn an_assistant_reads_files_starts_and_asks_the_crown_and_nothing_else() {
         let resources = [
@@ -1016,9 +1054,10 @@ mod tests {
             Resource::Column { name: "TODO".into() },
             Resource::Session { id: uuid::Uuid::nil() },
         ];
-        for bits in 0..8u8 {
+        for bits in 0..16u8 {
             let (notes, starts, crown) = (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0);
-            let by = assistant_with(notes, starts, crown);
+            let hands = bits & 8 != 0;
+            let by = assistant_of(notes, starts, crown, hands);
             for action in every_action() {
                 for resource in &resources {
                     let allowed = match (&action, resource) {
@@ -1028,12 +1067,17 @@ mod tests {
                         (Action::FileTicket, Resource::Column { .. }) => true,
                         (Action::StartAgent, Resource::Ticket { .. }) => starts,
                         (Action::AskCrown, Resource::Ticket { .. }) => crown,
+                        (
+                            Action::ReadCrownHand | Action::AnswerCrownHand,
+                            Resource::Ticket { .. },
+                        ) => hands,
                         _ => false,
                     };
                     assert_eq!(
                         !authorize(&by, &action, resource).denied(),
                         allowed,
-                        "{action:?} on {resource:?} with notes {notes}, starts {starts}, crown {crown}"
+                        "{action:?} on {resource:?} with notes {notes}, starts {starts}, crown \
+                         {crown}, hands {hands}"
                     );
                 }
             }
@@ -1055,6 +1099,35 @@ mod tests {
         // crown is the starts switch's, on the execution floor.
         use crate::board::ExecutionPolicy::LocalAutomation;
         assert!(authorize_execution(&assistant_with(true, false, true), LocalAutomation).denied());
+    }
+
+    /// The crown's hands this way are a connected assistant's alone
+    /// (T-2066), behind their own switch: no other requester reads or
+    /// answers them through it, the phone's `AnswerHand` is not an
+    /// assistant's, and the switch wakes no sleeping crown by itself.
+    #[test]
+    fn the_crowns_hands_are_an_assistants_alone_behind_their_own_switch() {
+        let ticket = Resource::Ticket { id: ulid::Ulid::nil() };
+        let paired = Principal::Paired { device: "device".into(), grant: "grant".into() };
+        let peer = Principal::Peer { board: "b".into() };
+        for by in [Principal::Local, paired, agent(), remote(), automation(), peer] {
+            for action in [Action::ReadCrownHand, Action::AnswerCrownHand] {
+                assert!(authorize(&by, &action, &ticket).denied(), "{by:?} {action:?}");
+            }
+        }
+        let hands = assistant_of(false, false, false, true);
+        assert_eq!(authorize(&hands, &Action::ReadCrownHand, &ticket), Decision::Allow);
+        assert_eq!(authorize(&hands, &Action::AnswerCrownHand, &ticket), Decision::Allow);
+        for action in [Action::AnswerHand, Action::LowerHand, Action::AskCrown, Action::ApplySetup]
+        {
+            assert!(authorize(&hands, &action, &ticket).denied(), "{action:?}");
+        }
+        // Every other switch on gives neither.
+        let rest = assistant_of(true, true, true, false);
+        assert!(authorize(&rest, &Action::ReadCrownHand, &ticket).denied());
+        assert!(authorize(&rest, &Action::AnswerCrownHand, &ticket).denied());
+        use crate::board::ExecutionPolicy::LocalAutomation;
+        assert!(authorize_execution(&hands, LocalAutomation).denied());
     }
 
     /// A ticket's words are the same read as the ticket for everyone else.

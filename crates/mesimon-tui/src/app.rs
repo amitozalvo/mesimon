@@ -633,6 +633,30 @@ const ASSISTANT_WORDS_MAX_BYTES: usize = 96;
 /// (`ui::dialog::MAX_W` less the row's indent and edge).
 const ASSISTANT_LINE_CELLS: usize = 60;
 
+/// The cells the selected row's detail has in that dialog.
+const ASSISTANT_DETAIL_CELLS: usize = 56;
+
+/// What an assistant may do, as the detail under its row: on one line
+/// where it fits, else broken after the last word that does (T-2066: five
+/// switches on are wider than the dialog, and no word of them is cut).
+pub(crate) fn assistant_may(words: &str) -> String {
+    use unicode_width::UnicodeWidthStr;
+    if words.width() <= ASSISTANT_DETAIL_CELLS {
+        return words.to_string();
+    }
+    let mut at = 0;
+    for (i, _) in words.match_indices(", ") {
+        if words[..=i].width() > ASSISTANT_DETAIL_CELLS {
+            break;
+        }
+        at = i + 1;
+    }
+    match at {
+        0 => words.to_string(),
+        at => format!("{}\n{}", &words[..at], words[at..].trim_start()),
+    }
+}
+
 /// `<name> ∙ <rest>` within a row's cells: a name too long for the row
 /// beside `rest` is cut at its own end, and `rest` stays whole.
 pub(crate) fn assistant_named(name: &str, rest: &str) -> String {
@@ -659,6 +683,9 @@ fn assistant_switch_detail(switch: mesimon_core::assistant::Switch) -> &'static 
         // Its replies are an agent's free text (T-2062), and they leave
         // whatever the notes switch says.
         Switch::Crown => "unread by you ∙ the crown's replies leave this Mac",
+        // What a hand asks leaves, and the answer goes in as the person's
+        // own with nobody at the board reading it first (T-2066).
+        Switch::Hands => "as you, unread by you ∙ the hands' text leaves this Mac",
     }
 }
 
@@ -17862,7 +17889,11 @@ impl App {
                         if line.width() <= ASSISTANT_LINE_CELLS {
                             (line, String::new(), "")
                         } else {
-                            (assistant_named(&a.name, &a.asked(now)), a.switches.words(), "")
+                            (
+                                assistant_named(&a.name, &a.asked(now)),
+                                assistant_may(&a.switches.words()),
+                                "",
+                            )
                         }
                     }
                     None => ("assistant".into(), String::new(), ""),
@@ -32836,7 +32867,7 @@ mod tests {
         let pair = at(&app, &|r| *r == SharingRow::AssistantPair);
         press(&mut app, pair);
         assert!(
-            said(&sent, "AssistantPair { switches: Switches { notes: true, offline: false, starts: false, crown: false } }"),
+            said(&sent, "AssistantPair { switches: Switches { notes: true, offline: false, starts: false, crown: false, hands: false } }"),
             "{:?}",
             sent.borrow()
         );
@@ -32983,7 +33014,7 @@ mod tests {
         assert_eq!(count("AssistantCancel"), 1, "no code stood this time");
         press_row(&mut app, |r| *r == SharingRow::AssistantPair);
         assert!(sent.borrow().last().unwrap().contains(
-            "AssistantPair { switches: Switches { notes: true, offline: true, starts: false, crown: false } }"
+            "AssistantPair { switches: Switches { notes: true, offline: true, starts: false, crown: false, hands: false } }"
         ));
 
         // A paired with it: the code is spent, and assistant B starts from off.
@@ -32999,7 +33030,7 @@ mod tests {
         }
         press_row(&mut app, |r| *r == SharingRow::AssistantPair);
         assert!(sent.borrow().last().unwrap().contains(
-            "AssistantPair { switches: Switches { notes: false, offline: false, starts: false, crown: false } }"
+            "AssistantPair { switches: Switches { notes: false, offline: false, starts: false, crown: false, hands: false } }"
         ));
 
         // A draft left behind does not wait for the next visit either.
@@ -33011,7 +33042,7 @@ mod tests {
         assert_eq!(app.assistant_draft, Switches::default());
 
         // A code minted elsewhere reads its own switches, whatever was drafted.
-        let all = Switches { notes: true, offline: true, starts: true, crown: true };
+        let all = Switches { notes: true, offline: true, starts: true, crown: true, hands: true };
         app.set_control(Info {
             assistant_code: Some("ASSIST-CCCC".into()),
             assistant_code_switches: all,

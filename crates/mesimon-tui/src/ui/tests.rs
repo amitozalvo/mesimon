@@ -13790,7 +13790,7 @@ fn a_connected_assistants_line_is_never_cut() {
         last_asked_ms: Some(now - 12 * 60_000),
         waits_secs: None,
     };
-    let all = Switches { notes: true, offline: true, starts: true, crown: true };
+    let all = Switches { notes: true, offline: true, starts: true, crown: true, hands: true };
     for (switches, label, detail) in [
         (Switches::default(), "ChatGPT ∙ board, filing ∙ last asked 12 min ago", ""),
         (
@@ -13801,7 +13801,7 @@ fn a_connected_assistants_line_is_never_cut() {
         (
             all,
             "ChatGPT ∙ last asked 12 min ago",
-            "board, filing, notes, offline copy, starting agents, crown",
+            "board, filing, notes, offline copy, starting agents,",
         ),
     ] {
         app.control = mesimon_core::mesophon::Info {
@@ -13817,6 +13817,12 @@ fn a_connected_assistants_line_is_never_cut() {
             let lines = render(&app, w, h);
             assert!(lines.iter().any(|l| l.contains(&format!("{label} "))), "{label}: {lines:?}");
             assert!(lines.iter().any(|l| l.contains(detail)), "{detail}: {lines:?}");
+            // Five switches on are wider than the dialog (T-2066): the
+            // rest is the line beneath, and no word of either is cut.
+            if switches.hands {
+                let at = lines.iter().position(|l| l.contains(detail)).unwrap();
+                assert!(lines[at + 1].contains("     crown, crown's hands "), "{lines:?}");
+            }
             let cut: Vec<&String> = lines.iter().filter(|l| l.contains("~ │")).collect();
             assert!(cut.is_empty(), "{w}x{h}: a row is cut: {cut:?}");
         }
@@ -13838,7 +13844,7 @@ fn a_long_assistant_name_is_cut_before_when_it_last_asked() {
     let now = mesimon_core::clock::now_ms();
     let name = mesimon_core::assistant::display_name(&"Quartermaster".repeat(4));
     assert_eq!(name.chars().count(), 40, "the longest name a grant keeps");
-    let all = Switches { notes: true, offline: true, starts: true, crown: true };
+    let all = Switches { notes: true, offline: true, starts: true, crown: true, hands: true };
     for (stage, switches, tail) in [
         (Stage::Active, Switches::default(), "last asked 12 min ago"),
         (Stage::Active, all, "last asked 12 min ago"),

@@ -343,7 +343,7 @@ impl Daemon {
     }
 
     /// Why this assistant's words wake no sleeping or exited crown.
-    fn assistant_wake_refusal(
+    pub(super) fn assistant_wake_refusal(
         &self,
         by: &Principal,
         crown: ulid::Ulid,
@@ -603,6 +603,10 @@ impl Daemon {
         ride: &AssistantRide,
     ) -> Option<&'static str> {
         let key = ride.key()?;
+        // The wake is a hand's answer's own (T-2066), which carries no words.
+        if self.assistant_hand_keyed(key) {
+            return self.assistant_hand_ride_refused(key);
+        }
         let Some(at) = self.asks().iter().position(|a| (a.grant, a.op) == key) else {
             return Some(LEFT_CARD);
         };
@@ -620,11 +624,17 @@ impl Daemon {
 
     /// Other words took the wake an assistant's waited with: its ask ends.
     pub(in crate::server) fn assistant_ride_overtaken(&mut self, ride: &AssistantRide) {
+        if let Some(key) = ride.key().filter(|key| self.assistant_hand_keyed(*key)) {
+            return self.assistant_hand_ride_ended(key, false);
+        }
         self.assistant_ride_ended(ride, WAKE_OVERTAKEN);
     }
 
     /// The wake an assistant's words waited with was not made.
     pub(in crate::server) fn assistant_ride_failed(&mut self, ride: &AssistantRide) {
+        if let Some(key) = ride.key().filter(|key| self.assistant_hand_keyed(*key)) {
+            return self.assistant_hand_ride_ended(key, true);
+        }
         self.assistant_ride_ended(ride, WAKE_FAILED);
     }
 

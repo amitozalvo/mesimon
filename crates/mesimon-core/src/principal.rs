@@ -58,6 +58,10 @@ pub enum Principal {
         /// (T-2062).
         #[serde(default)]
         crown: bool,
+        /// May read the open hands the crown's own session raised and give
+        /// one the person's answer (T-2066).
+        #[serde(default)]
+        hands: bool,
     },
 }
 
@@ -122,6 +126,7 @@ mod tests {
             notes: true,
             starts: true,
             crown: true,
+            hands: true,
         };
         assert!(!a.is_human());
         assert_eq!(a.actor(), "assistant");

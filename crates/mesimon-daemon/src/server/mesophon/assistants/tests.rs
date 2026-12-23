@@ -7,6 +7,7 @@ use mesimon_core::command::{Command, Envelope};
 use mesimon_team::crypto::DeviceKeys;
 use std::sync::mpsc::Receiver;
 
+mod hands;
 mod operations;
 mod tocrown;
 
@@ -34,7 +35,7 @@ struct Seat {
 }
 
 fn all_on() -> Switches {
-    Switches { notes: true, offline: true, starts: true, crown: true }
+    Switches { notes: true, offline: true, starts: true, crown: true, hands: true }
 }
 
 fn bed() -> Bed {
@@ -616,6 +617,7 @@ fn a_local_client_claiming_to_be_an_assistant_is_refused() {
         notes: true,
         starts: true,
         crown: true,
+        hands: true,
     };
     assert!(matches!(&real, Principal::Assistant { assistant, .. } if *assistant == g.assistant));
     let stream = Arc::new(Mutex::new(UnixStream::pair().unwrap().0));

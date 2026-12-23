@@ -285,7 +285,9 @@ impl Proposal {
     pub fn reply_refusal(&self, road: Road, act: Option<Act>) -> Option<Why> {
         let offered = match road {
             Road::PhoneAnswer => act.is_some_and(|a| self.phone_replies().has(a)),
-            Road::PhoneDecision => false,
+            // A setup proposal is the person's to decide: never an
+            // assistant's (T-2066).
+            Road::PhoneDecision | Road::Assistant => false,
             Road::Board | Road::PhoneReply => true,
         };
         if !offered {

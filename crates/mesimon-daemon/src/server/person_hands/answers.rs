@@ -92,7 +92,7 @@ pub(in crate::server) fn one_line(words: &str) -> String {
 
 /// A literal path may begin with a slash. Only a standalone command name
 /// or the shell-input prefix selects a provider action.
-pub(super) fn command_input(words: &str) -> bool {
+pub(in crate::server) fn command_input(words: &str) -> bool {
     let words = words.trim_start();
     mesimon_core::road::is_shell(words)
         || words.strip_prefix('/').is_some_and(|tail| {
@@ -680,6 +680,7 @@ impl Daemon {
             }
             h.details.responses.push(HandResponse {
                 paired: paired.cloned(),
+                assistant: None,
                 kind: a.kind.clone(),
                 text: a.text.clone(),
                 operation,

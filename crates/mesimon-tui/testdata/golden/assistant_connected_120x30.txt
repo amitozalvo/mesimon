@@ -3,13 +3,13 @@
    TODO                     2    IN PROGRESS              2    REVIEW                   2    DONE                    0
 
    Decay treatments       >1y    ⠋ Fix OSC-11 detection >1y    ✓ Grapheme truncation  >1y
-
-   Keymap validator       >╭─ CONNECT AN ASSISTANT ─────────────────────────────────────────╮
-                           │ NEW ASSISTANT                                                  │
+                           ╭─ CONNECT AN ASSISTANT ─────────────────────────────────────────╮
+   Keymap validator       >│ NEW ASSISTANT                                                  │
                            │   Notes, descriptions and latest lines: on                     │
                            │   Offline copy while this Mac is away: off                     │
                            │   Starting agents: off                                         │
                            │   Words to the crown: off                                      │
+                           │   Answers to the crown's raised hands: off                     │
                            │   Make a pairing code                                          │
                            │ CONNECTED                                                      │
                            │   Claude ∙ board, filing, notes ∙ last asked 12 min ago        │
@@ -17,11 +17,11 @@
                            │     Offline copy while this Mac is away: off                   │
                            │     Starting agents: off                                       │
                            │     Words to the crown: off                                    │
+                           │     Answers to the crown's raised hands: off                   │
                            │     Disconnect Claude?                                         │
                            │                                                                │
                            │     it is refused from this moment ∙ enter again confirms      │
                            ╰───────────────────── jk select ∙ enter disconnect ∙ esc close ─╯
-
 
 
 

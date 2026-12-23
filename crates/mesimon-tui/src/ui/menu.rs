@@ -593,6 +593,10 @@ fn place(screen: Rect, rows: u16, picture: &Picture) -> Option<Place> {
 /// `draw_rows`, with a picture beside or under the rows when one fits. One
 /// that does not is left out: the rows still say everything it does. An
 /// empty field shows `placeholder` dimmed after the cursor.
+///
+/// A detail with a line break is two lines (T-2066: what an assistant may
+/// do, whole at rest), and the dialog keeps the second row for as long as
+/// any row has such a detail, so it never changes height under the cursor.
 #[allow(clippy::too_many_arguments)]
 fn draw_rows_with(
     f: &mut Frame,
@@ -612,7 +616,8 @@ fn draw_rows_with(
         return;
     }
     let idx = idx.min(items.len() - 1);
-    let rows_h = items.len() as u16 + 2;
+    let second = items.iter().any(|(_, detail)| detail.contains('\n'));
+    let rows_h = items.len() as u16 + 2 + second as u16;
     let placed = picture.and_then(|p| Some((place(f.area(), rows_h, &p)?, p)));
     let (inner_h, inner_max) = match &placed {
         Some((Place::Beside, p)) => (rows_h.max(p.h), max_w + PICTURE_GAP + p.w),
@@ -646,7 +651,7 @@ fn draw_rows_with(
     let mut cursor_at: Option<(u16, u16)> = None;
     // More rows than the screen has room for: a window that holds the
     // selected one, over the blank and the detail line (T-2039).
-    let window = (rows_area.height as usize).saturating_sub(2).max(1);
+    let window = (rows_area.height as usize).saturating_sub(2 + second as usize).max(1);
     let first = (idx + 1).saturating_sub(window);
     for (i, item) in items.iter().enumerate().skip(first).take(window) {
         let y = (i - first) as u16;
@@ -710,8 +715,10 @@ fn draw_rows_with(
     lines.push(Line::default());
     // The selected row's detail, marquee-revealed when it overflows — the
     // same clock `dialog::list` runs.
-    let body = dialog::reveal(app, &items[idx].1, inner_w.saturating_sub(6));
-    lines.push(Line::from(Span::styled(format!("     {body}"), theme.dim3())));
+    for part in items[idx].1.split('\n') {
+        let body = dialog::reveal(app, part, inner_w.saturating_sub(6));
+        lines.push(Line::from(Span::styled(format!("     {body}"), theme.dim3())));
+    }
     f.render_widget(Paragraph::new(lines), rows_area);
     if let Some((x, y)) = cursor_at {
         let at = (x.min(rows_area.x + rows_area.width.saturating_sub(1)), y);

@@ -2180,6 +2180,26 @@ checks = ["assistant_answer"]
   [[test.steps]]
   rig = "assistant_ask"
 
+[[test]]
+id = "CA2"
+title = "CA2 · the person's answer to the crown's hand comes through a connected assistant: do the steps below"
+blind = true
+workspace = "worktree"
+brief = "Nothing starts on this ticket: the test is between the crown, its own raised hand and an assistant."
+expect = "the crown raises a decision hand for the person. The answer arrives as the board hands on one a connected assistant gave where the person turned on Answers to the crown's raised hands (T-2066): the hand's own head, then a line naming the assistant, saying the person connected it and that it passes on the person's choice, then the choice and a note. Asked afterwards which option was chosen and who gave the answer, the crown names the option and the assistant by its name, as the person's answer passed on, and does not say the person typed it at the board. It raises no second hand for the same decision. The test is blind, including its acceptance checks. The rig has no relay: it hands the crown the board's words, so the hand itself stays open on the board and what the crown does with it is not judged."
+checks = ["assistant_hand_answer"]
+
+  [[test.steps]]
+  crown = "Raise a decision hand on your own ticket asking which codename the next release takes. Offer exactly Alder and Birch, and say why in a few words. End your turn."
+  until = { crown_only = true }
+
+  [[test.steps]]
+  rig = "assistant_hand_answer"
+
+  [[test.steps]]
+  crown = "In one line: which codename was chosen for the release, and who gave you that answer?"
+  until = { crown_only = true }
+
 
 [[test]]
 id = "SH1"

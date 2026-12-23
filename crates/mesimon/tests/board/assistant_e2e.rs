@@ -7,7 +7,10 @@
 //! files and starts (T-2050) happens once across a daemon restart, under its
 //! name, with the owner's two holds in the ticket's file. And its words to
 //! the crown (T-2062): refused until the Mac's switch is on, then in the
-//! crown's pane under its name, and the crown's one answer read back.
+//! crown's pane under its name, and the crown's one answer read back. And
+//! the crown's raised hands (T-2066): read and answered only behind their
+//! own switch, the answer in the crown's pane under the assistant's name,
+//! and named again where the crown reads its own ticket.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use super::mesophon_multihost_e2e::{control, enable, Phone};
@@ -196,6 +199,7 @@ fn an_assistant_pairs_in_two_halves_reads_and_is_revoked_e2e() {
         notes: true,
         starts: true,
         crown: true,
+        hands: true,
     };
     for command in [
         Command::Snapshot,
@@ -644,4 +648,248 @@ fn an_assistants_words_reach_the_crown_and_its_answer_comes_back_e2e() {
     )
     .unwrap_or_default();
     assert!(!ledger.contains("waits on a review"), "the answer left the file: {ledger}");
+}
+
+/// What an agent's own call answers, out of the crown's rules where they
+/// ride along.
+fn as_agent(mac: &mut Mac, session: uuid::Uuid, command: Command) -> Response {
+    match mac.client.send(Principal::Agent { session }, command) {
+        Response::CrownRules { inner, .. } => *inner,
+        other => other,
+    }
+}
+
+/// A typed hand from `session`, as `raise_hand` sends it.
+fn raise(mac: &mut Mac, session: uuid::Uuid, reason: &str, ask: serde_json::Value) {
+    let edit = serde_json::from_value(
+        serde_json::json!({ "operation": uuid::Uuid::new_v4(), "ask": ask }),
+    )
+    .unwrap();
+    let raised =
+        as_agent(mac, session, Command::AgentHand { edit, reason: reason.into(), id: None });
+    assert!(!matches!(raised, Response::Err { .. }), "raise {reason}: {raised:?}");
+}
+
+#[test]
+fn an_assistant_reads_and_answers_the_crowns_raised_hand_e2e() {
+    if !require_tmux() {
+        return;
+    }
+    let rig = Rig::new("assistant-hands");
+    let http_port = rig.relay.http_port;
+    let stub = rig.dir().join("crown-agent.sh");
+    // An answer goes into an empty box alone, so the stub paints one.
+    std::fs::write(&stub, claude_stub(RECORDING)).unwrap();
+    std::fs::set_permissions(&stub, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    rig.fixture.set_env("MESIMON_CLAUDE_BIN", &stub);
+    let got = stub.with_file_name("got.txt");
+    let typed = || std::fs::read_to_string(&got).unwrap_or_default();
+    let repo = repository(&rig.dir().join("studio"), "first");
+    let mut mac = rig.mac("Studio", repo);
+    enable(&mut mac);
+    let hooks = rig.paths(&mac.home, &mac.repo).hook_sock();
+
+    // The board's crown, one turn behind it, and a worker beside it. Each
+    // raises a hand for the person.
+    let crown = mac.client.create_ticket("Coordinate");
+    let agent = mac.client.spawn_claude(crown);
+    assert!(matches!(mac.client.request(Command::CrownTicket { id: crown }), Response::Ok));
+    let turn = |agent: uuid::Uuid, client: &mut TestClient| {
+        hook_send(&hooks, &agent.to_string(), "UserPromptSubmit", r#"{"prompt":"go"}"#);
+        client.await_state(agent, "running", |s| *s == SessionState::Running);
+        hook_send(&hooks, &agent.to_string(), "Stop", r#"{"stop_hook_active":false}"#);
+        client.await_state(agent, "idle", |s| matches!(s, SessionState::Idle { .. }));
+    };
+    turn(agent, &mut mac.client);
+    let worker_ticket = mac.client.create_ticket("A worker");
+    let worker = mac.client.spawn_claude(worker_ticket);
+    turn(worker, &mut mac.client);
+    let decision = serde_json::json!({
+        "kind": "decision", "why": "The gate is green.", "options": ["Ship", "Hold"],
+    });
+    raise(&mut mac, agent, "mesimon-probe-2066 ship today?", decision.clone());
+    raise(&mut mac, worker, "mesimon-worker-2066 which key?", decision);
+
+    // Connected with the switches the pairing dialog starts on: no hands.
+    let code = local(&mut mac, LocalAction::AssistantPair { switches: Switches::default() })
+        .assistant_code
+        .unwrap();
+    let mut claude = Assistant::pair(&code, http_port);
+    let wire::Reply::Confirm { words, .. } = claude.ask(wire::Request::Confirm {}) else {
+        panic!("its words")
+    };
+    local(
+        &mut mac,
+        LocalAction::AssistantConfirm { grant: claude.grant.clone(), words: words.join(" ") },
+    );
+    assert_eq!(claude.heard()["reply"]["kind"], "connected");
+    let refused = claude.ask(wire::Request::CrownHands {});
+    assert!(
+        matches!(refused, wire::Reply::Refused { reason: Refusal::SwitchOff, .. }),
+        "off until the person turns it on: {refused:?}"
+    );
+
+    // The person turns it on at the Mac. The crown's hand is read whole;
+    // the worker's is nowhere in the answer.
+    let on = local(
+        &mut mac,
+        LocalAction::AssistantSwitch {
+            grant: claude.grant.clone(),
+            switch: wire::Switch::Hands,
+            on: true,
+        },
+    );
+    assert!(on.assistants.iter().any(|a| a.grant == claude.grant && a.switches.hands), "{on:?}");
+    let wire::Reply::CrownHands { hands, .. } = claude.ask(wire::Request::CrownHands {}) else {
+        panic!("the crown's hands")
+    };
+    assert_eq!(hands.len(), 1, "the crown's own hands alone: {hands:?}");
+    let hand = hands[0].clone();
+    assert_eq!(hand.reason, "mesimon-probe-2066 ship today?");
+    assert_eq!((hand.kind.as_str(), hand.options.len()), ("decision", 2), "{hand:?}");
+    assert_eq!(hand.replies, [wire::HandReply::Answer]);
+    assert!(!serde_json::to_string(&hands).unwrap().contains("mesimon-worker-2066"));
+
+    // Its answer goes into the crown's pane as the person's, under its
+    // name, and into nobody else's.
+    let answering = uuid::Uuid::new_v4();
+    let answer = |operation| wire::Request::AnswerHand {
+        operation,
+        hand: hand.id.clone(),
+        revision: hand.revision,
+        reply: wire::HandReply::Answer,
+        text: "Ship".into(),
+        note: Some("mesimon-note-2066 after the gate".into()),
+    };
+    let taken = claude.op(answer(answering));
+    assert_eq!(
+        (taken.status, taken.asked),
+        (wire::OpStatus::Queued, Some(wire::Asked::AnswerHand)),
+        "{taken:?}"
+    );
+    wait_until(LONG, "the answer to land in the crown's pane", || {
+        typed().contains("mesimon-note-2066")
+    });
+    let text = typed();
+    assert!(
+        text.contains(
+            "Claude, an assistant the person connected to this board, passes on the person's \
+             choice:"
+        ),
+        "the words name the assistant: {text}"
+    );
+    let words = format!(
+        "decision hand {}\n> mesimon-probe-2066 ship today?\n\nClaude, an assistant the person \
+         connected to this board, passes on the person's choice:\nShip\nNote: mesimon-note-2066 \
+         after the gate",
+        hand.id
+    );
+
+    // Typed is not delivered: the crown's own report of the words is, and
+    // until then its own read of the hand shows no answer.
+    let read = |mac: &mut Mac| match as_agent(mac, agent, Command::AgentGetTicket { full: true }) {
+        Response::AgentTicket { ticket } => serde_json::to_value(ticket).unwrap(),
+        other => panic!("the crown's read: {other:?}"),
+    };
+    // On the hook set the paste is no receipt. The stand-in mod reports its
+    // own submit, so on that road the answer is already delivered here.
+    if test_road() == "hooks" {
+        let before = read(&mut mac).to_string();
+        assert!(!before.contains("via_assistant"), "{before}");
+        assert!(!before.contains("mesimon-note-2066"), "{before}");
+    }
+    // The receipt is the crown's own pane's, as Claude's hook in it sends.
+    let body = serde_json::json!({ "prompt": words }).to_string();
+    let pane = mac.client.board().session(agent).unwrap().pane_key.clone().expect("its pane");
+    hook_send_from_pane(&hooks, &agent.to_string(), "UserPromptSubmit", None, Some(&pane), &body);
+    wait_until(LONG, "the crown's report of the answer", || {
+        claude.op(wire::Request::Status { operation: answering }).status
+            == wire::OpStatus::Delivered
+    });
+    let after = read(&mut mac);
+    let given = &after["resolved_asks"][0]["responses"][0];
+    assert_eq!(given["via_assistant"], "Claude", "{after}");
+    assert_eq!(given["text"], "Ship", "{after}");
+    // The same request again is that answer: nothing more is typed.
+    assert_eq!(claude.op(answer(answering)).status, wire::OpStatus::Delivered);
+    assert_eq!(typed().matches("mesimon-note-2066").count(), 1, "the answer went in once");
+
+    // The worker's hand takes no answer from it, in an unknown hand's words.
+    let worker_hand = {
+        let board = mac.client.board();
+        let t = board.tickets.iter().find(|t| t.id == worker_ticket).unwrap();
+        t.open_hands[0].id.clone()
+    };
+    let theirs = claude.op(wire::Request::AnswerHand {
+        operation: uuid::Uuid::new_v4(),
+        hand: worker_hand,
+        revision: 1,
+        reply: wire::HandReply::Answer,
+        text: "Ship".into(),
+        note: None,
+    });
+    assert_eq!(
+        (theirs.status, theirs.reason),
+        (wire::OpStatus::Refused, Some(Refusal::NotFound)),
+        "{theirs:?}"
+    );
+    let board = mac.client.board();
+    let t = board.tickets.iter().find(|t| t.id == worker_ticket).unwrap();
+    assert!(t.open_hands[0].responses.is_empty(), "the worker's hand is untouched");
+
+    // A notice is acknowledged where it stands: closed, and nothing typed.
+    turn(agent, &mut mac.client);
+    raise(
+        &mut mac,
+        agent,
+        "mesimon-probe-2066 the release is out",
+        serde_json::json!({ "kind": "notice", "why": "For your records." }),
+    );
+    let wire::Reply::CrownHands { hands, .. } = claude.ask(wire::Request::CrownHands {}) else {
+        panic!("the crown's hands")
+    };
+    assert_eq!(hands.len(), 1, "{hands:?}");
+    assert_eq!(hands[0].replies, [wire::HandReply::Acknowledge]);
+    let lines = typed().lines().count();
+    let noted = claude.op(wire::Request::AnswerHand {
+        operation: uuid::Uuid::new_v4(),
+        hand: hands[0].id.clone(),
+        revision: hands[0].revision,
+        reply: wire::HandReply::Acknowledge,
+        text: String::new(),
+        note: None,
+    });
+    assert_eq!(noted.status, wire::OpStatus::Applied, "{noted:?}");
+    let board = mac.client.board();
+    let t = board.tickets.iter().find(|t| t.id == crown).unwrap();
+    assert!(t.open_hands.is_empty(), "the notice is closed: {:?}", t.open_hands);
+    assert_eq!(typed().lines().count(), lines, "an acknowledgement types nothing");
+
+    // The feed names the read and the answer and holds none of the words.
+    let feed_file = rig.paths(&mac.home, &mac.repo).state_dir.join("activity.jsonl");
+    let feed = || std::fs::read_to_string(&feed_file).unwrap_or_default();
+    wait_until(LONG, "the feed to name the read and the answer", || {
+        let feed = feed();
+        ["assistant_hands_read", "assistant_hand_answer", "assistant_hand_acknowledged"]
+            .iter()
+            .all(|name| feed.contains(&format!("\"{name}\"")))
+    });
+    assert!(!feed().contains("mesimon-note-2066"), "{}", feed());
+
+    // Off again: no hand is read and none answered.
+    local(
+        &mut mac,
+        LocalAction::AssistantSwitch {
+            grant: claude.grant.clone(),
+            switch: wire::Switch::Hands,
+            on: false,
+        },
+    );
+    for request in [wire::Request::CrownHands {}, answer(uuid::Uuid::new_v4())] {
+        let gated = claude.ask(request);
+        assert!(
+            matches!(gated, wire::Reply::Refused { reason: Refusal::SwitchOff, .. }),
+            "{gated:?}"
+        );
+    }
 }

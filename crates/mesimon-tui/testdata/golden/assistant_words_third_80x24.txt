@@ -1,19 +1,19 @@
  BOARD   mesimon › kanban-tui   6 tickets ∙ remote
        ╭─ CONNECT AN ASSISTANT ─────────────────────────────────────────╮
-   TODO│   never from a link or a message                               │2   0
-       │   Claude ∙ type its three words                                │
-   Deca│     Notes, descriptions and latest lines: off                  │R   D
-       │     Offline copy while this Mac is away: off                   │E   O
-   Keym│     Starting agents: off                                       │V   N
-       │     Words to the crown: off                                    │I   E
-       │     Disconnect Claude                                          │E
-       │   only words your own assistant showed you in your own chat,   │W
-       │   never from a link or a message                               │
+   TODO│     Notes, descriptions and latest lines: off                  │2   0
+       │     Offline copy while this Mac is away: off                   │
+   Deca│     Starting agents: off                                       │R   D
+       │     Words to the crown: off                                    │E   O
+   Keym│     Answers to the crown's raised hands: off                   │V   N
+       │     Disconnect Claude                                          │I   E
+       │   only words your own assistant showed you in your own chat,   │E
+       │   never from a link or a message                               │W
        │   ChatGPT ∙ type its three words                               │
        │     Notes, descriptions and latest lines: off                  │
        │     Offline copy while this Mac is away: off                   │
        │     Starting agents: off                                       │
        │     Words to the crown: off                                    │
+       │     Answers to the crown's raised hands: off                   │
        │     Disconnect ChatGPT                                         │
        │   only words your own assistant showed you in your own chat,   │
        │   never from a link or a message                               │

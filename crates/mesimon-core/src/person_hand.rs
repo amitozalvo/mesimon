@@ -253,10 +253,34 @@ pub struct PairedHandOrigin {
     pub device: String,
 }
 
+/// The connected assistant an answer came through (T-2066): the grant and
+/// device it was taken under, the assistant's id and the name its dialog
+/// row wore, and the operation the assistant minted. What the delivery
+/// reads the answer's standing by at every stage, and what the crown is
+/// told with the words.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssistantHandOrigin {
+    #[serde(default)]
+    pub grant: String,
+    #[serde(default)]
+    pub device: String,
+    #[serde(default)]
+    pub assistant: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub operation: Uuid,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HandResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paired: Option<PairedHandOrigin>,
+    /// The answer came through a connected assistant (T-2066). A ticket
+    /// that holds one not yet delivered is saved past every build that does
+    /// not know this field (`TICKET_SCHEMA_ASSISTANT`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assistant: Option<AssistantHandOrigin>,
     #[serde(default)]
     pub kind: String,
     #[serde(default)]
@@ -450,6 +474,12 @@ pub fn compose_with_proposal(
         (_, "step") => "The person reports:",
         _ => "The person answers:",
     };
+    // An answer a connected assistant passed on says so, and which one
+    // (T-2066): the board cannot know the person said it.
+    let label = match &r.assistant {
+        Some(by) => assistant_label(&by.name, kind),
+        None => label.to_string(),
+    };
     write!(out, "\n\n{label}\n{}", with_note(r)).expect(TAKEN);
     if r.kind == "clarify" {
         let tail = match kind {
@@ -460,6 +490,63 @@ pub fn compose_with_proposal(
         write!(out, "\n\n{tail}").expect(TAKEN);
     }
     out
+}
+
+/// The line over an answer a connected assistant passed on (T-2066): the
+/// assistant by the name its dialog row wears, in the *Assistant ask*
+/// sentence's words, and what of the person's it passes on.
+pub fn assistant_label(name: &str, kind: &str) -> String {
+    let what = match kind {
+        "decision" => "choice",
+        "step" => "report",
+        _ => "answer",
+    };
+    let name = crate::text::scrub_text(name);
+    match name.trim() {
+        "" => format!("An assistant the person connected to this board passes on the person's {what}:"),
+        name => format!(
+            "{name}, an assistant the person connected to this board, passes on the person's {what}:"
+        ),
+    }
+}
+
+impl HandResponse {
+    /// An assistant's answer the asker has (T-2066): sent, on a hand whose
+    /// status says its agent took the words, or a notice acknowledged. Any
+    /// other answer of an assistant's (going in, of unknown delivery) is
+    /// shown to no agent.
+    pub fn assistant_delivered(&self, hand: &OpenHand) -> bool {
+        self.assistant.is_some()
+            && match hand.status {
+                HandStatus::Delivered | HandStatus::Waiting => self.sent_ms.is_some(),
+                HandStatus::Acknowledged => self.kind == "acknowledge",
+                _ => false,
+            }
+    }
+
+    /// Whether an agent reading its own hand is shown this response: any
+    /// but an assistant's that has not reached it.
+    pub fn shown_to_asker(&self, hand: &OpenHand) -> bool {
+        self.assistant.is_none() || self.assistant_delivered(hand)
+    }
+}
+
+impl OpenHand {
+    /// The last response is an assistant's and its words have not been
+    /// confirmed with the asker (T-2066): what a ticket file holding it is
+    /// saved past older builds for.
+    pub fn assistant_undelivered(&self) -> bool {
+        self.responses.last().is_some_and(|r| r.assistant.is_some())
+            && matches!(
+                self.status,
+                HandStatus::Queued
+                    | HandStatus::Sending
+                    | HandStatus::DeliveryUnknown
+                    | HandStatus::AskerUnavailable
+                    | HandStatus::UnsafeInput
+                    | HandStatus::Stale
+            )
+    }
 }
 
 /// One operation's members, in `position` order, separated by a blank line.
@@ -1124,6 +1211,7 @@ mod compose_tests {
     ) -> HandResponse {
         HandResponse {
             paired: None,
+            assistant: None,
             kind: kind.into(),
             text: text.into(),
             revision,
@@ -1328,6 +1416,7 @@ mod detail_tests {
         let h = detailed("h", 1);
         let mut r = HandResponse {
             paired: None,
+            assistant: None,
             kind: "clarify".into(),
             text: "Which gate?".into(),
             revision: 1,

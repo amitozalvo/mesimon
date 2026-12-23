@@ -299,7 +299,7 @@ fn the_crown_answers_once_and_the_answer_is_read_again_and_again() {
     let words = b.sent_to(sid);
     b.heard_by(sid, &words);
     assert_eq!(b.stands(&mut seat, id).status, OpStatus::Delivered);
-    assert_eq!(b.d.crown_cause, Some(Cause::Assistant { assistant: "Claude".into() }));
+    assert_eq!(b.d.crown_cause, Some(Cause::Assistant { assistant: "Claude".into(), hand: false }));
     assert_eq!(b.d.crown_said.get(&crown).unwrap().words, "Claude: what is blocked?");
 
     // The crown's own read lists the handle and whose it is.

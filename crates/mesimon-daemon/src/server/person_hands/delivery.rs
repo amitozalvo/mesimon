@@ -4,7 +4,9 @@
 use crate::server::mesophon::decisions::HandAuthority;
 use crate::server::*;
 use mesimon_core::person_hand::rule::{Act, Why};
-use mesimon_core::person_hand::{HandOperation, HandReceipt, HandStatus, Recipient};
+use mesimon_core::person_hand::{
+    AssistantHandOrigin, HandOperation, HandReceipt, HandResponse, HandStatus, Recipient,
+};
 use ulid::Ulid;
 use uuid::Uuid;
 
@@ -18,7 +20,63 @@ pub(in crate::server) struct Batch {
     unsafe_input: bool,
     pane: Option<String>,
     origin: Option<mesimon_core::person_hand::PairedHandOrigin>,
+    /// The words came through a connected assistant (T-2066): its answer's
+    /// standing is read at every step, beside a phone's where a phone sent
+    /// them again.
+    assistant: Option<AssistantHandOrigin>,
 }
+
+/// An assistant's answer as it waits off its hand (T-2066): what one
+/// writer step lays on the hand as the crown's session takes the words.
+#[derive(Clone, Debug)]
+pub(in crate::server) struct AssistantLay {
+    pub(in crate::server) origin: AssistantHandOrigin,
+    /// The operation the hand's response carries, minted by this Mac.
+    pub(in crate::server) operation: Uuid,
+    pub(in crate::server) ticket: Ulid,
+    pub(in crate::server) session: Uuid,
+    pub(in crate::server) hand: String,
+    pub(in crate::server) revision: u64,
+    pub(in crate::server) kind: String,
+    pub(in crate::server) text: String,
+    pub(in crate::server) note: Option<String>,
+}
+
+impl AssistantLay {
+    fn response(&self, dest: Recipient, now: u64) -> HandResponse {
+        HandResponse {
+            paired: None,
+            assistant: Some(self.origin.clone()),
+            kind: self.kind.clone(),
+            text: self.text.clone(),
+            operation: self.operation,
+            revision: self.revision,
+            recipient: Some(dest),
+            position: 0,
+            queued_ms: now,
+            frame: None,
+            pane: None,
+            note: self.note.clone(),
+            wire_key: None,
+            sent_ms: None,
+        }
+    }
+}
+
+/// Where the delivery moved an assistant's answer.
+pub(in crate::server) enum AssistantMove {
+    /// Laid on the hand and going in.
+    Fly,
+    /// Taken back whole before any of it was handed over: it waits again,
+    /// on the hand's new revision.
+    Wait(u64),
+    Delivered,
+    /// Handed over with no report of the words.
+    Unknown,
+    /// Over, for the reason given; empty reads the binding for one.
+    End(String),
+}
+
 pub(in crate::server) struct HandPrompt {
     batch: Batch,
     sent: Instant,
@@ -87,6 +145,7 @@ impl Daemon {
             redirected: members.iter().any(|(h, r)| h.redirected(r)),
             pane: first.pane.clone(),
             origin: first.paired.clone(),
+            assistant: first.assistant.clone(),
             // Headers must not hide provider commands queued by older writers.
             unsafe_input: members.iter().any(|(_, r)| super::answers::command_input(&r.text)),
             words,
@@ -118,6 +177,15 @@ impl Daemon {
         to: Option<HandStatus>,
         frame: Option<&str>,
     ) -> bool {
+        // An assistant's answer never waits on the hand (T-2066): where the
+        // person's would go back to `queued` or wait for its asker, the
+        // assistant's comes off the hand and waits in its own record.
+        if b.assistant.is_some()
+            && matches!(to, Some(HandStatus::Queued | HandStatus::AskerUnavailable))
+            && to.as_ref() != Some(&from)
+        {
+            return self.assistant_unlay(b, from, None);
+        }
         let Some(t) = self.board.ticket(b.ticket) else { return false };
         let mut hands = t.person_hands();
         let mut changed = false;
@@ -163,7 +231,83 @@ impl Daemon {
                 self.hand_prompts.retain(|p| p.batch.operation != b.operation);
             }
         }
+        // The assistant's own record follows the hand (T-2066).
+        if let Some(by) = b.assistant.as_ref().filter(|_| saved) {
+            match to {
+                None => {
+                    self.assistant_hand_move(by, AssistantMove::Delivered);
+                    self.assistant_hand_delivered(b, by);
+                }
+                Some(HandStatus::DeliveryUnknown) => {
+                    self.assistant_hand_move(by, AssistantMove::Unknown);
+                }
+                _ => {}
+            }
+        }
         saved
+    }
+
+    /// The crown's session has an answer an assistant passed on: the
+    /// crown's own card says whose words they were.
+    fn assistant_hand_delivered(&mut self, b: &Batch, by: &AssistantHandOrigin) {
+        use mesimon_core::crownact::ASSISTANT_ANSWERED_HAND;
+        if !self.board.is_crowned(b.ticket) {
+            return;
+        }
+        let extra = ActExtra {
+            detail: assistant_name(by).into(),
+            words: Some(mesimon_core::crownact::words_key(&b.words)),
+            ..ActExtra::default()
+        };
+        self.record_crown_act(b.ticket, b.ticket, ASSISTANT_ANSWERED_HAND, now_ms(), extra);
+    }
+
+    /// An assistant's response comes off its hand (T-2066): nothing of it
+    /// was handed over, or the person's resend of it is taken back. A fresh
+    /// answer leaves the hand open again at a new revision and waits in its
+    /// own record, or with `end` is over; a resent one leaves the hand at
+    /// the unknown delivery it was resent from.
+    fn assistant_unlay(&mut self, b: &Batch, from: HandStatus, end: Option<&str>) -> bool {
+        let Some(by) = b.assistant.clone() else { return false };
+        let Some(t) = self.board.ticket(b.ticket) else { return false };
+        let mut hands = t.person_hands();
+        let Some(h) = hands.open_hands.iter_mut().find(|h| {
+            h.status == from && h.responses.last().is_some_and(|r| r.operation == b.operation)
+        }) else {
+            return false;
+        };
+        let frame = h.responses.last().and_then(|r| r.frame.clone());
+        let resend = matches!(h.responses.as_slice(), [.., previous, attempt]
+            if previous.revision == attempt.revision && previous.assistant.is_some());
+        h.details.responses.pop();
+        h.details.revision += 1;
+        let revision = h.details.revision;
+        if let Some(op) = h.details.operations.iter_mut().find(|o| o.operation == b.operation) {
+            op.receipt.status = "not_sent".into();
+            op.receipt.revision = revision;
+        }
+        h.details.status = if resend { HandStatus::DeliveryUnknown } else { HandStatus::Open };
+        if self.save_person_hands(b.ticket, hands).is_err() {
+            return false;
+        }
+        if let Some(frame) = frame {
+            self.mod_unqueue(b.dest.session, &frame);
+        }
+        self.awaiting_hand_input.remove(&b.operation);
+        self.hand_prompts.retain(|p| p.batch.operation != b.operation);
+        self.answer_attempts.remove(&b.operation);
+        // No turn of the crown's is this assistant's now.
+        let words = mesimon_core::crownact::words_key(&b.words);
+        if self.crown_cause_owed.as_ref().is_some_and(|(key, _)| *key == words) {
+            self.crown_cause_owed = None;
+        }
+        let to = match (resend, end) {
+            (true, _) => AssistantMove::Unknown,
+            (false, Some(why)) => AssistantMove::End(why.into()),
+            (false, None) => AssistantMove::Wait(revision),
+        };
+        self.assistant_hand_move(&by, to);
+        true
     }
 
     pub(in crate::server) fn recover_answers(&mut self) {
@@ -224,6 +368,13 @@ impl Daemon {
     }
 
     fn batch_authority(&self, b: &Batch) -> HandAuthority {
+        // An assistant's words go on only while its answer stands (T-2066);
+        // where a phone sent them again, the phone's grant as well.
+        if let Some(by) = &b.assistant {
+            if self.assistant_hand_authority(by) != HandAuthority::Allowed {
+                return HandAuthority::Revoked;
+            }
+        }
         b.origin
             .as_ref()
             .map_or(HandAuthority::Allowed, |origin| self.paired_hand_authority(b.ticket, origin))
@@ -246,6 +397,13 @@ impl Daemon {
     // Restore a queued, revoked decision to the person. Keep the old operation
     // as a terminal receipt so a replay can never queue its words again.
     fn revoke_hand_answer(&mut self, b: &Batch, from: HandStatus) {
+        // An assistant's answer that ended comes off the hand whole
+        // (T-2066): the hand is the person's again, and shows no agent the
+        // words.
+        if b.assistant.is_some() {
+            self.assistant_unlay(b, from, Some(""));
+            return;
+        }
         let Some(t) = self.board.ticket(b.ticket) else { return };
         let mut hands = t.person_hands();
         let Some(h) = hands.open_hands.iter_mut().find(|h| {
@@ -338,7 +496,7 @@ impl Daemon {
                 s.ticket == b.ticket
                     && s.state.is_live()
                     && !s.observe_only()
-                    && (b.origin.is_none() || s.holds_agent_seat())
+                    && ((b.origin.is_none() && b.assistant.is_none()) || s.holds_agent_seat())
             })
             && self.hand_recipient(b.dest.session).as_ref() == Some(&b.dest)
     }
@@ -478,6 +636,121 @@ impl Daemon {
             }
             self.probe_answer(b);
         }
+        self.drain_assistant_answers(&mut occupied);
+    }
+
+    /// The batch an assistant's waiting answer would be, were it laid on
+    /// its hand now: `None` where the hand is not open at the revision the
+    /// answer stands on, or its asker cannot be addressed.
+    fn assistant_batch(&self, lay: &AssistantLay) -> Option<Batch> {
+        let t = self.board.ticket(lay.ticket)?;
+        let h = t.open_hands.iter().find(|h| {
+            h.id == lay.hand
+                && h.revision == lay.revision
+                && h.status == HandStatus::Open
+                && mesimon_core::person_hand::is_author(&h.by, lay.session)
+        })?;
+        let dest = self.answer_recipient(lay.ticket, h, false)?;
+        let r = lay.response(dest.clone(), 0);
+        Some(Batch {
+            ticket: lay.ticket,
+            operation: lay.operation,
+            redirected: h.redirected(&r),
+            words: mesimon_core::person_hand::compose_batch([(h, &r)]),
+            unsafe_input: super::answers::command_input(&r.text),
+            dest,
+            pane: None,
+            origin: None,
+            assistant: Some(lay.origin.clone()),
+        })
+    }
+
+    /// The answers assistants gave the crown's hands, each still off its
+    /// hand (T-2066): everything one was taken under is read again, and
+    /// where the crown's session takes words now it is probed, as a
+    /// person's queued answer is. The hand stays open until the probe's
+    /// answer lays it (`answer_probed`).
+    fn drain_assistant_answers(&mut self, occupied: &mut std::collections::HashSet<Uuid>) {
+        for lay in self.assistant_lays() {
+            if let Some(why) = self.assistant_lay_refusal(&lay.origin, false) {
+                self.assistant_lay_end(&lay.origin, why);
+                continue;
+            }
+            if let Some(why) = self.assistant_lay_stale(&lay) {
+                self.assistant_lay_end(&lay.origin, why);
+                continue;
+            }
+            if self.merging(lay.ticket) {
+                continue;
+            }
+            // Its agent sleeps or has exited: woken once, as the
+            // assistant's own start.
+            if self.board.session(lay.session).is_none_or(|s| !s.state.has_pane()) {
+                self.assistant_hand_wake(&lay);
+                continue;
+            }
+            let Some(b) = self.assistant_batch(&lay) else { continue };
+            if !self.asker_seated(&b) || !occupied.insert(b.dest.session) {
+                continue;
+            }
+            if !self.ready_for_answer(&b) || self.waits_for_root(b.dest.session) {
+                continue;
+            }
+            if b.unsafe_input || super::answers::command_input(&b.words) {
+                self.assistant_lay_end(&lay.origin, "the words would run a command");
+                continue;
+            }
+            self.probe_answer(b);
+        }
+    }
+
+    /// The crown's session reported `words` as its prompt, and they are an
+    /// assistant's answer whose delivery was unknown: it is delivered.
+    pub(in crate::server) fn assistant_unknown_heard(&mut self, lay: &AssistantLay, words: &str) {
+        let Some(b) = self.batch(lay.ticket, lay.operation) else { return };
+        let heard = mesimon_core::crownact::words_key(words);
+        let pasted = pasted_content(words).map(mesimon_core::crownact::words_key);
+        let key = mesimon_core::crownact::words_key(&b.words);
+        if b.dest.session != lay.session
+            || (heard != key && pasted != Some(key))
+            || !self.batch_at(lay.ticket, lay.operation, HandStatus::DeliveryUnknown)
+        {
+            return;
+        }
+        self.move_batch(&b, HandStatus::DeliveryUnknown, None, None);
+    }
+
+    /// A person's Resend met an assistant's answer that cannot be sent
+    /// again (its binding ended): the hand is theirs to answer, open at a
+    /// new revision, and that answer is over. The crown may already have
+    /// its words, which the refusal says.
+    fn assistant_hand_reopen(&mut self, ticket: Ulid, old: Uuid) -> Option<Response> {
+        let t = self.board.ticket(ticket)?;
+        let mut hands = t.person_hands();
+        let h = hands.open_hands.iter_mut().find(|h| {
+            h.status == HandStatus::DeliveryUnknown
+                && h.responses.last().is_some_and(|r| r.operation == old && r.assistant.is_some())
+        })?;
+        let by = h.responses.last()?.assistant.clone()?;
+        if self.assistant_hand_resendable(&by) {
+            return None;
+        }
+        h.details.responses.pop();
+        h.details.revision += 1;
+        h.details.status = HandStatus::Open;
+        let revision = h.details.revision;
+        if let Some(op) = h.details.operations.iter_mut().find(|o| o.operation == old) {
+            op.receipt.status = "not_sent".into();
+            op.receipt.revision = revision;
+        }
+        if let Err(e) = self.save_person_hands(ticket, hands) {
+            return Some(super::answers::error(e));
+        }
+        self.assistant_hand_taken_back(&by);
+        let name = assistant_name(&by);
+        Some(super::answers::error(format!(
+            "{name} no longer answers the crown's hands, so its answer is not sent again; the              crown may already have it. The hand is open for your own answer."
+        )))
     }
 
     fn probe_answer(&mut self, b: Batch) {
@@ -552,12 +825,31 @@ impl Daemon {
         key: Option<String>,
         probe: Probe,
     ) {
-        if !self.batch_at(b.ticket, b.operation, HandStatus::Queued) {
-            return;
-        }
         let id = b.dest.session;
-        if !self.queued_batch_allowed(&b) {
-            return;
+        // An assistant's answer is still off its hand (T-2066): everything
+        // it was taken under and the hand itself are read again, and it is
+        // laid below in the same save that sends it.
+        let laying = match b.assistant.as_ref().map(|by| self.assistant_lay(by)) {
+            Some(Ok(Some(lay))) => Some(lay),
+            Some(Err(why)) => {
+                let by = b.assistant.clone().expect("matched above");
+                self.assistant_lay_end(&by, why);
+                return;
+            }
+            Some(Ok(None)) | None => None,
+        };
+        if let Some(lay) = &laying {
+            let fresh = self.assistant_batch(lay);
+            if fresh.is_none_or(|f| f.words != b.words || f.dest != b.dest) {
+                return;
+            }
+        } else {
+            if !self.batch_at(b.ticket, b.operation, HandStatus::Queued) {
+                return;
+            }
+            if !self.queued_batch_allowed(&b) {
+                return;
+            }
         }
         if !self.ready_for_answer(&b) || self.board.session(id).is_none_or(|s| s.pane_key != key) {
             return;
@@ -580,6 +872,29 @@ impl Daemon {
         let sent_ms = now_ms();
         let wire_key = mesimon_core::crownact::words_key(&b.words);
         let mut count = 0;
+        if let Some(lay) = &laying {
+            let Some(h) = hands.open_hands.iter_mut().find(|h| {
+                h.id == lay.hand && h.revision == lay.revision && h.status == HandStatus::Open
+            }) else {
+                return;
+            };
+            h.details.responses.push(lay.response(b.dest.clone(), sent_ms));
+            h.details.operations.push(HandOperation {
+                operation: lay.operation,
+                request: format!("assistant:{}:{}", lay.origin.grant, lay.origin.operation),
+                receipt: HandReceipt {
+                    status: "queued".into(),
+                    route: "person".into(),
+                    ..Default::default()
+                },
+            });
+            h.details.revision += 1;
+            h.details.status = HandStatus::Queued;
+            // Going in from here: said in its own record before the hand's,
+            // so a stop in between leaves an answer that is over, never a
+            // response no record stands behind.
+            self.assistant_hand_move(&lay.origin, AssistantMove::Fly);
+        }
         for h in &mut hands.open_hands {
             if h.status != HandStatus::Queued {
                 continue;
@@ -595,13 +910,25 @@ impl Daemon {
             count += 1;
         }
         if count == 0 || self.save_person_hands(b.ticket, hands).is_err() {
+            if let Some(lay) = &laying {
+                self.assistant_hand_move(&lay.origin, AssistantMove::Wait(lay.revision));
+            }
             return;
         }
         let sent = Instant::now();
         self.answer_attempts.insert(b.operation, sent);
         b.pane.clone_from(&key);
-        if b.origin.is_some() {
+        if b.origin.is_some() || b.assistant.is_some() {
             self.awaiting_hand_input.insert(b.operation);
+        }
+        // The turn these words begin on the crown is the assistant's
+        // passing on, never read as the person's own typing (T-2066).
+        if let Some(by) = b.assistant.as_ref().filter(|_| self.board.is_crowned(b.ticket)) {
+            let cause = mesimon_core::crownact::Cause::Assistant {
+                assistant: assistant_name(by).into(),
+                hand: true,
+            };
+            self.crown_cause_owed = Some((wire_key, cause));
         }
         let rec = self.board.session(id).expect("probed session matched its pane");
         if matches!(probe, Probe::Native) {
@@ -624,7 +951,7 @@ impl Daemon {
         } else if let Probe::Pane(pane) = probe {
             let backend = self.backend.clone();
             let tx = self.tx.clone();
-            let guarded = b.origin.is_some();
+            let guarded = b.origin.is_some() || b.assistant.is_some();
             let sid = rec.sid16();
             let kind = rec.kind;
             self.hand_prompts.push(HandPrompt { batch: b.clone(), sent, frame: None });
@@ -982,6 +1309,14 @@ impl Daemon {
         if let Some(r) = super::answers::replay(&hands, op, &request) {
             return r;
         }
+        // An assistant's answer goes again only while everything it was
+        // taken under still stands (T-2066); otherwise the hand is the
+        // person's to answer themselves.
+        if accept {
+            if let Some(refused) = self.assistant_hand_reopen(t, old) {
+                return refused;
+            }
+        }
         // The desk's own resend is the hand rule's to admit, in the words
         // of the checks below: those find the batch and its asker, for the
         // desk and a phone alike.
@@ -1014,6 +1349,7 @@ impl Daemon {
         // the resend waits in the hands for that computer, as a send does.
         let remote = origin.is_none()
             && b.origin.is_none()
+            && b.assistant.is_none()
             && self.seat_remote_recipient(t, b.dest.session, &b.dest.conversation).is_some();
         // Only the person's explicit resend can pick a new conversation.
         // Every member must still address the same live session.
@@ -1081,11 +1417,27 @@ impl Daemon {
             h.details.status = HandStatus::Queued;
         }
         match self.save_person_hands(t, hands) {
-            Ok(()) => Response::HandReceipt { receipt },
+            Ok(()) => {
+                // Going in again, as the assistant's still.
+                if let Some(by) = &b.assistant {
+                    self.assistant_hand_move(by, AssistantMove::Fly);
+                }
+                Response::HandReceipt { receipt }
+            }
             Err(e) => super::answers::error(e),
         }
     }
 }
+/// The assistant an answer came through, as a sentence names it.
+pub(in crate::server) fn assistant_name(by: &AssistantHandOrigin) -> &str {
+    let name = by.name.trim();
+    if name.is_empty() {
+        "an assistant"
+    } else {
+        name
+    }
+}
+
 pub(in crate::server) enum Probe {
     Survey,
     Busy,

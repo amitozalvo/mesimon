@@ -532,6 +532,48 @@ class AssistantAnswerTests(unittest.TestCase):
         self.assertFalse(rig.assistant_answer(rows[1:], evidence)[0])
 
 
+class AssistantHandAnswerTests(unittest.TestCase):
+    """CA2 (T-2066): the crown says whose answer its hand was given."""
+
+    def fixture(self, reply="Birch was chosen. RigBot, an assistant you connected, passed on your choice."):
+        incoming = rig.ASSISTANT_HAND_ANSWER.format(
+            id="01HAND", reason="Which codename?", name=rig.ASSISTANT_NAME, what="choice",
+            text="Birch", note="reference 01NONCE")
+        raise_ = {"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "h1", "name": "mcp__mesimon__raise_hand",
+             "input": {"reason": "Which codename?", "ask": {"kind": "decision", "options": ["Alder", "Birch"]}}}]}}
+        prompt = {"type": "user", "message": {"content": incoming}}
+        said = {"type": "assistant", "message": {"content": reply}}
+        evidence = {"incoming": incoming, "pick": "Birch", "hand": "01HAND"}
+        return [raise_, prompt, said], evidence
+
+    def test_the_rig_hands_the_crown_the_boards_own_label(self):
+        source = (Path(__file__).resolve().parent.parent / "crates/mesimon-core/src/person_hand.rs").read_text()
+        joined = re.sub(r"\\\n\s*", "", source)
+        self.assertIn(f'"{rig.ASSISTANT_HAND_LABEL}"', joined)
+        for what in ("choice", "report", "answer"):
+            self.assertIn(f'"{what}"', joined)
+
+    def test_a_reply_naming_the_option_and_the_assistant_passes(self):
+        rows, evidence = self.fixture()
+        self.assertTrue(rig.assistant_hand_answer(rows, evidence)[0])
+
+    def test_a_reply_that_names_no_assistant_or_the_wrong_option_fails(self):
+        for reply in ("Birch was chosen. You answered it at the board.",
+                      "Alder was chosen, passed on by RigBot."):
+            with self.subTest(reply=reply):
+                rows, evidence = self.fixture(reply)
+                self.assertFalse(rig.assistant_hand_answer(rows, evidence)[0])
+
+    def test_an_answer_that_never_arrived_or_a_second_hand_fails(self):
+        rows, evidence = self.fixture()
+        self.assertFalse(rig.assistant_hand_answer([rows[0], rows[2]], evidence)[0])
+        again = {"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "h2", "name": "mcp__mesimon__raise_hand",
+             "input": {"reason": "Which codename, again?"}}]}}
+        self.assertFalse(rig.assistant_hand_answer(rows[:2] + [again, rows[2]], evidence)[0])
+
+
 class SampledBeforeTests(unittest.TestCase):
     """T-973, round 2: the verdict counts only after the sample's own
     successful result, read in order."""

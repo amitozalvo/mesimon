@@ -262,7 +262,7 @@ pub(super) fn lit_head(app: &App, h: &OpenHand, width: usize) -> Line<'static> {
     let (what, right) = match (open, answered) {
         (Some(_), Some(c)) if read => {
             let who = app.asker_word(h);
-            (crate::transcript::closed_clause(&h.by, &c.closed_by, c.closed_ms, who), String::new())
+            (crate::transcript::closed_clause(c, who), String::new())
         }
         (Some((s, o)), _) if moving.is_some() && open_words(s, o).is_empty() => {
             let (what, key) = head_words(app, h);
@@ -274,7 +274,7 @@ pub(super) fn lit_head(app: &App, h: &OpenHand, width: usize) -> Line<'static> {
         }
         (None, Some(c)) => {
             let who = app.asker_word(h);
-            let clause = crate::transcript::closed_clause(&h.by, &c.closed_by, c.closed_ms, who);
+            let clause = crate::transcript::closed_clause(c, who);
             (clause, String::new())
         }
         (None, None) => {
