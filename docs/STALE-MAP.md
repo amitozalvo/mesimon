@@ -70092,3 +70092,28 @@ answer again after the restart.
   `an_applied_staged_launch_keeps_its_merge_hold_through_a_stop_before_its_save`. The restart
   is the bed's (`assistant_ops_start` over the files); `recover`'s ending is laid by hand, and
   startup's one-line `panes_unproven = !inspected` has no test of its own.
+
+## A revoke leaves a start that may have run, a quiet board still asks for panes, `carried` is a grant's (T-2050, 2026-12-23, third audit on d2714604)
+
+- **A revoke cancels only a start known not to have launched.** `assistant_cancel_starts` read
+  every agy record without a pane key as staged, so the exited record `recover` leaves after a
+  published launch was cancelled as unlaunched: the seat went, and the merge hold and the
+  starter came off the ticket under a status still `applied`. It now passes over a slot whose
+  start may have run (`assistant_may_have_run`: ledger `applied`, or `carried`), the one rule
+  settle already ended such a record by; the slot waits for settle, which returns it `Unseen`
+  with both kept, and the record is not the revoke's to kill.
+- **A reserved seat only a pane read can settle keeps the read coming.** `want_panes` and
+  `want_rss` both skipped a board with no paned session and no terminal, so after a failed
+  startup listing nothing ever cleared `panes_unproven`, and a pane with no session record was
+  never seen to die: the cap stayed spent. Both now ask for the facts while
+  `assistant_slots_want_panes` holds: a slot that asked for a pane with no paned session record
+  answering for it. A slot still waiting on its worktree asks for nothing.
+- **`Operations::carried` is keyed by grant and operation.** By the operation id alone, a second
+  grant's start under an id the file already held, on another ticket, had a publication this
+  daemon watched fail read `unknown` with its merge hold kept.
+- **Tests** in `assistants/tests/operations.rs`, each red on d2714604's two source files:
+  `a_revoke_keeps_the_merge_hold_of_a_staged_start_that_may_have_run`,
+  `a_quiet_board_asks_for_pane_facts_while_a_reserved_seat_waits_on_them`,
+  `a_carried_start_is_one_grants_and_not_anothers_under_the_same_operation_id`. The quiet-board
+  test calls the two polls; that a failed sample (`facts: None`) leaves `panes_unproven`
+  standing, and what `pane_facts` answers with no tmux server, have no test here.

@@ -182,10 +182,11 @@ pub(in crate::server) struct Operations {
     barred: bool,
     /// The file is behind memory: saved again on the tick.
     unsaved: bool,
-    /// The starts whose slots the file already held at this daemon's start:
-    /// what became of their launches, the last daemon saw and this one did
-    /// not.
-    carried: HashSet<Uuid>,
+    /// The starts whose slots the file already held at this daemon's start,
+    /// each by its grant and its operation (an operation id is one grant's
+    /// own): what became of their launches, the last daemon saw and this
+    /// one did not.
+    carried: HashSet<(BoardId, Uuid)>,
 }
 
 fn print_of(value: &impl Serialize) -> String {
@@ -284,7 +285,7 @@ impl Daemon {
             Err(_) => ops.barred = true,
         }
         let ops = &mut self.control.assistants.ops;
-        ops.carried = ops.stored.slots.iter().map(|s| s.op).collect();
+        ops.carried = ops.stored.slots.iter().map(|s| (s.grant, s.op)).collect();
         if self.assistant_ops_repair() {
             self.assistant_ops_save();
         }
@@ -1207,14 +1208,11 @@ impl Daemon {
                 Some((id, staged, holds)) => {
                     changed |= self.assistant_slot_seated(&slot, id, !staged);
                     if !holds && !unproven {
-                        let applied = self
-                            .assistant_op(slot.grant, slot.op)
-                            .is_some_and(|o| o.stand == Stand::Applied);
                         // A staged launch this daemon saw end before its
                         // pane was published launched nothing.
-                        let carried = self.control.assistants.ops.carried.contains(&slot.op);
+                        let ran = self.assistant_may_have_run(&slot);
                         let ended = staged.then(|| {
-                            if carried || applied {
+                            if ran {
                                 Ended::Unseen
                             } else {
                                 Ended::Refused(Refusal::Failed, NOT_LAUNCHED.into())
@@ -1252,6 +1250,33 @@ impl Daemon {
         }
     }
 
+    /// The start behind `slot` may have run an agent, for all this daemon
+    /// saw of it: the ledger calls it `applied`, or the last daemon left its
+    /// slot (`carried`). Its record without a pane is then no proof that
+    /// nothing launched.
+    fn assistant_may_have_run(&self, slot: &Slot) -> bool {
+        self.control.assistants.ops.carried.contains(&(slot.grant, slot.op))
+            || self.assistant_op(slot.grant, slot.op).is_some_and(|o| o.stand == Stand::Applied)
+    }
+
+    /// A reservation that asked for a pane and has no session record with a
+    /// pane to answer for it: the pane sampler's read alone says whether it
+    /// still holds its seat, so the board asks for that read while one
+    /// stands (`want_panes`, `want_rss`), with no pane or terminal of its
+    /// own to ask for.
+    pub(in crate::server) fn assistant_slots_want_panes(&self) -> bool {
+        self.control.assistants.ops.stored.slots.iter().any(|slot| {
+            (slot.launching || slot.session.is_some())
+                && !self.board.sessions.iter().any(|s| {
+                    s.state.has_pane()
+                        && s.ticket == slot.ticket
+                        && (Some(s.id) == slot.session
+                            || (!slot.planned.is_nil() && s.id == slot.planned)
+                            || s.assistant.as_ref().is_some_and(|a| a.operation == Some(slot.op)))
+                })
+        })
+    }
+
     /// The slot's session is `id`, and with `launched` its operation is
     /// `applied`. `true` when either was news to the ledger.
     fn assistant_slot_seated(&mut self, slot: &Slot, id: Uuid, launched: bool) -> bool {
@@ -1277,9 +1302,12 @@ impl Daemon {
     }
 
     /// A grant is revoked, or with `None` every grant is gone: its starts
-    /// that have not launched are cancelled, a staged one whose pane is not
-    /// published included. An agent already running keeps going and keeps
-    /// its slot; it is the person's to stop.
+    /// known not to have launched are cancelled, a staged one whose pane is
+    /// not published included. An agent already running keeps going and
+    /// keeps its slot; it is the person's to stop. A record without a pane
+    /// whose start may have run (`assistant_may_have_run`) is no such
+    /// start: its slot, the merge hold and the starter's name stay for
+    /// `assistant_slots_settle`.
     pub(in crate::server) fn assistant_cancel_starts(&mut self, grant: Option<BoardId>) {
         let cancelled: Vec<(ulid::Ulid, Uuid, Option<Uuid>)> = self
             .control
@@ -1291,7 +1319,10 @@ impl Daemon {
             .filter(|s| grant.is_none_or(|g| s.grant == g))
             .filter(|s| match s.session {
                 None => !s.launching,
-                Some(id) => self.board.session(id).is_some_and(uncommitted),
+                Some(id) => {
+                    self.board.session(id).is_some_and(uncommitted)
+                        && !self.assistant_may_have_run(s)
+                }
             })
             .map(|s| (s.ticket, s.op, s.session))
             .collect();

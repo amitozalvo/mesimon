@@ -6271,8 +6271,10 @@ impl Daemon {
         let paned = self.board.sessions.iter().any(|r| r.state.has_pane());
         // A quiet board — no pane of ours, no terminal we know of — forks
         // nothing. A terminal enters the map through `open_terminal` or the
-        // startup snapshot, so one that exists is always polled.
-        if !paned && self.terminals.is_empty() {
+        // startup snapshot, so one that exists is always polled. And an
+        // assistant's reserved seat that only a pane read can settle
+        // (T-2050) is asked about on a board with neither.
+        if !paned && self.terminals.is_empty() && !self.assistant_slots_want_panes() {
             return;
         }
         self.pane_due.facts = true;
@@ -17567,6 +17569,11 @@ impl Daemon {
             self.rss_cache = (0, 0);
             self.rss_by.clear();
             self.reclaim_cache = (0, 0);
+            // No figure to read, and still a pane read owed to an
+            // assistant's reserved seat (T-2050).
+            if self.assistant_slots_want_panes() {
+                self.pane_due.facts = true;
+            }
             return had;
         }
         self.pane_due.facts = true;
