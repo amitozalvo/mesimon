@@ -26548,11 +26548,15 @@ impl Daemon {
             let mut set = crate::forge::carry(old.as_deref(), set, &answered);
             // What the person set aside stands as the ticket has it now, on
             // both reads (T-2055): a read begun before the press makes no
-            // edge of the press itself.
+            // edge of the press itself, nor stands on a proof the press left
+            // no ground for (`remark`).
             if let Some(ticket) = self.board.ticket(t) {
-                for set in old.iter_mut().chain([&mut set]) {
-                    mesimon_core::forge::mark_aside(set, &ticket.prs_aside);
+                let marks = &ticket.prs_aside;
+                if let Some(old) = &mut old {
+                    mesimon_core::forge::mark_aside(old, marks);
                 }
+                let had = old.as_deref().unwrap_or_default();
+                crate::forge::remark(&mut set, marks, had, self.forge.deferred.get(&t));
             }
             self.forge.forget_aside_conflicts(t, &set);
             if old.is_none() && set.is_empty() && !read.contains(&t) {

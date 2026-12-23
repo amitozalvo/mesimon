@@ -159,9 +159,8 @@ pub(super) fn prove<'a>(
     }
     for (repo, prs) in &repos {
         let merged: Vec<&Pr> = prs.iter().map(|i| &set[*i]).collect();
-        let counted: Vec<&Pr> = merged.iter().copied().filter(|p| !p.aside).collect();
-        let judged = if counted.is_empty() { &merged } else { &counted };
-        let settled = merge_settled(judged, now_ms).map(|newest| newest.merge_oid.clone());
+        let settled =
+            merge_settled(&judged(&merged), now_ms).map(|newest| newest.merge_oid.clone());
         // What one set aside is excused of rests on every merge, its own
         // among them: taken back, it is waited for as ever.
         let all_settled = merge_settled(&merged, now_ms).is_some();
@@ -238,16 +237,54 @@ pub(super) fn take_back<'a>(
     }
 }
 
+/// Takes back what `set` was excused of on the word of a merge that no
+/// longer speaks for its repository (T-2055): the proof rests on the newest
+/// merge that counts, and the person's marks changed which one that is since
+/// it was made. `before` is the same set under the marks it was proven
+/// under. Another newest settles nothing by itself: its own pipeline may run
+/// yet, or have made the environment after the list was read, so the next
+/// pass proves it anew. What the ticket had arrived in and still has
+/// (`stands`) is left to that pass. True where something was taken back.
+pub(super) fn unexcuse(before: &[Pr], set: &mut [Pr], stands: &[String]) -> bool {
+    let home = |p: &Pr| Some((forge::repo_of_url(&p.url)?.host, p.repo.clone()));
+    let speaks = |set: &[Pr], repo: &(String, String)| {
+        let merged = |p: &&Pr| p.state == PrState::Merged && home(p).as_ref() == Some(repo);
+        let all: Vec<&Pr> = set.iter().filter(merged).collect();
+        newest_merge(&judged(&all)).map(|p| (p.number, p.merge_oid.clone()))
+    };
+    let mut stale: Vec<usize> = Vec::new();
+    for (i, p) in set.iter().enumerate().filter(|(_, p)| !p.lacks.is_empty()) {
+        if home(p).is_none_or(|repo| speaks(before, &repo) != speaks(set, &repo)) {
+            stale.push(i);
+        }
+    }
+    let mut taken = false;
+    for i in stale {
+        let had = set[i].lacks.len();
+        set[i].lacks.retain(|env| stands.contains(env));
+        taken |= set[i].lacks.len() != had;
+    }
+    taken
+}
+
+/// The merged PRs a repository's proof rests on: those that count, or all of
+/// them where the person set every one aside.
+fn judged<'a>(merged: &[&'a Pr]) -> Vec<&'a Pr> {
+    let counted: Vec<&Pr> = merged.iter().copied().filter(|p| !p.aside).collect();
+    if counted.is_empty() {
+        merged.to_vec()
+    } else {
+        counted
+    }
+}
+
 /// The newest of one repository's merged PRs, where its merge has settled:
 /// every one of them with the forge's own merge time (never `updated_ms`,
 /// which a comment moves) and its commit, the newest `SETTLE_MS` old and its
 /// pipeline final. A manual job's wait is final here: the forge makes the
 /// job's environment with the pipeline, so the list would name it.
 fn merge_settled<'a>(merged: &[&'a Pr], now_ms: u64) -> Option<&'a Pr> {
-    if merged.iter().any(|p| p.merged_ms == 0 || p.merge_oid.is_empty()) {
-        return None;
-    }
-    let newest = merged.iter().max_by_key(|p| (p.merged_ms, p.number))?;
+    let newest = newest_merge(merged)?;
     let finished = match newest.pipeline {
         Pipeline::Passed
         | Pipeline::Failed(_)
@@ -257,6 +294,15 @@ fn merge_settled<'a>(merged: &[&'a Pr], now_ms: u64) -> Option<&'a Pr> {
         Pipeline::Running(_) | Pipeline::Unknown => false,
     };
     (finished && now_ms.saturating_sub(newest.merged_ms) >= SETTLE_MS).then_some(newest)
+}
+
+/// The newest of them by the forge's own merge time, where every one has it
+/// and its commit.
+fn newest_merge<'a>(merged: &[&'a Pr]) -> Option<&'a Pr> {
+    if merged.iter().any(|p| p.merged_ms == 0 || p.merge_oid.is_empty()) {
+        return None;
+    }
+    merged.iter().copied().max_by_key(|p| (p.merged_ms, p.number))
 }
 
 /// The repository's own list of environments, read through `api`, five

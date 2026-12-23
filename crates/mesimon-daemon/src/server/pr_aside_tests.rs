@@ -545,3 +545,233 @@ fn a_repository_spelled_another_way_is_the_same_pull_request() {
     press(&mut b, &format!("{}/", respelled(web(Open)).url), false);
     assert!(marks(&b).is_empty() && !aside(&b));
 }
+
+/// `web !3` merged, on production or not yet, and two merges of `app`, which
+/// has no environment: `!2` passed, the older `!1` still runs. As a pass left
+/// it with both counted: `app` is excused on `!2`'s word.
+#[cfg(unix)]
+fn excused_by_the_newer(b: &mut Bed, web_deployed: bool) -> Vec<(&'static str, &'static str)> {
+    const LIST: &str = r#"[{"iid":2,"state":"merged","sha":"ha2","merge_commit_sha":"a2",
+        "source_branch":"b","target_branch":"main","merged_at":"2026-12-02T10:00:00Z",
+        "updated_at":"2026-12-02T10:00:00Z",
+        "web_url":"https://gitlab.com/o/app/-/merge_requests/2"},
+        {"iid":1,"state":"merged","sha":"ha1","merge_commit_sha":"a1",
+        "source_branch":"b","target_branch":"main","merged_at":"2026-12-01T10:00:00Z",
+        "updated_at":"2026-12-01T10:00:00Z",
+        "web_url":"https://gitlab.com/o/app/-/merge_requests/1"},
+        {"iid":3,"state":"merged","sha":"hw3","merge_commit_sha":"w3",
+        "source_branch":"b","target_branch":"main","merged_at":"2026-12-01T09:00:00Z",
+        "updated_at":"2026-12-01T09:00:00Z",
+        "web_url":"https://gitlab.com/o/web/-/merge_requests/3"}]"#;
+    b.d.wt_repos.clear();
+    let paths = ["o/app".to_string(), "o/web".to_string()];
+    let (set, _) = mesimon_core::forge::parse_glab_host(&paths, LIST);
+    assert_eq!(set.len(), 3);
+    b.d.forge.sets.insert(b.worker, set);
+    let deployed = if web_deployed { r#"[{"status":"success","sha":"w3"}]"# } else { "[]" };
+    vec![
+        ("merge_requests?", LIST),
+        ("sha=a1", r#"[{"id":9,"status":"running","ref":"main"}]"#),
+        ("/pipelines?", r#"[{"id":8,"status":"success","ref":"main"}]"#),
+        ("o%2Fweb/deployments?", deployed),
+        ("o%2Fweb/environments?", r#"[{"name":"production"}]"#),
+        ("o%2Fapp/deployments?", "[]"),
+        ("o%2Fapp/environments?", "[]"),
+    ]
+}
+
+#[cfg(unix)]
+const APPS: [&str; 2] = ["o/app", "o/web"];
+#[cfg(unix)]
+const NEWER: &str = "https://gitlab.com/o/app/-/merge_requests/2";
+
+#[cfg(unix)]
+fn excused(b: &Bed, repo: &str, number: u64) -> Vec<String> {
+    let set = &b.d.forge.sets[&b.worker];
+    set.iter().find(|p| p.repo == repo && p.number == number).unwrap().lacks.clone()
+}
+
+/// The next whole pass holds the ticket in `!1`'s name, and the one that
+/// finds its pipeline finished lets it go: the arrival is late, never lost.
+#[cfg(unix)]
+fn holds_until_the_older_settles(b: &mut Bed, rules: &mut [(&str, &str)]) {
+    use mesimon_core::forge::Forge::GitLab;
+    let from = column(b);
+    whole_pass(b, GitLab, &APPS, rules);
+    assert_eq!(column(b), from);
+    let said = b.d.arrival_wait(b.worker).unwrap_or_default();
+    assert!(said.contains("app !1 pipeline running"), "{said:?}");
+    rules[1].1 = r#"[{"id":9,"status":"success","ref":"main"}]"#;
+    whole_pass(b, GitLab, &APPS, rules);
+    assert_eq!(column(b), "PRODUCTION");
+}
+
+/// The newer merge set aside while a read is out that finds `web` deployed:
+/// that read excused `app` on the newer merge's word, which speaks for the
+/// older one no more.
+#[cfg(unix)]
+#[test]
+fn a_read_in_flight_excuses_nothing_on_the_word_of_the_one_set_aside() {
+    use mesimon_core::forge::Forge::GitLab;
+    let mut b = forge_bed("stale-flight", "h1");
+    quiet(&mut b);
+    let mut rules = excused_by_the_newer(&mut b, false);
+    whole_pass(&mut b, GitLab, &APPS, &rules);
+    assert_eq!(column(&b), "IN PROGRESS", "web is not there yet");
+    assert_eq!(excused(&b, "o/app", 1), ["production"]);
+
+    let out = b.d.forge_query(None).unwrap();
+    press(&mut b, NEWER, true);
+    rules[3].1 = r#"[{"status":"success","sha":"w3"}]"#;
+    pass_of(&mut b, out, GitLab, &APPS, &rules);
+    assert_eq!(column(&b), "IN PROGRESS");
+    assert!(excused(&b, "o/app", 1).is_empty());
+    holds_until_the_older_settles(&mut b, &mut rules);
+}
+
+/// The same proof under an arrival held for a working agent: the agent's
+/// end does not let it go on that.
+#[cfg(unix)]
+#[test]
+fn a_released_arrival_does_not_go_on_the_word_of_the_one_set_aside() {
+    use mesimon_core::forge::Forge::GitLab;
+    let mut b = forge_bed("stale-release", "h1");
+    let mut rules = excused_by_the_newer(&mut b, false);
+    whole_pass(&mut b, GitLab, &APPS, &rules);
+    rules[3].1 = r#"[{"status":"success","sha":"w3"}]"#;
+    whole_pass(&mut b, GitLab, &APPS, &rules);
+    assert!(b.d.forge.deferred.contains_key(&b.worker), "it arrived under a working agent");
+    press(&mut b, NEWER, true);
+    quiet(&mut b);
+    b.d.release_arrivals();
+    assert_eq!(column(&b), "IN PROGRESS");
+    holds_until_the_older_settles(&mut b, &mut rules);
+}
+
+/// The same proof with an open MR of `web` beside it, the last one set
+/// aside: that press arrives at the merge, and at no deployment.
+#[cfg(unix)]
+#[test]
+fn the_last_press_does_not_go_on_the_word_of_the_one_set_aside_before_it() {
+    use mesimon_core::forge::Forge::GitLab;
+    let mut b = forge_bed("stale-press", "h1");
+    quiet(&mut b);
+    let mut rules = excused_by_the_newer(&mut b, true);
+    let four = r#"{"iid":4,"state":"opened","sha":"hw4","source_branch":"b",
+        "target_branch":"main","updated_at":"2026-12-03T10:00:00Z",
+        "web_url":"https://gitlab.com/o/web/-/merge_requests/4"}"#;
+    let list = format!("[{four},{}", rules[0].1.trim_start_matches('['));
+    rules[0].1 = &list;
+    rules.insert(0, ("merge_requests/4", four));
+    let open = mesimon_core::forge::parse_glab("o/web", &format!("[{four}]"));
+    b.d.forge.sets.get_mut(&b.worker).unwrap().extend(open);
+    whole_pass(&mut b, GitLab, &APPS, &rules);
+    assert_eq!(excused(&b, "o/app", 1), ["production"]);
+    press(&mut b, NEWER, true);
+    press(&mut b, "https://gitlab.com/o/web/-/merge_requests/4", true);
+    assert_eq!(column(&b), "MERGED", "all that counts merged, and no more");
+    holds_until_the_older_settles(&mut b, &mut rules[1..]);
+}
+
+/// A ticket that has arrived is not un-arrived by a press on one of its
+/// merges: the same deployment read again would be a second arrival, and
+/// would pull a card the person took back.
+#[cfg(unix)]
+#[test]
+fn a_press_after_the_arrival_makes_no_second_one() {
+    use mesimon_core::forge::Forge::GitLab;
+    let mut b = forge_bed("stale-arrived", "h1");
+    quiet(&mut b);
+    let mut rules = excused_by_the_newer(&mut b, true);
+    rules[1].1 = r#"[{"id":9,"status":"success","ref":"main"}]"#;
+    whole_pass(&mut b, GitLab, &APPS, &rules);
+    assert_eq!(column(&b), "PRODUCTION");
+    b.d.board.ticket_mut(b.worker).unwrap().column = "IN PROGRESS".into();
+    let out = b.d.forge_query(None).unwrap();
+    press(&mut b, NEWER, true);
+    pass_of(&mut b, out, GitLab, &APPS, &rules);
+    whole_pass(&mut b, GitLab, &APPS, &rules);
+    assert_eq!(excused(&b, "o/app", 1), ["production"]);
+    assert_eq!(column(&b), "IN PROGRESS");
+}
+
+/// An older build's file where a ticket since deleted alone held #1: its
+/// head's green is let go of all the same, before a live ticket binds it.
+#[cfg(unix)]
+#[test]
+fn a_deleted_tickets_head_result_is_let_go_at_the_restore() {
+    let github = mesimon_core::forge::Forge::GitHub;
+    let mut b = forge_bed("legacy-deleted", "h1");
+    quiet(&mut b);
+    let (set, rules) = two_merged();
+    b.d.forge.sets.insert(b.worker, set.clone());
+    let mut file = serde_json::to_value(crate::forge::ForgeFile::of(&b.d.forge)).unwrap();
+    let sets = file["sets"].as_object_mut().unwrap();
+    let gone = sets.remove(&b.worker.to_string()).unwrap();
+    sets.insert(ulid::Ulid::new().to_string(), gone);
+    file["commits"] = serde_json::json!([{"repo": "o/r", "oid": "m1", "pipeline": "passed"}]);
+
+    let mut next = forge_bed("legacy-deleted-restart", "h1");
+    quiet(&mut next);
+    next.d.restore_forge(serde_json::from_value(file).unwrap());
+    assert!(next.d.forge.sets.is_empty(), "its ticket is gone");
+    next.d.forge.sets.insert(next.worker, set);
+    press(&mut next, BLOCKER, true);
+    for _ in 0..2 {
+        whole_pass(&mut next, github, &["o/r"], &rules);
+        assert_eq!(gate(&next).as_deref(), Some("pipeline failed: deploy"));
+    }
+}
+
+/// GitHub names no merge commit for #1: its head's green is not the merge's,
+/// and nothing can read the merge's.
+#[cfg(unix)]
+#[test]
+fn a_merge_with_no_commit_named_passes_no_gate_on_its_heads_green() {
+    let github = mesimon_core::forge::Forge::GitHub;
+    let mut b = forge_bed("no-merge-commit", "h1");
+    quiet(&mut b);
+    let (_, mut rules) = two_merged();
+    let list = rules[0].1.replace(r#""mergeCommit":{"oid":"m1"}"#, r#""mergeCommit":null"#);
+    rules[0].1 = &list;
+    let set = mesimon_core::forge::parse_gh("o/r", &list);
+    assert!(set[1].merge_oid.is_empty() && set[1].number == 1);
+    b.d.forge.sets.insert(b.worker, set);
+    press(&mut b, BLOCKER, true);
+    for _ in 0..2 {
+        whole_pass(&mut b, github, &["o/r"], &rules);
+        assert_eq!(gate(&b).as_deref(), Some("pipeline not read"));
+    }
+}
+
+/// Nothing but the last read binds #2, open and set aside: the repository
+/// spelled another way is no other pull request, so it stays on the ticket,
+/// where the person can take it back.
+#[cfg(unix)]
+#[test]
+fn a_pr_the_last_read_alone_binds_stays_through_another_spelling() {
+    let github = mesimon_core::forge::Forge::GitHub;
+    let list = |path: &str, number: u64| {
+        format!(
+            r#"[{{"number":{number},"url":"https://github.com/{path}/pull/{number}","state":"OPEN",
+                "headRefOid":"h2","headRefName":"theirs","baseRefName":"main",
+                "updatedAt":"2026-12-02T10:00:00Z","statusCheckRollup":[]}}]"#
+        )
+    };
+    let mut b = forge_bed("held-spelling", "h1");
+    quiet(&mut b);
+    b.d.forge.sets.insert(b.worker, mesimon_core::forge::parse_gh("o/r", &list("o/r", 2)));
+    press(&mut b, BLOCKER, true);
+    let bound = |b: &Bed| -> Vec<(u64, bool)> {
+        b.d.forge.sets[&b.worker].iter().map(|p| (p.number, p.aside)).collect()
+    };
+    for path in ["o/r", "o/R", "o/r"] {
+        whole_pass(&mut b, github, &["o/r"], &[("pr list", &list(path, 2))]);
+        assert_eq!(bound(&b), [(2, true)], "{path}");
+    }
+    press(&mut b, BLOCKER, false);
+    assert_eq!(bound(&b), [(2, false)]);
+    // Another number is another pull request, and binds to nothing.
+    whole_pass(&mut b, github, &["o/r"], &[("pr list", &list("o/R", 3))]);
+    assert!(bound(&b).is_empty());
+}

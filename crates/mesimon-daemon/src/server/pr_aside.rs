@@ -67,13 +67,22 @@ impl Daemon {
         let marks = self.board.ticket(t).map(|x| x.prs_aside.clone()).unwrap_or_default();
         let Some(set) = self.forge.sets.get_mut(&t) else { return Response::Ok };
         let before = set.clone();
-        mesimon_core::forge::mark_aside(set, &marks);
+        // A proof that rested on this PR's merge goes with it, in
+        // `forge.json` too: no arrival, held or to come, stands on it.
+        let held = self.forge.deferred.get(&t);
+        let unproven = crate::forge::remark(set, &marks, &before, held);
         if !aside {
+            if unproven {
+                self.persist_forge();
+            }
             return Response::Ok;
         }
         let edge = crate::forge::freed(&before, set);
-        if edge.any() && !archived {
+        let arrives = edge.any() && !archived;
+        if arrives {
             self.forge_arrival(t, &edge, ArrivalBy::SetAside);
+        }
+        if arrives || unproven {
             // A held one is kept in `forge.json`, as a read's is.
             self.persist_forge();
         }

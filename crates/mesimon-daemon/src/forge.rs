@@ -359,6 +359,17 @@ impl TicketQuery {
     }
 }
 
+/// Whether a listed PR is one the ticket's last reading held: its forge,
+/// host, repository in any case, and number (T-2055). A forge that spells
+/// the path another way must not take the PR off a ticket nothing else
+/// binds it to. An old file's row may have no URL.
+fn holds(old: &Pr, p: &Pr) -> bool {
+    old.number == p.number
+        && old.forge == p.forge
+        && old.repo.eq_ignore_ascii_case(&p.repo)
+        && (old.url.is_empty() || forge::same_address(&old.url, &p.url))
+}
+
 /// Whether an address names this PR: the same URL, or its number and
 /// repository as either forge routes them.
 fn names(url: &str, p: &Pr) -> bool {
@@ -724,6 +735,24 @@ pub fn freed(before: &[Pr], after: &[Pr]) -> Edge {
         deployed,
         ..Edge::default()
     }
+}
+
+/// Lays the ticket's marks as they are now on `set`, read or held under
+/// others, and takes back the proofs they leave no ground for
+/// (`lacks::unexcuse`, T-2055). `had` is the ticket's reading before it and
+/// `held` its arrival still to come: an environment reached in both and not
+/// held has had its arrival, and unsaying it would make a second. True where
+/// a proof was taken back.
+pub fn remark(set: &mut [Pr], marks: &[String], had: &[Pr], held: Option<&Deferred>) -> bool {
+    let before = set.to_vec();
+    forge::mark_aside(set, marks);
+    if before == *set {
+        return false;
+    }
+    let mut stands = arrived_envs(had);
+    let now = arrived_envs(set);
+    stands.retain(|e| now.contains(e) && !held.is_some_and(|h| h.deployed.contains(e)));
+    lacks::unexcuse(&before, set, &stands)
 }
 
 /// A finished arrival a pass held back (T-1275): the merge, and the
@@ -1196,14 +1225,7 @@ pub fn sample(prepared: Prepared, now_ms: u64) -> Sample {
         let mut bound: Vec<Pr> = prs
             .iter()
             .filter(|p| {
-                forge::binds(p, &facts)
-                    || t.held.iter().any(|old| {
-                        !old.reviewed
-                            && old.number == p.number
-                            && old.repo == p.repo
-                            && old.forge == p.forge
-                            && (old.url.is_empty() || forge::same_url(&old.url, &p.url))
-                    })
+                forge::binds(p, &facts) || t.held.iter().any(|old| !old.reviewed && holds(old, p))
             })
             .cloned()
             .collect();
@@ -1414,8 +1436,10 @@ pub fn keep_waiting_jobs(held: &[Pr], set: &mut [Pr]) {
 /// has its pipeline read only for `SUPERSEDED_READ_MS` after its merge, so
 /// a ticket's old PRs cost nothing once the forge has moved on. One the
 /// person set aside supersedes none that counts, nor a reviewed one the
-/// ticket's own (`forge::read_merges`, T-2055). A merge commit never read is `Unknown`: GitHub's list has its
-/// head's result there, which says nothing of the merge.
+/// ticket's own (`forge::read_merges`, T-2055). A merge commit never read is
+/// `Unknown`, and so is one the forge names none for (GitHub's
+/// `mergeCommit: null`): GitHub's list has its head's result there, which
+/// says nothing of the merge.
 ///
 /// Deployments are every merged PR's, on every pass a column asks for one
 /// (T-801): `environments` names what each wanted environment of the PR's
@@ -1433,7 +1457,11 @@ pub fn merged_reads(
 ) {
     let newest: Vec<(String, String, u64)> =
         forge::read_merges(set).iter().map(|p| (p.url.clone(), p.repo.clone(), p.number)).collect();
-    for pr in set.iter_mut().filter(|p| p.state == PrState::Merged && !p.merge_oid.is_empty()) {
+    for pr in set.iter_mut().filter(|p| p.state == PrState::Merged) {
+        if pr.merge_oid.is_empty() {
+            (pr.pipeline, pr.pipeline_run) = (Pipeline::Unknown, 0);
+            continue;
+        }
         let superseded =
             !newest.iter().any(|(url, r, n)| *url == pr.url && *r == pr.repo && *n == pr.number);
         let young = now_ms.saturating_sub(pr.merged_order()) < SUPERSEDED_READ_MS;
@@ -3186,8 +3214,8 @@ pub struct CommitRecord {
     #[serde(skip_serializing_if = "is_zero")]
     pub pipeline_run: u64,
     /// The pipeline was read on the merge commit itself (T-2055). An older
-    /// build also kept a GitHub PR's head result here, which `restore` lets
-    /// go of.
+    /// build also kept a GitHub PR's head result here, so `restore` lets go
+    /// of one without it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub on_merge: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -3281,6 +3309,15 @@ impl State {
     /// is "read live since this start", what the train's freshness and the
     /// pipeline gate wait for.
     pub fn restore(&mut self, file: ForgeFile, live: impl Fn(ulid::Ulid) -> bool) {
+        // What an older file kept of a merge commit may be its PR's head
+        // result (T-2055), and is let go of whoever held the PR, a deleted
+        // ticket included. GitLab's list gives no head result, so a commit
+        // the file has as a GitLab merge alone was read on the merge.
+        let merges = |forge: Forge| -> HashSet<(String, String)> {
+            let rows = file.sets.values().flatten().filter(|p| p.forge == forge.word());
+            rows.map(|p| (p.repo.clone(), p.merge_oid.clone())).collect()
+        };
+        let (gitlab, github) = (merges(Forge::GitLab), merges(Forge::GitHub));
         for (t, records) in file.sets {
             if !live(t) {
                 continue;
@@ -3314,16 +3351,10 @@ impl State {
         }
         for c in file.commits {
             let key = (c.repo, c.oid);
-            // Of a GitHub PR's an older file cannot say whether it is the
-            // merge's or its head's (T-2055): read again where it matters.
-            let unsaid =
-                !c.on_merge
-                    && self.sets.values().flatten().any(|p| {
-                        p.forge == Forge::GitHub && p.repo == key.0 && p.merge_oid == key.1
-                    });
+            let read = c.on_merge || (gitlab.contains(&key) && !github.contains(&key));
             match Pipeline::from_words(&c.pipeline, &c.job) {
                 Pipeline::Unknown => {}
-                _ if unsaid => {}
+                _ if !read => {}
                 p => {
                     self.commit_pipelines.insert(key.clone(), (p, c.pipeline_run));
                 }

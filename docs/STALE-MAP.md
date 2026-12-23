@@ -70348,12 +70348,24 @@ The relay's own test runs this flow through the real `mesimon daemon`
   of the repository has settled, since taken back it is waited for again.
 - **A merge commit never read is `Unknown`.** A superseded GitHub merge kept its head's rollup, cached
   as its merge commit's (`commit_pipelines`), and that green passed the gate over a failed merge.
-  `forge.json` says which were read on the merge (`CommitRecord::on_merge`); a GitHub one an older
-  build wrote is let go at the restore and read again where it matters. So `^h` no longer says
-  `passed` of an old merge nobody read.
+  `forge.json` says which were read on the merge (`CommitRecord::on_merge`). One an older build wrote
+  is let go at the restore, whoever held its PR: asked of the live tickets' sets alone, a deleted
+  ticket's green came back for the next ticket to bind that PR. Only a commit the file has as a GitLab
+  merge alone is kept, since GitLab's list never gave a head's result. A merged PR GitHub names no
+  `mergeCommit` for is `Unknown` too, on every pass. So `^h` no longer says `passed` of an old merge
+  nobody read.
+- **A press takes the proof with it** (`forge::remark`, `lacks::unexcuse`). `Pr::lacks` rests on its
+  repository's newest merge that counts, so a press that changes which one that is takes back what the
+  repository was excused of, on the set held and on a read then in flight. `app !1`, still running,
+  was let through on `!2`'s word: by such a read, by a held arrival's release and by the press of a
+  last open PR. Keeping the proof where the new newest had settled was refuted: the list may have been
+  read before its pipeline ended. An environment the ticket has already arrived in is left to the next
+  pass, or a card the person took back would arrive there a second time.
 - **Its address is matched as the forge routes it** (`forge::same_address`: shape, host, path in any
   case, number). By its letters, `/Web/` for `/web/` gave the hold back, and the old spelling's return
-  was a second arrival. `same_url` is unchanged for its other callers.
+  was a second arrival. A PR bound by the ticket's last reading alone is matched so too (`holds`): by
+  its letters it fell off the ticket, and off `^h`, where it is taken back. `same_url` is unchanged
+  for its other callers.
 - **The person's alone** (`Action::SetPrAside`): it lifts a merge gate, so no agent, crown, phone,
   teammate or rule, and no MCP tool.
 - **A conflict that cleared while aside** makes no edge, so what was said of it is forgotten there
@@ -70363,5 +70375,5 @@ The relay's own test runs this flow through the real `mesimon daemon`
   that its watch ended by it. That is agent-facing text and owes a rig case of its own.
 - **Tests:** `server/pr_aside_tests.rs`, `forge::a_pr_set_aside_holds_nothing_and_stays_a_fact`,
   `authorize::only_the_person_at_the_machine_sets_a_pr_aside`, the two `ticket_prs_set_aside` goldens,
-  `forge_e2e::an_mr_set_aside_lets_the_ticket_go_on_and_stays_so_over_a_restart`. The audit's three are
+  `forge_e2e::an_mr_set_aside_lets_the_ticket_go_on_and_stays_so_over_a_restart`. The audits' are
   whole passes in `pr_aside_tests.rs` over a stand-in CLI, on the daemon's own query.
