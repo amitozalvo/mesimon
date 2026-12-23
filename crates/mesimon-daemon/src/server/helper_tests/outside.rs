@@ -208,7 +208,7 @@ fn a_start_that_waited_is_judged_again_before_it_is_made() {
         assert_eq!((waiting(&b), unstarted(&b)), (0, 1), "{road:?}");
         let told = b.d.crown_wakes.iter().find(|w| w.cause == WakeCause::Unstarted).unwrap();
         assert!(told.unstarted_words().contains(OUTSIDE), "{road:?}");
-        assert_eq!(b.d.crown_expects.contains_key(told.worker), false, "{road:?}");
+        assert!(!b.d.crown_expects.contains_key(told.worker), "{road:?}");
         assert!(b.d.owed.is_empty(), "{road:?}");
         let awake = b.d.board.sessions.iter().filter(|s| s.ticket == b.worker);
         let awake = awake.filter(|s| s.state.has_pane()).count();

@@ -895,7 +895,8 @@ mod tests {
 
         /// The ticket's set after a pass at `now`, and the calls it made.
         fn pass(&mut self, now: u64, rules: &[Rule]) -> (Vec<Pr>, Vec<String>) {
-            let (mut sets, calls) = self.pass_of(now, &[self.held.clone()], rules);
+            let held = self.held.clone();
+            let (mut sets, calls) = self.pass_of(now, std::slice::from_ref(&held), rules);
             self.held = sets.remove(0);
             (self.held.clone(), calls)
         }

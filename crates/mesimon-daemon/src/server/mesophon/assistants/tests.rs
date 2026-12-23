@@ -1624,7 +1624,7 @@ fn a_latest_line_is_the_agents_own_reply_never_a_prompt_or_a_thought() {
     let (sent, _) = latest(&mut b, SessionKind::Claude, &[claude_prompt.clone(), claude_reply]);
     assert_eq!(sent.as_deref(), Some("The key is rotated."));
 
-    let (sent, mac) = latest(&mut b, SessionKind::Agy, &[agy_prompt.clone()]);
+    let (sent, mac) = latest(&mut b, SessionKind::Agy, std::slice::from_ref(&agy_prompt));
     assert_eq!(mac.as_deref(), Some("SECRET-PROMPT rotate the key"), "the Mac's page");
     assert_eq!(sent, None, "an agy prompt is not the agent's line");
     let (sent, mac) = latest(&mut b, SessionKind::Agy, &[agy_prompt.clone(), agy_thought.clone()]);

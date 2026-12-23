@@ -987,7 +987,7 @@ fn an_ask_the_crown_has_not_reported_lists_no_handle_and_takes_no_answer() {
 
     b.d.on_hook(prompt_frame(sid, road, &words));
     assert_eq!(b.stands(&mut seat, id).status, OpStatus::Delivered);
-    assert_eq!(b.listed(sid), [handle.clone()]);
+    assert_eq!(b.listed(sid), std::slice::from_ref(&handle));
     assert!(Bed::answered(&b.crown_answers(sid, &handle, "nothing is blocked")));
     assert_eq!(b.stands(&mut seat, id).answer.as_deref(), Some("nothing is blocked"));
 }

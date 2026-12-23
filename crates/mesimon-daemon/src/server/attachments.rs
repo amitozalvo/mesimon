@@ -121,6 +121,7 @@ impl Daemon {
 
     /// Commit `owner`'s finished uploads and then the note that links them:
     /// the desk's save, and a paired browser's (T-629) as `by`.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn save_note_with_attachments(
         &mut self,
         owner: &attachments::Owner,

@@ -89,7 +89,7 @@ impl Assistant {
             stage: ready["reply"]["stage"].as_str().unwrap().into(),
             board: welcome.board.to_hex(),
             grant: welcome.grant.to_hex(),
-            host: welcome.host.clone(),
+            host: welcome.host,
             credential,
             keys,
             sock,

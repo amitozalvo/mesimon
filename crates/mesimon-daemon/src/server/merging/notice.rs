@@ -382,14 +382,14 @@ impl Daemon {
     ) {
         if let Err(why) = &result {
             let ticket = self.owed.get(&id).filter(|o| o.receipt_id == receipt).map(|o| o.ticket);
-            if ticket.is_some() && self.session_kind(id) == SessionKind::Codex {
-                if !self.parked(id) {
+            if let Some(ticket) = ticket {
+                if self.session_kind(id) != SessionKind::Codex {
+                    self.drop_owed(id);
+                    self.feed.board_outcome("daemon", "prompt_not_sent", Some(ticket), why);
+                } else if !self.parked(id) {
                     // Whatever of them stands in the box is the person's.
-                    self.release_codex_paste(id, ticket.expect("just read"));
+                    self.release_codex_paste(id, ticket);
                 }
-            } else if let Some(ticket) = ticket {
-                self.drop_owed(id);
-                self.feed.board_outcome("daemon", "prompt_not_sent", Some(ticket), why);
             }
         }
         self.notice_told(receipt, result.is_ok());

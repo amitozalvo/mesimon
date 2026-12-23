@@ -272,7 +272,7 @@ pub(super) enum Step {
         reads: Vec<gate_reads::LegRead>,
         samples: Vec<worktree::RepoSample>,
         took: Duration,
-        record: Option<Record>,
+        record: Option<Box<Record>>,
     },
     Recovered {
         settled: Settled,
@@ -321,7 +321,13 @@ impl Work {
                 } else {
                     Default::default()
                 };
-                Step::Landed { outcome, reads, samples, took: began.elapsed(), record }
+                Step::Landed {
+                    outcome,
+                    reads,
+                    samples,
+                    took: began.elapsed(),
+                    record: record.map(Box::new),
+                }
             }
             Work::Recover { record, paths, base, query, flags } => {
                 let settled = record.settle(&paths);
@@ -807,6 +813,7 @@ impl Daemon {
 
     /// The look is in: what git says of the branch, and whether the ticket is
     /// still one to merge. `Ok` is the only road to the fast-forward.
+    #[allow(clippy::result_large_err)]
     fn judge_merge(
         &mut self,
         base: Option<String>,

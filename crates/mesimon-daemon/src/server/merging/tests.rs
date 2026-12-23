@@ -455,7 +455,7 @@ fn a_crown_that_moved_during_the_landing_has_not_heard_of_the_merge() {
     let r = b.hear(landed);
     assert!(matches!(r, Some(Response::AgentMerged { seen: None, .. })), "{r:?}");
     assert_eq!(b.main(), b.tip);
-    let heard = serde_json::to_value(b.d.crown_heard.get(&b.id)).unwrap();
+    let heard = serde_json::to_value(b.d.crown_heard.get(b.id)).unwrap();
     assert!(heard["told"].is_null(), "{heard}");
 }
 

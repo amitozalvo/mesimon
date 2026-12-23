@@ -4682,7 +4682,8 @@ mod tests {
     fn a_retried_job_that_fails_again_is_news_once() {
         const TEST: Job = ("test", "failed", 101, 1);
         const LINT: Job = ("lint", "failed", 103, 3);
-        let cases: &[(&str, &[Job], &[Job], Option<&str>)] = &[
+        type Case = (&'static str, &'static [Job], &'static [Job], Option<&'static str>);
+        let cases: &[Case] = &[
             ("the same run", &[TEST], &[TEST], None),
             ("a retry failed", &[TEST], &[("test", "failed", 109, 9)], Some("test")),
             ("the first run goes on", &[TEST], &[TEST, LINT], None),
