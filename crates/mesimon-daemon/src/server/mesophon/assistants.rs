@@ -1180,7 +1180,8 @@ impl Daemon {
     }
 
     /// One card, every field of it written here. `words` is the notes
-    /// switch: the agent's latest line rides only with it.
+    /// switch: the agent's latest line rides only with it, and is the
+    /// agent's own reply or absent, never the prompt it was given.
     fn assistant_card(&self, t: &Ticket, words: bool) -> Card {
         let agent = self.board.live_agent(t.id).filter(|s| s.kind.is_agent());
         let needs = match agent.map(|s| &s.state) {
@@ -1189,7 +1190,7 @@ impl Daemon {
         };
         let latest = agent
             .filter(|_| words)
-            .and_then(|s| self.control_words(s).2)
+            .and_then(|s| self.control_reply_line(s))
             .map(|line| outbound_line(&line))
             .and_then(|line| mesimon_core::text::nonblank(&line));
         Card {
@@ -1366,7 +1367,7 @@ impl Daemon {
         }
         let at = mesimon_core::clock::now_ms();
         let words = matches!(by, Principal::Assistant { notes: true, .. });
-        let body = serde_json::to_value(wire::OfflineCopy { at, held, words }).ok()?;
+        let body = serde_json::to_value(wire::OfflineCopy { at, held, words: Some(words) }).ok()?;
         let board = self.control.stored.as_ref()?.board;
         let keys = self.control.keys.as_ref()?;
         let slot = control::shelf_slot(g.id, OFFLINE_SLOT);

@@ -69869,3 +69869,34 @@ filing and starting are named and refused until slice 4; no README or promise wo
   `the_words_warning_is_whole_at_80x24_with_three_waiting`, `a_connected_assistants_line_is_never_cut`.
   Goldens: `assistant_waiting_80x24` and `assistant_words_80x24` reminted (warning above the
   field), `assistant_words_third_80x24` new.
+
+**After the second audit (four items, no golden changed).**
+- **A latest line is the agent's own reply or absent.** The card at the Mac shows the prompt
+  quoted back (Claude, agy) or agy's intermediate thought where no reply stands, and the phone's
+  reader kept neither's origin. `AgentPreview::reply_with_said` answers only a record its
+  adapter keyed as a reply (`reply_key`, never beside `thought`) or the sentence the mod heard
+  live; `control_reply_line` reads it off the phone's own cache and `assistant_card` asks it, so
+  the live card and the offline copy agree. Refuted: filtering the phone's line by its `>`, which
+  a reply that opens on a quote also wears.
+- **An offline copy that does not say is not served with notes off.** `OfflineCopy.words` is
+  `Option<bool>`: a copy from before the field (`597677da`) may hold latest lines, and reads
+  `unavailable` until notes are on or the Mac writes the next one. This reverses "absent reads
+  as holding none". Refuted: looking inside the copy for a `latest`, a reader's guess at what
+  the Mac meant.
+- **A note nobody edited is its maker's on the Mac too.** `ui::ticket::note_author` falls back
+  to `created_by` where `edited_by` is empty, as `control_author` does: an assistant's note
+  read `you` there.
+- **Attachments go before the cut, in every spelling, and a long name is what is cut.** The
+  latest line is stripped before `reply_line` caps it (a link the cap fell inside left
+  `[sales.csv](mes`); `strip_links` takes the target as `links` reads one, `<angle>` brackets
+  or blanks before it (`[sales.csv](<>)` was left). `app::assistant_named` cuts a name at its
+  own end so `last asked 12 min ago` and `type its three words` stay whole (a 40-character name
+  ended in `12 mi~`).
+- **Tests added.** Core: `a_copy_that_does_not_say_is_unavailable_while_notes_are_off`,
+  `strip_takes_every_spelling_links_reads_as_an_attachment` (and six rows in
+  `strip_leaves_no_marker_name_or_id`). Daemon:
+  `a_reply_is_a_keyed_record_or_live_words_never_a_prompt_or_a_thought`,
+  `a_latest_line_is_the_agents_own_reply_never_a_prompt_or_a_thought`,
+  `a_latest_line_is_cut_after_its_attachments_are_gone` (both red on the old reader). TUI:
+  `a_long_assistant_name_is_cut_before_when_it_last_asked`, and the `created_by` rows in
+  `an_assistants_note_is_never_the_persons_on_the_board`.

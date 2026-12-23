@@ -8309,6 +8309,19 @@ fn an_assistants_note_is_never_the_persons_on_the_board() {
         assert_ne!(super::ticket::author_word(by, &app), "you", "{by}");
     }
     assert_eq!(super::ticket::author_word("local", &app), "you");
+    // A note the assistant made and nobody edited has no editor recorded
+    // (second audit): it is the assistant's by who made it, as the phone's
+    // page reads it, and an edit by the person after is the person's.
+    let mut made = note_meta(93, "Filed from chat", by);
+    made.edited_by = String::new();
+    assert_eq!(super::ticket::note_author(&made, &app), "Claude");
+    app.control.assistant_names.clear();
+    assert_eq!(super::ticket::note_author(&made, &app), "assistant", "never `you`");
+    made.edited_by = "local".into();
+    assert_eq!(super::ticket::note_author(&made, &app), "you");
+    made.created_by = "local".into();
+    made.edited_by = String::new();
+    assert_eq!(super::ticket::note_author(&made, &app), "you", "the person's own");
 }
 
 const SECOND_NOTE: &str = "Repro steps\n\n1. open the board\n2. press `p`\n3. watch the peek";
@@ -13648,6 +13661,63 @@ fn a_connected_assistants_line_is_never_cut() {
             assert!(cut.is_empty(), "{w}x{h}: a row is cut: {cut:?}");
         }
     }
+}
+
+/// A name as long as a name may be (40 characters) never pushes the rest
+/// of its row off the dialog (second audit): the name is what is cut, and
+/// `last asked 12 min ago` and `type its three words` read whole, at 80×24
+/// and 120×30, whatever switches are on.
+#[test]
+fn a_long_assistant_name_is_cut_before_when_it_last_asked() {
+    use mesimon_core::assistant::{Row, Stage, Switches};
+    let mut app = app_graphite(fixture_archived());
+    app.mesophon_available = true;
+    app.team.device = crate::app::shared_team_fixture().device;
+    app.mesophon_dialog = true;
+    app.assistant_dialog = true;
+    let now = mesimon_core::clock::now_ms();
+    let name = mesimon_core::assistant::display_name(&"Quartermaster".repeat(4));
+    assert_eq!(name.chars().count(), 40, "the longest name a grant keeps");
+    let all = Switches { notes: true, offline: true, starts: true };
+    for (stage, switches, tail) in [
+        (Stage::Active, Switches::default(), "last asked 12 min ago"),
+        (Stage::Active, all, "last asked 12 min ago"),
+        (Stage::Waiting, Switches::default(), "type its three words"),
+    ] {
+        app.control = mesimon_core::mesophon::Info {
+            enabled: true,
+            connected: true,
+            assistants: vec![Row {
+                grant: "g".into(),
+                name: name.clone(),
+                stage,
+                switches,
+                last_asked_ms: (stage == Stage::Active).then(|| now - 12 * 60_000),
+                waits_secs: (stage == Stage::Waiting).then_some(540),
+            }],
+            ..Default::default()
+        };
+        let idx =
+            app.sharing_rows().iter().position(|r| matches!(r, SharingRow::Assistant(_))).unwrap();
+        app.mode = Mode::Sharing { idx, editing: None, armed: false };
+        for (w, h) in [(80, 24), (120, 30)] {
+            let lines = render(&app, w, h);
+            let row = lines
+                .iter()
+                .find(|l| l.contains("Quartermaster") && l.contains(" ∙ "))
+                .unwrap_or_else(|| panic!("{w}x{h}: no row: {lines:?}"));
+            assert!(row.contains(&format!("~ ∙ {tail} ")), "{w}x{h}: {row}");
+            assert!(!row.contains("~ │"), "{w}x{h}: the row's end is cut: {row}");
+        }
+    }
+    // A short name is untouched, and a wide one is measured in cells.
+    assert_eq!(
+        crate::app::assistant_named("Claude", "last asked 12 min ago"),
+        "Claude ∙ last asked 12 min ago"
+    );
+    use unicode_width::UnicodeWidthStr;
+    let wide = crate::app::assistant_named(&"名".repeat(40), "last asked 12 min ago");
+    assert!(wide.width() <= 60 && wide.ends_with("~ ∙ last asked 12 min ago"), "{wide}");
 }
 
 /// At 80×24 both lines of the warning are on screen whenever the three

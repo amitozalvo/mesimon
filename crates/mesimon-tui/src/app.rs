@@ -633,6 +633,15 @@ const ASSISTANT_WORDS_MAX_BYTES: usize = 96;
 /// (`ui::dialog::MAX_W` less the row's indent and edge).
 const ASSISTANT_LINE_CELLS: usize = 60;
 
+/// `<name> ∙ <rest>` within a row's cells: a name too long for the row
+/// beside `rest` is cut at its own end, and `rest` stays whole.
+pub(crate) fn assistant_named(name: &str, rest: &str) -> String {
+    use unicode_width::UnicodeWidthStr;
+    const JOIN: &str = " ∙ ";
+    let room = ASSISTANT_LINE_CELLS.saturating_sub(JOIN.width() + rest.width());
+    format!("{}{JOIN}{rest}", crate::text::truncate(name, room))
+}
+
 /// The warning beside the field the three words go in (T-2040), as two
 /// lines of the dialog's width.
 const ASSISTANT_WORDS_WARNING: [&str; 2] = [
@@ -17754,7 +17763,7 @@ impl App {
                 use mesimon_core::assistant::Stage;
                 match self.assistant(grant) {
                     Some(a) if a.stage == Stage::Waiting => (
-                        format!("{} ∙ type its three words", a.name),
+                        assistant_named(&a.name, "type its three words"),
                         match a.waits_secs {
                             Some(secs) => format!(
                                 "it reads nothing until you do ∙ dropped in {} min",
@@ -17766,7 +17775,8 @@ impl App {
                     ),
                     // Its whole line where the row has room for it; where
                     // the switches on make it longer than the row, they
-                    // move to the detail and nothing is cut.
+                    // move to the detail, and a name still too long for
+                    // the row is the part cut, never when it last asked.
                     Some(a) => {
                         use unicode_width::UnicodeWidthStr;
                         let now = mesimon_core::clock::now_ms();
@@ -17774,7 +17784,7 @@ impl App {
                         if line.width() <= ASSISTANT_LINE_CELLS {
                             (line, String::new(), "")
                         } else {
-                            (format!("{} ∙ {}", a.name, a.asked(now)), a.switches.words(), "")
+                            (assistant_named(&a.name, &a.asked(now)), a.switches.words(), "")
                         }
                     }
                     None => ("assistant".into(), String::new(), ""),

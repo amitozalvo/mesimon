@@ -80,9 +80,11 @@ pub fn references(text: &str) -> Vec<Ulid> {
 
 /// `text` with nothing of an attachment left in it (T-2047): every
 /// `[label](mesimon-attachment:…)` goes whole, label and target, a picture's
-/// leading `!` with it, then any bare target and any `[Image #N]` marker a
-/// draft left behind. For a reader that is sent no attachment and is told
-/// of none: a file's name is its label, so the label goes too.
+/// leading `!` with it, in each spelling `links` reads as that link (the
+/// target in `<angle>` brackets, blanks before it), then any bare target
+/// and any `[Image #N]` marker a draft left behind. For a reader that is
+/// sent no attachment and is told of none: a file's name is its label, so
+/// the label goes too.
 ///
 /// A label is read back from its `]` by matching brackets. Where a file's
 /// name leaves them unmatched the cut widens to the line's first unmatched
@@ -101,13 +103,22 @@ pub fn strip(text: &str) -> String {
 
 /// One line without its attachment links.
 fn strip_links(line: &str) -> String {
-    let needle = format!("]({PREFIX}");
+    const NEEDLE: &str = "](";
     let mut out = String::new();
     // Where the part of the line not yet written out begins.
     let mut floor = 0;
     let mut search = 0;
-    while let Some(found) = line[search..].find(&needle) {
+    while let Some(found) = line[search..].find(NEEDLE) {
         let close = search + found;
+        // An attachment's target as `links::markdown_link` reads one: the
+        // first word after the `(`, its `<angle>` brackets off.
+        let after = &line[close + NEEDLE.len()..];
+        let word = after.trim_start_matches([' ', '\t']);
+        let word = word.strip_prefix('<').unwrap_or(word);
+        if !word.starts_with(PREFIX) {
+            search = close + NEEDLE.len();
+            continue;
+        }
         let label = &line[floor..close];
         // The label's `[`: the bracket that matches this `]`, widened to the
         // first `[` before it that nothing closes.
@@ -148,7 +159,7 @@ fn strip_links(line: &str) -> String {
         }
         out.push_str(keep);
         // The target runs to its `)`, or to the line's end where a cap cut it.
-        let target = close + needle.len();
+        let target = close + NEEDLE.len();
         let end = line[target..].find(')').map_or(line.len(), |at| target + at + 1);
         floor = end;
         search = end;
@@ -241,6 +252,17 @@ mod tests {
             ("[Image #x] stays".to_string(), "[Image #x] stays".into()),
             (format!("# [plan.pdf]({}", &t[..t.len() - 6]), "# ".into()),
             (format!("one\n[a.png]({t})\nthree"), "one\n\nthree".into()),
+            // Every spelling `links` reads as the same link (second audit):
+            // an `<angle>` target, blanks before it, a title after it.
+            (format!("see [sales.csv](<{t}>) now"), "see  now".into()),
+            (format!("![chart.png](<{t}>)"), String::new()),
+            (format!("see [sales.csv]( {t} ) now"), "see  now".into()),
+            (format!("see [sales.csv]( <{t}> \"sales.csv\") now"), "see  now".into()),
+            (
+                format!("a [q[1].csv](<{t}>) [docs](<https://example.org>) b"),
+                "a  [docs](<https://example.org>) b".into(),
+            ),
+            (format!("# [plan.pdf](<{}", &t[..t.len() - 6]), "# ".into()),
         ] {
             let got = strip(&text);
             assert_eq!(got, want, "{text}");
@@ -251,5 +273,23 @@ mod tests {
             strip("plain words, [a link](T-12) and `code`"),
             "plain words, [a link](T-12) and `code`"
         );
+    }
+
+    /// What `strip` takes for an attachment's link is what `links` reads as
+    /// one: a spelling that classifies leaves no label behind, so no
+    /// `[sales.csv](<>)` (second audit).
+    #[test]
+    fn strip_takes_every_spelling_links_reads_as_an_attachment() {
+        let id = Ulid::new();
+        let t = target(id);
+        for link in [
+            format!("[sales.csv]({t})"),
+            format!("[sales.csv](<{t}>)"),
+            format!("[sales.csv]( {t})"),
+            format!("[sales.csv](\t<{t}> \"the sheet\")"),
+        ] {
+            assert_eq!(references(&link), vec![id], "{link} is an attachment's link");
+            assert_eq!(strip(&format!("see {link} now")), "see  now", "{link}");
+        }
     }
 }

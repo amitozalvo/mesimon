@@ -8343,13 +8343,12 @@ impl Daemon {
             .or(s.transcript_path.as_deref())
     }
 
-    /// A live agent's step (while it works) and its latest reply's first
-    /// line, from the transcript the TUI's card reads (T-497), and the words
-    /// the mod heard that the file does not hold yet (T-1476). Re-read only
-    /// when the file's length or mtime moved.
-    fn control_words(&self, s: &SessionRecord) -> AgentWords {
-        let Some(path) = self.control_preview_path(s) else { return (None, None, None, None) };
-        let Ok(meta) = std::fs::metadata(path) else { return (None, None, None, None) };
+    /// A live agent's preview in `control.words`, re-read only when its
+    /// file's length or mtime moved, and the file it was read from. `None`
+    /// with no file to read.
+    fn control_words_read<'a>(&'a self, s: &'a SessionRecord) -> Option<&'a str> {
+        let path = self.control_preview_path(s)?;
+        let meta = std::fs::metadata(path).ok()?;
         let mtime_ms = meta.modified().ok().and_then(mesimon_core::clock::epoch_ms).unwrap_or(0);
         let mut words = self.control.words.borrow_mut();
         let fresh = words.get(path).is_some_and(|w| w.len == meta.len() && w.mtime_ms == mtime_ms);
@@ -8365,6 +8364,15 @@ impl Daemon {
             };
             words.insert(path.to_string(), Words { len: meta.len(), mtime_ms, doing, read });
         }
+        Some(path)
+    }
+
+    /// A live agent's step (while it works) and its latest reply's first
+    /// line, from the transcript the TUI's card reads (T-497), and the words
+    /// the mod heard that the file does not hold yet (T-1476).
+    fn control_words(&self, s: &SessionRecord) -> AgentWords {
+        let Some(path) = self.control_words_read(s) else { return (None, None, None, None) };
+        let words = self.control.words.borrow();
         let w = &words[path];
         // A step is only news while the turn runs; a finished turn's
         // transcript still ends in the last tool it ran.
@@ -8392,6 +8400,18 @@ impl Daemon {
             n: r.n,
         });
         (doing, doing_row, said.as_deref().and_then(api::reply_line), live)
+    }
+    /// The first line of a live agent's own latest reply, for a reader that
+    /// is told the agent's words and nothing else (an assistant's card,
+    /// T-2047): `control_words`' reply line shows the person's prompt or an
+    /// intermediate thought where no reply stands, and this one is `None`
+    /// there. Attachments go before the line is cut to its length, so a link
+    /// the cut would fall inside leaves no piece of a file's name.
+    fn control_reply_line(&self, s: &SessionRecord) -> Option<String> {
+        let path = self.control_words_read(s)?;
+        let preview = self.control.words.borrow()[path].read.preview.clone();
+        let reply = preview.reply_with_said(s.said.as_ref())?;
+        api::reply_line(&mesimon_core::attachment::strip(&reply))
     }
     /// A phone reads and speaks to a ticket's primary agent alone (T-2033): a
     /// request naming a helper's session is refused in the helper's name, and

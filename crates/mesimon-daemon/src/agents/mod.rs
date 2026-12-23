@@ -77,6 +77,20 @@ impl AgentPreview {
         }
         self
     }
+
+    /// The agent's own newest reply under the same rule, and nothing shown
+    /// in a reply's place (T-2047): the words of a record its adapter named
+    /// a reply (`reply_key`), or the sentence heard live. A card at the Mac
+    /// also shows the person's prompt quoted back and an intermediate
+    /// thought; neither is the agent's answer, and a reader that is told the
+    /// agent's latest line and never a prompt gets `None` for them.
+    pub fn reply_with_said(self, said: Option<&mesimon_core::board::Said>) -> Option<String> {
+        let replied = self.reply_key.is_some() && !self.thought;
+        let laid = self.with_said(said);
+        let text = laid.text?;
+        let heard = said.is_some_and(|said| said.text.trim() == text.trim());
+        (replied || heard).then_some(text)
+    }
 }
 
 /// A preview and where its read stood in the file, so the next read of a
@@ -531,6 +545,44 @@ mod tests {
     use mesimon_core::board::SessionState;
 
     /// T-1111: the mod's live words show until the transcript is as new,
+    /// T-2047: the agent's own reply is a record its adapter keyed as one,
+    /// or the sentence heard live. The prompt a card quotes back (Claude's
+    /// and agy's `> words`, no key) and agy's intermediate thought are
+    /// shown at the Mac and are no reply.
+    #[test]
+    fn a_reply_is_a_keyed_record_or_live_words_never_a_prompt_or_a_thought() {
+        use mesimon_core::board::Said;
+        let file = |text: &str, key: Option<u64>, thought: bool, ms: u64| AgentPreview {
+            text: Some(text.into()),
+            reply_key: key,
+            said_ms: Some(ms),
+            thought,
+            ..Default::default()
+        };
+        let reply = file("The fix is in.", Some(7), false, 1_000);
+        let prompt = file("> rotate the key", None, false, 1_000);
+        let thought = file("Weighing where the key lives.", None, true, 1_000);
+        assert_eq!(reply.clone().reply_with_said(None).as_deref(), Some("The fix is in."));
+        assert_eq!(prompt.clone().reply_with_said(None), None, "a prompt quoted back");
+        assert_eq!(thought.clone().reply_with_said(None), None, "an intermediate thought");
+        assert_eq!(AgentPreview::default().reply_with_said(None), None);
+        // A key beside a thought is still a thought.
+        assert_eq!(file("Weighing.", Some(7), true, 1_000).reply_with_said(None), None);
+        // Words heard after the file's record are the agent's, over a
+        // prompt, a thought or an older reply alike.
+        let said = Said { text: "Rotating it now.".into(), at_ms: 10_000 };
+        for under in [reply, prompt, thought] {
+            let heard = under.clone().reply_with_said(Some(&said));
+            assert_eq!(heard.as_deref(), Some("Rotating it now."), "{under:?}");
+        }
+        // A prompt newer than the words heard is the file's again: no reply.
+        let next = file("> and the next thing", None, false, 10_001);
+        assert_eq!(next.reply_with_said(Some(&said)), None, "the next prompt");
+        // The file caught up with the words heard, under its own key.
+        let caught = file("Rotating it now.\n", Some(8), false, 9_800);
+        assert_eq!(caught.reply_with_said(Some(&said)).as_deref(), Some("Rotating it now.\n"));
+    }
+
     /// by the one rule the card and the phone share.
     #[test]
     fn live_words_lay_over_the_file_until_it_catches_up() {

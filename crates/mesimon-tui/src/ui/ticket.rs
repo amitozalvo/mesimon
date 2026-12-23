@@ -120,10 +120,13 @@ pub(super) fn author_word(by: &str, app: &App) -> String {
 }
 
 /// Who last wrote note `n`: a helper by the name it wrote under (T-2034),
-/// else `author_word`.
+/// else `author_word` of its last editor, or of who made it where no edit
+/// is recorded (as the phone's page reads it, `control_author`): a note an
+/// assistant made and nobody edited is the assistant's, never `you`.
 pub(super) fn note_author(n: &NoteMeta, app: &App) -> String {
     match n.helper.as_deref() {
         Some(helper) => mesimon_core::text::scrub_cells(helper, false),
+        None if n.edited_by.is_empty() => author_word(&n.created_by, app),
         None => author_word(&n.edited_by, app),
     }
 }

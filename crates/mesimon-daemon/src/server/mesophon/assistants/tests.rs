@@ -1301,13 +1301,13 @@ fn turning_notes_off_replaces_the_offline_copy_at_once() {
     b.d.assistants_tick();
     let first = copies(&mut b);
     let [Some(with_words)] = first.as_slice() else { panic!("one copy: {first:?}") };
-    assert!(with_words.words, "built with notes on");
+    assert_eq!(with_words.words, Some(true), "built with notes on");
 
     // Off: no tick runs between the switch and the frame.
     switch(&mut b, false);
     let replaced = copies(&mut b);
     let [Some(bare)] = replaced.as_slice() else { panic!("replaced at once: {replaced:?}") };
-    assert!(!bare.words);
+    assert_eq!(bare.words, Some(false));
     assert!(cards(&bare.held).iter().all(|c| c.latest.is_none()));
     assert!(bare.at >= with_words.at);
     // What a reader holding the old copy answers under the switches now.
@@ -1325,7 +1325,7 @@ fn turning_notes_off_replaces_the_offline_copy_at_once() {
     // On again, then off while the relay is out of reach: nothing can be
     // sent, and the new connection's first frames replace it, before a tick.
     switch(&mut b, true);
-    assert!(matches!(copies(&mut b).as_slice(), [Some(c)] if c.words));
+    assert!(matches!(copies(&mut b).as_slice(), [Some(c)] if c.words == Some(true)));
     b.d.control.online = false;
     b.d.control.jobs = None;
     switch(&mut b, false);
@@ -1336,7 +1336,7 @@ fn turning_notes_off_replaces_the_offline_copy_at_once() {
     let generation = b.d.control.generation;
     b.d.on_control(generation, NetEvent::Online("relay.example".into(), true, true));
     let after = copies(&mut b);
-    assert!(matches!(after.as_slice(), [Some(c)] if !c.words), "{after:?}");
+    assert!(matches!(after.as_slice(), [Some(c)] if c.words == Some(false)), "{after:?}");
 
     // Offline copy off: no copy is built for a notes switch to replace.
     b.local(LocalAction::AssistantSwitch {
@@ -1505,4 +1505,128 @@ fn the_relay_hears_both_lists_and_both_codes() {
     assert_eq!(devices, vec![phone.keys.id(), seat.keys.id()]);
     assert_eq!(invites.len(), 2, "the phone's code and the assistant's");
     assert_ne!(invites[0], invites[1]);
+}
+
+/// A latest line is the agent's own reply or absent (second audit): with
+/// the notes switch on and no reply yet, a card at the Mac shows the prompt
+/// the agent was given, or an agy agent's intermediate thought, and an
+/// assistant is sent neither, on a live card or in what its offline copy
+/// holds. A reply, in the file or heard live, is the line.
+#[test]
+fn a_latest_line_is_the_agents_own_reply_never_a_prompt_or_a_thought() {
+    use mesimon_core::board::SessionKind;
+    let mut b = bed();
+    let id = b.ticket("Fix the parser", "");
+    let dir = tempfile::tempdir().unwrap();
+    let mut seat = b.connect_assistant("Claude", all_on());
+    let mut n = 0;
+    // The card as a live connection is answered it, and as the offline
+    // copy holds it: one builder, read both ways.
+    let mut latest = |b: &mut Bed, kind: SessionKind, lines: &[serde_json::Value]| {
+        n += 1;
+        // A new file each time: the reader's cache goes by length and mtime.
+        let path = dir.path().join(format!("{n}")).join("transcript_full.jsonl");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let body: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        std::fs::write(&path, body).unwrap();
+        let s = &mut b.d.board.sessions[0];
+        s.ticket = id;
+        s.kind = kind;
+        s.state = SessionState::Running;
+        s.agent_preview_path = None;
+        s.transcript_path = Some(path.display().to_string());
+        let live = b.ask(&mut seat, wire::Request::Board {});
+        let by = b.d.assistant_principal(seat.grant, seat.keys.id()).unwrap();
+        let held = b.d.assistant_board(&by);
+        let (live, held) = (cards(&live)[0].latest.clone(), cards(&held)[0].latest.clone());
+        assert_eq!(live, held, "the offline copy holds the live card's line");
+        // The Mac's own page still reads the prompt or the thought.
+        let mac = b.d.control_words(&b.d.board.sessions[0].clone()).2;
+        (live, mac)
+    };
+    let claude_prompt = serde_json::json!({
+        "type": "user", "uuid": "u1", "timestamp": "2026-01-01T00:00:00Z",
+        "message": {"role": "user", "content": "SECRET-PROMPT rotate the key"}
+    });
+    let claude_reply = serde_json::json!({
+        "type": "assistant", "uuid": "a1", "timestamp": "2026-01-01T00:00:01Z",
+        "message": {"role": "assistant", "content": [{"type": "text", "text": "The key is rotated."}]}
+    });
+    let agy_prompt = serde_json::json!({
+        "step_index": 1, "source": "USER_EXPLICIT", "type": "USER_INPUT",
+        "content": "<USER_REQUEST>\nSECRET-PROMPT rotate the key\n</USER_REQUEST>"
+    });
+    let agy_thought = serde_json::json!({
+        "step_index": 2, "source": "MODEL", "type": "PLANNER_RESPONSE",
+        "thinking": "SECRET-THOUGHT weighing where the key lives."
+    });
+    let agy_reply = serde_json::json!({
+        "step_index": 3, "source": "MODEL", "type": "PLANNER_RESPONSE",
+        "content": "The key is rotated."
+    });
+
+    // A prompt alone, and a prompt after an older reply: no reply stands.
+    for lines in [vec![claude_prompt.clone()], vec![claude_reply.clone(), claude_prompt.clone()]] {
+        let (sent, mac) = latest(&mut b, SessionKind::Claude, &lines);
+        assert_eq!(mac.as_deref(), Some("SECRET-PROMPT rotate the key"), "the Mac's page");
+        assert_eq!(sent, None, "a Claude prompt is not the agent's line");
+    }
+    let (sent, _) = latest(&mut b, SessionKind::Claude, &[claude_prompt.clone(), claude_reply]);
+    assert_eq!(sent.as_deref(), Some("The key is rotated."));
+
+    let (sent, mac) = latest(&mut b, SessionKind::Agy, &[agy_prompt.clone()]);
+    assert_eq!(mac.as_deref(), Some("SECRET-PROMPT rotate the key"), "the Mac's page");
+    assert_eq!(sent, None, "an agy prompt is not the agent's line");
+    let (sent, mac) = latest(&mut b, SessionKind::Agy, &[agy_prompt.clone(), agy_thought.clone()]);
+    assert_eq!(mac.as_deref(), Some("SECRET-THOUGHT weighing where the key lives."));
+    assert_eq!(sent, None, "an agy thought is not a reply");
+    let (sent, _) = latest(&mut b, SessionKind::Agy, &[agy_prompt, agy_thought, agy_reply]);
+    assert_eq!(sent.as_deref(), Some("The key is rotated."));
+
+    // Words the mod heard before the file holds them are the agent's.
+    b.d.board.sessions[0].said =
+        Some(mesimon_core::board::Said { text: "Rotating it now.".into(), at_ms: now_ms() });
+    let (sent, _) = latest(&mut b, SessionKind::Claude, &[claude_prompt]);
+    assert_eq!(sent.as_deref(), Some("Rotating it now."));
+}
+
+/// A latest line loses its attachments before it is cut to a line's
+/// length (second audit): a link the cut falls inside, past the line's
+/// first 180 characters, leaves no `[sales.csv](mesimon-` behind, and a
+/// reply that opens on a picture reads from its first words.
+#[test]
+fn a_latest_line_is_cut_after_its_attachments_are_gone() {
+    let mut b = bed();
+    let id = b.ticket("Fix the parser", "");
+    let dir = tempfile::tempdir().unwrap();
+    let mut seat = b.connect_assistant("Claude", all_on());
+    let sheet = mesimon_core::attachment::target(ulid::Ulid::new());
+    let lead = "word ".repeat(37);
+    assert_eq!(lead.len(), 185);
+    let mut n = 0;
+    for (reply, want) in [
+        (format!("{lead}[sales.csv]({sheet}) and the rest"), "word word word"),
+        (format!("{lead}[sales.csv](<{sheet}>) and the rest"), "word word word"),
+        (format!("![Image #1]({sheet})\n\nThe numbers are in."), "The numbers are in."),
+    ] {
+        n += 1;
+        let path = dir.path().join(format!("{n}.jsonl"));
+        let line = serde_json::json!({
+            "type": "assistant", "uuid": "a1", "timestamp": "2026-01-01T00:00:01Z",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": reply}]}
+        });
+        std::fs::write(&path, format!("{line}\n")).unwrap();
+        let s = &mut b.d.board.sessions[0];
+        s.ticket = id;
+        s.state = SessionState::Running;
+        s.transcript_path = Some(path.display().to_string());
+        let board = b.ask(&mut seat, wire::Request::Board {});
+        let latest = cards(&board)[0].latest.clone().expect("a reply's line");
+        for leak in ["sales", "csv", "mesimon", "[", "](", "<", "Image"] {
+            assert!(!latest.contains(leak), "{leak:?} in {latest:?}");
+        }
+        assert!(latest.starts_with(want), "{latest:?}");
+        assert!(latest.len() <= mesimon_core::mesophon::LINE_MAX_BYTES);
+        assert!(latest.ends_with("in.") || latest.len() > 180, "cut at the cap: {latest:?}");
+    }
 }
