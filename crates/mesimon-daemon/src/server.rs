@@ -26687,6 +26687,7 @@ impl Daemon {
                         || landing;
                     if let Some(closed) = crate::forge::closing(before, &set).filter(|_| merged) {
                         self.crown_watch_merged.insert(t, true);
+                        self.watch_landing_told(t);
                         words.push(closed);
                     }
                 }

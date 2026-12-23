@@ -70297,7 +70297,9 @@ The relay's own test runs this flow through the real `mesimon daemon`
   landing is read at all: the PRs whose merge the pass left to the flags are kept in `watch_queued`,
   and `hear_lost_landings` says them as the forge's news (`merged #2`; `its branch merged` where a
   restart lost a landing git alone saw). In a running daemon a reading of git's alone that fell back
-  before the tick is still no merge. The pass writes `crown.json` before
+  before the tick is still no merge. A line that already said the landing (`the rest merged`, any
+  news beside it) empties `watch_queued` (`watch_landing_told`), and a PR the restored `forge.json`
+  still holds open is left to the read that finds it merged. The pass writes `crown.json` before
   `forge.json`: a daemon that dies between the two reads the edges again rather than losing them.
 - **A merge git saw first.** The flags can wake the crown while the forge's last read still says
   open, on a ticket of one PR too. The watch then ends at the read that finds it merged, up to a

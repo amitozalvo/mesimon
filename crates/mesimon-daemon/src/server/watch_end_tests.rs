@@ -704,18 +704,60 @@ fn a_merge_said_late_keeps_the_watch_for_an_open_pr() {
 }
 
 /// A daemon that died between `crown.json` and `forge.json` reads the merge's
-/// edge again, and says it once.
+/// edge again, and says it once, whether that read or the tick comes first.
 #[test]
 fn a_merge_whose_edge_is_read_again_is_said_once() {
-    let mut b = watched("edge-again");
+    for tick_first in [false, true] {
+        let mut b = watched("edge-again");
+        legs(&mut b, &[("api", "h1")]);
+        pass(&mut b, &[api(Open)]);
+        let (_, forge) = saved(&b);
+        pass(&mut b, &[api(Merged)]);
+        let (crown, _) = saved(&b);
+        let mut b = restarted(&b, &crown, &forge);
+        if tick_first {
+            sampled(&mut b, "h9", false);
+            assert_eq!(tick(&mut b), "", "the read to come says it");
+            assert!(stands(&b));
+        }
+        let said = pass(&mut b, &[api(Merged)]);
+        assert!(said.contains("merged #1"), "tick first {tick_first}: {said}");
+        sampled(&mut b, "h9", false);
+        assert_eq!(tick(&mut b), "", "tick first {tick_first}");
+        assert!(!stands(&b), "tick first {tick_first}");
+    }
+}
+
+/// A line that said the landing before the tick could leaves nothing to say
+/// when the branch then moves on: `the rest merged`, the branch having moved
+/// before that read or after it, or any other news beside the landing.
+#[test]
+fn a_landing_said_in_another_line_is_not_said_again() {
+    for moved_first in [false, true] {
+        let mut b = watched("rest-merged");
+        legs(&mut b, &[("api", "h1")]);
+        pass(&mut b, &[api(Open), web(Open)]);
+        if moved_first {
+            assert_eq!(pass(&mut b, &[api(Merged), web(Open)]), "");
+            sampled(&mut b, "h9", false);
+        }
+        let said = pass(&mut b, &[api(Merged), web(Closed)]);
+        assert!(said.contains("closed #2, the rest merged"), "{moved_first}: {said}");
+        sampled(&mut b, "h9", false);
+        assert_eq!(tick(&mut b), "", "moved first {moved_first}");
+        assert!(!stands(&b), "moved first {moved_first}");
+    }
+
+    let approved = Pr { review: mesimon_core::forge::Review::Approved, ..web(Open) };
+    let mut b = watched("beside-news");
     legs(&mut b, &[("api", "h1")]);
-    pass(&mut b, &[api(Open)]);
-    let (_, forge) = saved(&b);
-    pass(&mut b, &[api(Merged)]);
-    let (crown, _) = saved(&b);
-    let mut b = restarted(&b, &crown, &forge);
-    assert!(pass(&mut b, &[api(Merged)]).contains("merged #1"));
+    pass(&mut b, &[api(Open), web(Open)]);
+    let said = pass(&mut b, &[api(Merged), approved.clone()]);
+    assert!(said.contains("merge_state merged") && said.contains("approved #2"), "{said}");
     sampled(&mut b, "h9", false);
     assert_eq!(tick(&mut b), "");
+    assert!(stands(&b), "#2 is open");
+    let said = pass(&mut b, &[api(Merged), Pr { state: Closed, ..approved }]);
+    assert!(said.contains("closed #2, the rest merged"), "{said}");
     assert!(!stands(&b));
 }
