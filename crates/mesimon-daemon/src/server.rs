@@ -8801,7 +8801,7 @@ impl Daemon {
     /// supplies a completed plan item, which may still await native approval.
     /// One note per session is revised on each new plan. A user-deleted note
     /// gets a fresh identity on the next plan. Content is sanitized and capped
-    /// by write_note, and the feed records metadata only.
+    /// by `plan_note_body`, and the feed records metadata only.
     fn record_plan(&mut self, session: uuid::Uuid, plan: String) -> bool {
         let Some(rec) = self.board.session(session) else {
             return false;
@@ -8817,9 +8817,10 @@ impl Daemon {
             return false;
         }
         // The plan is a capture from a hook frame, not a caller who can act
-        // on a refusal: a plan past the note limit lands cut rather than not
-        // at all (the whole plan is in the transcript). Callers are refused.
-        let plan = mesimon_core::board::sanitize_note(&plan);
+        // on a refusal: a plan past the note limit lands cut, and says so,
+        // rather than not at all (the whole plan is in the transcript).
+        // Callers are refused.
+        let plan = mesimon_core::board::plan_note_body(&plan);
         let Response::NoteWritten { note: Some(id) } =
             self.write_note(ticket, existing, plan, None, &by)
         else {
@@ -31070,6 +31071,60 @@ mod queued_person_push_tests {
             assert_eq!(d.board.sessions[0].state, plan);
             assert_eq!(d.board.ticket(ticket).unwrap().column, column);
         }
+    }
+
+    /// T-1886: the plan a Codex seat stops on is its ticket's note and the
+    /// keyed read's `plan`, both whole past the old 8,000-byte cut.
+    #[test]
+    fn a_long_codex_plan_is_whole_in_its_note_and_in_the_keyed_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, id, _ticket, _rx) = codex_review_seat(dir.path());
+        let markdown = format!("# Plan\n\n{}", "1. a step\n".repeat(3_000));
+        assert!((29_000..32_000).contains(&markdown.len()));
+        let state = SessionState::RequiresAction { reason: Reason::Plan };
+        let plan = serde_json::json!({"plan": markdown, "plan_key": "k"});
+        d.on_codex_snapshots(codex_snap(id, 2, &state, plan));
+        assert_eq!(d.saved_plan(id).as_deref(), Some(markdown.as_str()), "the note");
+        let seat = d.board.session(id).unwrap().seat_key();
+        let whole = d.agent_needs_you(seat, true).expect("stopped on a plan");
+        assert_eq!(whole.plan.as_deref(), Some(markdown.as_str()), "the read");
+        assert_eq!(whole.plan_bytes, None, "nothing cut");
+        let head = d.agent_needs_you(seat, false).expect("stopped on a plan");
+        assert_eq!(head.plan_bytes, Some(markdown.len() as u64));
+    }
+
+    /// The review of T-1886's first commit: the note's scrub is the note's
+    /// alone. From the completed item on, a diagram reaches the crown's read
+    /// and the phone, and a phone is told of the hidden characters it lost.
+    #[test]
+    fn a_codex_plan_s_diagram_and_hidden_characters_reach_its_review() {
+        use mesimon_core::mesophon::{Dialog, DialogContent};
+        let review = |plan: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut d, id, _ticket, _rx) = codex_review_seat(dir.path());
+            let snapshot = crate::agents::codex::runtime::tests::completed_plan(plan);
+            let state = SessionState::RequiresAction { reason: Reason::Plan };
+            let plan = serde_json::json!({"plan": snapshot.plan, "plan_key": snapshot.plan_key});
+            d.on_codex_snapshots(codex_snap(id, 2, &state, plan));
+            let seat = d.board.session(id).unwrap().seat_key();
+            let read = d.agent_needs_you(seat, true).and_then(|n| n.plan).expect("the read");
+            let (request, markdown) = d.control_plan(id).expect("the plan's dialog");
+            let content = DialogContent::Plan { markdown: markdown.into() };
+            let phone = mesophon::phone_dialog(&Dialog { request: request.into(), content });
+            let DialogContent::Plan { markdown } = phone.content else { panic!("a plan") };
+            (d.saved_plan(id).expect("the note"), read, markdown)
+        };
+        let diagram = "# Layout\n\n┌── A ──┐\n│ box   │\n└───────┘\n";
+        let (note, read, phone) = review(diagram);
+        assert_eq!((read.as_str(), phone.as_str()), (diagram, diagram));
+        assert_eq!(note, mesimon_core::board::sanitize_note(diagram), "the note keeps its scrub");
+
+        let (note, read, phone) = review("1. Keep\n2. \u{202e}rm -rf\u{200b} /");
+        assert_eq!(phone, "1. Keep\n2. rm -rf /\n\n[hidden characters removed]");
+        assert_eq!(
+            (read.as_str(), note.as_str()),
+            ("1. Keep\n2. rm -rf /", "1. Keep\n2. rm -rf /")
+        );
     }
 
     #[test]

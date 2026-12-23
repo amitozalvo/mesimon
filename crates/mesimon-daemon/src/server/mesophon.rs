@@ -13510,7 +13510,7 @@ fn trim_permissions(ticket: &mut api::Ticket, bytes: &mut usize) -> Option<()> {
 /// a plan's head, as long as the dialog's JSON stays within
 /// `PHONE_DIALOG_MAX_BYTES`, marked cut, and its request the one an answer
 /// binds to.
-fn phone_dialog(dialog: &api::Dialog) -> api::Dialog {
+pub(super) fn phone_dialog(dialog: &api::Dialog) -> api::Dialog {
     phone_dialog_within(dialog, PHONE_DIALOG_MAX_BYTES)
 }
 

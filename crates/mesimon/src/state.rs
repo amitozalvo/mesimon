@@ -9,6 +9,7 @@ use anyhow::{bail, Context, Result};
 use mesimon_core::board::{SessionKind, SessionRecord};
 use mesimon_core::command::{Command, Envelope, Response, PROTOCOL_VERSION};
 use mesimon_core::Principal;
+use mesimon_daemon::agents::codex::SNAPSHOT_MAX_BYTES;
 use mesimon_daemon::agents::{ObservationMode, ResumePolicy};
 use mesimon_daemon::state_replay::{replay, Scenario};
 use serde_json::{json, Value};
@@ -132,14 +133,16 @@ fn codex_runtime(path: &Path, session: &SessionRecord, now_ms: u64) -> Value {
     let mut modified = None;
     let read = std::fs::File::open(path).and_then(|file| {
         modified = file.metadata().ok().and_then(|meta| meta.modified().ok());
-        file.take(65_537).read_to_end(&mut bytes)
+        file.take(SNAPSHOT_MAX_BYTES + 1).read_to_end(&mut bytes)
     });
     match read {
         Err(error) => {
             return json!({"status": if error.kind() == std::io::ErrorKind::NotFound {
             "missing" } else { "unreadable" }, "observed": false})
         }
-        Ok(_) if bytes.len() > 65_536 => return json!({"status": "oversized", "observed": false}),
+        Ok(_) if bytes.len() as u64 > SNAPSHOT_MAX_BYTES => {
+            return json!({"status": "oversized", "observed": false})
+        }
         _ => {}
     }
     let Ok(mut snapshot) =
@@ -518,7 +521,7 @@ mod tests {
         snapshot.sequence = 1;
         save(&snapshot);
         assert_eq!(codex_runtime(&path, &record, 3_100)["status"], "older_sequence");
-        std::fs::write(&path, vec![b' '; 65_537]).unwrap();
+        std::fs::write(&path, vec![b' '; SNAPSHOT_MAX_BYTES as usize + 1]).unwrap();
         assert_eq!(codex_runtime(&path, &record, 3_100)["status"], "oversized");
         std::fs::remove_file(path).unwrap();
     }

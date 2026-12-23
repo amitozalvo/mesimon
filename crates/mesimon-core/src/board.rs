@@ -2990,6 +2990,30 @@ pub fn sanitize_note(raw: &str) -> String {
     cap_bytes(&scrub_cells(raw, true), NOTE_MAX_BYTES).to_string()
 }
 
+/// A captured plan within [`NOTE_MAX_BYTES`] (T-1886): whole, or past it a
+/// head and a line that says how much is there. No caller stands behind a
+/// capture to act on a refusal, and a tail dropped in silence was reviewed as
+/// the whole plan. The characters are the agent's own: a dialog's readers
+/// scrub for themselves, and a phone says what its scrub took. Its own output
+/// passes through it unchanged.
+pub fn cap_plan(plan: &str) -> String {
+    if plan.len() <= NOTE_MAX_BYTES {
+        return plan.into();
+    }
+    let whole = plan.len();
+    let mark =
+        |head: usize| format!("\n\n… the plan is cut here: its first {head} bytes of {whole}");
+    // `whole` has at least the digits any head has, so its mark is the room.
+    let head = crate::text::cap_bytes(plan, NOTE_MAX_BYTES - mark(whole).len());
+    format!("{head}{}", mark(head.len()))
+}
+
+/// A captured plan as its ticket note keeps it: scrubbed as every note is
+/// (`sanitize_note`), then [`cap_plan`].
+pub fn plan_note_body(raw: &str) -> String {
+    cap_plan(&crate::text::scrub_cells(raw, true))
+}
+
 /// A writer can save the body and crash before saving the incremented
 /// metadata revision. Both halves identify what an agent actually read.
 pub fn note_revision(rev: u64, body: &str) -> String {
@@ -7353,6 +7377,24 @@ mod tests {
         for new in ["אא", "א\r\r"] {
             let error = edit_note_passage(&exact, "א", new).unwrap_err();
             assert!(error.contains("32770") && error.contains("32768"), "{error}");
+        }
+    }
+
+    /// T-1886: a captured plan is whole to the note cap, and past it ends in
+    /// a line that says the cut, within the cap; its output is a fixed point,
+    /// since the Codex runtime and the daemon both apply it.
+    #[test]
+    fn a_plan_past_the_note_cap_says_it_was_cut_and_by_how_much() {
+        let exact = "x".repeat(NOTE_MAX_BYTES);
+        assert_eq!(plan_note_body(&exact), exact);
+        for unit in ["x", "ש", "🚀"] {
+            let long = unit.repeat(NOTE_MAX_BYTES / unit.len() + 1);
+            let cut = plan_note_body(&long);
+            assert!(cut.len() <= NOTE_MAX_BYTES, "{}", cut.len());
+            let (head, mark) = cut.split_once("\n\n… the plan is cut here: ").expect("marked");
+            assert!(long.starts_with(head) && !head.is_empty());
+            assert_eq!(mark, format!("its first {} bytes of {}", head.len(), long.len()));
+            assert_eq!(plan_note_body(&cut), cut);
         }
     }
 

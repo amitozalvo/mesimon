@@ -70428,3 +70428,29 @@ ci only. The first three are the ones the T-1877 block above left to this ticket
   over. `agy_crown_wakes_with_rules_only_when_history_is_missing` is a flake of main's: `get_ticket`
   answers `session has exited`, 5 of 16 alone with main's fake, 2 of 6 with this one. Not fixed here.
   Not run: `live.py` itself against Docker and a real daemon.
+
+## A Codex plan is kept whole to the note cap (T-1886, 2026-12-23)
+
+- **What was wrong.** T-1880's plan was cut at 8,000 bytes, mid-word and in silence, in its note and in
+  `needs_you.plan` alike. The cut was the board's: the Codex runtime bounded the completed plan item as it
+  put it on the snapshot (`Observation::apply`), before the note or the dialog saw it. The plan's key was
+  the cut text's hash, so a revision that differed only past the cut was never recorded.
+- **Now.** The snapshot carries the plan to the note cap (32 KiB). Past it, the plan ends
+  in `… the plan is cut here: its first N bytes of M`. The key is the whole plan's. The ledger
+  no longer cuts a plan at `MAX_PREVIEW_CHARS`, which was silent too; a reply still is.
+- **The snapshot's plan is bounded, never scrubbed** (`board::cap_plan`; found by the review of the first
+  commit). It is the dialog's only copy: with the note's `scrub_cells` on it, `get_ticket plan=true` and
+  the phone lost a diagram's box lines, and the phone, comparing two clean strings, no longer said
+  `[hidden characters removed]`. The note's scrub is `record_plan`'s alone (`plan_note_body`).
+- **A snapshot is read up to 256 KiB** (`SNAPSHOT_MAX_BYTES`), from 64, by the daemon and `mesimon state`
+  alike. JSON escapes a control byte to six, and a snapshot refused for its size would leave the seat
+  unobserved.
+- **Claude and agy.** Neither had the 8,000-byte cut. `record_plan` cut a Claude plan at 32 KiB in
+  silence and now says so, while the keyed read keeps its 64 KiB. agy's note already said its cut, in its
+  own words, which its review compares byte for byte, so they are unchanged.
+- **A Codex seat already running keeps its old runtime**, and so the old cut, until it is next started.
+- **Tests:** `codex::runtime`'s `a_long_plan_is_published_whole_to_the_note_cap_and_a_longer_one_says_its_cut`,
+  `codex`'s `a_snapshot_with_the_longest_plan_is_read` (both failed before),
+  `server`'s `a_long_codex_plan_is_whole_in_its_note_and_in_the_keyed_read` and
+  `a_codex_plan_s_diagram_and_hidden_characters_reach_its_review`,
+  `board`'s `a_plan_past_the_note_cap_says_it_was_cut_and_by_how_much`. No live Codex run was made.

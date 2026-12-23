@@ -351,7 +351,8 @@ pub struct Update {
     pub reply_key: Option<String>,
     /// A completed compaction item reported by this update on the selected thread.
     pub compaction_item: Option<String>,
-    /// Only a completed `plan` item supplies authoritative plan text.
+    /// Only a completed `plan` item supplies authoritative plan text, whole:
+    /// the snapshot bounds it and says what it cut (T-1886).
     pub plan: Option<String>,
     pub activity: Option<String>,
     /// A message or plan this update completed while no call is running
@@ -1070,12 +1071,11 @@ impl Ledger {
                 if terminal {
                     update.settled = self.items.is_empty();
                     if let Some(text) = string(item, "text") {
-                        let text = text.chars().take(MAX_PREVIEW_CHARS).collect();
                         if kind == "plan" {
                             self.completed_plan = true;
-                            update.plan = Some(text);
+                            update.plan = Some(text.into());
                         } else {
-                            update.reply = Some(text);
+                            update.reply = Some(text.chars().take(MAX_PREVIEW_CHARS).collect());
                             update.reply_key = Some(id.into());
                         }
                     }

@@ -1653,9 +1653,10 @@ impl Observation {
         // The request a card may answer (T-846), while it stands.
         self.snapshot.request = update.ask;
         if let Some(plan) = &update.plan {
-            let text = bound_text(plan.clone(), 8000);
-            self.snapshot.plan_key = Some(format!("{:x}", Sha256::digest(text.as_bytes())));
-            self.snapshot.plan = Some(text);
+            // The key is the whole plan's: a revision past the cut is new.
+            self.snapshot.plan_key = Some(format!("{:x}", Sha256::digest(plan.as_bytes())));
+            // Bounded, never scrubbed: this is the dialog's text too.
+            self.snapshot.plan = Some(mesimon_core::board::cap_plan(plan));
         }
         if let Some(text) = update.reply.or(update.plan) {
             self.preview.text = Some(bound_text(text, 40_000));
@@ -2177,6 +2178,15 @@ pub(crate) mod tests {
             )
             .unwrap();
         observer
+    }
+
+    /// The snapshot of a selected thread whose turn completed `plan`.
+    pub(crate) fn completed_plan(plan: &str) -> Snapshot {
+        let mut observer = selected();
+        event(&mut observer, "main", "turn/started", json!({"turn":{"id":"turn"}}));
+        let item = json!({"turnId":"turn","item":{"id":"plan","type":"plan","text":plan}});
+        event(&mut observer, "main", "item/completed", item);
+        observer.snapshot
     }
 
     fn event(observer: &mut Observation, thread: &str, method: &str, mut params: Value) {
@@ -3849,6 +3859,35 @@ else:
         assert_eq!(observation.preview.reply_key, reply_key);
         assert_eq!(observation.snapshot.plan_key, plan_key);
         assert_eq!(observation.snapshot.plan.as_deref(), Some(plan));
+    }
+
+    /// T-1886: a plan past the old 8,000-byte cut reaches the board whole,
+    /// one past the note cap says how much of it is there, and a revision
+    /// that differs only past the cut is a plan of its own.
+    #[test]
+    fn a_long_plan_is_published_whole_to_the_note_cap_and_a_longer_one_says_its_cut() {
+        use mesimon_core::board::NOTE_MAX_BYTES;
+        let mut observer = selected();
+        event(&mut observer, "main", "turn/started", json!({"turn":{"id":"turn"}}));
+        let mut complete = |id: &str, plan: &str| {
+            let item = json!({"turnId":"turn","item":{"id":id,"type":"plan","text":plan}});
+            event(&mut observer, "main", "item/completed", item);
+            (observer.snapshot.plan.clone().unwrap(), observer.snapshot.plan_key.clone().unwrap())
+        };
+        let just_over = format!("# Plan\n\n{}\nNo implementation yet.", "a step\n".repeat(1_140));
+        assert!((8_001..8_100).contains(&just_over.len()), "{}", just_over.len());
+        assert_eq!(complete("over", &just_over).0, just_over);
+        // Two bytes a character: the cap is bytes, never characters.
+        let full = "ש".repeat(NOTE_MAX_BYTES / 2);
+        assert_eq!(complete("full", &full).0, full);
+        let long = format!("{full}{full}{full}");
+        let (cut, key) = complete("long", &long);
+        assert!(cut.len() <= NOTE_MAX_BYTES, "{}", cut.len());
+        let (head, mark) = cut.split_once("\n\n… the plan is cut here: ").expect("marked");
+        assert!(long.starts_with(head));
+        assert_eq!(mark, format!("its first {} bytes of {}", head.len(), long.len()));
+        let (_, revised) = complete("revised", &format!("{long}!"));
+        assert_ne!(revised, key, "a change past the cut is a new plan");
     }
 
     /// T-843: the runtime's audit releases a closed turn that stale

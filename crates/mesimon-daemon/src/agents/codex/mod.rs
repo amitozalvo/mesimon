@@ -1305,6 +1305,11 @@ fn stat_snapshot(path: &Path) -> Option<(ContentStamp, Option<std::time::SystemT
     Some((ContentStamp::from_meta(&meta), meta.modified().ok()))
 }
 
+/// The most of a snapshot file a reader takes. A plan is a note's 32 KiB at
+/// most, and JSON escapes a control byte to six; the rest is the 64 KiB
+/// every other field had (T-1886).
+pub const SNAPSHOT_MAX_BYTES: u64 = 6 * mesimon_core::board::NOTE_MAX_BYTES as u64 + 64 * 1024;
+
 /// Read and parse the snapshot file at `path` alongside the exact descriptor's
 /// content stamp and `modified` time, or `None` when missing. Oversized or
 /// malformed files still cache `None` under their content stamp until replaced.
@@ -1317,7 +1322,9 @@ fn read_snapshot(
     let stamp = ContentStamp::from_meta(&meta);
     let modified = meta.modified().ok();
     let mut data = Vec::new();
-    if file.take(65537).read_to_end(&mut data).is_err() || data.len() > 65536 {
+    if file.take(SNAPSHOT_MAX_BYTES + 1).read_to_end(&mut data).is_err()
+        || data.len() as u64 > SNAPSHOT_MAX_BYTES
+    {
         return Some((stamp, modified, None));
     }
     Some((stamp, modified, serde_json::from_slice(&data).ok()))
@@ -2167,6 +2174,18 @@ mod tests {
             answer_offer: None,
             resumed_side_parent: None,
         }
+    }
+
+    /// T-1886: a plan at the note cap whose every byte JSON escapes is still
+    /// a snapshot the daemon reads; one it refused would blind the seat.
+    #[test]
+    fn a_snapshot_with_the_longest_plan_is_read() {
+        let path = std::env::temp_dir().join(format!("msmn-cdx-plan-{}", std::process::id()));
+        let plan = "\u{1}".repeat(mesimon_core::board::NOTE_MAX_BYTES);
+        write_json(&path, &Snapshot { plan: Some(plan.clone()), ..snapshot(1) }).unwrap();
+        let read = read_snapshot(&path).and_then(|(_, _, snapshot)| snapshot);
+        std::fs::remove_file(&path).ok();
+        assert_eq!(read.and_then(|snapshot| snapshot.plan), Some(plan));
     }
 
     /// T-688: an unchanged file is reported from the last parse, a rewrite
