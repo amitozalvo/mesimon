@@ -26555,8 +26555,7 @@ impl Daemon {
                 if let Some(old) = &mut old {
                     mesimon_core::forge::mark_aside(old, marks);
                 }
-                let had = old.as_deref().unwrap_or_default();
-                crate::forge::remark(&mut set, marks, had, self.forge.deferred.get(&t));
+                crate::forge::remark(&mut set, marks);
             }
             self.forge.forget_aside_conflicts(t, &set);
             if old.is_none() && set.is_empty() && !read.contains(&t) {
@@ -26611,8 +26610,11 @@ impl Daemon {
             // since says its settled state (T-769).
             self.forge.opens(t, &set);
             let unchanged = self.forge.sets.get(&t) == Some(&set);
-            let edge =
-                old.as_ref().map(|old| crate::forge::edge(old, &set, &held, sample.reads_envs));
+            let edge = old.as_ref().map(|old| {
+                let mut edge = crate::forge::edge(old, &set, &held, sample.reads_envs);
+                self.forge.had_already(t, old, &set, &mut edge);
+                edge
+            });
             // A ticket's first read is a baseline, but a PR in it its reads
             // never held is an opening all the same (T-782): a worker's
             // first turn can open one before any read of its ticket, and

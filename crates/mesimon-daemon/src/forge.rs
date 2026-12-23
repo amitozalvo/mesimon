@@ -739,20 +739,62 @@ pub fn freed(before: &[Pr], after: &[Pr]) -> Edge {
 
 /// Lays the ticket's marks as they are now on `set`, read or held under
 /// others, and takes back the proofs they leave no ground for
-/// (`lacks::unexcuse`, T-2055). `had` is the ticket's reading before it and
-/// `held` its arrival still to come: an environment reached in both and not
-/// held has had its arrival, and unsaying it would make a second. True where
-/// a proof was taken back.
-pub fn remark(set: &mut [Pr], marks: &[String], had: &[Pr], held: Option<&Deferred>) -> bool {
+/// (`lacks::unexcuse`, T-2055).
+pub fn remark(set: &mut [Pr], marks: &[String]) {
     let before = set.to_vec();
     forge::mark_aside(set, marks);
-    if before == *set {
-        return false;
+    if before != *set {
+        lacks::unexcuse(&before, set);
     }
-    let mut stands = arrived_envs(had);
-    let now = arrived_envs(set);
-    stands.retain(|e| now.contains(e) && !held.is_some_and(|h| h.deployed.contains(e)));
-    lacks::unexcuse(&before, set, &stands)
+}
+
+/// A merged PR as an arrival had stood on it: its repository, number and
+/// merge commit.
+type MergeKey = (String, u64, String);
+
+/// An arrival in one environment the ticket has had, whose proof has lapsed
+/// since (T-2055): `Pr::lacks` says what is proven now, and this what was
+/// already said and moved, so the proof made again on the same deployment is
+/// no second arrival. It holds no card and excuses no repository.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Had {
+    pub env: String,
+    /// Every merged PR of the ticket then, one set aside too.
+    pub merges: Vec<MergeKey>,
+    /// Those of them deployed there.
+    pub there: Vec<MergeKey>,
+}
+
+impl Had {
+    fn key(p: &Pr) -> MergeKey {
+        (p.repo.clone(), p.number, p.merge_oid.clone())
+    }
+
+    fn of(env: &str, set: &[Pr]) -> Self {
+        let merged = || set.iter().filter(|p| p.state == PrState::Merged);
+        let there = merged().filter(|p| p.deployed.iter().any(|e| e == env));
+        Had {
+            env: env.into(),
+            merges: merged().map(Self::key).collect(),
+            there: there.map(Self::key).collect(),
+        }
+    }
+
+    /// Whether `set` tells of nothing since but its proofs: no PR it waits
+    /// for is open, none merged that was not merged then, and each is where
+    /// it was. Anything else is waited for anew, and its arrival is news.
+    fn stands(&self, set: &[Pr]) -> bool {
+        forge::counted(set).all(|p| match p.state {
+            PrState::Merged => {
+                let key = Self::key(p);
+                self.merges.contains(&key)
+                    && p.deployed.contains(&self.env) == self.there.contains(&key)
+            }
+            PrState::Closed => true,
+            PrState::Open | PrState::Draft => false,
+        })
+    }
 }
 
 /// A finished arrival a pass held back (T-1275): the merge, and the
@@ -2559,9 +2601,35 @@ pub struct State {
     /// what arrived. In `forge.json`: the edge that brought it is not seen
     /// again.
     pub deferred: HashMap<ulid::Ulid, Deferred>,
+    /// Each ticket's arrivals already had whose proof has lapsed (`Had`,
+    /// T-2055). One whose proof stands is read off the set itself. In
+    /// `forge.json`: a restart must not have them again.
+    pub had: HashMap<ulid::Ulid, Vec<Had>>,
 }
 
 impl State {
+    /// Takes out of `edge`, the one between `old` and `new`, the arrivals the
+    /// ticket has had (T-2055), and keeps those whose proof is not in `new`.
+    /// What `old` had reached was had when it was read, unless it is still
+    /// held back (`deferred`).
+    pub fn had_already(&mut self, t: ulid::Ulid, old: &[Pr], new: &[Pr], edge: &mut Edge) {
+        let mut had = self.had.remove(&t).unwrap_or_default();
+        let held = self.deferred.get(&t).map(|d| d.deployed.as_slice()).unwrap_or_default();
+        for env in arrived_envs(old).iter().filter(|e| !held.contains(e)) {
+            had.retain(|h| h.env != *env);
+            had.push(Had::of(env, old));
+        }
+        had.retain(|h| h.stands(new));
+        let again = |env: &String| had.iter().any(|h| h.env == *env);
+        edge.deployed.retain(|env| !again(env));
+        edge.lacking.retain(|(_, env)| !again(env));
+        let now = arrived_envs(new);
+        had.retain(|h| !now.contains(&h.env));
+        if !had.is_empty() {
+            self.had.insert(t, had);
+        }
+    }
+
     /// Explicitly owed reads (such as a newly named PR) still run. An
     /// empty set from a partial or missing first read proves nothing. A PR
     /// set aside (T-2055) is waited for by nothing here either.
@@ -2901,6 +2969,7 @@ impl State {
         self.unfound.retain(|t, _| live.contains(t));
         self.warm.retain(|t, _| live.contains(t));
         self.deferred.retain(|t, _| live.contains(t));
+        self.had.retain(|t, _| live.contains(t));
         self.waits.retain(|t, _| live.contains(t));
         // And the merge commits no kept set names (T-838): the two maps
         // grew by every PR ever merged, were written whole to `forge.json`
@@ -3243,6 +3312,10 @@ pub struct ForgeFile {
     /// none: nothing was held.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub deferred: BTreeMap<ulid::Ulid, Deferred>,
+    /// `State::had` (T-2055), for tickets with a set. An older file has
+    /// none, and what its sets had reached is read off them.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub had: BTreeMap<ulid::Ulid, Vec<Had>>,
 }
 
 impl ForgeFile {
@@ -3293,7 +3366,13 @@ impl ForgeFile {
             .filter(|(t, _)| state.sets.contains_key(t))
             .map(|(t, d)| (*t, d.clone()))
             .collect();
-        ForgeFile { schema_version: FORGE_SCHEMA, sets, commits, conflicts, deferred }
+        let had = state
+            .had
+            .iter()
+            .filter(|(t, _)| state.sets.contains_key(t))
+            .map(|(t, h)| (*t, h.clone()))
+            .collect();
+        ForgeFile { schema_version: FORGE_SCHEMA, sets, commits, conflicts, deferred, had }
     }
 
     /// No sets, at this build's schema: what an absent file reads as.
@@ -3347,6 +3426,11 @@ impl State {
         for (t, held) in file.deferred {
             if self.sets.contains_key(&t) {
                 self.deferred.insert(t, held);
+            }
+        }
+        for (t, had) in file.had {
+            if self.sets.contains_key(&t) {
+                self.had.insert(t, had);
             }
         }
         for c in file.commits {

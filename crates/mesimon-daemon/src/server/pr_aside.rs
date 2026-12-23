@@ -67,24 +67,20 @@ impl Daemon {
         let marks = self.board.ticket(t).map(|x| x.prs_aside.clone()).unwrap_or_default();
         let Some(set) = self.forge.sets.get_mut(&t) else { return Response::Ok };
         let before = set.clone();
-        // A proof that rested on this PR's merge goes with it, in
-        // `forge.json` too: no arrival, held or to come, stands on it.
-        let held = self.forge.deferred.get(&t);
-        let unproven = crate::forge::remark(set, &marks, &before, held);
-        if !aside {
-            if unproven {
-                self.persist_forge();
-            }
-            return Response::Ok;
-        }
-        let edge = crate::forge::freed(&before, set);
-        let arrives = edge.any() && !archived;
-        if arrives {
+        // A proof that rested on this PR's merge goes with it: no arrival,
+        // held or to come, stands on it. One already had stays had.
+        crate::forge::remark(set, &marks);
+        let after = set.clone();
+        let mut edge = crate::forge::freed(&before, &after);
+        self.forge.had_already(t, &before, &after, &mut edge);
+        if aside && edge.any() && !archived {
             self.forge_arrival(t, &edge, ArrivalBy::SetAside);
         }
-        if arrives || unproven {
-            // A held one is kept in `forge.json`, as a read's is.
-            self.persist_forge();
+        // What the press took back and what it left held are in `forge.json`,
+        // as a read's are.
+        self.persist_forge();
+        if !aside {
+            return Response::Ok;
         }
         // What waited for this PR alone: a crown's watch, an archive's tree.
         if self.end_settled_watches() {

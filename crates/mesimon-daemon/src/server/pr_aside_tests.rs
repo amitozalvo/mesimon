@@ -695,6 +695,130 @@ fn a_press_after_the_arrival_makes_no_second_one() {
     assert_eq!(column(&b), "IN PROGRESS");
 }
 
+/// An arrival had is had, though what excused `app` lapsed since: the newer
+/// merge set aside, a read that cannot say how the older one's pipeline
+/// stands proves nothing, and the one that can finds the same deployment. A
+/// restart between the two is no news either.
+#[cfg(unix)]
+#[test]
+fn a_proof_lost_and_made_again_is_no_second_arrival() {
+    use mesimon_core::forge::Forge::GitLab;
+    for restart in [false, true] {
+        let mut b = forge_bed("lapsed-proof", "h1");
+        quiet(&mut b);
+        let mut rules = excused_by_the_newer(&mut b, true);
+        whole_pass(&mut b, GitLab, &APPS, &rules);
+        assert_eq!(column(&b), "PRODUCTION");
+        b.d.board.ticket_mut(b.worker).unwrap().column = "IN PROGRESS".into();
+        press(&mut b, NEWER, true);
+        rules[1].1 = "no answer";
+        whole_pass(&mut b, GitLab, &APPS, &rules);
+        assert!(excused(&b, "o/app", 1).is_empty(), "its pipeline is not known");
+        if restart {
+            let file = serde_json::to_string(&crate::forge::ForgeFile::of(&b.d.forge)).unwrap();
+            let marks = marks(&b);
+            b = forge_bed("lapsed-proof-restart", "h1");
+            quiet(&mut b);
+            b.d.wt_repos.clear();
+            b.d.board.ticket_mut(b.worker).unwrap().prs_aside = marks;
+            b.d.restore_forge(serde_json::from_str(&file).unwrap());
+        }
+        rules[1].1 = r#"[{"id":9,"status":"success","ref":"main"}]"#;
+        whole_pass(&mut b, GitLab, &APPS, &rules);
+        assert_eq!(excused(&b, "o/app", 1), ["production"]);
+        assert_eq!(column(&b), "IN PROGRESS", "restart {restart}: web was there all along");
+    }
+}
+
+/// What makes an arrival whose proof lapsed a new one: a PR it waits for open
+/// again, one merged since, a deployment lost or gained. The same merges in
+/// the same place are not, and one still held back was never had.
+#[test]
+fn only_a_change_on_the_forge_makes_a_had_arrival_news() {
+    let there = |n: u64, lacks: bool| {
+        let mut p = at(pr(n, Merged, "h", if lacks { &[] } else { &["production"] }));
+        if lacks {
+            p.lacks = vec!["production".into()];
+        }
+        p
+    };
+    let nowhere = |n: u64| at(pr(n, Merged, "h", &[]));
+    let arrived = vec![there(3, false), there(1, true)];
+    let lapsed = vec![there(3, false), nowhere(1)];
+    // The passes after the arrival, and whether the last is an arrival.
+    let cases: [(&str, Vec<Vec<Pr>>, bool); 6] = [
+        ("proven again", vec![lapsed.clone(), arrived.clone()], false),
+        ("lapsed twice", vec![lapsed.clone(), lapsed.clone(), arrived.clone()], false),
+        ("rolled back", vec![vec![nowhere(3), nowhere(1)], arrived.clone()], true),
+        ("app deployed", vec![lapsed.clone(), vec![there(3, false), there(1, false)]], true),
+        (
+            "merged since",
+            vec![lapsed.clone(), vec![there(3, false), there(1, true), there(5, true)]],
+            true,
+        ),
+        (
+            "open between",
+            vec![vec![there(3, false), nowhere(1), at(pr(4, Open, "h", &[]))], arrived.clone()],
+            true,
+        ),
+    ];
+    for held in [false, true] {
+        for (name, passes, news) in &cases {
+            let mut state = crate::forge::State::default();
+            let t = ulid::Ulid::new();
+            if held {
+                let kept = crate::forge::Deferred {
+                    deployed: vec!["production".into()],
+                    ..Default::default()
+                };
+                state.deferred.insert(t, kept);
+            }
+            let mut old = arrived.clone();
+            let mut came = false;
+            for new in passes {
+                let mut edge = crate::forge::edge(&old, new, &[], true);
+                state.had_already(t, &old, new, &mut edge);
+                came = !edge.deployed.is_empty();
+                old = new.clone();
+            }
+            assert_eq!(came, *news || held, "{name}, held {held}");
+            assert!(state.had.is_empty(), "{name}: proven, it is read off the set");
+        }
+    }
+}
+
+/// An open MR taken back is waited for again, so setting it aside once more
+/// is an arrival of its own, on what is proven by then: the merge alone,
+/// while the older `app` runs and the newer one is aside.
+#[cfg(unix)]
+#[test]
+fn a_second_press_goes_on_no_proof_kept_from_the_first_arrival() {
+    use mesimon_core::forge::Forge::GitLab;
+    const FOUR: &str = "https://gitlab.com/o/web/-/merge_requests/4";
+    let mut b = forge_bed("second-press", "h1");
+    quiet(&mut b);
+    let mut rules = excused_by_the_newer(&mut b, true);
+    let four = r#"{"iid":4,"state":"opened","sha":"hw4","source_branch":"b",
+        "target_branch":"main","updated_at":"2026-12-03T10:00:00Z",
+        "web_url":"https://gitlab.com/o/web/-/merge_requests/4"}"#;
+    let list = format!("[{four},{}", rules[0].1.trim_start_matches('['));
+    rules[0].1 = &list;
+    rules.insert(0, ("merge_requests/4", four));
+    let open = mesimon_core::forge::parse_glab("o/web", &format!("[{four}]"));
+    b.d.forge.sets.get_mut(&b.worker).unwrap().extend(open);
+    whole_pass(&mut b, GitLab, &APPS, &rules);
+    assert_eq!(column(&b), "IN PROGRESS");
+    press(&mut b, FOUR, true);
+    assert_eq!(column(&b), "PRODUCTION");
+
+    b.d.board.ticket_mut(b.worker).unwrap().column = "IN PROGRESS".into();
+    press(&mut b, NEWER, true);
+    press(&mut b, FOUR, false);
+    press(&mut b, FOUR, true);
+    assert_eq!(column(&b), "MERGED");
+    holds_until_the_older_settles(&mut b, &mut rules[1..]);
+}
+
 /// An older build's file where a ticket since deleted alone held #1: its
 /// head's green is let go of all the same, before a live ticket binds it.
 #[cfg(unix)]

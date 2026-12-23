@@ -70359,8 +70359,15 @@ The relay's own test runs this flow through the real `mesimon daemon`
   repository was excused of, on the set held and on a read then in flight. `app !1`, still running,
   was let through on `!2`'s word: by such a read, by a held arrival's release and by the press of a
   last open PR. Keeping the proof where the new newest had settled was refuted: the list may have been
-  read before its pipeline ended. An environment the ticket has already arrived in is left to the next
-  pass, or a card the person took back would arrive there a second time.
+  read before its pipeline ended.
+- **An arrival had is kept apart from its proof** (`forge::Had`, `State::had`, in `forge.json`). The
+  proof made again on the same deployment would pull a card the person took back. Leaving the old
+  proof in `lacks` where the ticket had arrived was tried and refuted: one failed pipeline read
+  cleared it and the next arrived twice, and a press before any read arrived on it. `lacks` now says
+  only what is proven, and `Had` which merges the arrival stood on and where each was: it silences the
+  same environment until a PR the ticket waits for is open, one merged since counts, or a deployment
+  came or went. It is written only while the proof is gone; else the set says it. An arrival still
+  held back was not had.
 - **Its address is matched as the forge routes it** (`forge::same_address`: shape, host, path in any
   case, number). By its letters, `/Web/` for `/web/` gave the hold back, and the old spelling's return
   was a second arrival. A PR bound by the ticket's last reading alone is matched so too (`holds`): by

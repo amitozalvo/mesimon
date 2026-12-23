@@ -243,28 +243,22 @@ pub(super) fn take_back<'a>(
 /// it was made. `before` is the same set under the marks it was proven
 /// under. Another newest settles nothing by itself: its own pipeline may run
 /// yet, or have made the environment after the list was read, so the next
-/// pass proves it anew. What the ticket had arrived in and still has
-/// (`stands`) is left to that pass. True where something was taken back.
-pub(super) fn unexcuse(before: &[Pr], set: &mut [Pr], stands: &[String]) -> bool {
+/// pass proves it anew. An arrival already had is not this proof's to
+/// remember (`super::Had`).
+pub(super) fn unexcuse(before: &[Pr], set: &mut [Pr]) {
     let home = |p: &Pr| Some((forge::repo_of_url(&p.url)?.host, p.repo.clone()));
     let speaks = |set: &[Pr], repo: &(String, String)| {
         let merged = |p: &&Pr| p.state == PrState::Merged && home(p).as_ref() == Some(repo);
         let all: Vec<&Pr> = set.iter().filter(merged).collect();
         newest_merge(&judged(&all)).map(|p| (p.number, p.merge_oid.clone()))
     };
-    let mut stale: Vec<usize> = Vec::new();
-    for (i, p) in set.iter().enumerate().filter(|(_, p)| !p.lacks.is_empty()) {
-        if home(p).is_none_or(|repo| speaks(before, &repo) != speaks(set, &repo)) {
-            stale.push(i);
-        }
+    let stale: Vec<bool> = set
+        .iter()
+        .map(|p| home(p).is_none_or(|repo| speaks(before, &repo) != speaks(set, &repo)))
+        .collect();
+    for (p, _) in set.iter_mut().zip(stale).filter(|(_, stale)| *stale) {
+        p.lacks.clear();
     }
-    let mut taken = false;
-    for i in stale {
-        let had = set[i].lacks.len();
-        set[i].lacks.retain(|env| stands.contains(env));
-        taken |= set[i].lacks.len() != had;
-    }
-    taken
 }
 
 /// The merged PRs a repository's proof rests on: those that count, or all of
