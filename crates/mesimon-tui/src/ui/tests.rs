@@ -2944,36 +2944,22 @@ fn ticket_page_names_an_agent_creator() {
 }
 
 /// T-2050: a ticket an assistant filed names it beside the created age, by
-/// the name the ticket itself kept, and says it waits for its owner's start
-/// for exactly as long as the start hold stands.
+/// the name the ticket itself kept, and says nothing of a wait (T-2063).
 #[test]
-fn ticket_page_names_the_assistant_that_filed_and_says_it_waits() {
+fn ticket_page_names_the_assistant_that_filed() {
     let mut app = app_graphite(fixture(true));
     app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
-    let plain = render(&app, 120, 30).join("\n");
-    assert!(!plain.contains("waits for your start"), "{plain}");
-
     let t = app.board_mut().tickets.iter_mut().find(|t| t.id == ulid_n(3)).unwrap();
     t.created_by = "assistant:01JASSISTANT".into();
     t.assistant.filed_by = "01JASSISTANT".into();
     t.assistant.filed_name = "Claude".into();
-    t.assistant.start_hold = true;
     // Unpaired and its name forgotten: the ticket still says who.
     assert!(app.control.assistant_names.is_empty());
     for width in [120, 80] {
-        let held = render(&app, width, 30).join("\n");
-        assert!(
-            held.contains("created >1y ago by Claude ∙ waits for your start"),
-            "{width}: {held}"
-        );
+        let page = render(&app, width, 30).join("\n");
+        assert!(page.contains("created >1y ago by Claude"), "{width}: {page}");
+        assert!(!page.contains("waits for your start"), "{width}: {page}");
     }
-
-    // The owner started it: the name stays, the wait is over.
-    let t = app.board_mut().tickets.iter_mut().find(|t| t.id == ulid_n(3)).unwrap();
-    t.assistant.start_hold = false;
-    let started = render(&app, 120, 30).join("\n");
-    assert!(started.contains("created >1y ago by Claude"), "{started}");
-    assert!(!started.contains("waits for your start"), "{started}");
 }
 
 #[test]

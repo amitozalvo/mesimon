@@ -13,11 +13,11 @@
 //! for the filing after the ledger forgot it. A file this build cannot read
 //! bars filing and starting and is never written over.
 //!
-//! **A filed ticket waits for its owner.** It carries the assistant's id and
-//! name and a start hold (`AssistantMark`): the crown and every rule of the
-//! board are refused a start or a wake there until the owner starts an agent
-//! on it. An assistant allowed to start agents passes the hold and leaves
-//! it standing.
+//! **Attribution, and no hold.** A filed ticket and a started one carry the
+//! assistant's id and name (`AssistantMark`), and that is all they carry:
+//! the crown and the board's rules start and wake agents there, and the
+//! train and the crown merge the branch, as on a ticket of the person's own
+//! (T-2063).
 //!
 //! **A start.** A fresh seat only: no agent on the ticket in any state, no
 //! crown, the ticket's own worktree. The words and the tier are the
@@ -30,11 +30,6 @@
 //! carries its operation, and one that never launched is not tried again.
 //! Revoking cancels what has not launched; a running agent keeps going and
 //! keeps its slot.
-//!
-//! **Its work is the person's to merge.** Before the launch the ticket takes
-//! an owner's merge hold, apart from `manual_merge`: `merge_refused` turns
-//! away the train and the crown alike, and only the person at this Mac
-//! merges the branch or returns it to them (`t`).
 use super::*;
 use mesimon_core::assistant::{Asked, OpStatus, Operation};
 use mesimon_core::board::{AssistantMark, AssistantStart};
@@ -157,10 +152,10 @@ struct Slot {
     /// The session once the launch answered.
     #[serde(default)]
     session: Option<Uuid>,
-    /// This start put the merge hold on the ticket: a start that never
-    /// launches takes it off again.
+    /// Who the ticket said started it before this start, id and name: a
+    /// start that never launches puts them back.
     #[serde(default)]
-    set_hold: bool,
+    before: (String, String),
     #[serde(default)]
     at_ms: u64,
 }
@@ -203,7 +198,7 @@ enum Ended {
     Refused(Refusal, String),
     /// A pane was asked for and none is alive, with no session recorded or
     /// a staged one the restart found without its pane: the seat comes
-    /// back, and the merge hold stays with whatever it ran.
+    /// back, and the ticket keeps the starter's name for whatever it ran.
     Unseen,
 }
 
@@ -558,8 +553,8 @@ impl Daemon {
 
     // ---- filing ----------------------------------------------------------
 
-    /// `file`: one new ticket, landing quietly with its start hold. Nothing
-    /// here spawns, provisions, prompts or opens an upload.
+    /// `file`: one new ticket, landing quietly. Nothing here spawns,
+    /// provisions, prompts or opens an upload.
     pub(in crate::server) fn assistant_file(
         &mut self,
         g: &AssistantGrant,
@@ -704,107 +699,11 @@ impl Daemon {
                 filed_by: g.assistant.clone(),
                 filed_name: g.name.clone(),
                 operation: Some(id),
-                start_hold: true,
                 ..AssistantMark::default()
             },
             ..Mint::bare(column, title, None)
         };
         self.mint_full(by, mint).map_err(|message| (Refusal::Invalid, message))
-    }
-
-    // ---- the start hold --------------------------------------------------
-
-    /// Why the crown, or a rule of the board, starts or wakes no agent on
-    /// `ticket`: an assistant filed it and its owner has not started it.
-    /// Nothing while the owner's own start of it is being handled
-    /// (`owner_starting`): that start is what the hold waits for, and the
-    /// hold comes off once it was taken (`owner_started`).
-    pub(in crate::server) fn start_hold_refusal(&self, ticket: ulid::Ulid) -> Option<String> {
-        if self.owner_starting == Some(ticket) {
-            return None;
-        }
-        let t = self.board.ticket(ticket)?;
-        let name = mesimon_core::text::scrub_text(t.start_held_by()?);
-        Some(format!(
-            "{} was filed by {name}, a connected assistant, and waits for the person: the board \
-             starts or wakes no agent on it until the person starts one, at the Mac or on \
-             their phone",
-            t.short_key
-        ))
-    }
-
-    /// The owner's own start of `ticket` was answered. Taken, it is their
-    /// approval of a ticket an assistant filed, and the start hold comes
-    /// off for good; refused, nothing was started and the hold stands as it
-    /// was. A hold that could not be saved off stands too, and the board
-    /// starts nothing more on the ticket until a start that can be.
-    pub(in crate::server) fn owner_started(
-        &mut self,
-        ticket: ulid::Ulid,
-        by: &Principal,
-        taken: bool,
-    ) {
-        self.owner_starting = None;
-        if taken && !self.owner_starts(ticket, by) {
-            self.feed.board_outcome(
-                by.actor(),
-                "assistant_ticket_approved",
-                Some(ticket),
-                "failed",
-            );
-        }
-    }
-
-    /// The owner starts an agent on `ticket`, at the Mac or on their phone:
-    /// that is their approval of a ticket an assistant filed, and the start
-    /// hold comes off for good. `false` when the hold stood and could not
-    /// be saved off, so the start that asked is refused.
-    pub(in crate::server) fn owner_starts(&mut self, ticket: ulid::Ulid, by: &Principal) -> bool {
-        if !self.board.ticket(ticket).is_some_and(|t| t.assistant.start_hold) {
-            return true;
-        }
-        if self.save_ticket_change(ticket, |t| t.assistant.start_hold = false).is_err() {
-            return false;
-        }
-        self.feed.board(by.actor(), "assistant_ticket_approved", Some(ticket));
-        true
-    }
-
-    // ---- the merge hold --------------------------------------------------
-
-    /// Why `by` does not merge `ticket`: an assistant started its agent and
-    /// the person at this Mac has not released its work. That person's own
-    /// merge passes.
-    pub(in crate::server) fn merge_hold_refusal(
-        &self,
-        ticket: ulid::Ulid,
-        by: &Principal,
-    ) -> Option<String> {
-        let t = self.board.ticket(ticket)?;
-        let name = mesimon_core::text::scrub_text(t.merge_held_by()?);
-        (*by != Principal::Local).then(|| {
-            format!(
-                "{name}, a connected assistant, started this ticket's agent: only the person at \
-                 the Mac merges its branch, or returns it to the train and the crown"
-            )
-        })
-    }
-
-    /// The person at this Mac returns the branch to the train and the
-    /// crown (`t`). An error where the hold stood and could not be saved
-    /// off: it still stands, and the person is told so.
-    pub(in crate::server) fn release_merge_hold(
-        &mut self,
-        ticket: ulid::Ulid,
-    ) -> Result<(), String> {
-        if !self.board.ticket(ticket).is_some_and(|t| t.assistant.merge_hold) {
-            return Ok(());
-        }
-        self.save_ticket_change(ticket, |t| t.assistant.merge_hold = false).map_err(|e| {
-            format!("could not save the ticket, so its merge is still held for you: {e}")
-        })?;
-        self.feed.board("local", "assistant_merge_released", Some(ticket));
-        Ok(())
     }
 
     // ---- starting --------------------------------------------------------
@@ -846,9 +745,13 @@ impl Daemon {
         if let Some((reason, message)) = self.assistant_start_refusal(by, target) {
             return self.assistant_op_refuse(g.id, id, reason, message);
         }
-        // The slot first, in the file, then the owner's merge hold, in the
+        // The slot first, in the file, then the starter's name, in the
         // ticket's: both stand before anything launches.
-        let set_hold = !self.board.ticket(target).is_some_and(|t| t.assistant.merge_hold);
+        let before = self
+            .board
+            .ticket(target)
+            .map(|t| (t.assistant.started_by.clone(), t.assistant.started_name.clone()))
+            .unwrap_or_default();
         self.control.assistants.ops.stored.slots.push(Slot {
             ticket: target,
             op: id,
@@ -858,7 +761,7 @@ impl Daemon {
             planned: Uuid::new_v4(),
             launching: false,
             session: None,
-            set_hold,
+            before,
             at_ms: mesimon_core::clock::now_ms(),
         });
         if !self.assistant_ops_save() {
@@ -871,11 +774,10 @@ impl Daemon {
             return self.assistant_op_refuse(g.id, id, Refusal::Failed, UNSAVED);
         }
         let (assistant, name) = (g.assistant.clone(), g.name.clone());
-        let held = self.save_ticket_change(target, |t| {
+        let named = self.save_ticket_change(target, |t| {
             (t.assistant.started_by, t.assistant.started_name) = (assistant, name);
-            t.assistant.merge_hold = true;
         });
-        if held.is_err() {
+        if named.is_err() {
             let unsaved = Ended::Refused(Refusal::Failed, UNSAVED.into());
             self.assistant_slot_return(target, id, Some(unsaved));
             return self.assistant_op_reply(g.id, id);
@@ -956,8 +858,8 @@ impl Daemon {
         }
         if t.workspace_strategy() != WorkspaceStrategy::Worktree {
             return Some(
-                "this ticket works in the shared checkout, where its commits have no merge for \
-                 the person to hold: an assistant starts only a ticket with its own worktree",
+                "this ticket works in the shared checkout: an assistant starts only a ticket \
+                 with its own worktree",
             );
         }
         None
@@ -998,9 +900,6 @@ impl Daemon {
         let Some(t) = self.board.ticket(ticket).filter(|t| !t.is_archived()) else {
             return Some("the ticket left the board before the agent launched".into());
         };
-        if !t.assistant.merge_hold {
-            return Some("the ticket does not hold its merge for the person".into());
-        }
         if !t.effective_execution_policy().allows_automation() {
             return Some("this ticket waits for the person at the keyboard".into());
         }
@@ -1124,8 +1023,8 @@ impl Daemon {
 
     /// Give a slot back. With `ended` the start did not come to a running
     /// agent: its operation says how, and where nothing was launched the
-    /// merge hold it put on comes off again. An `Unseen` end keeps the
-    /// hold: a pane was asked for, and what it ran is the person's to merge.
+    /// ticket names the starter it named before. An `Unseen` end keeps this
+    /// one's name: a pane was asked for, and may have run.
     fn assistant_slot_return(&mut self, ticket: ulid::Ulid, op: Uuid, ended: Option<Ended>) {
         let ledger = &mut self.control.assistants.ops.stored;
         let Some(at) = ledger.slots.iter().position(|s| s.op == op && s.ticket == ticket) else {
@@ -1135,7 +1034,7 @@ impl Daemon {
         if let Some(ended) = ended {
             self.pending_spawns
                 .retain(|s| !(s.ticket == ticket && s.source == SpawnSource::Assistant(op)));
-            let unhold = slot.set_hold && !matches!(ended, Ended::Unseen);
+            let unname = !matches!(ended, Ended::Unseen);
             let ledger = &mut self.control.assistants.ops.stored;
             if let Some(o) = ledger
                 .ops
@@ -1152,11 +1051,9 @@ impl Daemon {
                     }
                 }
             }
-            if unhold {
+            if unname {
                 let _ = self.save_ticket_change(slot.ticket, |t| {
-                    t.assistant.merge_hold = false;
-                    t.assistant.started_by.clear();
-                    t.assistant.started_name.clear();
+                    (t.assistant.started_by, t.assistant.started_name) = slot.before;
                 });
             }
         }
@@ -1170,8 +1067,8 @@ impl Daemon {
     /// pane spawns before its session is saved, so a reservation that asked
     /// for a pane and has no session is read against the live panes
     /// (`pane_pids`, seeded by the restart's own read): a pane alive under
-    /// its planned name is a running agent, which keeps the seat and the
-    /// merge hold; none alive gives the seat back and keeps the hold. Only
+    /// its planned name is a running agent, which keeps the seat; none alive
+    /// gives the seat back, and the ticket keeps the starter's name. Only
     /// a reservation that never asked for a pane is ended as never
     /// launched: cut off by the stop where `restarted`, else failed once
     /// nothing waits to launch it.
@@ -1182,8 +1079,7 @@ impl Daemon {
     /// seat while a pane is alive under its name. And a staged launch found
     /// ended is "never launched" only where this daemon watched it fail:
     /// one the ledger calls `applied`, or one whose slot the last daemon
-    /// left (`carried`), may have run, so its merge hold and its starter
-    /// stay.
+    /// left (`carried`), may have run, so its starter's name stays.
     pub(in crate::server) fn assistant_slots_settle(&mut self, restarted: bool) {
         let slots = self.control.assistants.ops.stored.slots.clone();
         let unproven = self.panes_unproven;
@@ -1306,7 +1202,7 @@ impl Daemon {
     /// not published included. An agent already running keeps going and
     /// keeps its slot; it is the person's to stop. A record without a pane
     /// whose start may have run (`assistant_may_have_run`) is no such
-    /// start: its slot, the merge hold and the starter's name stay for
+    /// start: its slot and the starter's name stay for
     /// `assistant_slots_settle`.
     pub(in crate::server) fn assistant_cancel_starts(&mut self, grant: Option<BoardId>) {
         let cancelled: Vec<(ulid::Ulid, Uuid, Option<Uuid>)> = self

@@ -70606,3 +70606,34 @@ Web only (`web/mesophon`). The crown folded in T-2008 for wide pages and T-2002'
 - **Checks.** Three new tests failed before and pass after: `a_long_value_is_drawn_whole_never_cut`,
   `a_value_taller_than_the_window_is_read_down_to_its_end` and, off the frame's own cells at every width
   from 60 to 90, `a_value_wider_painted_than_measured_loses_no_word`. One golden moved, `change_w5_120x30`.
+
+## A connected assistant's work carries its name and no hold (T-2063, 2026-12-23, owner decision 01MAHJDAQG7GS0RYN63HCJ8TMX)
+
+- **The decision.** An authenticated connected assistant is treated as the person at the board is.
+  This takes back T-2050's two holds and nothing else of it.
+- **What changed.** `AssistantMark.start_hold` and `merge_hold` are gone, with every refusal that
+  read them: the crown's `start_agent` and `ask_agent`, a rule's start, `merge_refused`,
+  `train::lane`, `merge_by`'s "person", and the launch's own check. So are the roads that only
+  lifted them (`owner_starting`, `owner_starts`, `owner_started`, `release_merge_hold`). The
+  ticket page no longer says `waits for your start`, and `t` is `manual_merge` alone.
+- **What stands.** `filed_by`/`filed_name`, `started_by`/`started_name` and `operation`; the
+  ledger, its replays and the 24 h rule; the switches; three seats a board; a fresh seat with its
+  own worktree; and `ExecutionPolicy::OwnerOnly` (T-1954), which is about words from outside and
+  is not an assistant's mark.
+- **Files from before.** `start_hold` and `merge_hold` in a `ticket.toml` are unknown fields:
+  passed over on read, never enforced, gone at the ticket's next save. No migration.
+- **`Slot.set_hold` is `Slot.before`.** It decided whether a start that never launched took the
+  starter's name off with the hold. The slot now keeps the name that stood before and puts it
+  back. A slot an older daemon left has none, so the name is cleared.
+- **The shared checkout is still refused to an assistant's start.** Its reason was that such
+  commits have no merge to hold; the refusal now states the rule alone. Lifting it was not asked.
+- **No public words changed.** `README.md`, `docs/PROMISES.md` and `site/` never claimed a hold
+  (T-2051), nor did a tool description.
+- **Tests, changed by the decision.** The two that pinned the holds now pin the opposite, each
+  also over a file that still says both:
+  `the_crown_and_a_rule_start_a_ticket_an_assistant_filed`,
+  `the_train_and_the_crown_merge_what_an_assistant_started`, and core
+  `an_assistants_ticket_rides_the_train_legacy_holds_or_not`. New:
+  `a_start_that_never_launched_puts_the_earlier_starter_back`. Gone with what they tested:
+  `a_start_that_was_not_taken_lifts_no_hold`, `a_merge_hold_release_that_cannot_be_saved_is_an_error`.
+  Restart, revoke and staged-launch tests keep their cases and read the starter's name.

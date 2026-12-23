@@ -2443,10 +2443,14 @@ impl ExecutionPolicy {
     }
 }
 
-/// What a connected assistant left on a ticket (T-2050): who filed it, who
-/// started its agent, and the two holds that only the owner lifts. All of it
-/// is the ticket's own, so it outlives the grant, the pairing and a daemon
-/// restart, and a copy keeps it.
+/// What a connected assistant left on a ticket (T-2050): who filed it and who
+/// started its agent. Attribution alone: the crown, the board's rules and the
+/// merge train treat the ticket as they treat one the person filed or started
+/// (T-2063). It is the ticket's own, so it outlives the grant, the pairing and
+/// a daemon restart, and a copy keeps it.
+///
+/// A file from before T-2063 may carry `start_hold` and `merge_hold`. Both are
+/// passed over on read and gone at the ticket's next save.
 ///
 /// The ids are the ones this Mac minted at pairing; the names are the
 /// display names as they stood, so a ticket keeps reading `Claude` after
@@ -2463,23 +2467,11 @@ pub struct AssistantMark {
     /// however long ago the first was. A copy does not carry it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub operation: Option<uuid::Uuid>,
-    /// Set at an assistant's filing: neither the crown nor any rule of the
-    /// board starts or wakes an agent here until the owner starts one, at
-    /// the Mac or on their phone, or approves the ticket at the Mac. An
-    /// assistant allowed to start agents passes it and does not lift it.
-    #[serde(skip_serializing_if = "is_false")]
-    pub start_hold: bool,
     /// The assistant that last started the ticket's agent.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub started_by: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub started_name: String,
-    /// Set before an assistant's start launches: the branch is merged by
-    /// the person at the Mac alone. The train and the crown are both
-    /// refused until that person returns it to them. Not `manual_merge`,
-    /// which the crown may set and lift and may merge past.
-    #[serde(skip_serializing_if = "is_false")]
-    pub merge_hold: bool,
 }
 
 impl AssistantMark {
@@ -2487,8 +2479,8 @@ impl AssistantMark {
         *self == Self::default()
     }
 
-    /// What a copy of the ticket carries: the attribution and both holds,
-    /// never the filing's operation.
+    /// What a copy of the ticket carries: the attribution, never the
+    /// filing's operation.
     pub fn copied(&self) -> Self {
         Self { operation: None, ..self.clone() }
     }
@@ -3484,25 +3476,6 @@ impl Ticket {
         } else {
             self.execution_policy
         }
-    }
-
-    /// Why neither the crown nor a rule of the board starts an agent here
-    /// (T-2050): an assistant filed the ticket and its owner has not started
-    /// or approved it. The name is the one the assistant had at the filing.
-    pub fn start_held_by(&self) -> Option<&str> {
-        self.assistant.start_hold.then(|| match self.assistant.filed_name.as_str() {
-            "" => crate::assistant::UNNAMED,
-            name => name,
-        })
-    }
-
-    /// The assistant whose start left the branch for the person at the Mac
-    /// alone to merge (T-2050), by the name it had then.
-    pub fn merge_held_by(&self) -> Option<&str> {
-        self.assistant.merge_hold.then(|| match self.assistant.started_name.as_str() {
-            "" => crate::assistant::UNNAMED,
-            name => name,
-        })
     }
 
     /// An agent minted this ticket (`created_by` is `agent:<uuid>`). A person's

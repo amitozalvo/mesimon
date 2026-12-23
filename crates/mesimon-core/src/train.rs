@@ -197,7 +197,6 @@ pub fn lane(t: &Ticket, r: &Reading) -> Option<Lane> {
         || f.conflict
         || f.merged
         || t.manual_merge
-        || t.assistant.merge_hold
         || !t.effective_execution_policy().allows_automation()
         || t.hand_raised()
         || t.answer_pending()
@@ -675,22 +674,33 @@ mod tests {
         }
     }
 
-    /// The owner's merge hold on an assistant-started ticket (T-2050) keeps
-    /// it off the train, merge and rebase ask both, through a reload, and
-    /// whatever `manual_merge` says.
+    /// A ticket an assistant filed and started is the train's like any other
+    /// (T-2063), and so is one whose file still says `start_hold` and
+    /// `merge_hold`: both are passed over, and the names are kept.
     #[test]
-    fn an_assistants_merge_hold_keeps_the_ticket_off_the_train() {
-        let mut b = board();
-        let mut t = ticket(1, REVIEW, "a");
-        t.assistant.merge_hold = true;
-        b.tickets.push(serde_json::from_str(&serde_json::to_string(&t).unwrap()).unwrap());
-        b.sessions.push(claude(1, idle(), Confidence::High));
-        for needs_rebase in [false, true] {
-            assert_eq!(run(&b, &HashMap::from([(t.id, flags(1, needs_rebase))])), Plan::default());
+    fn an_assistants_ticket_rides_the_train_legacy_holds_or_not() {
+        for legacy in [false, true] {
+            let mut b = board();
+            let mut t = ticket(1, REVIEW, "a");
+            t.assistant.filed_by = "01A".into();
+            t.assistant.filed_name = "Claude".into();
+            t.assistant.started_by = "01A".into();
+            t.assistant.started_name = "Claude".into();
+            let mark = t.assistant.clone();
+            let mut file = serde_json::to_value(&t).unwrap();
+            if legacy {
+                file["assistant"]["start_hold"] = true.into();
+                file["assistant"]["merge_hold"] = true.into();
+            }
+            let read: Ticket = serde_json::from_value(file).unwrap();
+            assert_eq!(read.assistant, mark);
+            let again = serde_json::to_value(&read).unwrap();
+            assert!(!again.to_string().contains("_hold\""), "{again}");
+            b.tickets.push(read);
+            b.sessions.push(claude(1, idle(), Confidence::High));
+            let plan = run(&b, &HashMap::from([(t.id, flags(1, false))]));
+            assert!(plan.merge.contains(&t.id), "legacy {legacy}: {plan:?}");
         }
-        // Lifted, the same ticket is the train's again.
-        b.tickets[0].assistant.merge_hold = false;
-        assert_ne!(run(&b, &HashMap::from([(t.id, flags(1, false))])), Plan::default());
     }
 
     #[test]

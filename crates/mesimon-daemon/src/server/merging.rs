@@ -538,13 +538,6 @@ impl Daemon {
         }) {
             return Some(refused("this ticket requires a human to merge it"));
         }
-        // The owner's hold on an assistant-started agent's work (T-2050):
-        // every merge passes here, the train's, the crown's and a person's,
-        // as it begins and again before anything moves, and only the person
-        // at this Mac is let through.
-        if let Some(why) = self.merge_hold_refusal(id, by) {
-            return Some(refused(why));
-        }
         let Some(b) = self.worktrees.get(&id) else {
             return Some(refused("no worktree on this ticket"));
         };

@@ -6084,11 +6084,6 @@ impl Daemon {
                 .filter(|s| matches!(s.state, SessionState::Sleeping))
                 .map(|s| s.id)
         });
-        // The owner's start on their phone is their approval of a ticket an
-        // assistant filed (T-2050), as their start at the Mac is: the start
-        // hold lets this one through, and comes off once it was taken.
-        // Every refusal above, the tier's included, left the hold alone.
-        self.owner_starting = Some(id);
         let answer = match (woke, words) {
             (Some(_), Some(text)) => self.prompt_sleeping(id, text, false, super::Ack::PROMPT),
             (Some(sid), None) => self.resume_session_in(sid, false, false),
@@ -6102,7 +6097,6 @@ impl Daemon {
                 self.spawn_session(id, kind, true, words, source, false)
             }
         };
-        self.owner_started(id, by, !matches!(answer, Response::Err { .. }));
         self.person_woke(woke, &answer);
         let (status, session) = match answer {
             Response::Spawned { id, .. } => ("starting", Some(id)),

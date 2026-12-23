@@ -300,12 +300,12 @@ fn an_assistant_pairs_in_two_halves_reads_and_is_revoked_e2e() {
 }
 
 /// What an assistant files and starts happens once (T-2050), through the
-/// real daemon: a filing lands under its name with the start hold; its own
-/// start launches the ticket's agent under its name and leaves the owner's
-/// merge hold in the ticket's file; a ticket written while the Mac was away
+/// real daemon: a filing lands under its name; its own start
+/// launches the ticket's agent under its name and leaves that name in the
+/// ticket's file; a ticket written while the Mac was away
 /// is filed once when the Mac returns; and after the restart every operation
 /// answers as it did, the same request files nothing twice, and the
-/// person's `t` returns the merge.
+/// ticket still says who filed it and who started it.
 #[test]
 fn a_filing_and_a_start_happen_once_across_a_daemon_restart_e2e() {
     if !require_tmux() {
@@ -340,7 +340,7 @@ fn a_filing_and_a_start_happen_once_across_a_daemon_restart_e2e() {
         board.tickets.into_iter().filter(|t| t.title == title).collect()
     };
 
-    // Filed: once, quietly, as Claude's, waiting for its owner.
+    // Filed: once, quietly, as Claude's.
     let filing = uuid::Uuid::new_v4();
     let filed = claude.op(file(filing, "Fix the parser"));
     assert_eq!((filed.status, filed.existing), (wire::OpStatus::Applied, false), "{filed:?}");
@@ -348,14 +348,14 @@ fn a_filing_and_a_start_happen_once_across_a_daemon_restart_e2e() {
     let t = titled(&mut mac, "Fix the parser").pop().expect("the ticket");
     assert_eq!(t.short_key, key);
     assert_eq!(
-        (t.assistant.filed_name.as_str(), t.assistant.start_hold, t.assistant.merge_hold),
-        ("Claude", true, false)
+        (t.assistant.filed_name.as_str(), t.assistant.started_name.as_str()),
+        ("Claude", "")
     );
     let board = board_of(mac.client.request(Command::Snapshot));
     assert!(board.sessions.iter().all(|s| s.ticket != t.id), "a filing starts nothing");
 
     // Started by the assistant, on the ticket's own worktree: the agent is
-    // Claude's by name, and the merge is the owner's before it launches.
+    // Claude's by name, and the ticket says so before it launches.
     let shared =
         claude.op(wire::Request::Start { operation: uuid::Uuid::new_v4(), ticket: key.clone() });
     assert_eq!(
@@ -371,8 +371,8 @@ fn a_filing_and_a_start_happen_once_across_a_daemon_restart_e2e() {
     let starting = uuid::Uuid::new_v4();
     let begun = claude.op(wire::Request::Start { operation: starting, ticket: key.clone() });
     assert!(matches!(begun.status, wire::OpStatus::Queued | wire::OpStatus::Applied), "{begun:?}");
-    let held = titled(&mut mac, "Fix the parser").pop().unwrap();
-    assert!(held.assistant.merge_hold, "held before the launch");
+    let named = titled(&mut mac, "Fix the parser").pop().unwrap();
+    assert_eq!(named.assistant.started_name, "Claude", "named before the launch");
     wait_until(LONG, "the assistant's start launches", || {
         claude.op(wire::Request::Status { operation: starting }).status == wire::OpStatus::Applied
     });
@@ -429,7 +429,7 @@ fn a_filing_and_a_start_happen_once_across_a_daemon_restart_e2e() {
     assert_eq!(landed.status, wire::OpStatus::Applied, "{landed:?}");
     let late = titled(&mut mac, "Written while away").pop().unwrap();
     assert_eq!(landed.ticket.as_deref(), Some(late.short_key.as_str()));
-    assert!(late.assistant.start_hold && late.assistant.filed_name == "Claude");
+    assert_eq!(late.assistant.filed_name, "Claude");
     assert_eq!(claude.op(file(away, "Written while away")), landed, "the same request, live");
     assert_eq!(claude.op(file(filing, "Fix the parser")), filed, "the first filing's answer");
     let other = claude.op(file(filing, "Another title"));
@@ -448,13 +448,10 @@ fn a_filing_and_a_start_happen_once_across_a_daemon_restart_e2e() {
     let unknown = claude.op(wire::Request::Status { operation: uuid::Uuid::new_v4() });
     assert_eq!(unknown.status, wire::OpStatus::Unknown);
 
-    // Both holds were read back from the ticket's file, and the person's
-    // `t` is what returns the merge.
+    // Both names were read back from the ticket's file, and nothing holds
+    // the ticket off the train.
     let kept = titled(&mut mac, "Fix the parser").pop().unwrap();
-    assert!(kept.assistant.merge_hold && kept.assistant.start_hold);
+    assert_eq!(kept.assistant.filed_name, "Claude");
     assert_eq!(kept.assistant.started_name, "Claude");
-    ok(mac.client.request(Command::SetManualMerge { id: kept.id, on: false }));
-    let freed = titled(&mut mac, "Fix the parser").pop().unwrap();
-    assert!(!freed.assistant.merge_hold && !freed.manual_merge);
-    assert_eq!(freed.assistant.started_name, "Claude", "it is still Claude's start");
+    assert!(!kept.manual_merge);
 }

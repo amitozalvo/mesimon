@@ -11510,10 +11510,7 @@ impl App {
             // merged glyph already says it. Held, its row names what the
             // hold is for now, the commits to come (T-1577), in the train's
             // words: on a pull-request board the forge lands them.
-            // An assistant-started agent's branch is held the same way,
-            // for the person at this Mac alone to return (T-2050).
-            let held =
-                self.board.ticket(ticket).filter(|t| t.manual_merge || t.assistant.merge_hold)?;
+            let held = self.board.ticket(ticket).filter(|t| t.manual_merge)?;
             let wt = self.wt_item(ticket).filter(|w| w.status == "attached")?;
             if wt.merged {
                 return Some("next commits ∙ held".to_string());
@@ -13271,7 +13268,7 @@ impl App {
                 && (self.prefs.merge_train || self.automation.merge_train),
             manual_merge: subject
                 .and_then(|t| self.board.ticket(t))
-                .is_some_and(|t| t.manual_merge || t.assistant.merge_hold),
+                .is_some_and(|t| t.manual_merge),
             crowned: subject.is_some_and(|t| self.board.is_crowned(t)),
             // Board-wide, because the ten digits share one binding and `avail`
             // never sees which one was pressed. A digit whose own group is
@@ -14516,12 +14513,7 @@ impl App {
                     return Ok(());
                 }
                 if let Some(id) = self.subject() {
-                    // Held by `t` or by an assistant's start (T-2050): either
-                    // way the next press returns the branch to the train.
-                    let on = !self
-                        .board
-                        .ticket(id)
-                        .is_some_and(|t| t.manual_merge || t.assistant.merge_hold);
+                    let on = !self.board.ticket(id).is_some_and(|t| t.manual_merge);
                     let key = self.board.ticket(id).map(|t| t.short_key.clone()).unwrap_or_default();
                     // A merged branch's hold is for its next commits (T-1577).
                     let merged = self.wt_item(id).is_some_and(|w| w.merged);
