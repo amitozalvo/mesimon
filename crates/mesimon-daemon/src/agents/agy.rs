@@ -773,6 +773,25 @@ const PARKED_STOP: Signal = Signal::Stop {
     teammates: 0,
 };
 
+/// What a `Stop`'s error ended the turn on, by the status agy names
+/// (`transport error (NotFound, HTTP 404): …: NOT_FOUND (code 404)`, T-1961).
+/// An error with no status, a sign-in or a permission one stays unknown: the
+/// card's detail has its words.
+fn fail_reason(error: &str) -> FailReason {
+    let error = mesimon_core::text::scrub_cells(error, false).to_ascii_lowercase();
+    let words: Vec<_> =
+        error.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let status = words
+        .windows(2)
+        .find_map(|w| matches!(w[0], "http" | "code").then(|| w[1].parse::<u16>().ok())?);
+    match status {
+        Some(404) if words.contains(&"model") => FailReason::ModelNotFound,
+        Some(400 | 404 | 413 | 422) => FailReason::InvalidRequest,
+        Some(500..=599) => FailReason::Server,
+        _ => FailReason::Unknown,
+    }
+}
+
 fn quota_error(error: &str) -> bool {
     let error = mesimon_core::text::scrub_cells(error, false).to_ascii_lowercase();
     let words: Vec<_> =
@@ -839,7 +858,9 @@ fn stop_signal(payload: &Value, record: &mut SessionRecord) -> Option<Signal> {
         Some("USER_CANCELED") => Some(Signal::TurnEnded { outcome: TurnOutcome::Interrupted }),
         Some(
             "ERROR" | "MAX_INVOCATIONS" | "MAX_FORCED_INVOCATIONS" | "MAX_TOKEN_BUDGET_EXCEEDED",
-        ) => Some(Signal::TurnEnded { outcome: TurnOutcome::Failed(FailReason::Unknown) }),
+        ) => Some(Signal::TurnEnded {
+            outcome: TurnOutcome::Failed(fail_reason(payload["error"].as_str().unwrap_or(""))),
+        }),
         _ if record.agy_background_tasks > 0 => {
             record.agy_stop = AgyStop::WaitingForIdle;
             Some(PARKED_STOP)
@@ -2277,17 +2298,29 @@ mod tests {
         };
         let seen = Agy.parse_hook(&stop("USER_CANCELED", true, ""), &mut rec);
         assert_eq!(seen.signal, Some(Signal::TurnEnded { outcome: TurnOutcome::Interrupted }));
-        for error in [
-            "generating and executing: transport error (Internal, HTTP 500)",
-            "internal error in quota service",
-            "failed writing state: Disk quota exceeded",
-            "unexpected HTTP 4290",
-            "retry job 429",
+        for (error, reason) in [
+            // agy's own log line, 1.6.3, 2026-12-22.
+            (
+                "generating and executing: transport error (NotFound, HTTP 404): Requested entity was not found.: NOT_FOUND (code 404): Requested entity was not found.",
+                FailReason::InvalidRequest,
+            ),
+            ("transport error (NotFound, HTTP 404): model not found", FailReason::ModelNotFound),
+            ("INVALID_ARGUMENT (code 400): bad tool schema", FailReason::InvalidRequest),
+            (
+                "generating and executing: transport error (Internal, HTTP 500)",
+                FailReason::Server,
+            ),
+            ("UNAVAILABLE (code 503): overloaded", FailReason::Server),
+            ("PERMISSION_DENIED (code 403)", FailReason::Unknown),
+            ("internal error in quota service", FailReason::Unknown),
+            ("failed writing state: Disk quota exceeded", FailReason::Unknown),
+            ("unexpected HTTP 4290", FailReason::Unknown),
+            ("retry job 429", FailReason::Unknown),
         ] {
             let failed = Agy.parse_hook(&stop("ERROR", true, error), &mut rec);
             assert_eq!(
                 failed.signal,
-                Some(Signal::TurnEnded { outcome: TurnOutcome::Failed(FailReason::Unknown) }),
+                Some(Signal::TurnEnded { outcome: TurnOutcome::Failed(reason) }),
                 "{error}"
             );
             assert_eq!(failed.detail.as_deref(), Some(error));
