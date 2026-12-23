@@ -9309,7 +9309,9 @@ impl Daemon {
         let read = words.brief && self.description_body(ticket).is_some();
         let key = ack.board_authored.then(|| mesimon_core::text::fnv1a(text.bytes()));
         // A bridge already waiting has the frame before its entry is owed.
-        if ack.landed && self.mod_waits(id) && !self.notice_leaves(ticket) {
+        // One withheld from it (`mod_enqueue_guarded`) has not left yet.
+        let hands = self.mod_waits(id) && !self.control_delivery_held(id);
+        if ack.landed && hands && !self.notice_leaves(ticket) {
             return false;
         }
         let frame = self.mod_enqueue(id, ModCommand::Submit { text });
@@ -9816,6 +9818,7 @@ impl Daemon {
                 SubmitOwner::Delivery => {
                     let owed = &self.owed[&id];
                     let hook_seen = owed.resend_hook_seen;
+                    let notice = owed.notice.then_some(owed.receipt_id);
                     let delivered = self
                         .board
                         .sessions
@@ -9827,6 +9830,9 @@ impl Daemon {
                     let handed = self.crown_ask_entered(id, fid);
                     if delivered && hook_seen {
                         self.settle_prompt(id, None, false);
+                    }
+                    if let Some(receipt) = notice {
+                        self.notice_told(receipt, true);
                     }
                     if delivered || handed {
                         self.persist_and_notify();
@@ -10040,6 +10046,9 @@ impl Daemon {
                             o.ask = owed.ask;
                             o.assistant = owed.assistant;
                         }
+                        if owed.notice {
+                            self.notice_told(owed.receipt_id, true);
+                        }
                         if let Some(ask) = owed.ask {
                             self.crown_ask_repasted(id, ask);
                         }
@@ -10085,6 +10094,9 @@ impl Daemon {
             self.control_settle_refused(id, dropped);
         }
         self.mark_unsent(id, owed.unsent_source(), owed.sent);
+        if owed.notice {
+            self.notice_told(owed.receipt_id, false);
+        }
         if refused {
             self.crown_ask_refused(id, fid, &submit_refused(outcome, said));
         } else {
@@ -10805,7 +10817,8 @@ impl Daemon {
                 continue;
             }
             if let Some(owed) = self.drop_owed(id) {
-                self.notice_told(owed.receipt_id, false);
+                // A mod that took the words has them, its report still out.
+                self.notice_told(owed.receipt_id, owed.frame.is_some() && owed.taken);
                 // A crown ask outliving this window keeps its record (T-938):
                 // the mod's `entered` finds it by frame, and a paste's turn
                 // end or the tick settles it (`crownask`).
@@ -19256,6 +19269,9 @@ impl Daemon {
             o.notice = matches!(request, mesimon_core::command::MergeRequest::MergedNotice);
             if o.notice && o.sent.is_none() && o.parked.is_none() {
                 o.sent = Some(Parked { text, brief: false, title: false });
+            }
+            if let Some(receipt) = o.notice.then_some(o.receipt_id) {
+                self.notice_owed_as(id, receipt);
             }
         }
         // A delivered rebase ask is remembered against the base tip, by hand

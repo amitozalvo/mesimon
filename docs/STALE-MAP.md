@@ -70947,3 +70947,43 @@ crown. T-2012's "live idle deaths remain quiet" is reversed here, by the person'
   nothing. The rig has no relay and connects no assistant, so the handle was the rig's and the
   receipt the board's refusal of it; the crown then read `assistant_asks` on its own ticket,
   found none and said so. The kept answer's receipt is the e2e's alone.
+
+## A merged notice has arrived when its road says so, not as it leaves (T-2069, 2026-12-23)
+
+T-2045 was never run on the mod road. The release gate's mod pass at `a6ed7218` had four reds, all in
+`merge_wait_e2e`: two a product bug, two tests of tmux calls that road does not make.
+
+- **The bug.** A merge's record says `dispatched` before the words go, so that no daemon says them
+  twice. The barrier read the same phase as "the agent has heard": with a bridge waiting, a held kill
+  ran about 2 ms after the frame was handed out and took the pane from under it, while the feed said
+  `merge_train_notified`. The phase stays as it was. `recovery::Kept` now also holds the time its
+  notice left, and the kill waits until the notice has arrived, 10 s (`INFLIGHT_MS`) at most.
+- **Arrived is the mod's report**, `ModSubmit entered`, or the notice's own `UserPromptSubmit`. Refused:
+  the bridge's ack, which T-2069 itself named. The bridge acks once it has printed the frame, before
+  the mod has submitted anything, so a kill there still beats the words. A refusal ends the wait too.
+- **The feed's `merge_notified` and `merge_train_notified`** wait for the same moment on the mod road,
+  as they did on the hook set. A frame refused, or whose pane went first, reads
+  `merge_notice_failed` or `merge_train_refused:deliver_failed`. One the mod took and has not reported
+  by the end of its two minutes still reads notified. The answer to `m` and `merge_ticket` does not
+  wait: it says the notice was sent.
+- **The same assumption elsewhere.** An agy launch's paste held no kill either, and now does until it is
+  in. `/plan` ahead of a notice to a bound Codex marked it gone while its words were still parked, and
+  so did a frame withheld from a waiting bridge while a phone's words hold the seat.
+- **Refused: holding for a bound Codex's receipt.** Built, and
+  `bound_merge_notice_and_direct_input_keep_their_own_receipts` went red on both roads: the hold stops
+  every change to the ticket, and that test has a second caller refused at once while the receipt is
+  out. So a kill there still goes as soon as the request is published.
+- **The two tests** keep every hook-set assertion. On the mod road the first queues the notice behind a
+  stopped bridge, whose poll a ping has taken, and kills the daemon there; the second holds the mod with the
+  words taken and not submitted. The helper `told_at` now reports as a mod does; it only acked.
+- **Left.** A bridge that died with its poll parked still counts as waiting, so a notice handed to it
+  reads `dispatched`. The next bridge is handed it again, but a daemon killed in between loses it:
+  at most once, as T-2045 decided.
+
+**Checks.** `merge_wait_e2e::` 8 of 8 on each road (4 of 8 on mod before). `cargo ut` green. The `git` and `mods`
+binaries with the crown, hold, provider, prompt, async-hook and agy files, both roads side by side: 428 of 429 on
+mod, 427 on hooks. The red on both is the Codex one above; the other,
+`pending_cut_survives_restart_and_an_orphan_landing_never_reads_merged` on hooks, timed out waiting for a
+replacement daemon's socket and passed twice after, once alone. After the Codex hold came out: `cargo ut`
+again, and 88 of 88 on each road (provider, merge train, merge wait, crown hold). Not run: Clippy on all
+targets, a live Claude. `server.rs` changed, so the suite after merge is owed.

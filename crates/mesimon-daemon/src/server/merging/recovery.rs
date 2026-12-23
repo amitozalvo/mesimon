@@ -20,6 +20,41 @@ pub(super) struct Due {
     pub(super) holds_until: u64,
 }
 
+/// A landed merge whose notice is on its way, its record on the disk.
+pub(super) struct Kept {
+    pub(super) record: Record,
+    since: u64,
+    /// The delivery its notice is, once it is owed to a seat.
+    receipt: Option<ulid::Ulid>,
+    /// The words have left and nothing says yet that the agent has them:
+    /// until when a kill waits for that. A mod that never reports holds
+    /// it no longer.
+    leaving_until: Option<u64>,
+}
+
+impl Kept {
+    fn new(record: Record, since: u64) -> Self {
+        Kept { record, since, receipt: None, leaving_until: None }
+    }
+
+    /// Whether what would meet the merge still waits for its notice.
+    pub(super) fn holds(&self, now: u64) -> bool {
+        match self.record.phase {
+            Phase::Landed => now < self.since + INFLIGHT_MS,
+            _ => self.leaving_until.is_some_and(|until| now < until),
+        }
+    }
+}
+
+impl Merges {
+    /// The agent has this delivery, or never will: no kill waits for it.
+    pub(in crate::server) fn notice_arrived(&mut self, receipt: ulid::Ulid) {
+        for kept in self.kept.values_mut().filter(|k| k.receipt == Some(receipt)) {
+            kept.leaving_until = None;
+        }
+    }
+}
+
 impl Daemon {
     pub(in crate::server) fn restore_merges(&mut self, records: Vec<Record>, barred: Barred) {
         self.merges.barred = barred;
@@ -133,7 +168,7 @@ impl Daemon {
             }
         }
         if self.merge_kept(&record, unsaved) {
-            if let Some((record, _)) = self.merges.kept.remove(&id) {
+            if let Some(Kept { record, .. }) = self.merges.kept.remove(&id) {
                 self.owe_notice(record);
             }
         }
@@ -196,7 +231,7 @@ impl Daemon {
             }
             None => match landed.save(&self.paths) {
                 Ok(()) => {
-                    self.merges.kept.insert(id, (landed, now_ms()));
+                    self.merges.kept.insert(id, Kept::new(landed, now_ms()));
                     return true;
                 }
                 Err(e) => format!("could not save the merge's record: {e}"),
@@ -217,15 +252,19 @@ impl Daemon {
     /// a daemon killed after that sends no second. `false` where the disk
     /// would not take it: nothing may be typed, and it is owed again.
     pub(in crate::server) fn notice_leaves(&mut self, ticket: ulid::Ulid) -> bool {
-        let Some((record, _)) = self.merges.kept.get_mut(&ticket) else { return true };
-        if record.phase == Phase::Dispatched {
+        let Some(kept) = self.merges.kept.get_mut(&ticket) else { return true };
+        if kept.record.phase == Phase::Dispatched {
             return true;
         }
-        record.phase = Phase::Dispatched;
-        let Err(e) = record.save(&self.paths) else { return true };
-        record.phase = Phase::Landed;
+        kept.record.phase = Phase::Dispatched;
+        let Err(e) = kept.record.save(&self.paths) else {
+            // Gone from here is not heard there: `notice_told` says that.
+            kept.leaving_until = Some(now_ms() + INFLIGHT_MS);
+            return true;
+        };
+        kept.record.phase = Phase::Landed;
         let why = format!("could not save the merge's record: {e}");
-        if let Some((record, _)) = self.merges.kept.remove(&ticket) {
+        if let Some(Kept { record, .. }) = self.merges.kept.remove(&ticket) {
             let after = now_ms() + RETRY_MS;
             // Held however long the disk is, as for a card it refused: a
             // kill let through here would take the pane the words are for.
@@ -258,7 +297,14 @@ impl Daemon {
 
     /// Whether these words are a notice the next daemon sends by its record.
     pub(in crate::server) fn notice_kept(&self, o: &Owed) -> bool {
-        o.notice && self.merges.kept.get(&o.ticket).is_some_and(|(r, _)| r.phase == Phase::Landed)
+        o.notice && self.merges.kept.get(&o.ticket).is_some_and(|k| k.record.phase == Phase::Landed)
+    }
+
+    /// The landed merge's notice is this delivery.
+    pub(in crate::server) fn notice_owed_as(&mut self, ticket: ulid::Ulid, receipt: ulid::Ulid) {
+        if let Some(kept) = self.merges.kept.get_mut(&ticket) {
+            kept.receipt = Some(receipt);
+        }
     }
 
     /// Records whose notice is settled are over, one a restart left goes to
@@ -315,7 +361,7 @@ impl Daemon {
             let Some(Due { record, .. }) = self.merges.owed.remove(&id) else { continue };
             let session = record.notice;
             let (by, train) = (record.by.principal(), record.by == By::Train);
-            self.merges.kept.insert(id, (record, now));
+            self.merges.kept.insert(id, Kept::new(record, now));
             if self.board.pane_target(id).map(|s| s.id) == session {
                 self.send_merged_notice(id, &by, train);
             } else {
@@ -337,9 +383,17 @@ impl Daemon {
             .filter(|t| !self.owed.values().any(|o| o.notice && o.ticket == *t))
             .collect();
         for id in over {
-            self.merges.kept.remove(&id);
+            let receipt = self.merges.kept.remove(&id).and_then(|k| k.receipt);
             self.merges.unwritten.remove(&id);
             Record::forget(&self.paths, id);
+            // Its pane went, or its words were dropped, with nothing to say
+            // the agent had them. A worker still at them says so itself.
+            let Some(receipt) = receipt.filter(|r| !self.merges.typing.contains_key(r)) else {
+                continue;
+            };
+            for apply in self.steer_effects.remove(&receipt).unwrap_or_default() {
+                apply(self, false);
+            }
         }
     }
 

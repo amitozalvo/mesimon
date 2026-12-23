@@ -110,8 +110,8 @@ pub(super) struct Merges {
     unread: HashMap<ulid::Ulid, u64>,
     /// Notices for when their agent is at rest.
     owed: HashMap<ulid::Ulid, recovery::Due>,
-    /// On disk until the notice on its way is settled, and since when.
-    kept: HashMap<ulid::Ulid, (Record, u64)>,
+    /// On disk until the notice on its way is settled.
+    kept: HashMap<ulid::Ulid, recovery::Kept>,
     /// The feed has said the disk holds their notice up.
     unwritten: std::collections::HashSet<ulid::Ulid>,
     barred: Barred,
@@ -163,14 +163,12 @@ impl Merges {
     /// for the disk, or behind the merge in hand, however long. One git
     /// cannot say of, and one whose notice has not left yet, by a restart's
     /// record or on a road that takes it at its next turn, waits a bounded
-    /// while, once the disk takes the notice's record.
+    /// while, once the disk takes the notice's record. So does one that has
+    /// left by a mod's frame, until the mod says its agent has it.
     fn unheard(&self) -> impl Iterator<Item = ulid::Ulid> + '_ {
         let now = now_ms();
         let owed = self.owed.iter().filter(move |(_, d)| now < d.holds_until).map(|(t, _)| *t);
-        let kept = self
-            .kept
-            .iter()
-            .filter(move |(_, (r, since))| r.phase == Phase::Landed && now < since + INFLIGHT_MS);
+        let kept = self.kept.iter().filter(move |(_, k)| k.holds(now));
         let bound = recovery::OWED_HOLDS_MS;
         let asked = move |t: &ulid::Ulid| self.unread.get(t).is_none_or(|at| now < at + bound);
         let later = self.later.iter().map(|(_, r)| r.ticket).filter(asked);
@@ -954,7 +952,7 @@ impl Daemon {
 
     /// The base this ticket's landed merge went into, for its notice.
     pub(super) fn merged_base(&self, id: ulid::Ulid) -> Option<String> {
-        let (record, _) = self.merges.kept.get(&id)?;
+        let record = &self.merges.kept.get(&id)?.record;
         record.base_words(self.worktrees.get(&id).is_some_and(Binding::is_workspace))
     }
 

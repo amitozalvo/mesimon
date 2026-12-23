@@ -703,6 +703,9 @@ impl Daemon {
                     rec.ticket_read = true;
                 }
             }
+            if let Some(receipt) = receipt {
+                self.merges.notice_arrived(receipt);
+            }
             // Pasted and entered: a phone's delivery is `submitted`, as on
             // the paste road (T-1672, Carbon N2), whenever agy's prompt hook
             // comes.

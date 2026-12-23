@@ -69,7 +69,7 @@ impl Bed {
         self.d.merges.take_due().expect("a trip is due").run()
     }
 
-    fn hear(&mut self, step: Step) -> Option<Response> {
+    pub(in crate::server) fn hear(&mut self, step: Step) -> Option<Response> {
         let done = self.d.merge_step(step)?;
         self.d.after_merge(done.id, done.landed, done.next);
         done.response
@@ -116,7 +116,7 @@ impl Bed {
     }
 
     /// The board tells an agent of its merge, and this one is a mod's.
-    fn notices(&mut self) {
+    pub(in crate::server) fn notices(&mut self) {
         std::fs::write(self.d.paths.prefs_file(), r#"{"merge_train_notice": true}"#).unwrap();
         self.d.board.sessions[0].road = Road::Mod;
         self.d.board.sessions[0].pane_key = Some("100:%1".into());
@@ -124,7 +124,7 @@ impl Bed {
     }
 
     /// The mod's bridge polls: what it is handed.
-    fn poll(&mut self, ack: Option<String>) -> Vec<String> {
+    pub(in crate::server) fn poll(&mut self, ack: Option<String>) -> Vec<String> {
         let speaks = vec!["submit".into()];
         let r = self.d.mod_next(self.worker, ack, Some("100:%1".into()), speaks);
         self.d.mod_park = None;
@@ -153,7 +153,28 @@ impl Bed {
         let mut told = self.poll(None);
         let taken = self.d.owed.get(&self.worker).and_then(|o| o.frame.clone());
         told.extend(self.poll(taken));
+        if !told.is_empty() {
+            self.report("entered");
+        }
         told
+    }
+
+    /// The mod says how the submit it was handed ended.
+    pub(in crate::server) fn report(&mut self, outcome: &str) {
+        let frame = HookFrame {
+            session: self.worker.to_string(),
+            pane: Some("100:%1".into()),
+            road: Road::Mod,
+            event: "ModSubmit".into(),
+            reason: self.d.owed[&self.worker].frame.clone(),
+            payload: serde_json::json!({ "outcome": outcome }),
+        };
+        self.d.on_mod_submit(self.worker, &frame);
+    }
+
+    /// Whether the merge's record on the disk says its notice has left.
+    pub(in crate::server) fn left(&self) -> bool {
+        load_merges(&self.d.paths).0.pop().expect("a record").phase == Phase::Dispatched
     }
 
     /// The worker that was asked to lock the tree has.
@@ -599,6 +620,88 @@ fn a_merge_is_in_hand_until_its_notice_is_typed_or_refused() {
     assert!(b.d.owed.is_empty() && !b.d.waits_for_merge(&kill));
     b.d.forget_settled_notices();
     assert_eq!(b.records(), 0);
+}
+
+/// Down the mod a notice is its agent's when the mod reports it, and neither
+/// as its frame is queued or handed out nor as the bridge asks for the next:
+/// a kill waits, and the feed says nothing, until then.
+#[test]
+fn a_notice_down_the_mod_holds_a_kill_until_the_mod_reports_it() {
+    // Queued before its bridge asks, or handed to one already waiting.
+    for waiting in [false, true] {
+        for (outcome, told, failed) in [("entered", 1, 0), ("dropped", 0, 1)] {
+            let mut b = bed();
+            b.notices();
+            let landed = b.landing();
+            let (tx, _rx) = channel();
+            if waiting {
+                let _ = b.d.mod_park_reply(bridge::Park::Next { session: b.worker }, tx);
+            }
+            let r = b.hear(landed);
+            assert!(matches!(r, Some(Response::Merge { notified: true, .. })), "{r:?}");
+            let kill = envelope(Principal::Local, Command::KillSession { id: b.worker });
+            let stop = envelope(Principal::Local, Command::Shutdown);
+            assert_eq!(b.left(), waiting, "left only where handed");
+            assert!(b.d.waits_for_merge(&kill) && !b.d.waits_for_merge(&stop));
+            if !waiting {
+                assert_eq!(b.poll(None).len(), 1);
+                assert!(b.left());
+            }
+            let frame = b.d.owed[&b.worker].frame.clone();
+            assert!(b.poll(frame).is_empty());
+            assert!(b.d.owed[&b.worker].taken && b.d.waits_for_merge(&kill), "not on its ack");
+            assert_eq!((b.fed("merge_notified"), b.fed("merge_notice_failed")), (0, 0));
+            b.report(outcome);
+            assert!(!b.d.waits_for_merge(&kill));
+            assert_eq!((b.fed("merge_notified"), b.fed("merge_notice_failed")), (told, failed));
+        }
+    }
+}
+
+/// A mod that took the frame and never reports holds a kill no longer than
+/// the words' own window, and the feed does not say its agent was told.
+#[test]
+fn a_mod_that_never_reports_holds_a_kill_for_a_bounded_while() {
+    let mut b = bed();
+    b.notices();
+    let landed = b.landing();
+    b.hear(landed);
+    assert_eq!(b.poll(None).len(), 1);
+    let now = now_ms();
+    let kept = &b.d.merges.kept[&b.id];
+    assert!(kept.holds(now) && !kept.holds(now + INFLIGHT_MS + 1));
+    // The kill that waited takes the pane, and the words owed to it.
+    b.d.drop_owed(b.worker);
+    b.d.tick_merge_notices(now);
+    assert_eq!((b.fed("merge_notified"), b.fed("merge_notice_failed")), (0, 1));
+    assert_eq!(b.records(), 0);
+}
+
+/// On a bound Codex the words leave with their own request, not with the
+/// `/plan` ahead of them, and nothing waits for Codex's receipt.
+#[test]
+fn a_notice_to_a_bound_codex_leaves_with_its_own_request() {
+    use crate::agents::codex::dispatch::{Action, Outcome};
+    let mut b = bed();
+    b.notices();
+    let seat = &mut b.d.board.sessions[0];
+    (seat.kind, seat.road, seat.codex_generation) = (SessionKind::Codex, Road::Hooks, Some(7));
+    let bound = codex_input::Seat { generation: 7, thread: "thread".into(), ..Default::default() };
+    b.d.codex_bound.insert(b.worker, bound);
+    let landed = b.landing();
+    b.hear(landed);
+    let kill = envelope(Principal::Local, Command::KillSession { id: b.worker });
+
+    assert!(b.d.dispatch_codex(b.worker, Action::Plan));
+    assert!(!b.left(), "the words are still the board's");
+    let plan = b.d.board.session(b.worker).unwrap().codex_dispatch.unwrap();
+    b.d.board.sessions[0].codex_plan_owed = true;
+    b.d.finish_codex_dispatch(b.worker, plan, Outcome::Planning);
+
+    let start = Action::Start { text: "merged".into(), plan: false, expected_turn: None };
+    assert!(b.d.waits_for_merge(&kill));
+    assert!(b.d.dispatch_codex(b.worker, start));
+    assert!(b.left() && !b.d.waits_for_merge(&kill));
 }
 
 /// The lock a tree had for its last session comes off on a worker, and one

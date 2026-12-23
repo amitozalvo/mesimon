@@ -122,6 +122,19 @@ impl Bed {
         std::fs::remove_file(self.h.paths.orch_sock()).unwrap();
     }
 
+    fn signal_bridge(&self, sig: &str) {
+        let pid = self.h.dir.join(format!("mod-bridge-{}.pid", self.sid));
+        let pid = std::fs::read_to_string(pid).unwrap().trim().to_owned();
+        let sent = std::process::Command::new("kill").args([sig, &pid]).status().unwrap();
+        assert!(sent.success(), "kill {sig} the mod's bridge");
+    }
+
+    /// The merge's record, as a daemon killed now would leave it.
+    fn record(&self) -> String {
+        let path = self.h.paths.merges_dir().join(format!("{}.json", self.ticket));
+        std::fs::read_to_string(path).unwrap_or_default()
+    }
+
     fn landings(&self) -> usize {
         std::fs::read_to_string(self.h.dir.join("landing")).unwrap_or_default().lines().count()
     }
@@ -300,8 +313,10 @@ fn a_git_that_outlives_its_daemon_is_waited_for() {
     let _ = b.c.request(Command::Shutdown);
 }
 
-/// Killed as tmux takes the notice's words, before any key: the next daemon
-/// says them, once.
+/// Killed with the notice still the board's, before any of it could reach the
+/// agent: the next daemon says it, once. On the hook set tmux is held as it
+/// takes the words; the mod road loads none, and its notice is queued behind
+/// a bridge that has stopped.
 #[test]
 fn a_daemon_killed_as_the_notice_loads_leaves_it_to_the_next() {
     let tmux = mesimon_backend_tmux::tmux_bin().display().to_string();
@@ -310,17 +325,39 @@ fn a_daemon_killed_as_the_notice_loads_leaves_it_to_the_next() {
     }) else {
         return;
     };
-    b.train();
+    let mod_road = test_road() == "mod";
     let (hold, at) = (b.h.dir.join("hold-load-buffer"), b.h.dir.join("at-load-buffer"));
-    std::fs::write(&hold, "").unwrap();
+    if mod_road {
+        // A ping takes the stopped bridge's poll, and it asks for no more.
+        b.signal_bridge("-STOP");
+        let _ = b.ask(Command::ModPing { session: b.sid });
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    b.train();
+    if !mod_road {
+        std::fs::write(&hold, "").unwrap();
+    }
     b.go();
-    wait_until(Duration::from_secs(10), "tmux held", || at.exists());
+    if mod_road {
+        wait_until(Duration::from_secs(10), "the notice queued", || {
+            b.c.board().ticket(b.ticket).unwrap().column == "DONE" && !b.record().is_empty()
+        });
+        assert!(b.record().contains("\"landed\""), "queued is not gone: {}", b.record());
+    } else {
+        wait_until(Duration::from_secs(10), "tmux held", || at.exists());
+    }
     let within = Duration::from_secs(1);
     let r = b.c.try_send_within(Principal::Local, Command::Snapshot, within);
     assert!(matches!(r, Some(Response::Board { .. })), "the board waits on the notice's load");
+    assert_eq!(b.notices(), 0);
     b.hard_kill();
-    std::fs::remove_file(&hold).unwrap();
+    if !mod_road {
+        std::fs::remove_file(&hold).unwrap();
+    }
     b.h.restart();
+    if mod_road {
+        b.signal_bridge("-CONT");
+    }
     b.c = b.h.client("after");
     wait_until(Duration::from_secs(20), "the merged notice", || b.notices() == 1);
     b.h.restart();
@@ -352,6 +389,8 @@ fn a_kill_during_a_merge_waits_until_its_agent_has_heard() {
 
 /// The last of a merge is off the writer too: a tmux that hangs under the
 /// notice, and a git that hangs under a tree's unlock, hold no other board.
+/// The mod road asks tmux nothing for a notice: there it is the mod that
+/// hangs, with the words taken and not yet its agent's.
 #[test]
 fn a_stalled_notice_or_unlock_leaves_the_board_free() {
     let bin = |f: &TestFixture| f.dir.join("bin");
@@ -371,7 +410,8 @@ fn a_stalled_notice_or_unlock_leaves_the_board_free() {
     }) else {
         return;
     };
-    let file = |name: &str| b.h.dir.join(name);
+    let dir = b.h.dir.clone();
+    let file = |name: &str| dir.join(name);
     let (hold_tmux, at_tmux) = (file("hold-list-clients"), file("at-list-clients"));
     let (hold_git, at_git) = (file("hold-unlock"), file("at-unlock"));
     let free = |b: &mut Bed, during: &str| {
@@ -382,16 +422,26 @@ fn a_stalled_notice_or_unlock_leaves_the_board_free() {
             std::thread::sleep(Duration::from_millis(100));
         }
     };
+    let mod_road = test_road() == "mod";
     b.train();
-    std::fs::write(&hold_tmux, "").unwrap();
+    std::fs::write(if mod_road { file("mod-hold-submit") } else { hold_tmux.clone() }, "").unwrap();
     b.go();
     wait_until(Duration::from_secs(10), "the card moved", || {
         b.c.board().ticket(b.ticket).unwrap().column == "DONE"
     });
-    wait_until(Duration::from_secs(10), "tmux held", || at_tmux.exists());
-    free(&mut b, "the notice's tmux");
+    if mod_road {
+        let taken = file(&format!("mod-{}.ndjson", b.sid));
+        wait_until(Duration::from_secs(10), "the mod held", || {
+            std::fs::read_to_string(&taken).unwrap_or_default().contains("has been merged into")
+        });
+    } else {
+        wait_until(Duration::from_secs(10), "tmux held", || at_tmux.exists());
+    }
+    free(&mut b, "the notice's road");
     assert_eq!(b.notices(), 0);
-    std::fs::remove_file(&hold_tmux).unwrap();
+    assert_eq!(feed_count(&b.h, "merge_train_notified", b.ticket), 0, "{}", b.h.feed());
+    std::fs::write(file("mod-release-submit"), "").unwrap();
+    let _ = std::fs::remove_file(&hold_tmux);
     wait_until(Duration::from_secs(10), "the notice", || b.notices() == 1);
 
     std::fs::write(&hold_git, "").unwrap();

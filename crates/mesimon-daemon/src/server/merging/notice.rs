@@ -253,6 +253,7 @@ impl Daemon {
     /// Whether the notice went in is known: whoever waits to hear is told,
     /// and the merge is no longer in hand.
     pub(in crate::server) fn notice_told(&mut self, receipt: ulid::Ulid, sent: bool) {
+        self.merges.notice_arrived(receipt);
         let asker = self.merges.typing.remove(&receipt).and_then(|t| t.asker);
         if let Some(asker) = asker {
             let _ = asker.send(if sent { Ok(()) } else { Err("not delivered".into()) });

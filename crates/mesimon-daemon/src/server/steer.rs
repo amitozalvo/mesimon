@@ -73,6 +73,11 @@ impl Daemon {
         let id = self.prompt_target(seat)?;
         let owed = self.owed.get(&id)?;
         let staged = owed.parked.is_none() && self.board.session(id)?.agy_startup.is_some();
+        // A landed merge's notice down the mod is in once the mod reports it
+        // or its turn begins (`notice_told`), not as its frame is queued.
+        if owed.notice && owed.ack.landed && owed.frame.is_some() {
+            return Some(owed.receipt_id);
+        }
         (owed.sent_at.is_none()
             && (owed.reply_to.is_some()
                 || owed.steer.is_some()

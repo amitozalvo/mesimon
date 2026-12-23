@@ -251,8 +251,15 @@ impl Daemon {
     }
 
     fn publish_codex_input(&mut self, id: uuid::Uuid, action: Input, resend: bool) -> bool {
-        if !self.owed_notice_leaves(id) {
+        // `/plan` ahead of the notice, or a dialog's answer, is not its words.
+        let words = !matches!(action, Input::Plan | Input::Answer { .. });
+        if words && !self.owed_notice_leaves(id) {
             return false;
+        }
+        // Codex's receipt can be a turn away, and another delivery to this
+        // seat is refused at once until it comes: nothing waits for it here.
+        if let Some(receipt) = self.owed.get(&id).filter(|o| words && o.notice) {
+            self.merges.notice_arrived(receipt.receipt_id);
         }
         let Some(seat) = self.codex_input_seat(id) else { return false };
         let thread = seat.thread.clone();

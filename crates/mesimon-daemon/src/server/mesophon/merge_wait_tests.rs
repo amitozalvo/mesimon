@@ -115,3 +115,24 @@ fn a_held_command_dies_with_its_connection() {
     assert_eq!(release(&mut b.d), 1);
     assert_eq!(b.d.board.ticket(b.id).unwrap().column, "DONE");
 }
+
+/// A notice queued while a phone's words hold the seat back is with no
+/// bridge, though one waits: its record does not say it left.
+#[test]
+fn a_notice_withheld_from_a_waiting_bridge_has_not_left() {
+    let mut b = bed();
+    let (_, grant, _) = pair(&mut b.d);
+    b.notices();
+    let landed = b.landing();
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let _ = b.d.mod_park_reply(super::super::bridge::Park::Next { session: b.worker }, tx);
+    let device = mesimon_team::crypto::DeviceKeys::generate().id();
+    b.d.control.pending.insert(b.worker, Pending::new(grant.id, device, 7, b.id));
+    b.d.control.retire_unknown = true;
+    assert!(b.d.mod_waits(b.worker) && b.d.control_delivery_held(b.worker));
+    b.hear(landed);
+    assert!(b.d.owed[&b.worker].notice && !b.left());
+    b.d.control.pending.clear();
+    b.d.mod_hand_withheld();
+    assert!(!b.d.mod_waits(b.worker) && b.left());
+}

@@ -272,7 +272,8 @@ same `msmn/` branch inside one container, and flags, merge, locks, diff and tear
 legs — never `paths.repo_root` alone. **Merges are ff-only.** **The board's own merge is off the
 writer** (`server/merging.rs`, T-2045): a worker reads the branch, the writer judges the ticket
 again, a worker fast-forwards, and what would meet that merge waits for it (`tree_held`,
-`waits_for_merge`, and `phone_waits_for_merge`) until its notice is typed, or until its agent is
+`waits_for_merge`, and `phone_waits_for_merge`) until its notice is typed, or on the mod road until
+the mod says the agent has it (10 s at most, T-2069), or until its agent is
 found at work after a restart, and while a landed one waits for the disk; a stop waits for git and
 at most 10 s for the keys. Only the tips in the merge's record are ever merged. A branch reads merged by ancestry *or* by
 patch-id against one target ref — and that comparison **writes nothing**, because README promise
