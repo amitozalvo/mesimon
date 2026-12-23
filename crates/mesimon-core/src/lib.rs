@@ -8,6 +8,7 @@
 pub mod adopt;
 pub mod artifact;
 pub mod askmenu;
+pub mod assistant;
 pub mod attachment;
 pub mod attention;
 pub mod authorize;

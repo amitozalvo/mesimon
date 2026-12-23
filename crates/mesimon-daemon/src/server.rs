@@ -4360,7 +4360,10 @@ impl Drop for PermitGuard<'_> {
 fn serve_diff(ctx: &DiffCtx, env: &Envelope) -> Response {
     if matches!(
         env.principal,
-        Principal::Paired { .. } | Principal::Remote { .. } | Principal::Automation { .. }
+        Principal::Paired { .. }
+            | Principal::Remote { .. }
+            | Principal::Automation { .. }
+            | Principal::Assistant { .. }
     ) {
         return Response::Err { message: "principal cannot be claimed by a client".into() };
     }
@@ -4863,8 +4866,12 @@ impl Daemon {
         // `Remote` is minted by the daemon's own sync from a record whose
         // signature verified (T-215). Over the socket it is a same-uid
         // client dressing up as a teammate. Paired identities are minted only
-        // by the authenticated Mesophon control connection.
-        if matches!(env.principal, Principal::Remote { .. } | Principal::Paired { .. }) {
+        // by the authenticated Mesophon control connection, and an
+        // assistant's (T-2047) only there too, from `assistants.json`.
+        if matches!(
+            env.principal,
+            Principal::Remote { .. } | Principal::Paired { .. } | Principal::Assistant { .. }
+        ) {
             return Response::Err {
                 message: "remote identities cannot be claimed by a local client".into(),
             };
@@ -29680,6 +29687,16 @@ mod cost_scan_tests {
             ),
             (Principal::Remote { member: "m".into() }, remote),
             (Principal::Paired { device: "phone".into(), grant: "owner".into() }, remote),
+            (
+                Principal::Assistant {
+                    assistant: "a".into(),
+                    grant: "g".into(),
+                    name: "Claude".into(),
+                    notes: true,
+                    starts: true,
+                },
+                remote,
+            ),
         ] {
             for command in commands() {
                 let name = command.wire_name();

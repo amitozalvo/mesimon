@@ -211,6 +211,7 @@ impl Daemon {
             Principal::Local | Principal::Paired { .. } => "a person",
             Principal::Remote { .. } => "a teammate",
             Principal::Peer { .. } => "another board",
+            Principal::Assistant { .. } => "an assistant",
             Principal::Automation { .. } => "the board",
             Principal::Agent { session } => {
                 if self.board.live_agent(id).is_some_and(|s| s.id == *session) {

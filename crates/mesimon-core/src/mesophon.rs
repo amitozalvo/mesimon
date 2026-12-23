@@ -79,6 +79,17 @@ pub struct Info {
     /// (T-1527). `None` when Remote Control is disabled or from an older daemon.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub awake: Option<RemoteAwake>,
+    /// The assistants connected to this board, waiting ones included
+    /// (T-2047). Empty from a daemon from before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assistants: Vec<crate::assistant::Row>,
+    /// An assistant's pairing code while one stands, as the person copies it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assistant_code: Option<String>,
+    /// Why this board connects no assistant: it is linked to another
+    /// computer or shared with a team.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assistant_hold: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -106,6 +117,29 @@ pub enum LocalAction {
     /// Keep the sealed copy at the relay (T-698), or empty it and stop.
     Shelf {
         on: bool,
+    },
+    /// Mint an assistant's pairing code (T-2047): one use, ten minutes,
+    /// with the switches the assistant it pairs starts with.
+    AssistantPair {
+        #[serde(default)]
+        switches: crate::assistant::Switches,
+    },
+    /// Drop the assistant's pairing code that stands.
+    AssistantCancel,
+    /// Turn a waiting assistant on with the three words it showed.
+    AssistantConfirm {
+        grant: String,
+        words: String,
+    },
+    /// Turn one switch of one assistant on or off.
+    AssistantSwitch {
+        grant: String,
+        switch: crate::assistant::Switch,
+        on: bool,
+    },
+    /// Disconnect one assistant, waiting or connected.
+    AssistantRevoke {
+        grant: String,
     },
 }
 

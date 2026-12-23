@@ -9,6 +9,7 @@ mod common;
 #[path = "../common/guard.rs"]
 mod guard;
 
+mod assistant_e2e;
 mod column_ask_e2e;
 mod column_description_e2e;
 mod column_e2e;

@@ -69794,3 +69794,44 @@ daemon. The suite after merge is still owed.
 - **A notice the disk holds up holds its ticket** until the disk takes its record, whatever its
   agent does, as a card it refused does. The third pass let the ticket go at once ("the disk may be
   long"), and a kill then took the pane the words were for. A stop still does not wait.
+## An assistant's grant, requester and answers on the Mac (T-2047, 2026-12-23, T-2040 Revision 2 slice 2)
+
+The Mac half of connecting an AI assistant. Nothing can pair until the relay's half (slice 3);
+filing and starting are named and refused until slice 4; no README or promise wording moved.
+
+- **Its own file.** `assistants.json` (0600, `server/mesophon/assistants.rs`) holds the grants,
+  the names of every assistant that ever paired (so its notes keep reading `Claude` after a
+  revoke; an unknown one reads `assistant`, never `you`) and the devices whose relay cleanup is
+  owed. `mesophon.json`, its schema and the phone's shelf builder are untouched. A file this
+  build cannot read bars the feature and is never written over. On a board linked to another
+  Mac or shared (`team_state` is some) no code is minted, no assistant is welcomed or answered
+  and none is listed to the relay; the grants are kept for when it is one Mac's again.
+- **Two halves.** The code (`ASSIST-` before an invite's spelling) is one use and ten minutes;
+  which invite a pairing proof verifies against decides phone or assistant, on the Mac, and a key
+  holding one kind is refused as the other. Paired, the assistant is `waiting` and may ask only
+  `confirm`, which gives its three words; typed at the Mac they turn it on. Five wrong tries or
+  ten minutes drop it.
+- **The requester.** `Principal::Assistant` is minted from the grant as it stands for every
+  packet and every collected letter, so a switch or a revoke applies to the next request. It is
+  not a person; a local client claiming it is refused where `Paired` is. `authorize()` gives it
+  `Read` of board, column and ticket, `ReadWords` (new: description, notes, latest line) behind
+  its notes switch, and nothing else whatever the switches say.
+- **Its own wire** (`core/src/assistant.rs`): commands tagged `ask`, replies built field by field.
+  Every phone request, as sent or dressed as an `ask`, is answered `refused: invalid`; an
+  assistant's request on a phone's connection drops it as any unparsed one does. A card is key,
+  title, column, tags, state, since and one of `permission`, `question`, `plan`, `hand`.
+- **Offline copy.** One slot per grant (`assistant:board`), built with that grant's own
+  requester, emptied when the switch goes off. `offline_answer` is the rule its reader applies:
+  off, missing or over seven days is `unavailable`.
+- **The dialog.** `Remote Control › Connect an assistant`: the next assistant's switches and
+  code, a waiting one's field under the warning, each one's switches and `Disconnect`.
+- **Decided here.** Board reading and filing are what every connection has, so there are three
+  switches (notes, offline copy, starting agents), not four. The assistant's id is minted on the
+  Mac at pairing; a relay-given one would let the relay choose whose name a note wears. Only a
+  `file` may wait at the relay as a letter; a read never does.
+- **Refuted: a field on the phone's grant** saying it is an assistant. One missed check would
+  hand it the phone's whole command set, and an older build reading the file would serve it as a
+  phone.
+- **Tests.** `assistants::tests` (18), `assistant_e2e`, `golden_assistants_dialog`,
+  `the_assistants_dialog_speaks_the_local_control_surface`, `an_assistant_only_reads_whatever_its_switches`.
+  Goldens: four new `assistant_*`; the three `mesophon_*` gained the one row.

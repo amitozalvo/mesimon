@@ -38,6 +38,23 @@ pub enum Principal {
     /// client could dress up as one, which is the boundary every socket
     /// client already stands at.
     Peer { board: String },
+    /// A connected assistant (T-2047): a model in someone else's cloud
+    /// reading this board through the relay. Never a person. Minted only by
+    /// the daemon, afresh from the grant `assistants.json` holds at that
+    /// moment, for every live request and every collected letter, so a
+    /// switch turned off or a revoke applies to the very next one; a client
+    /// that sends it over the socket is refused. `assistant` is the id the
+    /// Mac minted at pairing, which a saved author keeps after unpairing;
+    /// `notes` and `starts` are the grant's switches as they stood then.
+    Assistant {
+        assistant: String,
+        grant: String,
+        name: String,
+        /// May read descriptions, notes and agents' latest lines.
+        notes: bool,
+        /// May start agents (the start itself is a later slice's).
+        starts: bool,
+    },
 }
 
 impl Principal {
@@ -58,6 +75,7 @@ impl Principal {
             Principal::Automation { .. } => "automation",
             Principal::Remote { .. } => "remote",
             Principal::Peer { .. } => "peer",
+            Principal::Assistant { .. } => "assistant",
         }
     }
 
@@ -74,6 +92,7 @@ impl Principal {
             Principal::Automation { rule } => format!("automation:{rule}"),
             Principal::Remote { member } => format!("member:{member}"),
             Principal::Peer { board } => format!("peer:{board}"),
+            Principal::Assistant { assistant, .. } => format!("assistant:{assistant}"),
         }
     }
 }
@@ -88,6 +107,22 @@ mod tests {
         assert!(Principal::Remote { member: "Dana".into() }.is_human());
         assert!(!Principal::Agent { session: uuid::Uuid::nil() }.is_human());
         assert!(!Principal::Automation { rule: "automove".into() }.is_human());
+    }
+
+    #[test]
+    fn an_assistant_is_never_a_person() {
+        let a = Principal::Assistant {
+            assistant: "01A".into(),
+            grant: "g".into(),
+            name: "Claude".into(),
+            notes: true,
+            starts: true,
+        };
+        assert!(!a.is_human());
+        assert_eq!(a.actor(), "assistant");
+        // The author word carries the id, never the display name: the name
+        // is looked up, so a renamed or unpaired assistant cannot forge one.
+        assert_eq!(a.note_author(), "assistant:01A");
     }
 
     #[test]

@@ -1,4 +1,5 @@
 //! Owner control is authenticated and applied here, on the board's single writer.
+mod assistants;
 pub(super) mod decisions;
 pub(super) mod hand_replies;
 mod operations;
@@ -684,6 +685,9 @@ pub(super) struct Control {
     epoch: u64,
     /// The epoch the publish in flight was sent in.
     in_flight_epoch: u64,
+    /// Connected assistants (T-2047): their own grants, connections and
+    /// offline copies, none of them a phone's.
+    pub(super) assistants: assistants::Assistants,
 }
 /// Why a browser paired on a shared board was not welcomed (T-1669): the
 /// relay does not say which browsers it serves.
@@ -816,6 +820,7 @@ impl Control {
             effective: None,
             epoch: 0,
             in_flight_epoch: 0,
+            assistants: Default::default(),
         }
     }
     pub(super) fn remote_awake_stop_async(&mut self) {
@@ -842,6 +847,7 @@ impl Control {
             self.peers.clear();
             self.welcomes_waiting.clear();
             self.mail_held.clear();
+            self.assistants.reconnected();
             self.forget_binding();
             self.error = Some("connection interrupted".into());
         }
@@ -1026,6 +1032,7 @@ impl Daemon {
         self.control_seat_restore_after_start();
         self.team_seat_read();
         self.control_take_restart_mark();
+        self.assistants_start();
     }
     /// The successor of a restart a paired device asked for (T-1994): that
     /// press was the person's use of Remote Control, and the keep-awake hold
@@ -1112,6 +1119,9 @@ impl Daemon {
                 .unwrap_or_default(),
             shelf: self.control.stored.as_ref().map(|s| !s.shelf_off),
             awake: self.control.awake,
+            assistants: self.assistant_rows(),
+            assistant_code: self.assistant_code(),
+            assistant_hold: self.assistants_hold().map(str::to_owned),
         }
     }
     pub(super) fn control_local(&mut self, action: LocalAction) -> Response {
@@ -1213,6 +1223,9 @@ impl Daemon {
                     Err(_) => return fail("could not disable Mesophon"),
                 }
                 self.control_revoke_all();
+                // The assistants' grants were made under this board: gone
+                // with it (T-2047).
+                self.assistants_disabled();
                 // A board with no devices is one the relay keeps nothing
                 // for: its browsers' shelves go with the list (T-698).
                 if let Some((board, team)) =
@@ -1244,6 +1257,15 @@ impl Daemon {
             LocalAction::Shelf { on } => {
                 if let Err(message) = self.shelf_set(on) {
                     return fail(message);
+                }
+            }
+            action @ (LocalAction::AssistantPair { .. }
+            | LocalAction::AssistantCancel
+            | LocalAction::AssistantConfirm { .. }
+            | LocalAction::AssistantSwitch { .. }
+            | LocalAction::AssistantRevoke { .. }) => {
+                if let Err(message) = self.assistant_local(action) {
+                    return fail(&message);
                 }
             }
             LocalAction::Pair => {
@@ -1358,6 +1380,9 @@ impl Daemon {
         );
         // Held (T-1665): the relay binds the board and lists no browser.
         let serving = self.control_serving();
+        // The assistants beside the phones (T-2047): their own grants, and
+        // their own code. None while this board is not one Mac's.
+        let (assistant_devices, assistant_code) = self.assistants_listed();
         if let Some(s) = &self.control.stored {
             self.control.in_flight_publish = Some((s.board, team_board));
             self.control.publish_pending = false;
@@ -1370,9 +1395,10 @@ impl Daemon {
                 Vec::new()
             };
             let omitted = serving && listed.len() < s.grants.len();
-            let devices: Vec<DeviceId> = listed.iter().map(|g| g.device).collect();
+            let mut devices: Vec<DeviceId> = listed.iter().map(|g| g.device).collect();
             self.control.in_flight_grants = listed.iter().map(|g| g.id).collect();
             self.control.in_flight_devices = devices.clone();
+            devices.extend(assistant_devices);
             self.control.in_flight_hold = !serving;
             self.control.in_flight_epoch = self.control.epoch;
             // Only an active publish leaving a browser out lets the relay
@@ -1384,10 +1410,11 @@ impl Daemon {
                 self.control.publish_pending = true;
             }
             // No pairing while held: no browser could be welcomed.
-            let invites = match &self.control.invite {
+            let mut invites = match &self.control.invite {
                 Some(i) if serving => vec![hex::encode(&i.code.secret_hash())],
                 _ => Vec::new(),
             };
+            invites.extend(assistant_code);
             let wire =
                 Wire::Host { board: s.board, team_board, devices, invites, hold: !serving, reader };
             self.control.send(wire);
@@ -1509,6 +1536,7 @@ impl Daemon {
             self.team.device().and_then(|d| d.credential.as_ref()).map(|c| hex::encode(&c.hash()));
         if identity != self.control.identity {
             self.control_revoke_all();
+            self.control.assistants.reconnected();
             self.control.jobs = None;
             self.control.online = false;
             self.control.forget_binding();
@@ -1586,6 +1614,7 @@ impl Daemon {
             }
         }
         self.shelf_tick();
+        self.assistants_tick();
     }
     pub(super) fn on_control(&mut self, generation: u64, event: NetEvent) {
         // Barred, no frame is answered (T-1674, Carbon B3).
@@ -1626,6 +1655,7 @@ impl Daemon {
                 // Every browser was on the connection before (Carbon B4).
                 self.control.peers.clear();
                 self.control.welcomes_waiting.clear();
+                self.control.assistants.reconnected();
                 self.control.origin = origin;
                 self.control.online = true;
                 self.control.mail = mail;
@@ -1658,6 +1688,7 @@ impl Daemon {
                 // mail stays queued at the relay until this computer serves.
                 // On a shared seat, not before the relay answers that publish
                 // (T-1672, Astra round 7 H4): its `Published` collects.
+                self.assistants_online();
                 self.control.mail_held.clear();
                 self.control_collect();
             }
@@ -1679,6 +1710,7 @@ impl Daemon {
                 self.control.jobs = None;
                 self.control.peers.clear();
                 self.control.welcomes_waiting.clear();
+                self.control.assistants.reconnected();
                 self.control.forget_binding();
                 // A refusal closes the connection after it (mesimon-relay
                 // T-1635): its pause paces the reconnection too, whose
@@ -1691,8 +1723,14 @@ impl Daemon {
                 self.control.retry = (now + Duration::from_secs(5)).max(self.control.publish_retry);
             }
             NetEvent::Frame(Wire::Peer { peer, device, name, public, proof, challenge }) => {
-                self.control_peer(peer, device, name, public, proof, challenge)
+                // An assistant's device, or its code, is answered on the
+                // assistant's road alone (T-2047), never as a phone.
+                if !self.assistant_peer(&peer, device, &name, public, proof.as_deref(), challenge) {
+                    self.control_peer(peer, device, name, public, proof, challenge)
+                }
             }
+            NetEvent::Frame(Wire::Packet { peer, record })
+                if self.assistant_packet(&peer, &record) => {}
             NetEvent::Frame(Wire::Packet { peer, record }) => {
                 let value =
                     self.control.peers.get_mut(&peer).and_then(|p| p.channel.open(&record).ok());
@@ -1708,10 +1746,12 @@ impl Daemon {
             NetEvent::Frame(Wire::Gone { peer }) => {
                 self.control.peers.remove(&peer);
                 self.control.welcomes_waiting.retain(|w| w.peer != peer);
+                self.assistant_gone(&peer);
             }
             // The board's list reached the relay: a retirement this board
             // took back is finished (T-698).
             NetEvent::Frame(Wire::Published { devices }) => {
+                self.assistants_published(devices.as_deref());
                 let board = self.control.stored.as_ref().map(|s| s.board);
                 // A held list prunes nothing there (T-1669): the retirement
                 // is finished by the first list the relay takes as one.
@@ -2103,6 +2143,8 @@ impl Daemon {
     ) -> Option<Grant> {
         if device != public.id()
             || self.control.peers.len() + self.control.welcomes_waiting.len() >= 32
+            // A key an assistant holds here is never a phone's (T-2047).
+            || self.assistant_holds(device)
         {
             return None;
         }
@@ -6684,6 +6726,11 @@ impl Daemon {
     /// Returns `(wire, accepted)` where `accepted` is true only when a freshly
     /// authenticated, non-replayed, non-rejected letter was applied.
     fn control_file_mail(&mut self, board: BoardId, item: control::MailItem) -> (Wire, bool) {
+        // An assistant's letter is opened with its own grant and read as its
+        // own kind (T-2047): it never reaches a phone's filing below.
+        if let Some(answered) = self.assistant_mail(board, &item) {
+            return answered;
+        }
         let control::MailItem { device, envelope } = item;
         let id = envelope.id;
         let discard = Wire::Discard { device, id };
@@ -7024,6 +7071,10 @@ impl Daemon {
                 .as_ref()
                 .and_then(|s| s.grants.iter().find(|g| g.device.to_hex() == device))
                 .map_or_else(|| "phone".into(), |g| g.name.clone())
+        } else if let Some(id) = by.strip_prefix("assistant:") {
+            // By the name it paired under, kept after it is unpaired
+            // (T-2047); never the person's `you`.
+            self.assistant_name(id).unwrap_or(mesimon_core::assistant::UNNAMED).into()
         } else if let Some(name) = by.strip_prefix("member:") {
             name.into()
         } else if by.starts_with("automation:") {

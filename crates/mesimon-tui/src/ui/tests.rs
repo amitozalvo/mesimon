@@ -10978,6 +10978,7 @@ fn test_no_drawn_structure() {
         devices: Vec::new(),
         shelf: Some(true),
         awake: None,
+        ..Default::default()
     };
     pairing.mode = Mode::Sharing { idx: 0, editing: None, armed: false };
     let screens: Vec<Vec<String>> = vec![
@@ -13463,6 +13464,117 @@ fn the_search_list_scrolls_by_one_to_keep_the_cursor_on_screen() {
     assert!(rows(&app)[0].contains("Zebra 20"), "{:?}", rows(&app));
 }
 
+/// The assistants' dialog (T-2047), one level under Remote Control's: the
+/// next assistant's switches and its code; a waiting assistant's field
+/// under the warning; a connected one's line, switches and way out.
+#[test]
+fn golden_assistants_dialog() {
+    use mesimon_core::assistant::{Row, Stage, Switches};
+    let mut app = app_graphite(fixture_archived());
+    app.mesophon_available = true;
+    app.team.device = crate::app::shared_team_fixture().device;
+    app.seed_team_drafts_for_test();
+    app.mesophon_dialog = true;
+    app.control = mesimon_core::mesophon::Info {
+        enabled: true,
+        connected: true,
+        origin: "https://relay.example:8444".into(),
+        // A phone's code is live too: its QR is Remote Control's, not here.
+        code: Some("7K2M-QX4P-0B9D-RT6W-HN3C-5VJE-8FGA-1YSZ".into()),
+        shelf: Some(true),
+        ..Default::default()
+    };
+    // The door, with nobody connected.
+    let door = app.sharing_rows().iter().position(|r| *r == SharingRow::ControlAssistants);
+    app.mode = Mode::Sharing { idx: door.expect("the door"), editing: None, armed: false };
+    let lines = render(&app, 80, 24);
+    assert!(lines.iter().any(|l| l.contains("Connect an assistant")), "{lines:?}");
+    assert!(
+        lines.iter().any(|l| l.contains("an AI assistant that reads the board and files tickets")),
+        "{lines:?}"
+    );
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    assert!(app.assistant_dialog);
+
+    // A new assistant: one switch chosen, its code live.
+    app.assistant_draft = Switches { notes: true, ..Default::default() };
+    app.control.assistant_code = Some("ASSIST-7K2M-QX4P-0B9D-RT6W-HN3C-5VJE-8FGA-1YSZ".into());
+    let rows = app.sharing_rows();
+    let idx = rows.iter().position(|r| matches!(r, SharingRow::AssistantCode(_))).unwrap();
+    app.mode = Mode::Sharing { idx, editing: None, armed: false };
+    let lines = render(&app, 80, 24);
+    assert!(lines.iter().any(|l| l.contains("CONNECT AN ASSISTANT")), "{lines:?}");
+    assert!(app.qr.borrow().is_none(), "no QR: an assistant's code is typed, not scanned");
+    golden("assistant_code_80x24", &lines);
+
+    // It paired: waiting, the field its words go in, under the warning.
+    let now = mesimon_core::clock::now_ms();
+    app.control.assistant_code = None;
+    app.control.assistants = vec![Row {
+        grant: "g-claude".into(),
+        name: "Claude".into(),
+        stage: Stage::Waiting,
+        switches: Switches { notes: true, ..Default::default() },
+        last_asked_ms: None,
+        waits_secs: Some(520),
+    }];
+    let rows = app.sharing_rows();
+    let idx = rows.iter().position(|r| matches!(r, SharingRow::Assistant(_))).unwrap();
+    app.mode = Mode::Sharing { idx, editing: None, armed: false };
+    let lines = render(&app, 80, 24);
+    for line in [
+        "WAITING FOR YOU",
+        "Claude ∙ type its three words",
+        "only words your own assistant showed you in your own chat,",
+        "never from a link or a message",
+        "dropped in 9 min",
+    ] {
+        assert!(lines.iter().any(|l| l.contains(line)), "{line}: {lines:?}");
+    }
+    golden("assistant_waiting_80x24", &lines);
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    for c in "amber otter".chars() {
+        app.handle_key(KeyCode::Char(c), KeyModifiers::NONE).unwrap();
+    }
+    let lines = render(&app, 80, 24);
+    assert!(lines.iter().any(|l| l.contains("Claude's three words: amber otter")), "{lines:?}");
+    assert!(lines.iter().any(|l| l.contains("never from a link or a message")), "{lines:?}");
+    golden("assistant_words_80x24", &lines);
+    app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+
+    // Connected, beside a second one: each its line, switches and way out.
+    app.control.assistants[0].stage = Stage::Active;
+    app.control.assistants[0].waits_secs = None;
+    app.control.assistants[0].last_asked_ms = Some(now - 12 * 60_000);
+    let rows = app.sharing_rows();
+    assert!(!rows.contains(&SharingRow::Heading("WAITING FOR YOU")));
+    let idx = rows.iter().position(|r| matches!(r, SharingRow::AssistantRevoke(_))).unwrap();
+    app.mode = Mode::Sharing { idx, editing: None, armed: true };
+    let lines = render(&app, 120, 30);
+    assert!(
+        lines.iter().any(|l| l.contains("Claude ∙ board, filing, notes ∙ last asked 12 min ago")),
+        "{lines:?}"
+    );
+    assert!(lines.iter().any(|l| l.contains("Disconnect Claude?")), "{lines:?}");
+    golden("assistant_connected_120x30", &lines);
+
+    // Back out: the door says who is connected.
+    app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+    assert!(!app.assistant_dialog && app.mesophon_dialog);
+    let lines = render(&app, 120, 30);
+    assert!(
+        lines.iter().any(|l| l.contains("Claude ∙ board, filing, notes ∙ last asked 12 min ago")),
+        "{lines:?}"
+    );
+    // A board shared or linked: the reason, and no way to make a code.
+    app.control.assistant_hold = Some("assistants connect to a board on one Mac only".into());
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    let rows = app.sharing_rows();
+    assert!(rows.contains(&SharingRow::AssistantHold));
+    assert!(!rows.contains(&SharingRow::AssistantPair));
+    assert!(rows.iter().any(|r| matches!(r, SharingRow::AssistantRevoke(_))), "still its way out");
+}
+
 /// With board sharing held (T-653) the menu's row is Remote Control's and
 /// opens its dialog at once (T-637): signed out, the sign-in rows under
 /// `REMOTE CONTROL ∙ NOT SIGNED IN`; signed in, the identity above this
@@ -13515,6 +13627,7 @@ fn golden_mesophon_pair_and_revoke() {
         }],
         shelf: Some(true),
         awake: None,
+        ..Default::default()
     };
     let rows = app.sharing_rows();
     assert!(!rows.contains(&SharingRow::Publish));

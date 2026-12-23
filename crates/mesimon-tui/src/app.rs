@@ -568,6 +568,25 @@ pub enum SharingRow {
     /// Remote Control hold, jumping to Settings › Behaviour.
     ControlAwake,
     ControlDevice(String),
+    /// `Connect an assistant` (T-2047): the door to the assistants' dialog.
+    ControlAssistants,
+    /// A quiet line of the assistants' dialog, read and never chosen.
+    Note(&'static str),
+    /// Why this board connects no assistant, in place of the new one's rows.
+    AssistantHold,
+    /// A switch of the assistant about to be connected.
+    AssistantDraft(mesimon_core::assistant::Switch),
+    /// `Make a pairing code`, with the switches chosen above it.
+    AssistantPair,
+    /// The assistant's pairing code, while it is live.
+    AssistantCode(String),
+    /// An assistant, by grant: waiting, the field its three words go in;
+    /// connected, its line.
+    Assistant(String),
+    /// One of a connected or waiting assistant's switches.
+    AssistantSwitch(String, mesimon_core::assistant::Switch),
+    /// An assistant's way out, two presses.
+    AssistantRevoke(String),
     Publish,
     InviteContributor,
     InviteViewer,
@@ -602,7 +621,28 @@ pub enum SharingRow {
 impl SharingRow {
     /// Rows the cursor rests on; a heading is skipped over.
     fn selectable(&self) -> bool {
-        !matches!(self, SharingRow::Heading(_))
+        !matches!(self, SharingRow::Heading(_) | SharingRow::Note(_))
+    }
+}
+
+/// The three confirmation words and the blanks between them; the cap only
+/// keeps a paste from running away.
+const ASSISTANT_WORDS_MAX_BYTES: usize = 96;
+
+/// The warning beside the field the three words go in (T-2040), as two
+/// lines of the dialog's width.
+const ASSISTANT_WORDS_WARNING: [&str; 2] = [
+    "only words your own assistant showed you in your own chat,",
+    "never from a link or a message",
+];
+
+/// The one fact a switch's label lacks (T-2047).
+fn assistant_switch_detail(switch: mesimon_core::assistant::Switch) -> &'static str {
+    use mesimon_core::assistant::Switch;
+    match switch {
+        Switch::Notes => "what people and agents wrote ∙ off: titles and states",
+        Switch::Offline => "sealed at the relay, 7 days ∙ off: this Mac must be on",
+        Switch::Starts => "starts a ticket's agent ∙ never one that waits for you",
     }
 }
 
@@ -2963,6 +3003,10 @@ pub struct App {
     /// The license key dialog (T-647), one level under the sharing dialog's
     /// `Sign in` or `Signed in as …`: `sharing_rows` is its rows while set.
     pub key_dialog: bool,
+    /// The assistants' dialog, one level under Remote Control's (T-2047).
+    pub assistant_dialog: bool,
+    /// The switches the next pairing code carries: all off until chosen.
+    pub assistant_draft: mesimon_core::assistant::Switches,
     pub mesophon_available: bool,
     pub theme: Theme,
     /// The drawer row whose resume was refused as running-elsewhere — a
@@ -3826,6 +3870,8 @@ impl App {
             remote_from_header: false,
             boards_from_header: false,
             key_dialog: false,
+            assistant_dialog: false,
+            assistant_draft: Default::default(),
             mesophon_available: false,
             theme,
             resume_refused: None,
@@ -9985,6 +10031,7 @@ impl App {
     fn open_sharing(&mut self, mesophon: bool) {
         self.mesophon_dialog = mesophon || (!self.teams && self.mesophon_available);
         self.key_dialog = false;
+        self.assistant_dialog = false;
         self.remote_from_header = false;
         let rows = self.sharing_rows();
         let signed = self.team.device.as_ref().is_some_and(|d| d.registered);
@@ -16670,6 +16717,14 @@ impl App {
                         .position(|row| matches!(row, SharingRow::SignIn | SharingRow::Account))
                         .unwrap_or(0);
                     self.mode = Mode::Sharing { idx, editing: None, armed: false };
+                } else if self.assistant_dialog {
+                    self.assistant_dialog = false;
+                    let idx = self
+                        .sharing_rows()
+                        .iter()
+                        .position(|row| *row == SharingRow::ControlAssistants)
+                        .unwrap_or(0);
+                    self.mode = Mode::Sharing { idx, editing: None, armed: false };
                 } else if self.remote_from_header {
                     // Opened by the header's chip (T-666): back onto it.
                     self.remote_from_header = false;
@@ -17299,6 +17354,15 @@ impl App {
                     Some(SharingRow::LicenseKey) if !text.is_empty() => {
                         self.send(Command::RedeemCode { code: text })?;
                     }
+                    Some(SharingRow::Assistant(grant)) if !text.is_empty() => {
+                        let grant = grant.clone();
+                        self.control_action(
+                            mesimon_core::mesophon::LocalAction::AssistantConfirm {
+                                grant,
+                                words: text,
+                            },
+                        )?;
+                    }
                     Some(SharingRow::ClaimLink) if !text.is_empty() => {
                         self.send(Command::TeamClaimLink { code: text, allow_empty_repo: false })?;
                     }
@@ -17353,6 +17417,9 @@ impl App {
                 SharingRow::SignIn,
             ];
         }
+        if self.assistant_dialog {
+            return self.assistant_rows();
+        }
         let mut rows = Vec::new();
         // The identity belongs to the sharing dialog (T-513); with board
         // sharing held there is none, so Remote Control's carries it (T-637).
@@ -17372,6 +17439,7 @@ impl App {
                 rows.extend(
                     self.control.devices.iter().map(|d| SharingRow::ControlDevice(d.grant.clone())),
                 );
+                rows.push(SharingRow::ControlAssistants);
                 if self.control.shelf.is_some() {
                     rows.push(SharingRow::ControlShelf);
                 }
@@ -17462,6 +17530,48 @@ impl App {
         // No status line: the row itself reads `Signing in…` and then the
         // identity, off the snapshot.
         self.send(Command::TeamSignIn { relay, display_name, code })
+    }
+
+    /// The assistants' dialog (T-2047): the next assistant's switches and
+    /// its pairing code, then each assistant this board holds: waiting, the
+    /// field its three words go in under the warning; then its switches
+    /// and its way out.
+    fn assistant_rows(&self) -> Vec<SharingRow> {
+        use mesimon_core::assistant::{Stage, Switch};
+        let mut rows = vec![SharingRow::Heading("NEW ASSISTANT")];
+        if self.control.assistant_hold.is_some() {
+            rows.push(SharingRow::AssistantHold);
+        } else {
+            rows.extend(Switch::ALL.map(SharingRow::AssistantDraft));
+            rows.push(SharingRow::AssistantPair);
+            if let Some(code) = &self.control.assistant_code {
+                rows.push(SharingRow::AssistantCode(code.clone()));
+            }
+        }
+        for (stage, heading) in [(Stage::Waiting, "WAITING FOR YOU"), (Stage::Active, "CONNECTED")]
+        {
+            let of_stage: Vec<_> =
+                self.control.assistants.iter().filter(|a| a.stage == stage).collect();
+            if of_stage.is_empty() {
+                continue;
+            }
+            rows.push(SharingRow::Heading(heading));
+            for a in of_stage {
+                rows.push(SharingRow::Assistant(a.grant.clone()));
+                if stage == Stage::Waiting {
+                    rows.extend(ASSISTANT_WORDS_WARNING.map(SharingRow::Note));
+                }
+                rows.extend(
+                    Switch::ALL.map(|switch| SharingRow::AssistantSwitch(a.grant.clone(), switch)),
+                );
+                rows.push(SharingRow::AssistantRevoke(a.grant.clone()));
+            }
+        }
+        rows
+    }
+
+    fn assistant(&self, grant: &str) -> Option<&mesimon_core::assistant::Row> {
+        self.control.assistants.iter().find(|a| a.grant == grant)
     }
 
     /// A row's label, its detail, and the word Enter's hint wears there —
@@ -17574,6 +17684,87 @@ impl App {
                 "revoke",
             ),
             SharingRow::Heading(word) => ((*word).to_string(), String::new(), ""),
+            SharingRow::Note(line) => (format!("  {line}"), String::new(), ""),
+            SharingRow::ControlAssistants => {
+                use mesimon_core::assistant::Stage;
+                let all = &self.control.assistants;
+                let waiting = all.iter().filter(|a| a.stage == Stage::Waiting).count();
+                let detail = match (&self.control.assistant_hold, all.as_slice()) {
+                    (Some(hold), _) => hold.clone(),
+                    (None, []) => "an AI assistant that reads the board and files tickets".into(),
+                    (None, _) if waiting > 0 => {
+                        format!("{} for its three words", plural(waiting, "assistant waits"))
+                    }
+                    (None, [one]) => one.line(mesimon_core::clock::now_ms()),
+                    (None, many) => format!("{} connected", many.len()),
+                };
+                ("Connect an assistant".into(), detail, "open")
+            }
+            SharingRow::AssistantHold => (
+                "Not on this board".into(),
+                self.control.assistant_hold.clone().unwrap_or_default(),
+                "",
+            ),
+            SharingRow::AssistantDraft(switch) => (
+                format!(
+                    "{}: {}",
+                    switch.label(),
+                    if self.assistant_draft.get(*switch) { "on" } else { "off" }
+                ),
+                assistant_switch_detail(*switch).into(),
+                "switch",
+            ),
+            SharingRow::AssistantPair => (
+                "Make a pairing code".into(),
+                match &self.control.error {
+                    Some(error) => error.clone(),
+                    None if self.control.connected => {
+                        "one-use code ∙ expires in ten minutes".into()
+                    }
+                    None => "waits for the relay connection".into(),
+                },
+                if self.control.connected { "pair" } else { "" },
+            ),
+            SharingRow::AssistantCode(code) => (
+                format!("Pairing code: {code}"),
+                "your assistant then shows three words to type here".into(),
+                "copy",
+            ),
+            SharingRow::Assistant(grant) => {
+                use mesimon_core::assistant::Stage;
+                match self.assistant(grant) {
+                    Some(a) if a.stage == Stage::Waiting => (
+                        format!("{} ∙ type its three words", a.name),
+                        match a.waits_secs {
+                            Some(secs) => format!(
+                                "it reads nothing until you do ∙ dropped in {} min",
+                                secs.div_ceil(60).max(1)
+                            ),
+                            None => "it reads nothing until you do".into(),
+                        },
+                        "confirm",
+                    ),
+                    Some(a) => (a.line(mesimon_core::clock::now_ms()), String::new(), ""),
+                    None => ("assistant".into(), String::new(), ""),
+                }
+            }
+            SharingRow::AssistantSwitch(grant, switch) => {
+                let on = self.assistant(grant).is_some_and(|a| a.switches.get(*switch));
+                (
+                    format!("  {}: {}", switch.label(), if on { "on" } else { "off" }),
+                    assistant_switch_detail(*switch).into(),
+                    "switch",
+                )
+            }
+            SharingRow::AssistantRevoke(grant) => (
+                format!(
+                    "  Disconnect {}{}",
+                    self.assistant(grant).map_or("assistant", |a| a.name.as_str()),
+                    if armed { "?" } else { "" }
+                ),
+                "it is refused from this moment ∙ enter again confirms".into(),
+                "disconnect",
+            ),
             SharingRow::Relay => (
                 if self.team_relay_draft.is_empty() {
                     "Relay: not set".into()
@@ -17997,7 +18188,45 @@ impl App {
                 self.mode = Mode::Sharing { idx, editing: None, armed: true };
                 Ok(())
             }
-            SharingRow::Heading(_) => Ok(()),
+            SharingRow::Heading(_) | SharingRow::Note(_) | SharingRow::AssistantHold => Ok(()),
+            SharingRow::ControlAssistants => {
+                self.assistant_dialog = true;
+                let idx = self.sharing_rows().iter().position(SharingRow::selectable).unwrap_or(0);
+                self.mode = Mode::Sharing { idx, editing: None, armed: false };
+                Ok(())
+            }
+            SharingRow::AssistantDraft(switch) => {
+                let on = !self.assistant_draft.get(switch);
+                self.assistant_draft.set(switch, on);
+                Ok(())
+            }
+            SharingRow::AssistantPair => {
+                let switches = self.assistant_draft;
+                self.control_action(mesimon_core::mesophon::LocalAction::AssistantPair { switches })
+            }
+            SharingRow::AssistantCode(code) => {
+                self.status = self.copy("pairing code", &code);
+                Ok(())
+            }
+            SharingRow::Assistant(_) => {
+                open(self, EditBuffer::new(ASSISTANT_WORDS_MAX_BYTES));
+                Ok(())
+            }
+            SharingRow::AssistantSwitch(grant, switch) => {
+                let on = !self.assistant(&grant).is_some_and(|a| a.switches.get(switch));
+                self.control_action(mesimon_core::mesophon::LocalAction::AssistantSwitch {
+                    grant,
+                    switch,
+                    on,
+                })
+            }
+            SharingRow::AssistantRevoke(grant) if armed => {
+                self.control_action(mesimon_core::mesophon::LocalAction::AssistantRevoke { grant })
+            }
+            SharingRow::AssistantRevoke(_) => {
+                self.mode = Mode::Sharing { idx, editing: None, armed: true };
+                Ok(())
+            }
             SharingRow::Relay => {
                 open(
                     self,
@@ -31940,6 +32169,110 @@ mod tests {
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
         assert!(sent.borrow().iter().any(|s| s.contains("LeaveBoard")));
+    }
+
+    /// The assistants' dialog (T-2047): the switches chosen ride the code's
+    /// request, the three words go as typed, a switch flips by grant and a
+    /// disconnect takes two presses.
+    #[test]
+    fn the_assistants_dialog_speaks_the_local_control_surface() {
+        use mesimon_core::assistant::{Row, Stage, Switch, Switches};
+        let (mut app, sent) = App::for_test_logged(board_three_columns(), theme(), false);
+        app.team.device = shared_team_fixture().device;
+        app.mesophon_available = true;
+        app.mesophon_dialog = true;
+        app.control.enabled = true;
+        app.control.connected = true;
+        let at = |app: &App, want: &dyn Fn(&SharingRow) -> bool| {
+            app.sharing_rows().iter().position(want).expect("the row")
+        };
+        let press = |app: &mut App, idx: usize| {
+            if !matches!(app.mode, Mode::Sharing { idx: i, .. } if i == idx) {
+                app.mode = Mode::Sharing { idx, editing: None, armed: false };
+            }
+            app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        };
+        let said = |sent: &std::rc::Rc<std::cell::RefCell<Vec<String>>>, what: &str| {
+            sent.borrow().iter().any(|s| s.contains(what))
+        };
+        let door = at(&app, &|r| *r == SharingRow::ControlAssistants);
+        press(&mut app, door);
+        assert!(app.assistant_dialog);
+        assert_eq!(app.sharing_rows()[0], SharingRow::Heading("NEW ASSISTANT"));
+        assert!(matches!(app.mode, Mode::Sharing { idx: 1, .. }), "on the first switch");
+        // Every switch starts off; the one chosen rides the code's request.
+        assert_eq!(app.assistant_draft, Switches::default());
+        let notes = at(&app, &|r| *r == SharingRow::AssistantDraft(Switch::Notes));
+        press(&mut app, notes);
+        assert!(sent.borrow().iter().all(|s| !s.contains("Assistant")), "a draft sends nothing");
+        let pair = at(&app, &|r| *r == SharingRow::AssistantPair);
+        press(&mut app, pair);
+        assert!(
+            said(&sent, "AssistantPair { switches: Switches { notes: true, offline: false, starts: false } }"),
+            "{:?}",
+            sent.borrow()
+        );
+        // Offline, no code can be made.
+        app.control.connected = false;
+        assert_eq!(app.sharing_words(&SharingRow::AssistantPair, false).2, "");
+        app.control.connected = true;
+
+        // A waiting assistant: Enter opens the field, Enter sends the words.
+        app.control.assistants = vec![Row {
+            grant: "g1".into(),
+            name: "Claude".into(),
+            stage: Stage::Waiting,
+            switches: Switches::default(),
+            last_asked_ms: None,
+            waits_secs: Some(600),
+        }];
+        let row = at(&app, &|r| matches!(r, SharingRow::Assistant(_)));
+        press(&mut app, row);
+        assert!(matches!(app.mode, Mode::Sharing { editing: Some(_), .. }));
+        assert!(app.text_field(), "a text field: a paste and Hebrew are its own");
+        app.on_paste(" Amber  otter\nquiver ").unwrap();
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert!(
+            said(&sent, r#"AssistantConfirm { grant: "g1", words: "Amber otter quiver" }"#),
+            "{:?}",
+            sent.borrow()
+        );
+        // Nothing typed sends nothing.
+        let before = sent.borrow().len();
+        press(&mut app, row);
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert_eq!(sent.borrow().len(), before);
+        // Its switches flip by grant, waiting or connected.
+        let offline =
+            at(&app, &|r| *r == SharingRow::AssistantSwitch("g1".into(), Switch::Offline));
+        press(&mut app, offline);
+        assert!(said(&sent, r#"AssistantSwitch { grant: "g1", switch: Offline, on: true }"#));
+        app.control.assistants[0].stage = Stage::Active;
+        app.control.assistants[0].switches.offline = true;
+        let offline =
+            at(&app, &|r| *r == SharingRow::AssistantSwitch("g1".into(), Switch::Offline));
+        press(&mut app, offline);
+        assert!(said(&sent, r#"AssistantSwitch { grant: "g1", switch: Offline, on: false }"#));
+        // Connected, its line is read, not pressed.
+        let row = at(&app, &|r| matches!(r, SharingRow::Assistant(_)));
+        app.mode = Mode::Sharing { idx: row, editing: None, armed: false };
+        assert_eq!(app.ctx().sharing_enter_word, "");
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert!(matches!(app.mode, Mode::Sharing { editing: None, .. }));
+        // Two presses disconnect.
+        let out = at(&app, &|r| matches!(r, SharingRow::AssistantRevoke(_)));
+        press(&mut app, out);
+        assert!(!said(&sent, "AssistantRevoke"));
+        assert!(matches!(app.mode, Mode::Sharing { armed: true, .. }));
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert!(said(&sent, r#"AssistantRevoke { grant: "g1" }"#));
+        // Esc: back onto the door, then out as Remote Control's dialog goes.
+        app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+        assert!(!app.assistant_dialog && app.mesophon_dialog);
+        assert_eq!(app.mode, Mode::Sharing { idx: door, editing: None, armed: false });
+        // Remote Control off: no door.
+        app.control.enabled = false;
+        assert!(!app.sharing_rows().contains(&SharingRow::ControlAssistants));
     }
 
     #[test]

@@ -307,9 +307,12 @@ pub(super) fn draw_sharing(f: &mut Frame, app: &App) {
             (label, detail)
         })
         .collect();
-    let headings: Vec<bool> = rows.iter().map(|r| matches!(r, SharingRow::Heading(_))).collect();
+    let headings: Vec<bool> =
+        rows.iter().map(|r| matches!(r, SharingRow::Heading(_) | SharingRow::Note(_))).collect();
     let title = if app.key_dialog {
         "LICENSE KEY".to_string()
+    } else if app.assistant_dialog {
+        "CONNECT AN ASSISTANT".to_string()
     } else if app.mesophon_dialog {
         let signed = app.team.device.as_ref().is_some_and(|d| d.registered);
         let state = if !signed {
@@ -344,6 +347,17 @@ pub(super) fn draw_sharing(f: &mut Frame, app: &App) {
         Some(SharingRow::ClaimLink) => "Link code: ",
         _ => "",
     };
+    // The field says whose words it takes: two may wait at once (T-2047).
+    let whose = match rows.get(*idx) {
+        Some(SharingRow::Assistant(grant)) => {
+            Some(match app.control.assistants.iter().find(|a| a.grant == *grant) {
+                Some(a) if a.name.width() <= 24 => format!("{}'s three words: ", a.name),
+                _ => "Three words: ".to_string(),
+            })
+        }
+        _ => None,
+    };
+    let lead = whose.as_deref().unwrap_or(lead);
     let field = editing.as_ref().map(|b| (lead, b));
     // The empty license key field shows what goes there (T-647).
     let placeholder =
@@ -354,7 +368,7 @@ pub(super) fn draw_sharing(f: &mut Frame, app: &App) {
         .control
         .code
         .as_deref()
-        .filter(|_| app.mesophon_dialog && !app.control.origin.is_empty())
+        .filter(|_| app.mesophon_dialog && !app.assistant_dialog && !app.control.origin.is_empty())
         .and_then(|code| Qr::encode(&mesimon_core::mesophon::pair_link(&app.control.origin, code)))
         .zip(app.theme.qr_inks());
     let paint = |f: &mut Frame, at: Rect| {

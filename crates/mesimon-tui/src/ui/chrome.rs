@@ -1125,6 +1125,7 @@ fn mode_word(app: &App) -> Option<&'static str> {
         Mode::ColumnSettings { describing: Some(_), .. } => "DESCRIPTION",
         Mode::ColumnSettings { env_naming: Some(_), .. } => "ENVIRONMENT",
         Mode::Sharing { .. } if app.key_dialog => "LICENSE KEY",
+        Mode::Sharing { .. } if app.assistant_dialog => "ASSISTANTS",
         Mode::Sharing { .. } if app.mesophon_dialog => "REMOTE CONTROL",
         // A written answer is the answer sheet's, not a question back.
         _ if scope == Scope::Clarify && app.frame_ctx().answer_writing => Scope::Answer.word(),

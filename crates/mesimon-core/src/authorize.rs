@@ -125,6 +125,12 @@ pub enum Action {
     /// the person's alone, at the keyboard. No agent (the crown is one),
     /// phone, teammate, peer or rule of the daemon ends it.
     CloseTerminal,
+    /// Read a ticket's free text (T-2047): its description, its notes and
+    /// its agent's latest line. For everyone who may `Read` the ticket this
+    /// is that same read. A connected assistant is the one requester the
+    /// two are told apart for: titles, columns, tags and states come with
+    /// its grant, and the free text only behind the grant's notes switch.
+    ReadWords,
 }
 
 /// What it is being attempted on.
@@ -190,6 +196,28 @@ impl Decision {
 /// owner's alone.
 pub fn authorize(principal: &Principal, action: &Action, resource: &Resource) -> Decision {
     let deny = |reason: &str| Decision::Deny { reason: reason.to_string() };
+    // A connected assistant (T-2047) is judged here and nowhere below, so no
+    // branch written for a person, a phone or an agent can ever admit it:
+    // the board's cards, and a ticket's free text behind its notes switch.
+    // Everything else is refused whatever its switches say: no permission,
+    // plan, hand, prompt, key, crown, merge, archive, setting, restart,
+    // upload or conversation. Filing and starting are a later slice's.
+    if let Principal::Assistant { notes, .. } = principal {
+        return match (action, resource) {
+            (_, Resource::Session { .. }) => deny("an assistant never reads or changes a session"),
+            (Action::Read, Resource::Board | Resource::Ticket { .. } | Resource::Column { .. }) => {
+                Decision::Allow
+            }
+            (Action::ReadWords, Resource::Ticket { .. }) if *notes => Decision::Allow,
+            (Action::ReadWords, _) => {
+                deny("this assistant may not read notes, descriptions or latest lines")
+            }
+            _ => deny("an assistant only reads the board"),
+        };
+    }
+    if *action == Action::ReadWords {
+        return authorize(principal, &Action::Read, resource);
+    }
     if *action == Action::LayStructure {
         return match principal {
             Principal::Local => Decision::Allow,
@@ -388,6 +416,8 @@ pub fn authorize(principal: &Principal, action: &Action, resource: &Resource) ->
         Principal::Peer { .. } => {
             deny("a linked board's daemon only asks this board's crown, and reads nothing")
         }
+        // Answered above, before any other rule.
+        Principal::Assistant { .. } => deny("an assistant only reads the board"),
     }
 }
 
@@ -412,11 +442,16 @@ pub fn authorize_execution(
         {
             Decision::Allow
         }
+        // An assistant (T-2047) executes only behind its starts switch, and
+        // then no further than automation: a ticket that waits for the
+        // keyboard waits for it whatever the switch says.
+        Principal::Assistant { starts: true, .. } if policy.allows_automation() => Decision::Allow,
         Principal::Automation { .. }
         | Principal::Agent { .. }
         | Principal::Remote { .. }
         | Principal::Paired { .. }
-        | Principal::Peer { .. } => {
+        | Principal::Peer { .. }
+        | Principal::Assistant { .. } => {
             Decision::Deny { reason: "execution requires the owner at the keyboard".into() }
         }
     }
@@ -843,6 +878,145 @@ mod tests {
         for by in [agent(), remote(), automation()] {
             assert_eq!(authorize(&by, &Action::Mutate, &ticket), Decision::Allow, "{by:?}");
             assert!(authorize(&by, &Action::CrownTicket, &ticket).denied(), "{by:?}");
+        }
+    }
+
+    fn assistant(notes: bool, starts: bool) -> Principal {
+        Principal::Assistant {
+            assistant: "01A".into(),
+            grant: "grant".into(),
+            name: "Claude".into(),
+            notes,
+            starts,
+        }
+    }
+
+    /// Every action there is. The match is exhaustive, so a new action does
+    /// not compile until it is listed here and so judged for an assistant.
+    fn every_action() -> Vec<Action> {
+        use Action::*;
+        let all = vec![
+            Read,
+            ReadWords,
+            SampleAgent { crown: true },
+            SampleAgent { crown: false },
+            Mutate,
+            LowerHand,
+            AnswerHand,
+            ImportContent,
+            LayStructure,
+            Seat,
+            PromptExisting,
+            ApproveExisting,
+            FileTicket,
+            StartAgent,
+            MoveTicket,
+            RenameTicket,
+            TagTicket,
+            ChooseWorkspace,
+            ArchiveTicket,
+            ParkAgent,
+            CrownTicket,
+            PressKeys,
+            Annotate,
+            HoldFromTrain { crown: true },
+            HoldFromTrain { crown: false },
+            ProposeSetup { crown: true },
+            ProposeSetup { crown: false },
+            ApplySetup,
+            RestartHost,
+            CloseTerminal,
+        ];
+        for a in &all {
+            match a {
+                Read
+                | ReadWords
+                | SampleAgent { .. }
+                | Mutate
+                | LowerHand
+                | AnswerHand
+                | ImportContent
+                | LayStructure
+                | Seat
+                | PromptExisting
+                | ApproveExisting
+                | FileTicket
+                | StartAgent
+                | MoveTicket
+                | RenameTicket
+                | TagTicket
+                | ChooseWorkspace
+                | ArchiveTicket
+                | ParkAgent
+                | CrownTicket
+                | PressKeys
+                | Annotate
+                | HoldFromTrain { .. }
+                | ProposeSetup { .. }
+                | ApplySetup
+                | RestartHost
+                | CloseTerminal => {}
+            }
+        }
+        all
+    }
+
+    /// The assistant floor (T-2047): with every switch on it reads the
+    /// board and a ticket's words and does nothing else, on any resource.
+    #[test]
+    fn an_assistant_only_reads_whatever_its_switches() {
+        let resources = [
+            Resource::Board,
+            Resource::Ticket { id: ulid::Ulid::nil() },
+            Resource::Column { name: "TODO".into() },
+            Resource::Session { id: uuid::Uuid::nil() },
+        ];
+        for (notes, starts) in [(false, false), (true, false), (false, true), (true, true)] {
+            let by = assistant(notes, starts);
+            for action in every_action() {
+                for resource in &resources {
+                    let allowed = match (&action, resource) {
+                        (Action::Read, Resource::Session { .. }) => false,
+                        (Action::Read, _) => true,
+                        (Action::ReadWords, Resource::Ticket { .. }) => notes,
+                        _ => false,
+                    };
+                    assert_eq!(
+                        !authorize(&by, &action, resource).denied(),
+                        allowed,
+                        "{action:?} on {resource:?} with notes {notes}, starts {starts}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A ticket's words are the same read as the ticket for everyone else.
+    #[test]
+    fn reading_words_is_reading_for_every_other_principal() {
+        let ticket = Resource::Ticket { id: ulid::Ulid::nil() };
+        let paired = Principal::Paired { device: "device".into(), grant: "grant".into() };
+        for by in [Principal::Local, paired, agent(), remote(), automation()] {
+            assert_eq!(
+                authorize(&by, &Action::ReadWords, &ticket),
+                authorize(&by, &Action::Read, &ticket),
+                "{by:?}"
+            );
+        }
+        assert!(
+            authorize(&Principal::Peer { board: "b".into() }, &Action::ReadWords, &ticket).denied()
+        );
+    }
+
+    /// The execution floor holds for an assistant: never without its starts
+    /// switch, and never on a ticket that waits for the keyboard.
+    #[test]
+    fn an_assistant_never_executes_a_ticket_that_waits_for_the_owner() {
+        use crate::board::ExecutionPolicy::{LocalAutomation, OwnerOnly};
+        for (notes, starts) in [(false, false), (true, false), (false, true), (true, true)] {
+            let by = assistant(notes, starts);
+            assert!(authorize_execution(&by, OwnerOnly).denied());
+            assert_eq!(!authorize_execution(&by, LocalAutomation).denied(), starts);
         }
     }
 

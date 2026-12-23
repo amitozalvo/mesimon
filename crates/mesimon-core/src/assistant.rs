@@ -1,0 +1,761 @@
+//! A connected assistant's own surface (T-2047): what it may ask and what it
+//! is told. Nothing here is a phone's type with parts removed. An assistant
+//! is a model in someone else's cloud, the relay reads what it asks and what
+//! it is answered, and its maker receives it, so every answer is built field
+//! by field from the short list below and nothing else can ride along:
+//!
+//! - **the board**: a ticket's key, title, column and tags, its agent's
+//!   state and since when, and one fixed word for why it needs the person;
+//! - **behind the notes switch**: descriptions, notes and latest lines;
+//! - **never**: uploads and attachment data, prompts, queued words,
+//!   dialogs, permission inputs, hand text, crown documents, transcripts,
+//!   screens.
+//!
+//! A phone's request does not read as one of these and one of these does not
+//! read as a phone's: the envelopes name different fields and both refuse a
+//! field they do not know.
+use serde::{Deserialize, Serialize};
+
+/// How long a pairing code lives, and how long a paired assistant may wait
+/// for its confirmation words to be typed at the Mac before it is dropped.
+pub const PAIRING_SECS: u64 = 600;
+/// The oldest offline copy an assistant is still answered from.
+pub const OFFLINE_MAX_AGE_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+/// Wrong confirmation words typed at the Mac before the waiting assistant
+/// is dropped and the person starts again with a new code.
+pub const CONFIRM_TRIES: u8 = 5;
+/// The most assistants one board holds, waiting ones included.
+pub const GRANTS_MAX: usize = 8;
+/// What an assistant's pairing code is spelled with in front, so it is
+/// never read as a phone's and a phone's is never read as one.
+pub const CODE_PREFIX: &str = "ASSIST-";
+/// The name an assistant is shown under when its own does not read, or
+/// spells a word the board already uses for someone else.
+pub const UNNAMED: &str = "assistant";
+
+/// What the person allowed one assistant, beyond reading the board's cards
+/// and filing tickets, which connecting gives. All off at connect.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Switches {
+    /// Descriptions, notes and agents' latest lines: free text.
+    pub notes: bool,
+    /// A copy at the relay, read while this Mac is away.
+    pub offline: bool,
+    /// Starting agents without asking each time.
+    pub starts: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Switch {
+    Notes,
+    Offline,
+    Starts,
+}
+
+impl Switch {
+    pub const ALL: [Switch; 3] = [Switch::Notes, Switch::Offline, Switch::Starts];
+
+    /// The row's words in the Mac's dialog.
+    pub fn label(self) -> &'static str {
+        match self {
+            Switch::Notes => "Notes, descriptions and latest lines",
+            Switch::Offline => "Offline copy while this Mac is away",
+            Switch::Starts => "Starting agents",
+        }
+    }
+
+    /// The word in the connected line (`Claude ∙ board, filing, notes`).
+    pub fn word(self) -> &'static str {
+        match self {
+            Switch::Notes => "notes",
+            Switch::Offline => "offline copy",
+            Switch::Starts => "starting agents",
+        }
+    }
+}
+
+impl Switches {
+    pub fn get(&self, switch: Switch) -> bool {
+        match switch {
+            Switch::Notes => self.notes,
+            Switch::Offline => self.offline,
+            Switch::Starts => self.starts,
+        }
+    }
+
+    pub fn set(&mut self, switch: Switch, on: bool) {
+        match switch {
+            Switch::Notes => self.notes = on,
+            Switch::Offline => self.offline = on,
+            Switch::Starts => self.starts = on,
+        }
+    }
+
+    /// What the assistant may do, in the connected line's words: the two
+    /// every connection has, then each switch that is on.
+    pub fn words(&self) -> String {
+        let mut words = vec!["board", "filing"];
+        words.extend(Switch::ALL.into_iter().filter(|s| self.get(*s)).map(Switch::word));
+        words.join(", ")
+    }
+}
+
+/// Where a grant stands. A waiting assistant may ask for its confirmation
+/// words and nothing else.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stage {
+    #[default]
+    Waiting,
+    Active,
+}
+
+/// One assistant as the Mac's dialog lists it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Row {
+    pub grant: String,
+    pub name: String,
+    pub stage: Stage,
+    pub switches: Switches,
+    /// When it last asked anything, epoch ms; `None` if it never has.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_asked_ms: Option<u64>,
+    /// Seconds left to type a waiting assistant's words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waits_secs: Option<u64>,
+}
+
+impl Row {
+    /// `Claude ∙ board, filing ∙ last asked 12 min ago`.
+    pub fn line(&self, now_ms: u64) -> String {
+        let asked = match self.last_asked_ms {
+            Some(at) => format!("last asked {}", age(now_ms.saturating_sub(at))),
+            None => "has not asked yet".into(),
+        };
+        format!("{} ∙ {} ∙ {asked}", self.name, self.switches.words())
+    }
+}
+
+/// An age in the connected line's words.
+pub fn age(ms: u64) -> String {
+    let secs = ms / 1000;
+    match secs {
+        0..=59 => "just now".into(),
+        60..=3599 => format!("{} min ago", secs / 60),
+        3600..=86_399 => format!("{} h ago", secs / 3600),
+        _ => format!("{} d ago", secs / 86_400),
+    }
+}
+
+/// What an assistant asks. `file`, `start` and `status` are named so that
+/// they read as an assistant's and never fall to another parser; this slice
+/// answers them `not_yet`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "ask", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Request {
+    /// The three words the person types at the Mac. (Braces, here and on
+    /// `Board`: serde refuses an unknown field only on a variant with them.)
+    Confirm {},
+    Board {},
+    Ticket {
+        ticket: String,
+    },
+    Note {
+        ticket: String,
+        note: String,
+    },
+    File {
+        operation: uuid::Uuid,
+        title: String,
+        #[serde(default)]
+        description: String,
+        #[serde(default)]
+        column: Option<String>,
+        #[serde(default)]
+        tags: Vec<String>,
+    },
+    Start {
+        operation: uuid::Uuid,
+        ticket: String,
+    },
+    Status {
+        operation: uuid::Uuid,
+    },
+}
+
+impl Request {
+    /// The request's own word, for a refusal and the feed.
+    pub fn word(&self) -> &'static str {
+        match self {
+            Request::Confirm {} => "confirm",
+            Request::Board {} => "board",
+            Request::Ticket { .. } => "ticket",
+            Request::Note { .. } => "note",
+            Request::File { .. } => "file",
+            Request::Start { .. } => "start",
+            Request::Status { .. } => "status",
+        }
+    }
+}
+
+/// One request on an assistant's sealed connection. A phone's command names
+/// `request`, which this refuses, and lacks `ask`, which this requires.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Command {
+    pub incarnation: String,
+    pub id: u64,
+    pub ask: Request,
+}
+
+/// A letter an assistant left at the relay for a Mac that was away: a
+/// request under a `letter` word, so a phone's letter never reads as one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Letter {
+    pub letter: LetterKind,
+    pub ask: Request,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LetterKind {
+    Assistant,
+}
+
+/// Why an agent needs the person, in one of four fixed words. Never the
+/// dialog, the permission's input, the question or the hand's text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Needs {
+    Permission,
+    Question,
+    Plan,
+    Hand,
+}
+
+/// A ticket's agent in one fixed word.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    /// No agent on the ticket.
+    #[default]
+    None,
+    Starting,
+    Working,
+    NeedsYou,
+    Idle,
+    Asleep,
+    Exited,
+    Failed,
+    RateLimited,
+    Unknown,
+}
+
+/// One ticket on the board. Every field is listed here; there is no other.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Card {
+    pub key: String,
+    pub title: String,
+    pub column: String,
+    pub tags: Vec<String>,
+    pub state: State,
+    /// When that state began, epoch ms; absent with no agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs: Option<Needs>,
+    /// The agent's latest line. Only behind the notes switch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest: Option<String>,
+}
+
+/// One note in a ticket's list. Its text is asked for by id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoteLine {
+    pub id: String,
+    pub name: String,
+    pub by: String,
+    /// When it was last written, epoch ms.
+    pub at: u64,
+}
+
+/// What an assistant is told.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Reply {
+    /// The connection's first words: where the grant stands and what it
+    /// may do.
+    Ready {
+        incarnation: String,
+        stage: Stage,
+        switches: Switches,
+    },
+    /// A waiting assistant's three words, to show its own person, who types
+    /// them at the Mac.
+    Confirm {
+        words: Vec<String>,
+        expires_secs: u64,
+    },
+    /// `confirm` on a grant already turned on.
+    Connected {
+        switches: Switches,
+    },
+    /// The board. `at` is when this Mac built it, epoch ms. `omitted` counts
+    /// tickets left out to fit, so a cut board never reads as a whole one.
+    Board {
+        at: u64,
+        columns: Vec<String>,
+        tickets: Vec<Card>,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        omitted: usize,
+    },
+    /// One ticket. The description and the note list only behind the notes
+    /// switch; without it both are absent, never empty.
+    Ticket {
+        at: u64,
+        card: Card,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        notes: Option<Vec<NoteLine>>,
+    },
+    /// One note's text. Only behind the notes switch.
+    Note {
+        ticket: String,
+        note: NoteLine,
+        text: String,
+    },
+    Refused {
+        reason: Refusal,
+        message: String,
+    },
+    /// Nothing to answer from: this is never an empty board.
+    Unavailable {
+        message: String,
+    },
+    /// The grant is gone.
+    Revoked,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Refusal {
+    /// The person has not typed this assistant's words at the Mac yet.
+    Waiting,
+    /// A switch the person left off.
+    SwitchOff,
+    /// No such ticket or note.
+    NotFound,
+    /// Named, not built yet: filing, starting and their status.
+    NotYet,
+    /// The request did not read, or belongs to another connection.
+    Invalid,
+}
+
+impl Reply {
+    pub fn refused(reason: Refusal, message: impl Into<String>) -> Self {
+        Reply::Refused { reason, message: message.into() }
+    }
+}
+
+/// One answer on the sealed connection.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Answer {
+    pub id: u64,
+    pub reply: Reply,
+}
+
+/// The copy an assistant reads while the Mac is away: the board as the Mac
+/// built it for that assistant alone, and when.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfflineCopy {
+    pub at: u64,
+    pub held: Reply,
+}
+
+/// What an assistant is answered from its offline copy. Off, missing or
+/// older than seven days is `unavailable`, never an empty board; so is a
+/// copy that holds anything but a board or a ticket.
+pub fn offline_answer(on: bool, copy: Option<&OfflineCopy>, now_ms: u64) -> Reply {
+    let unavailable = |why: &str| Reply::Unavailable { message: why.into() };
+    if !on {
+        return unavailable("this board keeps no offline copy for this assistant");
+    }
+    let Some(copy) = copy else {
+        return unavailable("this board's Mac is away and left no offline copy");
+    };
+    if now_ms.saturating_sub(copy.at) > OFFLINE_MAX_AGE_MS {
+        return unavailable("this board's offline copy is more than seven days old");
+    }
+    match &copy.held {
+        Reply::Board { .. } | Reply::Ticket { .. } => copy.held.clone(),
+        _ => unavailable("this board's offline copy does not read"),
+    }
+}
+
+/// A display name as the board shows it: scrubbed, capped, and never one of
+/// the words the board already uses for someone else, so an assistant that
+/// names itself `you` is not read as the person.
+pub fn display_name(raw: &str) -> String {
+    let name: String = crate::text::scrub_text(raw).trim().chars().take(40).collect();
+    let name = name.trim();
+    let taken = ["you", "phone", "mesimon", "agent", "local", crate::keymap::AGENT_WORD];
+    if name.is_empty() || taken.iter().any(|t| t.eq_ignore_ascii_case(name)) {
+        UNNAMED.into()
+    } else {
+        name.to_string()
+    }
+}
+
+/// The pairing code as the person copies it.
+pub fn spell_code(code: &str) -> String {
+    format!("{CODE_PREFIX}{code}")
+}
+
+/// Three confirmation words from 24 random bits.
+pub fn confirmation_words(bytes: [u8; 3]) -> Vec<String> {
+    bytes.iter().map(|b| WORDS[usize::from(*b)].to_string()).collect()
+}
+
+/// Whether what the person typed is these words: any case, any spacing,
+/// dashes or commas between them. Nothing else is forgiven.
+pub fn words_match(typed: &str, words: &[String]) -> bool {
+    let typed: Vec<String> = typed
+        .split(|c: char| c.is_whitespace() || matches!(c, '-' | ',' | '.'))
+        .filter(|w| !w.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    words.len() == 3 && typed.len() == 3 && typed.iter().zip(words).all(|(t, w)| t == w)
+}
+
+/// One of every request a phone can send, as its page spells it. Tests here
+/// and in the daemon send each on an assistant's grant and see it refused;
+/// the test beside this keeps the list whole.
+#[doc(hidden)]
+pub fn phone_request_samples() -> Vec<serde_json::Value> {
+    use serde_json::json;
+    let op = "00000000-0000-0000-0000-000000000001";
+    let session = "00000000-0000-0000-0000-000000000002";
+    let input = json!({"id": "h", "revision": 1, "kind": "question", "text": "yes"});
+    vec![
+        json!({"op": "snapshot"}),
+        json!({"op": "ticket_detail", "ticket": "T-1"}),
+        json!({"op": "proposal", "ticket": "T-1"}),
+        json!({"op": "proposal_diff", "ticket": "T-1", "hand": "h", "revision": 1,
+               "digest": "d", "doc_rev": "r", "key": "k", "offset": 0}),
+        json!({"op": "proposal_skips", "ticket": "T-1", "hand": "h", "revision": 1,
+               "digest": "d", "target": {"kind": "group", "group": 0}, "skip": true}),
+        json!({"op": "apply_proposal", "ticket": "T-1", "hand": "h", "revision": 1,
+               "digest": "d", "review_stamp": "s", "keep": [], "operation": op}),
+        json!({"op": "reject_proposal", "ticket": "T-1", "hand": "h", "revision": 1,
+               "digest": "d", "operation": op}),
+        json!({"op": "undo_proposal", "ticket": "T-1", "hand": "h", "operation": op}),
+        json!({"op": "dismiss_proposal", "ticket": "T-1", "hand": "h", "revision": 1}),
+        json!({"op": "review_hand", "ticket": "T-1", "hand": "h"}),
+        json!({"op": "reply_hand", "ticket": "T-1", "operation": op, "input": input}),
+        json!({"op": "answer_hand", "ticket": "T-1", "operation": op, "input": input}),
+        json!({"op": "hand_text", "ticket": "T-1", "hand": "h", "revision": 1}),
+        json!({"op": "hand_detail", "ticket": "T-1", "hand": "h"}),
+        json!({"op": "answer_decision", "ticket": "T-1", "hand": "h", "revision": 1,
+               "operation": op, "option": "yes"}),
+        json!({"op": "lower_hand_by_id", "ticket": "T-1", "hand": "h"}),
+        json!({"op": "foreground", "ticket": null}),
+        json!({"op": "dialog", "ticket": "T-1", "session": session, "request": "r",
+               "response": {"answer": "accept"}}),
+        json!({"op": "permission", "ticket": "T-1", "session": session, "request": "r",
+               "decision": "allow"}),
+        json!({"op": "preview", "ticket": "T-1", "session": session}),
+        json!({"op": "transcript", "ticket": "T-1", "session": session}),
+        json!({"op": "prompt", "ticket": "T-1", "session": session, "text": "go"}),
+        json!({"op": "send_now", "ticket": "T-1", "session": session}),
+        json!({"op": "take_back", "ticket": "T-1", "session": session}),
+        json!({"op": "status", "command": 1}),
+        json!({"op": "create", "title": "A ticket"}),
+        json!({"op": "start", "ticket": "T-1"}),
+        json!({"op": "rename", "ticket": "T-1", "title": "New"}),
+        json!({"op": "move", "ticket": "T-1", "column": "TODO"}),
+        json!({"op": "tag", "ticket": "T-1", "group": 1}),
+        json!({"op": "workspace", "ticket": "T-1", "worktree": true}),
+        json!({"op": "archive", "ticket": "T-1"}),
+        json!({"op": "park", "ticket": "T-1", "session": session}),
+        json!({"op": "crown", "ticket": "T-1", "on": true}),
+        json!({"op": "restart"}),
+        json!({"op": "notes", "ticket": "T-1"}),
+        json!({"op": "note", "ticket": "T-1", "note": "n"}),
+        json!({"op": "write_note", "ticket": "T-1", "text": "words"}),
+        json!({"op": "upload", "offset": 0, "data": ""}),
+        json!({"op": "tell_agent", "ticket": "T-1", "note": "n"}),
+        json!({"op": "keys", "ticket": "T-1", "session": session, "key": "enter"}),
+        json!({"op": "resume", "ticket": "T-1", "session": session}),
+    ]
+}
+
+/// 256 short, plain words, none a prefix of another's sound-alike: one byte
+/// each.
+pub const WORDS: [&str; 256] = [
+    "acorn", "amber", "anchor", "apple", "april", "arrow", "atlas", "autumn", "badge", "baker",
+    "bamboo", "banjo", "barley", "basil", "beacon", "berry", "birch", "bishop", "blanket", "bloom",
+    "bottle", "branch", "brick", "bridge", "bronze", "brook", "bucket", "butter", "cabin",
+    "cactus", "camel", "candle", "canyon", "carbon", "carpet", "castle", "cedar", "chalk",
+    "cherry", "chess", "circle", "citrus", "clover", "cobalt", "comet", "copper", "coral",
+    "cotton", "cradle", "crane", "crayon", "cricket", "crystal", "curtain", "daisy", "dawn",
+    "delta", "desert", "diamond", "dolphin", "domino", "donkey", "dragon", "drum", "eagle", "echo",
+    "elbow", "ember", "engine", "fabric", "falcon", "feather", "fern", "fiddle", "finch", "flame",
+    "flint", "forest", "fossil", "fountain", "fox", "garden", "garlic", "ginger", "glacier",
+    "globe", "goblet", "granite", "grape", "gravel", "guitar", "hammer", "harbor", "harvest",
+    "hazel", "helmet", "heron", "hollow", "honey", "horizon", "hornet", "island", "ivory",
+    "jacket", "jasmine", "jungle", "juniper", "kettle", "kitten", "ladder", "lagoon", "lantern",
+    "lemon", "lilac", "linen", "lizard", "lotus", "lumber", "magnet", "mango", "maple", "marble",
+    "meadow", "melon", "mirror", "mitten", "monsoon", "mosaic", "mountain", "muffin", "mustard",
+    "napkin", "nectar", "needle", "nickel", "nutmeg", "oasis", "ocean", "olive", "onion", "opal",
+    "orbit", "orchid", "otter", "oyster", "paddle", "palm", "panda", "parrot", "pebble", "pencil",
+    "pepper", "piano", "pigeon", "pillow", "pine", "planet", "plum", "pocket", "poppy", "prairie",
+    "pumpkin", "puzzle", "quartz", "quill", "rabbit", "radish", "rainbow", "raven", "ribbon",
+    "river", "rocket", "saddle", "saffron", "salmon", "sandal", "sapphire", "satin", "scarf",
+    "shadow", "shell", "silver", "sketch", "slate", "sparrow", "spider", "spruce", "stable",
+    "starling", "stone", "summer", "sunset", "syrup", "table", "tango", "teapot", "thimble",
+    "thistle", "thunder", "ticket", "tiger", "timber", "toast", "tomato", "topaz", "torch",
+    "tractor", "trumpet", "tulip", "tunnel", "turtle", "umbrella", "valley", "vanilla", "velvet",
+    "violet", "violin", "voyage", "waffle", "walnut", "walrus", "water", "weasel", "whale",
+    "wheat", "whistle", "willow", "window", "winter", "wizard", "wombat", "yarn", "yellow",
+    "zebra", "zipper", "anvil", "badger", "candy", "dune", "easel", "ferry", "gazelle", "hatchet",
+    "igloo", "jigsaw", "kayak", "locket", "mallet", "noodle", "ostrich", "pastry", "quiver",
+    "raft", "sickle", "trowel", "urchin",
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mesophon as phone;
+
+    #[test]
+    fn the_confirmation_words_are_256_distinct_plain_words() {
+        let unique: std::collections::BTreeSet<&str> = WORDS.iter().copied().collect();
+        assert_eq!(unique.len(), 256);
+        for w in WORDS {
+            assert!(w.bytes().all(|b| b.is_ascii_lowercase()) && w.len() >= 3, "{w}");
+        }
+    }
+
+    #[test]
+    fn typed_words_match_in_any_case_and_spacing_only() {
+        let words = confirmation_words([0, 1, 2]);
+        assert_eq!(words, ["acorn", "amber", "anchor"]);
+        assert!(words_match("acorn amber anchor", &words));
+        assert!(words_match("  Acorn-AMBER,  anchor ", &words));
+        assert!(!words_match("amber acorn anchor", &words));
+        assert!(!words_match("acorn amber", &words));
+        assert!(!words_match("acorn amber anchor apple", &words));
+        assert!(!words_match("", &words));
+        // A grant with no words never matches, whatever is typed.
+        assert!(!words_match("", &[]));
+    }
+
+    #[test]
+    fn switches_start_off_and_read_in_the_connected_lines_words() {
+        let mut s = Switches::default();
+        assert_eq!(s.words(), "board, filing");
+        s.set(Switch::Notes, true);
+        s.set(Switch::Starts, true);
+        assert_eq!(s.words(), "board, filing, notes, starting agents");
+        let row = Row {
+            name: "Claude".into(),
+            switches: Switches::default(),
+            last_asked_ms: Some(1_000),
+            ..Default::default()
+        };
+        assert_eq!(row.line(1_000 + 12 * 60_000), "Claude ∙ board, filing ∙ last asked 12 min ago");
+        let never = Row { name: "Claude".into(), ..Default::default() };
+        assert_eq!(never.line(5), "Claude ∙ board, filing ∙ has not asked yet");
+    }
+
+    /// Which phone request this is. Exhaustive, so a new phone request does
+    /// not compile until it has a number here, and `PHONE_REQUESTS` then
+    /// asks `phone_request_samples` for a sample of it.
+    fn phone_request_index(r: &phone::Request) -> usize {
+        use phone::Request::*;
+        match r {
+            BoardSnapshot { .. } => 0,
+            TicketDetail { .. } => 1,
+            Proposal { .. } => 2,
+            ProposalDiff { .. } => 3,
+            ProposalSkips { .. } => 4,
+            ApplyProposal { .. } => 5,
+            RejectProposal { .. } => 6,
+            UndoProposal { .. } => 7,
+            DismissProposal { .. } => 8,
+            ReviewHand { .. } => 9,
+            ReplyHand { .. } => 10,
+            AnswerHand { .. } => 11,
+            HandText { .. } => 12,
+            HandDetail { .. } => 13,
+            AnswerDecision { .. } => 14,
+            LowerHandById { .. } => 15,
+            Foreground { .. } => 16,
+            Dialog { .. } => 17,
+            Permission { .. } => 18,
+            Preview { .. } => 19,
+            Transcript { .. } => 20,
+            Prompt { .. } => 21,
+            SendNow { .. } => 22,
+            TakeBack { .. } => 23,
+            Status { .. } => 24,
+            Create { .. } => 25,
+            Start { .. } => 26,
+            Rename { .. } => 27,
+            Move { .. } => 28,
+            Tag { .. } => 29,
+            Workspace { .. } => 30,
+            Archive { .. } => 31,
+            Park { .. } => 32,
+            Crown { .. } => 33,
+            Restart { .. } => 34,
+            Notes { .. } => 35,
+            Note { .. } => 36,
+            WriteNote { .. } => 37,
+            Upload { .. } => 38,
+            TellAgent { .. } => 39,
+            Keys { .. } => 40,
+            Resume { .. } => 41,
+        }
+    }
+    const PHONE_REQUESTS: usize = 42;
+
+    /// Every request a phone can send, as its page spells it, reads as a
+    /// phone's and never as an assistant's: bare, in a phone's command, or
+    /// dressed in an assistant's envelope.
+    #[test]
+    fn no_phone_request_reads_as_an_assistants() {
+        let mut seen = std::collections::BTreeSet::new();
+        for wire in phone_request_samples() {
+            let request: phone::Request = serde_json::from_value(wire.clone())
+                .unwrap_or_else(|e| panic!("{wire} is no phone request: {e}"));
+            seen.insert(phone_request_index(&request));
+            assert!(serde_json::from_value::<Request>(wire.clone()).is_err(), "{wire}");
+            let command = serde_json::json!({"incarnation": "i", "id": 1, "request": wire});
+            assert!(serde_json::from_value::<phone::Command>(command.clone()).is_ok());
+            assert!(serde_json::from_value::<Command>(command.clone()).is_err(), "{command}");
+            let dressed = serde_json::json!({"incarnation": "i", "id": 1, "ask": wire});
+            assert!(serde_json::from_value::<Command>(dressed.clone()).is_err(), "{dressed}");
+            let letter = serde_json::json!({"letter": "assistant", "ask": wire});
+            assert!(serde_json::from_value::<Letter>(letter.clone()).is_err(), "{letter}");
+        }
+        assert_eq!(seen.len(), PHONE_REQUESTS, "a phone request has no sample");
+        assert_eq!(seen.into_iter().max(), Some(PHONE_REQUESTS - 1));
+    }
+
+    /// The phone's tag word is `op` and the assistant's is `ask`, and both
+    /// refuse a field they do not know: no JSON object reads as both, for
+    /// any phone request at all, listed above or not.
+    #[test]
+    fn the_two_envelopes_share_no_object() {
+        for ask in [
+            serde_json::json!({"ask": "board"}),
+            serde_json::json!({"ask": "confirm"}),
+            serde_json::json!({"ask": "ticket", "ticket": "T-1"}),
+            serde_json::json!({"ask": "note", "ticket": "T-1", "note": "n"}),
+        ] {
+            assert!(serde_json::from_value::<Request>(ask.clone()).is_ok(), "{ask}");
+            assert!(serde_json::from_value::<phone::Request>(ask.clone()).is_err(), "{ask}");
+            let command = serde_json::json!({"incarnation": "i", "id": 1, "ask": ask});
+            assert!(serde_json::from_value::<Command>(command.clone()).is_ok());
+            assert!(serde_json::from_value::<phone::Command>(command).is_err());
+            // Both words at once read as neither.
+            let mut both = ask.clone();
+            both["op"] = "snapshot".into();
+            assert!(serde_json::from_value::<Request>(both.clone()).is_err());
+            assert!(serde_json::from_value::<phone::Request>(both).is_err());
+        }
+        let phone = serde_json::json!({"incarnation": "i", "id": 1, "request": {"op": "snapshot"}});
+        assert!(serde_json::from_value::<phone::Command>(phone.clone()).is_ok());
+        assert!(serde_json::from_value::<Command>(phone).is_err());
+        // A phone's letter (a ticket, a note, a prompt) is not an assistant's.
+        for letter in [
+            serde_json::json!({"title": "x"}),
+            serde_json::json!({"kind": "note", "ticket": "T-1", "text": "x"}),
+            serde_json::json!({"kind": "prompt", "ticket": "T-1", "text": "x"}),
+        ] {
+            assert!(serde_json::from_value::<Letter>(letter.clone()).is_err(), "{letter}");
+        }
+        let ours = serde_json::json!({"letter": "assistant", "ask": {"ask": "board"}});
+        assert!(serde_json::from_value::<Letter>(ours.clone()).is_ok());
+        // Read by the phone's letter reader it is a ticket with no title.
+        assert!(phone::read_letter(ours).is_none());
+    }
+
+    /// A card's JSON holds the listed fields and no other, whatever is on.
+    #[test]
+    fn a_card_serializes_only_its_listed_fields() {
+        let card = Card {
+            key: "T-1".into(),
+            title: "Title".into(),
+            column: "TODO".into(),
+            tags: vec!["BUG".into()],
+            state: State::NeedsYou,
+            since: Some(7),
+            needs: Some(Needs::Permission),
+            latest: Some("done".into()),
+        };
+        let wire = serde_json::to_value(&card).unwrap();
+        let mut keys: Vec<&str> = wire.as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["column", "key", "latest", "needs", "since", "state", "tags", "title"]);
+        assert_eq!(wire["needs"], "permission");
+        assert_eq!(wire["state"], "needs_you");
+        let bare = serde_json::to_value(Card::default()).unwrap();
+        let mut keys: Vec<&str> = bare.as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["column", "key", "state", "tags", "title"]);
+    }
+
+    #[test]
+    fn an_offline_copy_off_missing_or_stale_is_unavailable_never_empty() {
+        let board =
+            Reply::Board { at: 10, columns: vec!["TODO".into()], tickets: vec![], omitted: 0 };
+        let copy = OfflineCopy { at: 10, held: board.clone() };
+        let unavailable = |r: Reply| matches!(r, Reply::Unavailable { .. });
+        assert!(unavailable(offline_answer(false, Some(&copy), 11)));
+        assert!(unavailable(offline_answer(true, None, 11)));
+        assert_eq!(offline_answer(true, Some(&copy), 10 + OFFLINE_MAX_AGE_MS), board);
+        assert!(unavailable(offline_answer(true, Some(&copy), 11 + OFFLINE_MAX_AGE_MS)));
+        // A copy that holds something else is not served as a board.
+        let odd = OfflineCopy { at: 10, held: Reply::Revoked };
+        assert!(unavailable(offline_answer(true, Some(&odd), 11)));
+    }
+
+    #[test]
+    fn a_display_name_is_never_a_word_the_board_uses_for_someone_else() {
+        assert_eq!(display_name("Claude"), "Claude");
+        assert_eq!(display_name("  ChatGPT\u{1b}[31m "), "ChatGPT[31m");
+        for taken in ["you", "You", "phone", "mesimon", "agent", "", "   "] {
+            assert_eq!(display_name(taken), UNNAMED, "{taken:?}");
+        }
+        assert_eq!(display_name(&"x".repeat(200)).len(), 40);
+    }
+
+    /// A grant row from a build before a field existed still reads.
+    #[test]
+    fn a_row_and_switches_read_with_fields_missing() {
+        assert_eq!(serde_json::from_str::<Switches>("{}").unwrap(), Switches::default());
+        let row: Row = serde_json::from_str(r#"{"grant":"g","name":"Claude"}"#).unwrap();
+        assert_eq!(row.stage, Stage::Waiting);
+        assert_eq!(row.switches, Switches::default());
+    }
+
+    #[test]
+    fn ages_read_in_minutes_hours_and_days() {
+        assert_eq!(age(0), "just now");
+        assert_eq!(age(59_000), "just now");
+        assert_eq!(age(60_000), "1 min ago");
+        assert_eq!(age(2 * 3_600_000), "2 h ago");
+        assert_eq!(age(3 * 86_400_000), "3 d ago");
+    }
+}

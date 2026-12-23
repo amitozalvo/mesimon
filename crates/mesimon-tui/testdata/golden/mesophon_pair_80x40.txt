@@ -1,13 +1,13 @@
  BOARD   mesimon › kanban-tui   6 tickets ∙ remote
 
    TODO                           2    IN PROGRESS                   2   2   0
-
-   Deca╭─ REMOTE CONTROL ∙ CONNECTED ───────────────────────────────────╮R   D
-       │ THIS BOARD                                                     │E   O
-   Keym│   Browser: https://relay.example:8444                          │V   N
-       │   Pair a browser                                               │I   E
-       │   Pairing code: 7K2M-QX4P-0B9D-RT6W-HN3C-5VJE-8FGA-1YSZ        │E
-       │   My phone                                                     │W
+       ╭─ REMOTE CONTROL ∙ CONNECTED ───────────────────────────────────╮
+   Deca│ THIS BOARD                                                     │R   D
+       │   Browser: https://relay.example:8444                          │E   O
+   Keym│   Pair a browser                                               │V   N
+       │   Pairing code: 7K2M-QX4P-0B9D-RT6W-HN3C-5VJE-8FGA-1YSZ        │I   E
+       │   My phone                                                     │E
+       │   Connect an assistant                                         │W
        │   Keep a copy at the relay: on                                 │
        │   Disable Remote Control                                       │
        │                                                                │
