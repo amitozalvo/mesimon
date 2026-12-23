@@ -240,6 +240,9 @@ impl Daemon {
                 }
                 Some(HandStatus::DeliveryUnknown) => {
                     self.assistant_hand_move(by, AssistantMove::Unknown);
+                    // Where what it was taken under has ended, the hand is
+                    // the person's again at once.
+                    self.assistant_hands_release();
                 }
                 _ => {}
             }
@@ -307,6 +310,9 @@ impl Daemon {
             (false, None) => AssistantMove::Wait(revision),
         };
         self.assistant_hand_move(&by, to);
+        if resend {
+            self.assistant_hands_release();
+        }
         true
     }
 
@@ -469,7 +475,9 @@ impl Daemon {
             .open_hands
             .iter()
             .filter_map(|h| h.responses.last())
-            .any(|r| r.operation == *op && r.paired.is_some());
+            // A phone's words and an assistant's (T-2066) are both asked
+            // for once more where they leave this Mac.
+            .any(|r| r.operation == *op && (r.paired.is_some() || r.assistant.is_some()));
         paired.then_some((owed.ticket, *op))
     }
 
@@ -720,37 +728,12 @@ impl Daemon {
         self.move_batch(&b, HandStatus::DeliveryUnknown, None, None);
     }
 
-    /// A person's Resend met an assistant's answer that cannot be sent
-    /// again (its binding ended): the hand is theirs to answer, open at a
-    /// new revision, and that answer is over. The crown may already have
-    /// its words, which the refusal says.
-    fn assistant_hand_reopen(&mut self, ticket: Ulid, old: Uuid) -> Option<Response> {
-        let t = self.board.ticket(ticket)?;
-        let mut hands = t.person_hands();
-        let h = hands.open_hands.iter_mut().find(|h| {
-            h.status == HandStatus::DeliveryUnknown
-                && h.responses.last().is_some_and(|r| r.operation == old && r.assistant.is_some())
-        })?;
-        let by = h.responses.last()?.assistant.clone()?;
-        if self.assistant_hand_resendable(&by) {
-            return None;
-        }
-        h.details.responses.pop();
-        h.details.revision += 1;
-        h.details.status = HandStatus::Open;
-        let revision = h.details.revision;
-        if let Some(op) = h.details.operations.iter_mut().find(|o| o.operation == old) {
-            op.receipt.status = "not_sent".into();
-            op.receipt.revision = revision;
-        }
-        if let Err(e) = self.save_person_hands(ticket, hands) {
-            return Some(super::answers::error(e));
-        }
-        self.assistant_hand_taken_back(&by);
-        let name = assistant_name(&by);
-        Some(super::answers::error(format!(
-            "{name} no longer answers the crown's hands, so its answer is not sent again; the              crown may already have it. The hand is open for your own answer."
-        )))
+    /// Nothing of operation `op` is this Mac's to send, permit or wait
+    /// for any longer.
+    pub(in crate::server) fn forget_hand_delivery(&mut self, op: Uuid) {
+        self.awaiting_hand_input.remove(&op);
+        self.hand_prompts.retain(|p| p.batch.operation != op);
+        self.answer_attempts.remove(&op);
     }
 
     fn probe_answer(&mut self, b: Batch) {
@@ -881,7 +864,7 @@ impl Daemon {
             h.details.responses.push(lay.response(b.dest.clone(), sent_ms));
             h.details.operations.push(HandOperation {
                 operation: lay.operation,
-                request: format!("assistant:{}:{}", lay.origin.grant, lay.origin.operation),
+                request: assistant_request(&lay.origin, &lay.hand),
                 receipt: HandReceipt {
                     status: "queued".into(),
                     route: "person".into(),
@@ -1312,10 +1295,17 @@ impl Daemon {
         // An assistant's answer goes again only while everything it was
         // taken under still stands (T-2066); otherwise the hand is the
         // person's to answer themselves.
-        if accept {
-            if let Some(refused) = self.assistant_hand_reopen(t, old) {
-                return refused;
-            }
+        let over = hands.open_hands.iter().find_map(|h| {
+            let by = h.responses.last().filter(|r| r.operation == old)?.assistant.as_ref()?;
+            (!self.assistant_hand_resendable(by)).then(|| assistant_name(by).to_owned())
+        });
+        if let Some(name) = over {
+            // What it was taken under ended: the hand is given back.
+            self.assistant_hands_release();
+            return super::answers::error(format!(
+                "{name} no longer answers the crown's hands, so its answer is not sent again; \
+                 the crown may already have it. The hand is open for your own answer."
+            ));
         }
         // The desk's own resend is the hand rule's to admit, in the words
         // of the checks below: those find the batch and its asker, for the
@@ -1428,6 +1418,18 @@ impl Daemon {
         }
     }
 }
+/// The record an assistant's answer leaves on its hand: what the hand
+/// rule reads as an answer to that hand alone (`sole_open_answer`).
+pub(in crate::server) fn assistant_request(by: &AssistantHandOrigin, hand: &str) -> String {
+    serde_json::json!([
+        mesimon_core::person_hand::rule::ASSISTANT_HAND,
+        by.grant,
+        by.operation,
+        { "id": hand }
+    ])
+    .to_string()
+}
+
 /// The assistant an answer came through, as a sentence names it.
 pub(in crate::server) fn assistant_name(by: &AssistantHandOrigin) -> &str {
     let name = by.name.trim();

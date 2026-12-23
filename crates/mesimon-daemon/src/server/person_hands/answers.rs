@@ -678,6 +678,9 @@ impl Daemon {
                     "These words would run a provider command. Edit the answer before sending.",
                 );
             }
+            // The person's own answer leaves nothing unconfirmed of an
+            // assistant's under it (T-2066).
+            h.drop_unconfirmed_assistant();
             h.details.responses.push(HandResponse {
                 paired: paired.cloned(),
                 assistant: None,

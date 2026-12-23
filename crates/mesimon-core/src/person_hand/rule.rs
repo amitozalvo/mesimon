@@ -59,7 +59,7 @@ words! {
 mod proposal;
 pub use proposal::{dismissible, held_back, Body, Proposal, Said};
 mod read;
-pub use read::{read, sole_open_answer, Desk};
+pub use read::{read, sole_open_answer, Desk, ASSISTANT_HAND};
 
 impl Act {
     /// The act a reply's `kind` word names.

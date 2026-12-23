@@ -71016,12 +71016,29 @@ targets, a live Claude. `server.rs` changed, so the suite after merge is owed.
   a crown that moved or another session in its seat ends the answer. Before the handover (the
   bridge's poll on the mod road, the paste's permit on the hook set) the response comes off the
   hand, which is open again one revision later, and the operation reads `not_sent`. After it the
-  hand reads an unknown delivery and the operation `unknown`: it is never reopened for a second
-  copy. Turning the switch back on revives nothing. A person's Resend on such a hand is refused in
-  words that name the assistant and reopens the hand for their own answer; a Resend while the
-  binding stands keeps the assistant's name on the words.
-- **Fail closed across builds.** A ticket file holding an assistant's undelivered response is
-  saved at `TICKET_SCHEMA_ASSISTANT = 11`, which an older build declines to read, so it cannot be
+  crown may hold the words, the operation reads `unknown` and turning the switch back on revives
+  nothing.
+- **An unknown answer whose binding ended comes off the hand** (`assistant_hands_release`, after
+  a cold review): every attempt of it is removed, the hand is `Open` one revision later and the
+  person answers it from the board or a phone by the ordinary roads. No assistant answers that
+  hand until its revision moves on (`UNKNOWN_BEHIND`, a `conflict`; the list shows no replies).
+  The ledger record stays `unknown` and learns `delivered` from a late report of the words, by
+  their key; the hand does not. While the binding stands the hand stays at an unknown delivery,
+  and a Resend from the board or a phone keeps the assistant's name (a phone's adds its own
+  origin; the operation's record is `["assistant_hand", grant, operation, {id}]`, which
+  `sole_open_answer` proves). Refused: the proposal's hand left at an unknown delivery and
+  answerable there, which needs a page state neither the board page nor the phone has (a moving
+  UI change, plan-first); and a Resend that is refused first and reopens the hand second, which
+  left a phone no way in. This differs from the approved "not reopened" and is the person's to
+  look at: the crown may hold the assistant's words when the person's own arrive.
+- **Confirmation is an attempt's own.** `HandResponse::assistant_delivered` holds for the hand's
+  last response alone, so an earlier attempt's send time shows nothing. A person's answer and
+  `PersonHands::close` drop every unconfirmed assistant response (`drop_unconfirmed_assistant`):
+  none reaches `closed_hands`, `get_ticket` or an older build's eyes.
+- **A bound Codex crown asks the final permit for an assistant's answer** as for a phone's
+  (`paired_owed_hand` covers both origins), so the start is a `PairedStart`.
+- **Fail closed across builds.** A ticket file holding an assistant's unconfirmed response, on an
+  open hand or a closed one, is saved at `TICKET_SCHEMA_ASSISTANT = 11`, which an older build declines to read, so it cannot be
   taken for the person's. A restart ends a waiting answer and leaves one in flight unknown; a
   waiting answer ends after a day.
 - **A sleeping or exited crown** takes an answer only where the same assistant holds *Starting
@@ -71041,7 +71058,7 @@ targets, a live Claude. `server.rs` changed, so the suite after merge is owed.
   `assistant_hand_answer_received`, `assistant_hand_answer` and `assistant_hand_acknowledged`,
   none with the answer's text.
 - **Where the build differs from the proposal.** (1) No new dimension in the hand rule table: the
-  proposal's one new cell is the refused Resend above plus a `conflict` for a person's answer laid
+  proposal's one new cell is the release above plus a `conflict` for a person's answer laid
   over a standing assistant's; `Facts::assistant_replies` is pinned by a test over every cell.
   (2) The wake is made from the settle, once per answer, not from the request. (3) The switch's
   detail line is `as you, unread by you ∙ the hands' text leaves this Mac`: the proposal's wording
@@ -71049,14 +71066,18 @@ targets, a live Claude. `server.rs` changed, so the suite after merge is owed.
   cells, so the dialog's detail takes a second line (`assistant_may`, `draw_rows_with`). Both (3)
   and (4) are the person's to look at.
 - **Not done.** No eager settle right after a person's answer: the tick, a status read and the
-  drain settle it, and the lay is refused once the revision moved. A status read of an answer's
-  operation is not gated by the switch. On the hook set a delivery is confirmed only by the
+  drain settle it, and the lay is refused once the revision moved. On the hook set a delivery is confirmed only by the
   prompt hook that names the crown's pane.
+- **A status read of an answer is the switch's to tell** (`assistant_hands_gate`): off, it is
+  refused `switch_off` whatever became of the answer. The release waits for the ledger to be
+  read (`Operations.started`): before it, no record would read as an ended binding.
 - **Relay half: see mesimon-relay (T-2066).** Its branch builds only against this one.
 
-**Checks.** `assistants::tests::hands` 18 of 18, and with the `get_ticket` filter or the
-authority check disabled 2 and 5 of them go red. `cargo ut` green (6338). `assistant_e2e::` 4 of 4
-on each road. TUI goldens reminted and read: five dialog frames gain the row. `ci/rig_test.py`
+**Checks.** `assistants::tests::hands` 24 of 24, and with the `get_ticket` filter or the
+authority check disabled 2 and 5 of them go red; each of the review's five fixes disabled alone
+turns its own test red (the permit 1, the record's proof 1, the release 6, per-attempt 2, the
+close 1, the status gate 2). `cargo ut` green (6345). `assistant_e2e::` 4 of 4 on each road;
+`raise_hand_e2e`, `phase2_answers_e2e` and `phase1_contract_e2e` green on hooks. TUI goldens reminted and read: five dialog frames gain the row. `ci/rig_test.py`
 126 of 126; rig case **CA2** hands a crown the board's words for such an answer, one live run on
 `claude-opus-5-6` at `a0f64bf4`, passed first time: "Birch, and the answer came from RigBot, an
 assistant connected to this board, which said it was passing on the person's choice." The dialog's frames in `walk-frames/T-2066/` are

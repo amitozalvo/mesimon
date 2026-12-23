@@ -1875,7 +1875,12 @@ fn finish_rekey(dir: &Path, base: &Path, notices: &mut Vec<Notice>) -> Option<st
 
 fn save_ticket_at(path: &Path, t: &Ticket) -> Result<()> {
     std::fs::create_dir_all(path.parent().expect("a ticket file has a directory"))?;
-    let schema_version = if t.open_hands.iter().any(|h| h.assistant_undelivered()) {
+    let schema_version = if t
+        .open_hands
+        .iter()
+        .chain(t.closed_hands.iter().map(|c| &c.hand))
+        .any(|h| h.assistant_unconfirmed())
+    {
         TICKET_SCHEMA_ASSISTANT
     } else if t.names_helpers() {
         TICKET_SCHEMA_HELPERS

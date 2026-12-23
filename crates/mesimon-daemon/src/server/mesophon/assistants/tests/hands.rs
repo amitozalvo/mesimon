@@ -49,6 +49,8 @@ impl Bed {
     /// A crown whose agent sits idle in a pane that takes words down the
     /// mod, in a conversation the board knows: the ticket and the session.
     fn throne(&mut self) -> (ulid::Ulid, uuid::Uuid) {
+        // The ledger is read at start, as a daemon's is.
+        self.d.assistant_ops_start();
         let crown = self.ticket("Coordinate", "");
         let sid = uuid::Uuid::new_v4();
         let state = SessionState::Idle { stop_reason: StopReason::EndTurn };
@@ -191,6 +193,19 @@ impl Bed {
         let key = self.key(crown);
         std::fs::read_to_string(crate::store::ticket_path(&self.d.paths, &key)).unwrap_or_default()
     }
+    /// The ticket's file as saved: its schema stamp, and whether any
+    /// response in it names an assistant.
+    fn ticket_saved(&self, crown: ulid::Ulid) -> (i64, bool) {
+        fn names(v: &toml::Value) -> bool {
+            match v {
+                toml::Value::Table(t) => t.iter().any(|(k, v)| k == "assistant" || names(v)),
+                toml::Value::Array(a) => a.iter().any(names),
+                _ => false,
+            }
+        }
+        let file: toml::Value = toml::from_str(&self.ticket_file(crown)).unwrap();
+        (file["schema_version"].as_integer().unwrap(), names(&file))
+    }
     /// An answer taken and laid on the hand, its frame waiting for the
     /// bridge: the answer's id, the hand's and the words.
     fn flying(
@@ -208,6 +223,47 @@ impl Bed {
         assert_eq!(self.unhanded(sid).len(), 1, "one frame waits for the bridge");
         let words = self.d.batch(crown, h.responses[0].operation).unwrap().words;
         (id, hand, words)
+    }
+    /// An answer handed to the bridge whose report never came, everything
+    /// it was taken under still standing: the answer's id, the hand's, the
+    /// response's own operation and the words.
+    fn unknown(
+        &mut self,
+        seat: &mut Seat,
+        crown: ulid::Ulid,
+        sid: uuid::Uuid,
+    ) -> (uuid::Uuid, String, uuid::Uuid, String) {
+        let (id, hand, words) = self.flying(seat, crown, sid);
+        assert_eq!(self.poll(sid), 1);
+        let inner = self.open_hand(crown, &hand).responses[0].operation;
+        self.lapse(inner);
+        assert_eq!(self.open_hand(crown, &hand).status, HandStatus::DeliveryUnknown);
+        (id, hand, inner, words)
+    }
+    /// The window for a report of operation `op`'s words runs out.
+    fn lapse(&mut self, op: uuid::Uuid) {
+        self.d
+            .answer_attempts
+            .insert(op, std::time::Instant::now() - std::time::Duration::from_secs(31));
+        self.d.drain_hand_answers();
+    }
+    /// A paired phone's request, through the host's own admission.
+    fn phone(&mut self, phone: &mut Seat, request: serde_json::Value) -> serde_json::Value {
+        let id = phone.next;
+        phone.next += 1;
+        let body = json!({"id": id, "incarnation": phone.incarnation, "request": request});
+        self.send(phone, id, body).expect("the phone is answered")
+    }
+    /// The person's own answer at the board.
+    fn mine(&mut self, crown: ulid::Ulid, hand: &str, revision: u64, text: &str) -> Response {
+        let mine = AnswerInput {
+            id: hand.into(),
+            revision,
+            kind: "answer".into(),
+            text: text.into(),
+            note: None,
+        };
+        self.d.send_hand_answers(crown, uuid::Uuid::new_v4(), vec![mine])
     }
     /// The daemon stops and starts under the ledger.
     fn hand_restart(&mut self) {
@@ -621,12 +677,15 @@ fn an_answer_is_taken_back_whole_before_the_bridge_has_its_frame() {
     }
 }
 
-/// Past the bridge's poll the words may be with the crown: each ending
-/// leaves the hand at an unknown delivery, never open for a second answer,
-/// and the assistant reads `unknown`. The session's own late report still
-/// delivers it.
+/// Once the bridge was handed the frame the crown may hold the words. Where
+/// what the answer was taken under has ended, every word of it comes off
+/// the hand at once and the hand is the person's again, open at a new
+/// revision: the answer's own record reads unknown, the crown is shown
+/// nothing of it, and the person answers the hand themselves with no
+/// refused Resend in between. A late report of the words is the record's
+/// alone to learn.
 #[test]
-fn an_answer_the_bridge_was_handed_ends_unknown_and_is_never_reopened() {
+fn an_answer_the_bridge_was_handed_ends_unknown_and_the_hand_is_the_persons_again() {
     for (what, end, _) in endings() {
         let mut b = bed();
         let (crown, sid) = b.throne();
@@ -636,23 +695,55 @@ fn an_answer_the_bridge_was_handed_ends_unknown_and_is_never_reopened() {
         end(&mut b, &seat, crown, sid);
         b.d.drain_hand_answers();
         let h = b.open_hand(crown, &hand);
-        assert_eq!(h.status, HandStatus::DeliveryUnknown, "{what}");
-        assert_eq!(h.responses.len(), 1, "{what}: not reopened for a duplicate");
+        assert_eq!((h.status.clone(), h.revision), (HandStatus::Open, 3), "{what}");
+        assert!(h.responses.is_empty(), "{what}: no unconfirmed word stays on the hand");
         assert_eq!(b.d.assistant_hand_stand(id).as_deref(), Some("unknown"), "{what}");
-        // An ending that left the session in its seat hears its late report.
+        assert_eq!(b.ticket_saved(crown).1, false, "{what}: nor in its file");
+        // An ending that left the session in its seat: it reads nothing of
+        // the answer, its late report is heard, and the person answers.
         if b.d.board.session(sid).is_some() && b.d.board.crown == Some(crown) {
             let view = b.view(sid, false).to_string();
             assert!(!view.contains("via_assistant"), "{what}: {view}");
             b.heard(sid, &words);
             assert_eq!(b.d.assistant_hand_stand(id).as_deref(), Some("delivered"), "{what}");
+            assert_eq!(b.open_hand(crown, &hand).status, HandStatus::Open, "{what}");
+            let sent = b.mine(crown, &hand, 3, "Hold");
+            assert!(matches!(sent, Response::HandReceipt { .. }), "{what}: {sent:?}");
+            let h = b.open_hand(crown, &hand);
+            assert_eq!(h.responses.len(), 1, "{what}");
+            assert!(h.responses[0].assistant.is_none(), "{what}");
         }
     }
 }
 
+/// The hand an unknown answer came off is the person's alone: the crown may
+/// hold those words, so another assistant is told so and answers nothing,
+/// until the hand's revision moves on.
+#[test]
+fn no_assistant_answers_a_hand_an_unknown_answer_came_off() {
+    let mut b = bed();
+    let (crown, sid) = b.throne();
+    let mut seat = b.connect_assistant("Claude", hands_on());
+    let mut other = b.connect_assistant("Gemini", hands_on());
+    let (_, hand, _) = b.flying(&mut seat, crown, sid);
+    assert_eq!(b.poll(sid), 1);
+    b.turn(&seat, Switch::Hands, false);
+    b.d.drain_hand_answers();
+    assert_eq!(b.open_hand(crown, &hand).status, HandStatus::Open);
+    let listed = b.hands_read(&mut other);
+    assert!(listed[0].replies.is_empty(), "{listed:?}");
+    assert!(listed[0].why_not.contains("may have reached the crown"), "{listed:?}");
+    let again =
+        op_of(b.give(&mut other, uuid::Uuid::new_v4(), &hand, 3, HandReply::Answer, "Hold", None));
+    assert!(turned_away(&again, Refusal::Conflict), "{again:?}");
+    assert!(b.open_hand(crown, &hand).responses.is_empty());
+    assert!(!b.takeoff());
+}
+
 /// The paste road, a crown on the hook set: the handover is the paste's
 /// permit. Before it an ended answer is taken back whole and the paste is
-/// refused; after it the words may be in the box, and the hand reads an
-/// unknown delivery.
+/// refused; after it the words may be in the box: the answer reads an
+/// unknown delivery and the hand is the person's again.
 #[test]
 fn the_paste_road_is_taken_back_before_its_permit_and_unknown_after() {
     for permitted in [false, true] {
@@ -684,8 +775,9 @@ fn the_paste_road_is_taken_back_before_its_permit_and_unknown_after() {
             b.d.drain_hand_answers();
             let h = b.open_hand(crown, &hand);
             if permitted {
-                assert_eq!(h.status, HandStatus::DeliveryUnknown, "{what}");
-                assert_eq!(h.responses.len(), 1, "{what}");
+                // The words may be in the box: unknown, and off the hand.
+                assert_eq!((h.status.clone(), h.revision), (HandStatus::Open, 3), "{what}");
+                assert!(h.responses.is_empty(), "{what}");
                 assert_eq!(b.d.assistant_hand_stand(id).as_deref(), Some("unknown"), "{what}");
             } else {
                 assert_eq!((h.status.clone(), h.revision), (HandStatus::Open, 3), "{what}");
@@ -771,25 +863,16 @@ fn a_restart_ends_a_waiting_answer_and_leaves_one_in_flight_unknown() {
 
 /// A hand of unknown delivery whose answer was an assistant's: the person's
 /// Resend sends it again as the assistant's while everything it was taken
-/// under stands; where that ended, nothing is sent again and the hand is
-/// theirs to answer.
+/// under stands. Where that ends, every attempt comes off the hand, nothing
+/// is sent again, and where the answer stands is told only behind the
+/// switch.
 #[test]
 fn a_resend_keeps_the_assistant_and_goes_only_while_its_binding_stands() {
-    let unknown = |b: &mut Bed, seat: &mut Seat, crown, sid| {
-        let (id, hand, _) = b.flying(seat, crown, sid);
-        assert_eq!(b.poll(sid), 1);
-        let inner = b.open_hand(crown, &hand).responses[0].operation;
-        b.d.answer_attempts
-            .insert(inner, std::time::Instant::now() - std::time::Duration::from_secs(31));
-        b.d.drain_hand_answers();
-        assert_eq!(b.open_hand(crown, &hand).status, HandStatus::DeliveryUnknown);
-        (id, hand, inner)
-    };
     // Standing: the clone is the assistant's, and goes in under its record.
     let mut b = bed();
     let (crown, sid) = b.throne();
     let mut seat = b.connect_assistant("Claude", hands_on());
-    let (id, hand, inner) = unknown(&mut b, &mut seat, crown, sid);
+    let (id, hand, inner, _) = b.unknown(&mut seat, crown, sid);
     let again = uuid::Uuid::new_v4();
     let sent = b.d.resend_answers(crown, inner, again, true);
     assert!(matches!(sent, Response::HandReceipt { .. }), "{sent:?}");
@@ -800,49 +883,225 @@ fn a_resend_keeps_the_assistant_and_goes_only_while_its_binding_stands() {
     b.d.drain_hand_answers();
     assert!(b.takeoff(), "the resend is probed and sent");
     assert_eq!(b.open_hand(crown, &hand).status, HandStatus::Sending);
-    // Its switch goes off before the bridge takes the frame: taken back to
-    // the unknown delivery it was resent from, and over.
+    // Its switch goes off before the bridge takes the frame: the resend is
+    // taken back, and the first attempt, never confirmed, comes off too.
     b.turn(&seat, Switch::Hands, false);
     b.d.drain_hand_answers();
     let h = b.open_hand(crown, &hand);
-    assert_eq!((h.status.clone(), h.responses.len()), (HandStatus::DeliveryUnknown, 1));
+    assert_eq!((h.status.clone(), h.responses.len()), (HandStatus::Open, 0));
     assert!(b.unhanded(sid).is_empty());
+    // Nothing of it is sent again, whoever asks.
+    let refused = b.d.resend_answers(crown, inner, uuid::Uuid::new_v4(), true);
+    assert!(matches!(refused, Response::Err { .. }), "{refused:?}");
+    // Where it stands is not told while the switch is off.
+    let off = b.ask(&mut seat, wire::Request::Status { operation: id });
+    assert!(refused_as(&off, Refusal::SwitchOff), "{off:?}");
+    // Turned back on, it reads unknown and still answers nothing.
+    b.turn(&seat, Switch::Hands, true);
+    assert_eq!(b.standing(&mut seat, id).status, OpStatus::Unknown);
+    b.d.drain_hand_answers();
+    assert!(!b.takeoff());
 
-    // Ended: the person's resend sends nothing, says why, and opens the hand.
-    let again = uuid::Uuid::new_v4();
-    let refused = b.d.resend_answers(crown, inner, again, true);
+    // An ending no event said (another session in the seat) is met at the
+    // Resend: refused in words that name the assistant, and the hand is open.
+    let mut b = bed();
+    let (crown, sid) = b.throne();
+    let mut seat = b.connect_assistant("Claude", hands_on());
+    let (_, hand, inner, _) = b.unknown(&mut seat, crown, sid);
+    let (_, seat_taken, _) = endings()[4];
+    seat_taken(&mut b, &seat, crown, sid);
+    let refused = b.d.resend_answers(crown, inner, uuid::Uuid::new_v4(), true);
     let Response::Err { message } = refused else { panic!("{refused:?}") };
     assert!(message.contains("Claude") && message.contains("open for your own"), "{message}");
     let h = b.open_hand(crown, &hand);
     assert_eq!(h.status, HandStatus::Open);
     assert!(h.responses.is_empty());
-    assert_eq!(b.standing(&mut seat, id).status, OpStatus::Expired);
-    // Turned back on, it still answers nothing for that hand's old answer.
-    b.turn(&seat, Switch::Hands, true);
-    b.d.drain_hand_answers();
-    assert!(!b.takeoff());
+}
 
-    // A phone's resend rides both origins, and both must be allowed.
+/// A paired phone recovers an assistant's unknown answer through its own
+/// admission: its page offers Resend of that very attempt, the resend
+/// carries both origins and goes while both stand, and a hand the answer
+/// came off takes the phone's own answer directly.
+#[test]
+fn a_phone_resends_an_assistants_unknown_answer_and_answers_a_hand_given_back() {
+    let mut b = bed();
+    let (crown, sid) = b.throne();
+    let mut phone = b.pair_phone();
+    let mut seat = b.connect_assistant("Claude", hands_on());
+    let (id, hand, inner, _) = b.unknown(&mut seat, crown, sid);
+    let page = b.phone(&mut phone, json!({"op": "review_hand", "ticket": crown, "hand": hand}));
+    assert_eq!(page["review"]["action"], "resend", "{page}");
+    assert_eq!(page["review"]["previous"], json!(inner), "{page}");
+    let resend = json!({"op": "reply_hand", "ticket": crown, "operation": uuid::Uuid::new_v4(),
+        "previous": inner,
+        "input": {"id": hand, "revision": 2, "kind": "resend", "text": "Send again"}});
+    let saved = b.phone(&mut phone, resend);
+    assert_eq!(saved["summary"]["status"], "queued", "{saved}");
+    let clone = b.open_hand(crown, &hand).responses[1].clone();
+    assert!(clone.assistant.is_some() && clone.paired.is_some(), "both origins ride");
+    assert_eq!(b.d.assistant_hand_stand(id).as_deref(), Some("flying"));
+    b.d.drain_hand_answers();
+    assert!(b.takeoff(), "both origins stand: the resend goes");
+    assert_eq!(b.open_hand(crown, &hand).status, HandStatus::Sending);
+
+    // The switch goes off under it: everything of the assistant's comes off,
+    // and the phone answers the hand itself, with no Resend in between.
+    b.turn(&seat, Switch::Hands, false);
+    b.d.drain_hand_answers();
+    let h = b.open_hand(crown, &hand);
+    assert_eq!(h.status, HandStatus::Open);
+    assert!(h.responses.is_empty());
+    let page = b.phone(&mut phone, json!({"op": "review_hand", "ticket": crown, "hand": hand}));
+    assert!(page["review"].is_null(), "nothing left to recover: {page}");
+    let own = json!({"op": "answer_hand", "ticket": crown, "operation": uuid::Uuid::new_v4(),
+        "input": {"id": hand, "revision": h.revision, "kind": "answer", "text": "Hold"}});
+    let saved = b.phone(&mut phone, own);
+    assert_eq!(saved["summary"]["status"], "queued", "{saved}");
+    let h = b.open_hand(crown, &hand);
+    assert_eq!(h.responses.len(), 1);
+    assert_eq!(h.responses[0].text, "Hold");
+    assert!(h.responses[0].assistant.is_none() && h.responses[0].paired.is_some());
+}
+
+/// Confirmation is an attempt's own. An answer that went unknown, was sent
+/// again by the person and went unknown again is never shown to the crown,
+/// in either view or after an uncrown, once the person's own answer to that
+/// hand is delivered: not the first attempt, not the second.
+#[test]
+fn no_attempt_of_an_unconfirmed_answer_is_shown_once_the_persons_own_is_delivered() {
     let mut b = bed();
     let (crown, sid) = b.throne();
     let mut seat = b.connect_assistant("Claude", hands_on());
-    let (_, hand, inner) = unknown(&mut b, &mut seat, crown, sid);
-    let origin = PairedHandOrigin { host: "aa".into(), grant: "bb".into(), device: "cc".into() };
-    let sent = b.d.resend_hand_operation(
-        crown,
-        inner,
-        uuid::Uuid::new_v4(),
-        true,
-        "phone resend".into(),
-        Some(origin),
-    );
+    let (_, hand, inner, _) = b.unknown(&mut seat, crown, sid);
+    let again = uuid::Uuid::new_v4();
+    let sent = b.d.resend_answers(crown, inner, again, true);
     assert!(matches!(sent, Response::HandReceipt { .. }), "{sent:?}");
-    let clone = b.open_hand(crown, &hand).responses[1].clone();
-    assert!(clone.assistant.is_some() && clone.paired.is_some());
-    // That phone holds no grant here: the words do not go.
     b.d.drain_hand_answers();
-    assert!(!b.takeoff(), "an unknown phone's resend is not sent");
-    assert!(b.unhanded(sid).is_empty());
+    assert!(b.takeoff());
+    assert_eq!(b.poll(sid), 1);
+    b.lapse(again);
+    let h = b.open_hand(crown, &hand);
+    assert_eq!((h.status.clone(), h.responses.len()), (HandStatus::DeliveryUnknown, 2));
+    assert!(h.responses[0].sent_ms.is_some(), "the first attempt keeps its send time");
+
+    b.turn(&seat, Switch::Hands, false);
+    b.d.drain_hand_answers();
+    let h = b.open_hand(crown, &hand);
+    assert_eq!((h.status.clone(), h.responses.len()), (HandStatus::Open, 0));
+    let sent = b.mine(crown, &hand, h.revision, "Hold");
+    assert!(matches!(sent, Response::HandReceipt { .. }), "{sent:?}");
+    b.d.drain_hand_answers();
+    assert!(b.takeoff());
+    assert_eq!(b.poll(sid), 1);
+    let own = b.open_hand(crown, &hand).responses[0].operation;
+    let words = b.d.batch(crown, own).unwrap().words;
+    b.heard(sid, &words);
+    let shown = |b: &mut Bed, compact: bool| {
+        let view = b.view(sid, compact);
+        let responses = view["resolved_asks"][0]["responses"].as_array().unwrap().clone();
+        assert_eq!(responses.len(), 1, "compact {compact}: {view}");
+        assert_eq!(responses[0]["text"], "Hold", "compact {compact}: {view}");
+        assert!(!view.to_string().contains("via_assistant"), "compact {compact}: {view}");
+    };
+    shown(&mut b, false);
+    shown(&mut b, true);
+    b.d.board.crown = None;
+    shown(&mut b, false);
+    let (stamp, named) = b.ticket_saved(crown);
+    assert!(stamp < 11 && !named, "an ordinary file again: {stamp}, {named}");
+}
+
+/// The crown's agent exits under an answer of unknown delivery and the
+/// person lowers the stranded hand: closed history keeps the record and
+/// none of the assistant's words, and the ticket's file is an ordinary one
+/// again, with nothing an older build could read as the person's.
+#[test]
+fn a_hand_lowered_at_an_unknown_delivery_keeps_none_of_the_assistants_words() {
+    use crate::server::person_hands::Edit;
+    let mut b = bed();
+    let (crown, sid) = b.throne();
+    let mut seat = b.connect_assistant("Claude", hands_on());
+    let (_, hand, _, _) = b.unknown(&mut seat, crown, sid);
+    assert_eq!(b.ticket_saved(crown), (11, true), "an unconfirmed answer is past older builds");
+    b.d.board.sessions.iter_mut().find(|s| s.id == sid).unwrap().set_state(exited());
+    let lowered = b.d.edit_person_hand(
+        &Principal::Local,
+        crown,
+        Edit::Lower { id: &hand, revision: Some(2) },
+    );
+    assert!(!matches!(lowered, Response::Err { .. }), "{lowered:?}");
+    let t = b.d.board.ticket(crown).unwrap();
+    let closed = t.closed_hands.iter().find(|c| c.hand.id == hand).expect("lowered");
+    assert!(closed.hand.responses.is_empty(), "{:?}", closed.hand.responses);
+    assert!(
+        closed.hand.operations.iter().any(|o| o.request.contains("assistant_hand")),
+        "its record stays"
+    );
+    let (stamp, named) = b.ticket_saved(crown);
+    assert!(stamp < 11 && !named, "an ordinary file again: {stamp}, {named}");
+    // The conversation resumed reads its closed hand without them.
+    let idle = SessionState::Idle { stop_reason: StopReason::EndTurn };
+    b.d.board.sessions.iter_mut().find(|s| s.id == sid).unwrap().set_state(idle);
+    for compact in [false, true] {
+        assert!(!b.view(sid, compact).to_string().contains("via_assistant"));
+    }
+}
+
+/// A bound Codex crown is given an assistant's answer as a start that asks
+/// this Mac once more before it submits, as a phone's is: the permit reads
+/// the answer's standing, and is refused once its switch is off.
+#[test]
+fn a_bound_codex_crown_asks_the_final_permit_for_an_assistants_answer() {
+    let mut b = bed();
+    let (crown, sid) = b.throne();
+    let rec = b.d.board.sessions.iter_mut().find(|s| s.id == sid).unwrap();
+    (rec.kind, rec.road) = (SessionKind::Codex, Road::Hooks);
+    rec.codex_thread_id = Some("thread".into());
+    let mut seat = b.connect_assistant("Claude", hands_on());
+    let hand = b.raise(crown, sid, "Ship today?", decision());
+    let (id, taken) = b.answer(&mut seat, &hand, "Ship");
+    assert_eq!(taken.status, OpStatus::Queued, "{taken:?}");
+    let (batch, key) = loop {
+        match b._rx.recv_timeout(std::time::Duration::from_secs(5)) {
+            Ok(Msg::AnswerProbed(batch, key, _)) => break (batch, key),
+            Ok(_) => {}
+            Err(e) => panic!("a ready answer is probed: {e}"),
+        }
+    };
+    b.d.finish_answer_probe(batch, key, Probe::Pane(PANE.into()));
+    let h = b.open_hand(crown, &hand);
+    assert_eq!(h.status, HandStatus::Sending);
+    let inner = h.responses[0].operation;
+    assert_eq!(
+        b.d.paired_owed_hand(sid),
+        Some((crown, inner)),
+        "the runtime is told to ask before it submits"
+    );
+    b.turn(&seat, Switch::Hands, false);
+    assert!(!b.d.permit_hand_input(crown, inner), "no permit once the switch is off");
+    b.d.drain_hand_answers();
+    let h = b.open_hand(crown, &hand);
+    assert_eq!(h.status, HandStatus::Open);
+    assert!(h.responses.is_empty(), "taken back whole: the runtime never had its permit");
+    assert!(b.d.assistant_hand_ended(id).is_some());
+}
+
+/// Where an answer stands is the switch's to tell: off, a status read of
+/// it is refused whatever became of the answer, and on again it reads.
+#[test]
+fn where_an_answer_stands_is_not_told_while_the_switch_is_off() {
+    let mut b = bed();
+    let (crown, sid) = b.throne();
+    let mut seat = b.connect_assistant("Claude", hands_on());
+    let (id, _, words) = b.flying(&mut seat, crown, sid);
+    assert_eq!(b.poll(sid), 1);
+    b.heard(sid, &words);
+    assert_eq!(b.standing(&mut seat, id).status, OpStatus::Delivered);
+    b.turn(&seat, Switch::Hands, false);
+    let off = b.ask(&mut seat, wire::Request::Status { operation: id });
+    assert!(refused_as(&off, Refusal::SwitchOff), "{off:?}");
+    b.turn(&seat, Switch::Hands, true);
+    assert_eq!(b.standing(&mut seat, id).status, OpStatus::Delivered);
 }
 
 /// The crown's agent sleeps or has exited. With *Starting agents* off the

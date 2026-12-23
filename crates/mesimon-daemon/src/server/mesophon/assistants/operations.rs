@@ -195,6 +195,9 @@ pub(in crate::server) struct Operations {
     barred: bool,
     /// The file is behind memory: saved again on the tick.
     unsaved: bool,
+    /// The file was read this daemon life: only then does a missing record
+    /// mean there is none.
+    started: bool,
     /// The starts whose slots the file already held at this daemon's start,
     /// each by its grant and its operation (an operation id is one grant's
     /// own): what became of their launches, the last daemon saw and this
@@ -298,6 +301,7 @@ impl Daemon {
             Err(_) => ops.barred = true,
         }
         let ops = &mut self.control.assistants.ops;
+        ops.started = true;
         ops.carried = ops.stored.slots.iter().map(|s| (s.grant, s.op)).collect();
         let repaired = self.assistant_ops_repair();
         let asks = self.assistant_asks_restart();
@@ -305,6 +309,9 @@ impl Daemon {
         if asks || answers || repaired {
             self.assistant_ops_save();
         }
+        // A hand left at an unknown delivery by an answer no record stands
+        // behind is the person's again.
+        self.assistant_hands_release();
         self.assistant_slots_settle(true);
     }
 
@@ -571,6 +578,9 @@ impl Daemon {
         self.assistant_asks_settle();
         self.assistant_hand_answers_settle();
         if let Some(refused) = self.assistant_crown_gate(g, id) {
+            return refused;
+        }
+        if let Some(refused) = self.assistant_hands_gate(g, id) {
             return refused;
         }
         if self.assistant_op(g.id, id).is_none() {

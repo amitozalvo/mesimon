@@ -515,8 +515,12 @@ impl HandResponse {
     /// status says its agent took the words, or a notice acknowledged. Any
     /// other answer of an assistant's (going in, of unknown delivery) is
     /// shown to no agent.
+    ///
+    /// The hand's status speaks of its last response alone, so an earlier
+    /// attempt (the same words before a Resend) is never confirmed by it.
     pub fn assistant_delivered(&self, hand: &OpenHand) -> bool {
         self.assistant.is_some()
+            && hand.responses.last().is_some_and(|last| last.operation == self.operation)
             && match hand.status {
                 HandStatus::Delivered | HandStatus::Waiting => self.sent_ms.is_some(),
                 HandStatus::Acknowledged => self.kind == "acknowledge",
@@ -532,20 +536,21 @@ impl HandResponse {
 }
 
 impl OpenHand {
-    /// The last response is an assistant's and its words have not been
-    /// confirmed with the asker (T-2066): what a ticket file holding it is
-    /// saved past older builds for.
-    pub fn assistant_undelivered(&self) -> bool {
-        self.responses.last().is_some_and(|r| r.assistant.is_some())
-            && matches!(
-                self.status,
-                HandStatus::Queued
-                    | HandStatus::Sending
-                    | HandStatus::DeliveryUnknown
-                    | HandStatus::AskerUnavailable
-                    | HandStatus::UnsafeInput
-                    | HandStatus::Stale
-            )
+    /// The hand holds an assistant's response whose words have not been
+    /// confirmed with the asker (T-2066), at any place in its responses:
+    /// what a ticket file holding it, open or closed, is saved past older
+    /// builds for.
+    pub fn assistant_unconfirmed(&self) -> bool {
+        self.responses.iter().any(|r| r.assistant.is_some() && !r.assistant_delivered(self))
+    }
+
+    /// Every response of an assistant's that no one confirmed with the
+    /// asker comes off the hand (T-2066): the person's own answer takes its
+    /// place, or the hand is closed without it.
+    pub fn drop_unconfirmed_assistant(&mut self) {
+        let kept =
+            self.responses.last().filter(|r| r.assistant_delivered(self)).map(|r| r.operation);
+        self.details.responses.retain(|r| r.assistant.is_none() || Some(r.operation) == kept);
     }
 }
 
@@ -798,7 +803,11 @@ impl PersonHands {
     }
 
     pub fn close(&mut self, index: usize, closed_by: String, now_ms: u64) {
-        let hand = self.open_hands.remove(index);
+        let mut hand = self.open_hands.remove(index);
+        // Closed history holds an assistant's words only where the asker
+        // has them (T-2066): a hand lowered at an unknown delivery leaves
+        // with its record and without the words.
+        hand.drop_unconfirmed_assistant();
         self.closed_hands.push(ClosedHand { hand, closed_by, closed_ms: now_ms });
         if self.closed_hands.iter().filter(|h| h.hand.ask.is_none()).count() > MAX_CLOSED {
             // Which is oldest goes by when, then by id, as a merge of two
@@ -1225,6 +1234,45 @@ mod compose_tests {
             wire_key: None,
             sent_ms: None,
         }
+    }
+
+    /// T-2066: a hand's status confirms its last response alone. An
+    /// assistant's earlier attempt is never shown to the asker, a hand that
+    /// holds one is past older builds wherever it lies, and closing a hand
+    /// leaves the unconfirmed words behind.
+    #[test]
+    fn an_assistants_words_are_confirmed_per_attempt_and_never_closed_unconfirmed() {
+        let by =
+            |op: u128| AssistantHandOrigin { operation: Uuid::from_u128(op), ..Default::default() };
+        let attempt = |op: u128, assistant: bool| {
+            let mut r = response("answer", "Matte", None, 1, 0);
+            (r.operation, r.sent_ms) = (Uuid::from_u128(op), Some(7));
+            r.assistant = assistant.then(|| by(op));
+            r
+        };
+        // Two attempts of an assistant's, then the person's own, delivered.
+        let mut h = hand("Which stock?", 2);
+        h.details.responses = vec![attempt(1, true), attempt(2, true), attempt(3, false)];
+        h.details.status = HandStatus::Delivered;
+        assert!(!h.responses[0].shown_to_asker(&h) && !h.responses[1].shown_to_asker(&h));
+        assert!(h.responses[2].shown_to_asker(&h));
+        assert!(h.assistant_unconfirmed(), "an earlier attempt counts, under any status");
+        // The last attempt delivered is the one confirmed.
+        h.details.responses.pop();
+        assert!(!h.responses[0].shown_to_asker(&h) && h.responses[1].shown_to_asker(&h));
+        // Closed at an unknown delivery: the record goes, the words do not.
+        let mut hands = PersonHands::default();
+        h.details.status = HandStatus::DeliveryUnknown;
+        hands.open_hands.push(h.clone());
+        hands.close(0, "local".into(), 9);
+        assert!(hands.closed_hands[0].hand.responses.is_empty());
+        assert!(!hands.closed_hands[0].hand.assistant_unconfirmed());
+        // Closed delivered: the confirmed attempt stays, the earlier one goes.
+        h.details.status = HandStatus::Delivered;
+        hands.open_hands.push(h);
+        hands.close(0, ANSWERED.into(), 9);
+        let kept = &hands.closed_hands[1].hand.responses;
+        assert_eq!(kept.iter().map(|r| r.operation).collect::<Vec<_>>(), [Uuid::from_u128(2)]);
     }
 
     #[test]

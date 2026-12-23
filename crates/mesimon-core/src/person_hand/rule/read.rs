@@ -111,6 +111,10 @@ pub fn read(board: &Board, ticket: Ulid, h: &OpenHand, desk: &Desk) -> Hand {
     })
 }
 
+/// The first word of the record an assistant's answer leaves on its hand
+/// (T-2066): `[word, grant, operation, {"id": hand}]`.
+pub const ASSISTANT_HAND: &str = "assistant_hand";
+
 /// A phone button addresses one hand. Require proof that every other
 /// answer was lowered. Missing history alone cannot make a batch safe.
 pub fn sole_open_answer(t: &Ticket, h: &OpenHand, mut op: Uuid) -> bool {
@@ -155,6 +159,8 @@ pub fn sole_open_answer(t: &Ticket, h: &OpenHand, mut op: Uuid) -> bool {
                 )
             }
             Some("reply_hand") => return v[4]["id"] == h.id,
+            // An assistant answers one hand a call (T-2066).
+            Some(ASSISTANT_HAND) => return v[3]["id"] == h.id,
             Some("resend") => match v[1].as_str().and_then(|id| id.parse().ok()) {
                 Some(prior) => op = prior,
                 None => return false,
