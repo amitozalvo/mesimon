@@ -729,6 +729,7 @@ fn blank_ticket(id: ulid::Ulid, key: String, title: &str, column: &str, order: S
         ask_baseline: 0,
         first_ask_ms: None,
         ask_landing_id: Some(String::new()),
+        prs_aside: Vec::new(),
         work_counts: Default::default(),
         tier: None,
         import_origin: None,

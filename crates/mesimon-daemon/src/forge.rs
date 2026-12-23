@@ -518,6 +518,7 @@ impl Edge {
     /// worktree's branch (T-757). `new` is the read the edge was taken on,
     /// for the labels.
     pub fn news(&self, new: &[Pr]) -> Vec<String> {
+        let new = &*forge::counted_set(new);
         let labels = |pick: &dyn Fn(&Pr) -> bool| -> String {
             new.iter().filter(|p| pick(p)).map(Pr::label).collect::<Vec<_>>().join(" ")
         };
@@ -599,12 +600,13 @@ impl Edge {
 /// repository's newest merged PR", which took an older merge being in the
 /// newer one's history on trust. A merged PR whose repository was proven to
 /// have no such environment (`Pr::lacks`, T-2052) is not waited for, and
-/// brings none either: one merged PR at least is deployed there.
+/// brings none either: one merged PR at least is deployed there. One the
+/// person set aside (T-2055) is neither waited for nor counted as there.
 fn arrived_envs(set: &[Pr]) -> Vec<String> {
-    if set.iter().any(|p| p.state.is_open()) {
+    if forge::counted(set).any(|p| p.state.is_open()) {
         return Vec::new();
     }
-    let merged: Vec<&Pr> = set.iter().filter(|p| p.state == PrState::Merged).collect();
+    let merged: Vec<&Pr> = forge::counted(set).filter(|p| p.state == PrState::Merged).collect();
     let mut out: Vec<String> = Vec::new();
     for e in merged.iter().flat_map(|p| &p.deployed) {
         if !out.contains(e) && merged.iter().all(|p| p.deployed.contains(e) || p.lacks.contains(e))
@@ -625,7 +627,8 @@ pub fn arrived(set: &[Pr], env: &str) -> bool {
 fn lacking(set: &[Pr], envs: &[String]) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     for env in envs {
-        for p in set.iter().filter(|p| p.state == PrState::Merged && p.lacks.contains(env)) {
+        let merged = forge::counted(set).filter(|p| p.state == PrState::Merged);
+        for p in merged.filter(|p| p.lacks.contains(env)) {
             let one = (p.repo.clone(), env.clone());
             if !p.deployed.contains(env) && !out.contains(&one) {
                 out.push(one);
@@ -669,8 +672,11 @@ pub fn newly_reached<'a>(old: &[Pr], p: &'a Pr) -> impl Iterator<Item = &'a Stri
 /// its set, rather than merged (T-2054): `closed !6, the rest merged`. No
 /// merge's line says it, and it ends a crown's watch. Every PR of the ticket
 /// counts, a reviewed one too, since the crown hears its merge as well. Every
-/// closed one is named, or the rest did not all merge.
+/// closed one is named, or the rest did not all merge. One set aside
+/// (T-2055) is nothing the watch waits for, and no part of `merged`.
 pub fn closing(old: &[Pr], new: &[Pr]) -> Option<String> {
+    let aside = new.iter().any(|p| p.aside && p.state != PrState::Merged);
+    let (old, new) = (&*forge::counted_set(old), &*forge::counted_set(new));
     if new.iter().any(|p| p.state.is_open()) {
         return None;
     }
@@ -690,15 +696,31 @@ pub fn closing(old: &[Pr], new: &[Pr]) -> Option<String> {
         out.push(format!("{} off the ticket", gone.join(" ")));
     }
     if of(PrState::Merged).next().is_some() {
-        out.push("the rest merged".into());
+        out.push(if aside { "the rest merged or set aside" } else { "the rest merged" }.into());
     }
     Some(out.join(", "))
 }
 
 /// Every PR of the set merged, and one at least (T-768): a closed PR is no
-/// PR to wait for (T-797).
+/// PR to wait for (T-797), nor is one set aside (T-2055).
 fn all_merged(set: &[Pr]) -> bool {
-    set.iter().any(|p| p.state == PrState::Merged) && !set.iter().any(|p| p.state.is_open())
+    forge::counted(set).any(|p| p.state == PrState::Merged)
+        && !forge::counted(set).any(|p| p.state.is_open())
+}
+
+/// What setting a PR aside made true of its ticket (T-2055): `before` and
+/// `after` are one read of the set, without the mark and with it, so the
+/// merge and the environments are all the edge can hold.
+pub fn freed(before: &[Pr], after: &[Pr]) -> Edge {
+    let had = arrived_envs(before);
+    let deployed: Vec<String> =
+        arrived_envs(after).into_iter().filter(|e| !had.contains(e)).collect();
+    Edge {
+        merged: all_merged(after) && !all_merged(before),
+        lacking: lacking(after, &deployed),
+        deployed,
+        ..Edge::default()
+    }
 }
 
 /// A finished arrival a pass held back (T-1275): the merge, and the
@@ -749,7 +771,10 @@ impl Deferred {
 /// (`State::held`): an open PR outside it is newly bound, and brings its
 /// settled state in as its first edge (T-769). `reads_envs` is this pass's
 /// query: merged passes are news only where it reads no environment (T-1043).
+/// A PR set aside (T-2055) is no part of either read: the caller marks both
+/// with what the ticket says now.
 pub fn edge(old: &[Pr], new: &[Pr], held: &[(String, u64)], reads_envs: bool) -> Edge {
+    let (old, new) = (&*forge::counted_set(old), &*forge::counted_set(new));
     let was = |p: &Pr| old.iter().find(|o| same_pr(o, p));
     // A reviewed PR newly bound is no opening (T-859): the worker reviewed
     // it, and the feed's line says so; its settled state is still news.
@@ -2505,13 +2530,14 @@ pub struct State {
 
 impl State {
     /// Explicitly owed reads (such as a newly named PR) still run. An
-    /// empty set from a partial or missing first read proves nothing.
+    /// empty set from a partial or missing first read proves nothing. A PR
+    /// set aside (T-2055) is waited for by nothing here either.
     pub fn archive_settled(&self, ticket: ulid::Ulid) -> bool {
         !self.owed.contains_key(&ticket)
             && self.sets.get(&ticket).is_some_and(|set| {
                 let known = self.at_ms.contains_key(&ticket)
                     || (!set.is_empty() && self.restored.contains(&ticket));
-                known && set.iter().all(settled)
+                known && forge::counted(set).all(settled)
             })
     }
 
@@ -2560,6 +2586,18 @@ impl State {
             said.push(id);
             true
         });
+    }
+
+    /// A conflict that cleared while its PR was set aside (T-2055) made no
+    /// edge, so what was said of it goes here: taken back, its next conflict
+    /// is news again.
+    pub fn forget_aside_conflicts(&mut self, t: ulid::Ulid, set: &[Pr]) {
+        if let Some(said) = self.conflicted.get_mut(&t) {
+            said.retain(|(repo, number)| {
+                !set.iter()
+                    .any(|p| p.aside && !p.conflict && p.repo == *repo && p.number == *number)
+            });
+        }
     }
 
     /// Something reads a forge on this board: a probe found a CLI.
@@ -2884,14 +2922,18 @@ impl State {
     }
 
     /// Whether the ticket's last read held an open PR (T-2054), a reviewed
-    /// one too: the crown is told of either's merge.
+    /// one too: the crown is told of either's merge. Never one set aside
+    /// (T-2055), whose merge it is not told of.
     pub fn open_pr(&self, ticket: ulid::Ulid) -> bool {
-        self.sets.get(&ticket).is_some_and(|s| s.iter().any(|p| p.state.is_open()))
+        self.sets.get(&ticket).is_some_and(|s| forge::counted(s).any(|p| p.state.is_open()))
     }
 
-    /// Whether an open PR of the ticket's set has the forge's conflict.
+    /// Whether an open PR of the ticket's set has the forge's conflict, one
+    /// set aside (T-2055) left out: nobody is asked to resolve it.
     pub fn pr_conflict(&self, ticket: ulid::Ulid) -> bool {
-        self.sets.get(&ticket).is_some_and(|s| s.iter().any(|p| p.state.is_open() && p.conflict))
+        self.sets
+            .get(&ticket)
+            .is_some_and(|s| forge::counted(s).any(|p| p.state.is_open() && p.conflict))
     }
 
     /// Any PR of the ticket's own bound to it, open, merged or closed
@@ -3113,6 +3155,8 @@ impl PrRecord {
             landed_tips: self.landed_tips,
             lacks: self.lacks,
             reviewed: self.reviewed,
+            // The ticket's to say (`Ticket::prs_aside`), laid on by the reader.
+            aside: false,
         })
     }
 }
@@ -3423,6 +3467,7 @@ mod tests {
             landed_tips: Vec::new(),
             lacks: Vec::new(),
             reviewed: false,
+            aside: false,
         }
     }
 

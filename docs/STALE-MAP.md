@@ -70314,3 +70314,36 @@ The relay's own test runs this flow through the real `mesimon daemon`
   `crownwake::tests::a_consumed_merge_ends_a_watch_only_with_no_pr_open` (the other roads),
   `forge_e2e::a_watch_on_a_two_repo_ticket_lasts_to_the_last_merge`. T-1071's tests are unedited. Rig
   W6 asks the crown whether its watch stands between the two merges.
+
+## A person sets a pull request aside (T-2055, 2026-12-23, T-2048 slice S5)
+
+- **Seen.** One MR that will merge later, or never, kept a finished ticket from moving, held its gate
+  and its merge, and kept a crown's watch open, with no way to say so but unbinding it.
+- **`x x` in `^h`** (Frame C) on the shared chord path (`Chord::PrAside`, T-2015); `x` takes it back.
+  The STATE cell asks and then says `∙ set aside`. A cancelling key is spent on the cancel, as on
+  every chord. At a width where all eight columns are full, the words wrap as every STATE does.
+- **The ticket holds it, by address** (`Ticket::prs_aside`, no schema bump: an older build drops it,
+  which only gives the hold back). `Pr::aside` is laid on from it (`forge::mark_aside`) at a restore
+  and on both sides of every forge pass, never stored in `forge.json`. So a read begun before the
+  press makes no second edge of it.
+- **Two questions, one flag.** `forge::counted` is what the ticket waits for: arrivals, `holding`,
+  `pipelined`, `entry_refusal`, `head_unread`, `open_pr` (a watch's end too), `pr_conflict`,
+  `archive_settled`, the crown's news, the card's stage word. What asks whether work landed reads the
+  whole set: `merged_at`, `closed_at`, `fold_set`, `merge_why`, `has_pr`, `carries_pr`, a leg open at
+  its tip. DONE still refuses an unlanded leg, and the board still lands no branch a PR carries.
+  `merge_why` shared `pipelined` until here and had to be parted from it. `merge_refusal`'s last
+  clause took any PR left over as closed; an open one set aside now has words of its own.
+- **The press is an arrival** (`forge::freed`, `ArrivalBy::SetAside`): the set judged without the mark
+  and with it. The old `released` flag said two things at once; they are `holds` (the ticket's own
+  work holds a read's and a press's) and `right_only` (a press's and a released one's: the merge is
+  old). Taking it back judges nothing, and drops an arrival the press had left held.
+- **The person's alone** (`Action::SetPrAside`): it lifts a merge gate, so no agent, crown, phone,
+  teammate or rule, and no MCP tool.
+- **A conflict that cleared while aside** makes no edge, so what was said of it is forgotten there
+  (`forget_aside_conflicts`), or its next one after a take-back would be swallowed.
+- **Not done.** `get_ticket`'s `prs` does not say `set aside`, and `watch_ticket`'s text still says the
+  watch ends when none of them is open: the crown is told neither that a person set one aside nor
+  that its watch ended by it. That is agent-facing text and owes a rig case of its own.
+- **Tests:** `server/pr_aside_tests.rs`, `forge::a_pr_set_aside_holds_nothing_and_stays_a_fact`,
+  `authorize::only_the_person_at_the_machine_sets_a_pr_aside`, the two `ticket_prs_set_aside` goldens,
+  `forge_e2e::an_mr_set_aside_lets_the_ticket_go_on_and_stays_so_over_a_restart`.

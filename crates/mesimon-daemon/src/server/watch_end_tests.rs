@@ -16,7 +16,7 @@ use PrState::{Closed, Merged, Open};
 
 /// A person's ticket the crown watches, a leg of `o/api` at `h1` and one of
 /// `o/web` at `h2`, both read ahead.
-fn watched(name: &str) -> Bed {
+pub(super) fn watched(name: &str) -> Bed {
     let mut b = forge_bed(name, "h1");
     quiet(&mut b);
     b.d.board.merge_into = MergeInto::PullRequests;
@@ -45,7 +45,7 @@ fn legs(b: &mut Bed, legs: &[(&str, &str)]) {
 }
 
 /// `watched`, with `o/api`'s PR merged under the watch and told.
-fn first_merged(name: &str) -> Bed {
+pub(super) fn first_merged(name: &str) -> Bed {
     let mut b = watched(name);
     pass(&mut b, &[api(Open), web(Open)]);
     assert!(pass(&mut b, &[api(Merged), web(Open)]).contains("merged #1"));
@@ -107,11 +107,11 @@ fn watch(b: &mut Bed) {
 }
 
 /// `o/api`'s PR 1 at `h1`, and `o/web`'s PR 2 at `h2`.
-fn api(state: PrState) -> Pr {
+pub(super) fn api(state: PrState) -> Pr {
     of("api", pr(1, state, "h1", &[]))
 }
 
-fn web(state: PrState) -> Pr {
+pub(super) fn web(state: PrState) -> Pr {
     of("web", pr(2, state, "h2", &[]))
 }
 
@@ -123,7 +123,7 @@ fn of(repo: &str, mut p: Pr) -> Pr {
 }
 
 /// A forge pass that read `set`, and the crown's line for it, taken.
-fn pass(b: &mut Bed, set: &[Pr]) -> String {
+pub(super) fn pass(b: &mut Bed, set: &[Pr]) -> String {
     let remotes: Vec<Remote> =
         ["api", "web"].map(|r| Remote { host: "github.com".into(), path: format!("o/{r}") }).into();
     let repos = remotes

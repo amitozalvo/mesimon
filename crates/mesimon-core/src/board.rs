@@ -2588,6 +2588,11 @@ pub struct Ticket {
     /// None on older tickets; an empty identifier means no observed landing yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask_landing_id: Option<String>,
+    /// The pull requests a person set aside (T-2055), by address: each holds
+    /// nothing the ticket waits for, while its merge stays a fact. A build
+    /// without the field drops it, which only gives the hold back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prs_aside: Vec<String>,
     /// Per-ticket workspace strategy (M4 layering: the ticket field is the truth;
     /// a column's `workspace` setting only defaults a NEW ticket, stamped here at
     /// mint — T-117). `None` = inherit the board default. Must stay after the
@@ -6668,6 +6673,7 @@ mod tests {
             ask_baseline: 0,
             first_ask_ms: None,
             ask_landing_id: Some(String::new()),
+            prs_aside: Vec::new(),
             work_counts: Default::default(),
             tier: None,
             import_origin: None,

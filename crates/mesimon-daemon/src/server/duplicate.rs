@@ -216,6 +216,7 @@ impl Daemon {
             ask_baseline: 0,
             first_ask_ms: None,
             ask_landing_id: Some(String::new()),
+            prs_aside: Vec::new(),
             work_counts: Default::default(),
             tier: source.tier,
             import_origin: source.import_origin,

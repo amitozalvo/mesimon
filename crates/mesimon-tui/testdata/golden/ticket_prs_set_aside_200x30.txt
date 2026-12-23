@@ -1,0 +1,30 @@
+ TICKET (T-5) - Grapheme truncation  mesimon › kanban-tui
+
+ REVIEW for >1y ∙ created >1y ago
+ ⎇ msmn/T-5-grapheme-truncation ∙ 2 to merge ∙ m merge
+   ✗ PR #43 open ∙ pipeline failed: test-linux ∙ conflicts ∙ changes requested
+   ◴ PR #42 open ∙ pipeline running: build (macos-14)
+   ◆ MR !7 merged ∙ infra/deploy-api ∙ set aside ∙ pipeline passed ∙ in staging, production
+    ∙ +1 more
+
+  PREVIEW                                                                                                                                                              SESSIONS                      1
+
+    ╭─ PULL REQUESTS ∙ T-5 ∙ 4 ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮>1y
+    │   PR   REPO                TITLE                                                     STATE                       PIPELINE                   REVIEW             REACHED              UPDATED │
+    │ ✗ #43  amitozalvo/mesimon  The board reads the pager's colour once, before raw mode  open, conflicts             failed: test-linux         changes requested                       2m ago  │
+    │ ◴ #42  amitozalvo/mesimon  Cards wrap Hebrew titles at the grapheme                  open                        running: build (macos-14)                                          62m ago │
+    │ ◆ !7   infra/deploy-api    Deploy the api behind the new gateway                     merged 3f9c2a1 ∙ set aside  passed                                        staging, production  2h ago  │
+    │ ● #40  amitozalvo/mesimon  Grapheme truncation for card titles                       merged                                                                                         3h ago  │
+    ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── jk select ∙ enter open ∙ c copy ∙ x take back ∙ esc close ─╯
+
+
+                                                                                                                                                                         ▀▀▀▄  ▄▄▄   ▀▀▀▄
+                                                                                                                                                                          ▀▀▀▄▀█▀▀    ███
+                                                                                                                                                                          ▄▀███▀▄▄▄▄▄▄▀█▀▄
+                                                                                                                                                                        ▄▀████████████████▀▄
+                                                                                                                                                                        ████▀▀▀██████▀▀▀████
+                                                                                                                                                                        ████▀▀▀██████▀▀▀████
+                                                                                                                                                                        ▀▀▀██████▀▀██████▀▀▀
+                                                                                                                                                                         ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+ https://gitlab.com/g/api/-/merge_requests/7
+ set aside cancelled

@@ -18,7 +18,7 @@
   │                            gateway                         3f9c2a1                           production          │
   │ ● #40  amitozalvo/mesimon  Grapheme truncation for card    merged                                        3h ago  │
   │                            titles                                                                                │
-  ╰──────────────────────────────────────────────────────────────────── jk select ∙ enter open ∙ c copy ∙ esc close ─╯
+  ╰────────────────────────────────────────────────────── jk select ∙ enter open ∙ c copy ∙ x set aside ∙ esc close ─╯
 
 
                                                                                             ▀█ ▄▀▀   █▀
@@ -27,4 +27,4 @@
                                                                                             █▀▀▀█▀▀█▀▀▀█
                                                                                             ▀▀▀▀▀▀▀▀▀▀▀▀
  https://github.com/amitozalvo/mesimon/pull/43
- PULL REQUESTS  jk select ∙ enter open ∙ c copy ∙ esc close                                                      ? keys
+ PULL REQUESTS  jk select ∙ enter open ∙ c copy ∙ x set aside ∙ esc close                                        ? keys

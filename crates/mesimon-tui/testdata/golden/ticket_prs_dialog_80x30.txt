@@ -19,7 +19,7 @@
        │        in staging, production ∙ updated 2h ago                 │
        │ ● #40  Grapheme truncation for card titles                     │
        │        amitozalvo/mesimon ∙ merged ∙ updated 3h ago            │
-       ╰────────────────── jk select ∙ enter open ∙ c copy ∙ esc close ─╯
+       ╰──── jk select ∙ enter open ∙ c copy ∙ x set aside ∙ esc close ─╯
 
 
 
@@ -27,4 +27,4 @@
 
 
  https://github.com/amitozalvo/mesimon/pull/43
- PULL REQUESTS  jk select ∙ enter open ∙ c copy ∙ esc close              ? keys
+ PULL REQUESTS  jk select ∙ enter open ∙ c copy ∙ x set aside            ? keys

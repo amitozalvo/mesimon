@@ -85,6 +85,7 @@ pub(super) fn item(ticket: ulid::Ulid, pr: &Pr) -> PrItem {
         deployed: pr.deployed.clone(),
         lacks: pr.lacks.clone(),
         reviewed: pr.reviewed,
+        set_aside: pr.aside,
         updated_ms: pr.updated_ms,
     }
 }

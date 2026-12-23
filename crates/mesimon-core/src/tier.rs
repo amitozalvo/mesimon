@@ -966,6 +966,7 @@ mod tests {
             ask_baseline: 0,
             first_ask_ms: None,
             ask_landing_id: Some(String::new()),
+            prs_aside: Vec::new(),
             work_counts: Default::default(),
             tier: tier.map(str::to_string),
             import_origin: None,

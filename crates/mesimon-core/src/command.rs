@@ -921,6 +921,14 @@ pub enum Command {
         id: ulid::Ulid,
         on: bool,
     },
+    /// Set one of a ticket's pull requests aside, or take it back (T-2055,
+    /// `x x` and `x` in `^h`): `url` is its address (`Ticket::prs_aside`).
+    /// It lifts a merge gate, so it is the person's, at this machine.
+    SetPrAside {
+        ticket: ulid::Ulid,
+        url: String,
+        aside: bool,
+    },
     /// Crown a ticket (T-411): its agent may then edit every other ticket
     /// through the keyed forms of its tools. One crown per board — crowning
     /// a second ticket displaces the first. A person's gesture (`^o`), and
@@ -2349,6 +2357,7 @@ impl Command {
             | ReclaimAll => m(Mutate, true, None),
             AcceptTrust { ticket, .. } | ReviewPlan { ticket, .. } => m(Mutate, true, Some(*ticket)),
             CloseTerminal { ticket, .. } => m(Action::CloseTerminal, true, Some(*ticket)),
+            SetPrAside { ticket, .. } => m(Action::SetPrAside, true, Some(*ticket)),
             // Moves are recorded by `place_ticket` itself, with the mover;
             // the rest are session plumbing the feed does not narrate.
             MoveTicket { .. }
@@ -5028,6 +5037,9 @@ pub struct PrItem {
     /// followed, holding no merge and no gate of the ticket's.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reviewed: bool,
+    /// The person set it aside (T-2055): nothing on the ticket waits for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub set_aside: bool,
     /// Unix ms the forge last touched it (T-805); zero when unknown.
     #[serde(default)]
     pub updated_ms: u64,

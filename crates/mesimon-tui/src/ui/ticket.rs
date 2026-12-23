@@ -177,11 +177,13 @@ const PR_ROWS: usize = 3;
 /// environment the merge reached, `in staging, production` (T-803) — what
 /// the page's rows say. The forge's words — a job's name, an
 /// environment's — are untrusted text and cross `scrub_cells` here. A PR
-/// closed unmerged says nothing past `closed` (T-797).
+/// closed unmerged says nothing past `closed` (T-797). One the person set
+/// aside (T-2055) says so first, whatever its state.
 pub(super) fn pr_clauses(p: &mesimon_core::command::PrItem) -> Vec<String> {
     use mesimon_core::text::scrub_cells;
+    let aside = p.set_aside.then(|| "set aside".to_string());
     if p.state == "closed" {
-        return Vec::new();
+        return aside.into_iter().collect();
     }
     let pipeline = match (p.pipeline.as_str(), p.job.as_deref()) {
         (w @ ("failed" | "waiting" | "running" | "cancelled"), Some(job)) => {
@@ -192,7 +194,7 @@ pub(super) fn pr_clauses(p: &mesimon_core::command::PrItem) -> Vec<String> {
         }
         _ => None,
     };
-    pipeline.into_iter().chain(pr_state_clauses(p, false)).collect()
+    aside.into_iter().chain(pipeline).chain(pr_state_clauses(p, false)).collect()
 }
 
 /// Past the pipeline, the page keeps the review and every environment.

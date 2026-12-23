@@ -299,6 +299,32 @@ pub struct Pr {
     /// found by no list of the account's own. Shown and followed, never
     /// judged: it holds no merge, no DONE and no pipeline gate (`own`).
     pub reviewed: bool,
+    /// The person set it aside (T-2055, `Ticket::prs_aside`): nothing waits
+    /// for it (`counted`), and its merge still lands its leg (`merged_at`).
+    /// Laid on from the ticket (`mark_aside`), never off the forge.
+    pub aside: bool,
+}
+
+/// The set less the PRs a person set aside (T-2055): what an arrival, a gate
+/// or the crown's news waits for. Never what asks whether work landed.
+pub fn counted(set: &[Pr]) -> impl Iterator<Item = &Pr> {
+    set.iter().filter(|p| !p.aside)
+}
+
+/// `counted` as a set of its own, for the rules that read one whole.
+pub fn counted_set(set: &[Pr]) -> std::borrow::Cow<'_, [Pr]> {
+    if set.iter().any(|p| p.aside) {
+        counted(set).cloned().collect::<Vec<_>>().into()
+    } else {
+        set.into()
+    }
+}
+
+/// Marks in `set` the PRs whose addresses the ticket holds aside.
+pub fn mark_aside(set: &mut [Pr], aside: &[String]) {
+    for p in set {
+        p.aside = !p.url.is_empty() && aside.iter().any(|u| same_url(u, &p.url));
+    }
 }
 
 /// The set's own PRs (T-859): the ones the ticket's work made, every
@@ -406,6 +432,7 @@ pub fn parse_gh(repo: &str, json: &str) -> Vec<Pr> {
                 landed_tips: Vec::new(),
                 lacks: Vec::new(),
                 reviewed: false,
+                aside: false,
             })
         })
         .collect()
@@ -599,6 +626,7 @@ fn glab_mr(repo: &str, v: &Value) -> Option<Pr> {
         landed_tips: Vec::new(),
         lacks: Vec::new(),
         reviewed: false,
+        aside: false,
     })
 }
 
@@ -1318,8 +1346,10 @@ pub fn ticket_set(mut prs: Vec<Pr>) -> Vec<Pr> {
 /// one of the ticket's own. A set of closed PRs alone has none (T-797),
 /// and so has one of reviewed PRs alone (T-859): the pipeline gate reads
 /// either as no PR bound.
+///
+/// One set aside (T-2055) has none to judge either.
 pub fn pipelined(set: &[Pr]) -> bool {
-    own(set).any(|p| p.state != PrState::Closed)
+    own(set).any(|p| !p.aside && p.state != PrState::Closed)
 }
 
 /// The set's merged PR for one repository at one tip: the newest merged PR
@@ -1393,8 +1423,9 @@ pub fn parse_pr_commits(json: &str) -> Option<Vec<String>> {
 /// landed, whatever its branch reads: a follow-up MR after the branch merged
 /// holds the merge gate as it holds the train.
 pub fn holding(set: &[Pr]) -> Option<&Pr> {
-    // Never a reviewed one (T-859): its merge is someone else's to make.
-    own(set).find(|p| p.state.is_open())
+    // Never a reviewed one (T-859): its merge is someone else's to make. Nor
+    // one the person set aside (T-2055).
+    own(set).find(|p| !p.aside && p.state.is_open())
 }
 
 /// Why the merge is the forge's (T-739), in the one sentence `m`, the crown,
@@ -1422,7 +1453,13 @@ pub fn merge_refusal(set: &[Pr]) -> Option<String> {
     }
     // A set of reviewed PRs alone (T-859) refuses nothing: no PR of the
     // ticket's own is bound.
-    let closed = own(set).next()?;
+    let Some(closed) = own(set).find(|p| p.state == PrState::Closed) else {
+        // Open and set aside (T-2055) it holds nothing, but the board still
+        // lands no branch a PR carries.
+        return own(set).next().map(|p| {
+            format!("{} {} set aside — merge it on {}", p.forge.noun(), p.label(), p.forge.name())
+        });
+    };
     Some(format!(
         "{} {} closed unmerged — reopen it on {}",
         closed.forge.noun(),
@@ -1489,7 +1526,7 @@ pub fn missing_trouble(host: &str, candidates: &[Forge]) -> String {
 pub fn merge_why(set: &[Pr]) -> Option<&'static str> {
     if own(set).next().is_none() {
         None
-    } else if pipelined(set) {
+    } else if own(set).any(|p| p.state != PrState::Closed) {
         Some("its work goes through pull requests")
     } else {
         Some("its pull requests were closed unmerged on the forge")
@@ -1542,7 +1579,8 @@ pub fn entry_refusal(set: Option<&[Pr]>, unread: Option<bool>) -> Option<String>
     // The ticket's own PRs alone (T-859), open and merged both: a reviewed
     // PR's pipeline is another ticket's to pass. `pipeline_of` folds the
     // whole set for the card's and the feed's word, so the cut is here.
-    let set: Option<Vec<Pr>> = set.filter(|s| pipelined(s)).map(|s| own(s).cloned().collect());
+    let set: Option<Vec<Pr>> =
+        set.filter(|s| pipelined(s)).map(|s| own(s).filter(|p| !p.aside).cloned().collect());
     if set.is_none() && unread == Some(false) {
         return None;
     }
@@ -1568,7 +1606,7 @@ pub fn entry_refusal(set: Option<&[Pr]>, unread: Option<bool>) -> Option<String>
 /// repository with no leg, and an empty head or tip are not judged.
 pub fn head_unread(set: &[Pr], branch: &str, tips: &[(String, String)]) -> bool {
     own(set)
-        .filter(|p| p.state.is_open() && !p.head_oid.is_empty())
+        .filter(|p| !p.aside && p.state.is_open() && !p.head_oid.is_empty())
         .filter(|p| p.head_ref.is_empty() || p.head_ref == branch)
         .any(|p| {
             tips.iter().any(|(repo, tip)| *repo == p.repo && !tip.is_empty() && *tip != p.head_oid)
@@ -2104,6 +2142,7 @@ mod tests {
             landed_tips: Vec::new(),
             lacks: Vec::new(),
             reviewed: false,
+            aside: false,
         }
     }
 
@@ -3413,5 +3452,58 @@ mod tests {
             Some("its pull requests carry the merge — merge on GitLab")
         );
         assert_eq!(merge_why(&both), Some("its work goes through pull requests"));
+    }
+
+    /// T-2055, both columns of the reader matrix: a PR the person set aside
+    /// holds no merge and no pipeline gate, and is read as ever by what asks
+    /// whether its work landed or whose the merge is.
+    #[test]
+    fn a_pr_set_aside_holds_nothing_and_stays_a_fact() {
+        let head = "a".repeat(40);
+        let here = ["o/r".to_string()];
+        let with = |state: PrState, pipeline: Pipeline, aside: bool| Pr {
+            pipeline,
+            aside,
+            head_ref: "msmn/T-9-x".into(),
+            ..pr("o/r", 42, state, &head, 1)
+        };
+        let red = || Pipeline::Failed("t".into());
+        let tips = [("o/r".to_string(), "b".repeat(40))];
+        for aside in [false, true] {
+            let open = [with(PrState::Open, red(), aside)];
+            assert_eq!(holding(&open).is_none(), aside);
+            assert_eq!(pipelined(&open), !aside);
+            assert_eq!(entry_refusal(Some(&open), Some(false)).is_none(), aside);
+            assert_eq!(head_unread(&open, "msmn/T-9-x", &tips), !aside);
+            assert_eq!(counted_set(&open).is_empty(), aside);
+            // Whose the merge is does not change, nor what the board says it
+            // lands none of.
+            assert_eq!(merge_why(&open), Some("its work goes through pull requests"));
+            let word = if aside { "set aside" } else { "open" };
+            let said = format!("PR #42 {word} — merge it on GitHub");
+            assert_eq!(merge_refusal(&open), Some(said));
+
+            let merged = [with(PrState::Merged, Pipeline::Passed, aside)];
+            assert!(merged_at(&merged, &here, &head).is_some(), "a merge stays a fact");
+            assert!(merge_refusal(&merged).unwrap().contains("carry the merge"));
+            let closed = [with(PrState::Closed, Pipeline::None, aside)];
+            assert!(closed_at(&closed, &here, &head).is_some());
+            assert!(merge_refusal(&closed).unwrap().contains("closed unmerged"));
+            assert!(merge_why(&closed).unwrap().contains("closed unmerged"));
+        }
+        // Beside one that counts, the gate reads that one alone.
+        let mut set =
+            [with(PrState::Open, red(), true), with(PrState::Open, Pipeline::Passed, false)];
+        set[1].number = 43;
+        assert_eq!(entry_refusal(Some(&set), Some(false)), None);
+        assert_eq!(holding(&set).map(|p| p.number), Some(43));
+        // The mark is the ticket's, by address, and goes with it.
+        mark_aside(&mut set, &["https://github.com/o/r/pull/7/".into()]);
+        assert!(set.iter().all(|p| !p.aside));
+        mark_aside(&mut set, &["https://github.com/o/r/pull/42/".into()]);
+        assert!(set.iter().all(|p| p.aside), "both name 42's address here");
+        set[0].url.clear();
+        mark_aside(&mut set, &[String::new()]);
+        assert!(!set[0].aside, "no address names nothing");
     }
 }

@@ -47,6 +47,7 @@ use crate::paths::Paths;
 use crate::store;
 use crate::worktree::{self, Binding, BindingStatus};
 use crownwake::{CrownWake, ProbeWhy, TurnAsk, TurnProbe, WakeCause};
+use pr_aside::ArrivalBy;
 
 /// Pictures a note references, prepared and ready to write: their metadata
 /// and their bytes.
@@ -159,6 +160,7 @@ mod own_pane_tests;
 mod parked_takeover_tests;
 mod peer;
 mod person_hands;
+mod pr_aside;
 mod pr_preview;
 mod proposals;
 mod recut;
@@ -4850,6 +4852,7 @@ impl Daemon {
             | Command::NoteToAgent { ticket, .. }
             // The terminal is named by its ticket (T-2030).
             | Command::CloseTerminal { ticket, .. }
+            | Command::SetPrAside { ticket, .. }
             // A hand lowered is one ticket's (phase 1).
             | Command::SendHandAnswers {ticket,..} | Command::CancelUndeliveredHandAnswers {ticket,..} | Command::ResendHandAnswers {ticket,..} | Command::LowerHandById { ticket, .. } => Resource::Ticket { id: *ticket },
             // Queued words are one ticket's (T-1952). Only the person at
@@ -5314,6 +5317,7 @@ impl Daemon {
             ),
             Command::OpenedTicket { id } => self.opened_ticket(id),
             Command::SetManualMerge { id, on } => self.set_manual_merge(id, on),
+            Command::SetPrAside { ticket, url, aside } => self.set_pr_aside(ticket, &url, aside),
             Command::CrownTicket { id } => self.crown_ticket(id),
             Command::Uncrown => self.uncrown(),
             Command::LinkBoard { path } => self.link_board(path),
@@ -15532,7 +15536,8 @@ impl Daemon {
                 // Under every path its remotes name (T-800): a fork's PR
                 // against its upstream is this leg's.
                 let paths = self.forge.repo_paths(&leg.repo);
-                let open = set.iter().any(|p| p.state.is_open() && paths.contains(&p.repo));
+                let open = mesimon_core::forge::counted(set)
+                    .any(|p| p.state.is_open() && paths.contains(&p.repo));
                 let tip = match read {
                     _ if !open => String::new(),
                     Reading::Observed(facts) => facts
@@ -17503,6 +17508,11 @@ impl Daemon {
     fn restore_forge(&mut self, file: crate::forge::ForgeFile) {
         let board = &self.board;
         self.forge.restore(file, |t| board.ticket(t).is_some());
+        for (t, set) in &mut self.forge.sets {
+            if let Some(t) = board.ticket(*t) {
+                mesimon_core::forge::mark_aside(set, &t.prs_aside);
+            }
+        }
         self.forge_written =
             serde_json::to_string_pretty(&crate::forge::ForgeFile::of(&self.forge))
                 .unwrap_or_default();
@@ -18283,6 +18293,7 @@ impl Daemon {
             ask_baseline: 0,
             first_ask_ms: None,
             ask_landing_id: Some(String::new()),
+            prs_aside: Vec::new(),
             work_counts: Default::default(),
             tier,
             import_origin: None,
@@ -26532,8 +26543,17 @@ impl Daemon {
             {
                 continue;
             }
-            let old = self.forge.sets.get(&t).cloned();
-            let set = crate::forge::carry(old.as_deref(), set, &answered);
+            let mut old = self.forge.sets.get(&t).cloned();
+            let mut set = crate::forge::carry(old.as_deref(), set, &answered);
+            // What the person set aside stands as the ticket has it now, on
+            // both reads (T-2055): a read begun before the press makes no
+            // edge of the press itself.
+            if let Some(ticket) = self.board.ticket(t) {
+                for set in old.iter_mut().chain([&mut set]) {
+                    mesimon_core::forge::mark_aside(set, &ticket.prs_aside);
+                }
+            }
+            self.forge.forget_aside_conflicts(t, &set);
             if old.is_none() && set.is_empty() && !read.contains(&t) {
                 continue;
             }
@@ -26654,7 +26674,10 @@ impl Daemon {
                         && !base.is_empty()
                         && p.target_ref != base.strip_prefix("origin/").unwrap_or(base)
                 };
+                // One set aside is the ticket's merge where its leg lands, which
+                // the flags say, and no news of its own (T-2055).
                 let (said, left): (Vec<_>, Vec<_>) = crate::forge::landings(before, &set)
+                    .filter(|p| !p.aside)
                     .partition(|p| match legs.iter().find(|l| p.lands(&l.tip)) {
                         Some(leg) => {
                             let deployed = crate::forge::newly_reached(before, p).next().is_some();
@@ -26826,17 +26849,14 @@ impl Daemon {
     fn forge_arrivals(&mut self, arrivals: Vec<(ulid::Ulid, crate::forge::Edge)>) -> bool {
         let mut moved = false;
         for (t, edge) in arrivals {
-            moved |= self.forge_arrival(t, &edge, false);
+            moved |= self.forge_arrival(t, &edge, ArrivalBy::Read);
         }
         moved
     }
 
-    /// One ticket's arrival on `edge`. A `released` one is a held arrival
-    /// whose stay ended: it was judged when it came, so it is not held
-    /// again, and it only ever moves the card right — the card may have
-    /// gone on since, by hand or by a later edge, and an old merge is no
-    /// reason to take it back.
-    fn forge_arrival(&mut self, t: ulid::Ulid, edge: &crate::forge::Edge, released: bool) -> bool {
+    /// One ticket's arrival on `edge`, held for the ticket's own work and
+    /// taken left as well as right by what brought it (`ArrivalBy`).
+    fn forge_arrival(&mut self, t: ulid::Ulid, edge: &crate::forge::Edge, by: ArrivalBy) -> bool {
         use mesimon_core::board::Arrival;
         // The crown coordinates the board from its standing column; the
         // workers' PRs it runs a forge command on are not its work, so no
@@ -26845,7 +26865,7 @@ impl Daemon {
             return false;
         }
         let Some(from) = self.board.ticket(t).map(|x| x.column.clone()) else { return false };
-        let stay = if released { None } else { self.arrival_stay(t) };
+        let stay = if by.holds() { self.arrival_stay(t) } else { None };
         let (dest, held) = {
             // Read once, and only for a column a pass takes to (T-795).
             let head_unread = std::cell::OnceCell::new();
@@ -26869,18 +26889,20 @@ impl Daemon {
             let finished =
                 |c: &mesimon_core::board::Column| c.settings.arrives_on >= Arrival::Merged;
             let columns = self.board.sorted_columns();
+            let at = columns.iter().position(|c| c.name == from);
+            let right = |d: &&str| columns.iter().position(|c| c.name == **d) > at;
             let held = stay
                 .and_then(|_| {
                     mesimon_core::board::arrival_dest(&columns, &from, |c| {
                         finished(c) && satisfied(c)
                     })
                 })
+                .filter(|d| !by.right_only() || right(d))
                 .map(str::to_string);
-            let at = columns.iter().position(|c| c.name == from);
             let dest = mesimon_core::board::arrival_dest(&columns, &from, |c| {
                 (stay.is_none() || !finished(c)) && satisfied(c)
             })
-            .filter(|d| !released || columns.iter().position(|c| c.name == *d) > at)
+            .filter(|d| !by.right_only() || right(d))
             .map(str::to_string);
             (dest, held)
         };
@@ -26889,12 +26911,12 @@ impl Daemon {
             self.feed.movement_decision(t, &from, Some(to), &format!("deferred: {why}"));
         }
         let Some(dest) = dest else { return false };
-        let by = Principal::Automation { rule: "forge".into() };
-        let (moved, outcome) = match self.place_ticket(t, &dest, Position::Top, &by, None, "forge")
-        {
-            Ok(_) => (true, "moved".to_string()),
-            Err(reason) => (false, format!("refused: {reason}")),
-        };
+        let rule = Principal::Automation { rule: "forge".into() };
+        let (moved, outcome) =
+            match self.place_ticket(t, &dest, Position::Top, &rule, None, "forge") {
+                Ok(_) => (true, "moved".to_string()),
+                Err(reason) => (false, format!("refused: {reason}")),
+            };
         // The repositories this arrival did not wait for (T-2052), where the
         // column is the environment's.
         let env = self
@@ -26937,7 +26959,8 @@ impl Daemon {
         let mut legs = self.wt_repos.get(&t)?.clone();
         self.fold_set(set, &mut legs);
         // A tip an open PR carries is the set's work, which the open PR
-        // already holds back.
+        // already holds back, unless the person set it aside (T-2055): that
+        // work is let go of too.
         let opened = |tip: &str| set.iter().any(|p| p.state.is_open() && p.lands(tip));
         legs.into_iter()
             .find(|l| {
@@ -26967,7 +26990,7 @@ impl Daemon {
         if self.board.is_crowned(t) {
             return None;
         }
-        let set = self.forge.sets.get(&t)?;
+        let set = &*mesimon_core::forge::counted_set(self.forge.sets.get(&t)?);
         let columns = self.board.sorted_columns();
         let at = columns.iter().position(|c| c.name == ticket.column)?;
         let env_of = |c: &mesimon_core::board::Column| {
@@ -27026,7 +27049,7 @@ impl Daemon {
             let Some(set) = self.forge.sets.get(&t) else { continue };
             let edge = held.still(set);
             if edge.any() {
-                self.forge_arrival(t, &edge, true);
+                self.forge_arrival(t, &edge, ArrivalBy::Released);
             } else if let Some(from) = self.board.ticket(t).map(|x| x.column.clone()) {
                 self.feed.movement_decision(
                     t,
@@ -33312,6 +33335,7 @@ mod done_gate_leg_tests {
             landed_tips: Vec::new(),
             lacks: Vec::new(),
             reviewed: false,
+            aside: false,
         };
         d.forge.sets.insert(ticket, vec![pr]);
     }

@@ -2036,6 +2036,7 @@ pub(in crate::server) mod ledger_tests {
             ask_baseline: 0,
             first_ask_ms: None,
             ask_landing_id: Some(String::new()),
+            prs_aside: Vec::new(),
             work_counts: Default::default(),
             tier: None,
             envelope: None,

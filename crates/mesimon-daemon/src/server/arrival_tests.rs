@@ -32,6 +32,7 @@ pub(super) fn pr(number: u64, state: PrState, head: &str, deployed: &[&str]) -> 
         landed_tips: Vec::new(),
         lacks: Vec::new(),
         reviewed: false,
+        aside: false,
     }
 }
 
@@ -410,7 +411,7 @@ echo '[{"number":17,"state":"MERGED","headRefName":"msmn/worker","headRefOid":"o
     assert_eq!(repositories, ["forge.example/elsewhere/known", "forge.example/o/spare"]);
 }
 
-fn column(b: &Bed) -> String {
+pub(super) fn column(b: &Bed) -> String {
     b.d.board.ticket(b.worker).unwrap().column.clone()
 }
 

@@ -98,6 +98,14 @@ fn facts(app: &App, p: &PrItem, now_ms: u64) -> Facts {
     if p.conflict && !closed {
         state.push((", conflicts".into(), Ink::Base));
     }
+    // T-2055: the first `x` asks in the state's own cell, and the second's
+    // answer stands beside the state from then on.
+    if app.pr_aside_armed(p) {
+        state = vec![("x again sets it aside".into(), Ink::Base)];
+    } else if p.set_aside {
+        state.push((" ∙ ".into(), Ink::Dim3));
+        state.push(("set aside".into(), Ink::Base));
+    }
     let pipeline = match (p.pipeline.as_str(), p.job.as_deref()) {
         _ if closed => Vec::new(),
         (w @ ("failed" | "waiting" | "running" | "cancelled"), Some(job)) if !job.is_empty() => {
@@ -540,7 +548,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket: ulid::Ulid, idx: usize) {
         &theme.rest,
         Edges {
             title: dialog::title(&theme.rest, name),
-            tail: dialog::keys(app, Scope::PullRequests, &theme.rest, tail_w),
+            tail: dialog::keys(app, app.scope(), &theme.rest, tail_w),
         },
     );
     dialog::notch(f, app, area);

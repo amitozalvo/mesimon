@@ -9,9 +9,17 @@ use ulid::Ulid;
 pub(super) enum Chord {
     DeleteTicket(Ulid),
     DeleteColumn(String),
-    DeleteNote { ticket: Ulid, id: Ulid, rev: u64, archived: bool, name: String },
+    DeleteNote {
+        ticket: Ulid,
+        id: Ulid,
+        rev: u64,
+        archived: bool,
+        name: String,
+    },
     Archive(Ulid),
     Snooze(Ulid, Preset),
+    /// A pull request of the ticket's, by address (T-2055).
+    PrAside(Ulid, String),
 }
 
 impl Chord {
@@ -22,6 +30,7 @@ impl Chord {
             }
             Self::Archive(_) => Scope::ArchiveChord,
             Self::Snooze(..) => Scope::SnoozeChord,
+            Self::PrAside(..) => Scope::AsideChord,
         }
     }
 
@@ -31,6 +40,7 @@ impl Chord {
             Self::DeleteTicket(_) | Self::DeleteColumn(_) => "delete cancelled",
             Self::Archive(_) => "archive cancelled",
             Self::Snooze(..) => "snooze cancelled",
+            Self::PrAside(..) => "set aside cancelled",
         }
     }
 
@@ -42,6 +52,8 @@ impl Chord {
                 })
             }
             Self::DeleteColumn(name) => board.column(name).is_some(),
+            // The row says it, off the forge's half of a snapshot (`selected`).
+            Self::PrAside(..) => true,
             Self::DeleteTicket(id) | Self::Archive(id) | Self::Snooze(id, _) => {
                 board.ticket(*id).is_some_and(|t| !t.is_archived())
             }
@@ -57,6 +69,10 @@ impl Chord {
                 app.screen == Screen::Board
                     && app.on_column_header()
                     && app.cursor_column().is_some_and(|c| c.name == *name)
+            }
+            Self::PrAside(ticket, url) => {
+                matches!(app.mode, Mode::PullRequests { ticket: t, .. } if t == *ticket)
+                    && app.pr_cursor().is_some_and(|p| p.url == *url && !p.set_aside)
             }
             Self::DeleteTicket(id) | Self::Archive(id) | Self::Snooze(id, _) => {
                 app.screen == Screen::Board && app.subject() == Some(*id)

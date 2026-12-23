@@ -89,6 +89,7 @@ fn ticket(n: u128, key: &str, title: &str, column: &str, order: &str) -> Ticket 
         ask_baseline: 0,
         first_ask_ms: None,
         ask_landing_id: Some(String::new()),
+        prs_aside: Vec::new(),
         work_counts: Default::default(),
         tier: None,
         import_origin: None,
@@ -6484,6 +6485,61 @@ fn app_prs_titled() -> App {
     app.prs[2].merged_oid = "3f9c2a1d5e".into();
     app.prs[2].deployed.push("production".into());
     app
+}
+
+/// T-2055, Frame C: the first `x` asks in the row's own STATE cell, any
+/// other key lets it go, and one set aside says so beside its state, where
+/// a single `x` takes it back.
+#[test]
+fn golden_ticket_prs_set_aside() {
+    let mut app = app_prs_titled();
+    app.prs[2].set_aside = true;
+    app.screen = crate::app::Screen::Ticket { ticket: ulid_n(5), rail_idx: 0 };
+    app.mode = Mode::PullRequests { ticket: ulid_n(5), idx: 1 };
+    let rest = render(&app, 200, 30);
+    let text = rest.join("\n");
+    let row = |lines: &[String], n: &str| {
+        lines.iter().find(|l| l.contains(n)).cloned().unwrap_or_else(|| panic!("{n}:\n{lines:#?}"))
+    };
+    assert!(row(&rest, "!7   infra").contains("merged 3f9c2a1 ∙ set aside"), "{text}");
+    assert!(text.contains("x set aside"), "the edge names the key:\n{text}");
+
+    app.handle_key(KeyCode::Char('x'), KeyModifiers::NONE).unwrap();
+    let armed = render(&app, 200, 30);
+    let text = armed.join("\n");
+    assert!(row(&armed, "#42  amitozalvo").contains("x again sets it aside"), "{text}");
+    golden("ticket_prs_set_aside_armed_200x30", &armed);
+    app.handle_key(KeyCode::Char('j'), KeyModifiers::NONE).unwrap();
+    assert!(!render(&app, 200, 30).join("\n").contains("x again"));
+
+    app.mode = Mode::PullRequests { ticket: ulid_n(5), idx: 2 };
+    let aside = render(&app, 200, 30);
+    assert!(aside.join("\n").contains("x take back"), "{}", aside.join("\n"));
+    golden("ticket_prs_set_aside_200x30", &aside);
+    let narrow = render(&app, 80, 30).join("\n");
+    assert!(narrow.contains("merged 3f9c2a1 ∙ set aside"), "{narrow}");
+}
+
+/// T-2055: the page's row says it, a closed one's too. The card drops it
+/// beside a PR that counts, and keeps it where every one is set aside.
+#[test]
+fn a_pr_set_aside_is_on_the_page_and_off_the_card() {
+    let mut app = app_prs();
+    let t = ulid_n(5);
+    let on_card = |app: &App| app.card_prs(t).iter().map(|p| p.number).collect::<Vec<_>>();
+    let all = on_card(&app);
+    assert!(all.contains(&43));
+    app.prs[0].set_aside = true;
+    let rest: Vec<u64> = all.iter().copied().filter(|n| *n != 43).collect();
+    assert_eq!(on_card(&app), rest);
+    assert_eq!(crate::ui::ticket::pr_clauses(&app.prs[0])[0], "set aside");
+    app.prs[0].state = "closed".into();
+    assert_eq!(crate::ui::ticket::pr_clauses(&app.prs[0]), ["set aside"]);
+    app.prs[0].state = "open".into();
+    for p in &mut app.prs {
+        p.set_aside = true;
+    }
+    assert_eq!(on_card(&app), all);
 }
 
 /// T-805: where the table's fixed columns and a title's narrowest column do

@@ -824,7 +824,8 @@ merged worktree is reclaimed. Turned off, it holds from the crown's next call.
 started yourself. The board then wakes the crown for that ticket as it does for the agents the
 crown started: when it delivers, finishes a turn, raises its hand or is merged, one sentence
 saying so is sent into the crown's session (a raised hand's with the agent's reason in quotes),
-and the watch ends when, after a merge under it, no pull request on the ticket is still open. So
+and the watch ends when, after a merge under it, no pull request on the ticket is still open,
+one you set aside not counted. So
 on a ticket with several pull requests, each merge wakes the crown, and so does closing the last
 open one once another has merged. One the agent reviewed or named under `Summary` counts too. A
 merge from before the watch does not. While it watches,
@@ -1070,6 +1071,14 @@ card, or never. `ctrl-k` on the ticket opens the PR. `ctrl-h` on a card or a tic
 click on its PR glyphs) lists every pull request with its pipeline, job, review and deployments,
 where the page stops at three; Enter opens the one under the cursor. A terminal that sends
 `ctrl-h` for Backspace opens the list on Backspace there.
+
+`x` twice in that list sets the pull request under the cursor aside: one you will merge later, or
+never, that the ticket should not wait for. The ticket stops waiting for it at once, so a card the
+others had already merged or deployed moves on then, to the right only and never past work its
+agent is still doing. A gate, the merge and the crown's news leave it out too. It stays on the
+list and the page, marked `set aside`, and if it merges its work counts as landed. DONE still asks
+for work of its that has not landed. `x` once takes it back; that moves nothing. Only you can set
+one aside, at the keyboard; no agent can, the crown included.
 
 A ticket's pull requests are the ones its work made: a PR whose commits were made in the ticket's
 worktree, whose branch is the ticket's own, or that a `gh pr create` run by the ticket's agent

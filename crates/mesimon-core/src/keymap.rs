@@ -149,6 +149,10 @@ pub enum Scope {
     /// key) cancels. A snooze is an archive with a deadline, so like the
     /// archive chord it costs a deliberate second press.
     SnoozeChord,
+    /// After `x` on a row of `^h` (T-2055): setting a pull request aside
+    /// lifts what the ticket waits for, so it takes a second press. Taking
+    /// one back does not come through here.
+    AsideChord,
     /// After `m` on the ticket page (T-431): the merge dialog. A chord tail
     /// drawn as a framed dialog, because the first `m` used to change one
     /// clause of the identity line and nobody read it as a question — they
@@ -334,7 +338,7 @@ impl Scope {
     /// Every scope, for the validators. Beside the enum so a new variant is
     /// added here in the same edit; `scope_list_is_complete` catches the one
     /// that is not.
-    pub const ALL: [Scope; 49] = [
+    pub const ALL: [Scope; 50] = [
         Scope::Global,
         Scope::Board,
         Scope::Ticket,
@@ -384,6 +388,7 @@ impl Scope {
         Scope::Cost,
         Scope::Helpers,
         Scope::HelperEdit,
+        Scope::AsideChord,
     ];
 
     /// The scope a key falls through to when this one does not bind it.
@@ -429,6 +434,7 @@ impl Scope {
             | Scope::DeleteChord
             | Scope::ArchiveChord
             | Scope::SnoozeChord
+            | Scope::AsideChord
             | Scope::TagChord
             | Scope::Input
             | Scope::Clarify
@@ -457,6 +463,7 @@ impl Scope {
             Scope::DeleteChord => "DELETE",
             Scope::ArchiveChord => "ARCHIVE",
             Scope::SnoozeChord => "SNOOZE",
+            Scope::AsideChord => "SET ASIDE",
             Scope::MergeChord => "MERGE",
             Scope::TagChord => "TAG",
             Scope::Move => "MOVE",
@@ -626,6 +633,10 @@ pub enum Verb {
     /// the ticket's pull requests (T-759). Inert while the forge has bound
     /// none, so the dialog is never opened empty.
     PullRequests,
+    /// `x` on a row of `^h` (T-2055): arms the aside chord, or takes the row's
+    /// pull request back at once when it is set aside already.
+    PrAsidePrefix,
+    PrAside,
     /// Open the settings submenu from the menu: the preferences, one level
     /// down, so a menu row is either an action or the door to the settings
     /// and never a toggle between actions.
@@ -1661,6 +1672,10 @@ pub struct Ctx {
     /// The forge has bound at least one pull request to the subject ticket
     /// (T-739), as the last snapshot said. What `^h` gates on.
     pub has_prs: bool,
+    /// The row under `^h`'s cursor has an address, which is what a pull
+    /// request is set aside by (T-2055), and it is set aside now.
+    pub pr_address: bool,
+    pub pr_aside: bool,
     /// The summary dialog's cursor row is a box (a task item), so Space has
     /// something to flip. False on a plain row, where it is inert.
     pub summary_on_task: bool,
@@ -2441,6 +2456,7 @@ fn edits_content(b: &Binding) -> bool {
             Verb::DeletePrefix
                 | Verb::ArchivePrefix
                 | Verb::SnoozePrefix
+                | Verb::PrAsidePrefix
                 | Verb::Duplicate
                 | Verb::TagPrefix
         )
@@ -4878,6 +4894,19 @@ static ARCHIVE: &[Binding] = &[Binding {
     verb: Verb::Archive,
     show: "a",
     hint: |_| "archive it",
+    avail: always,
+    class: Class::Grace,
+    group: Group::Ticket,
+    mutates: true,
+    prio: 10,
+}];
+
+/// The aside chord's one key (T-2055); any other cancels.
+static ASIDE: &[Binding] = &[Binding {
+    keys: &[Key::Char('x')],
+    verb: Verb::PrAside,
+    show: "x",
+    hint: |_| "set aside",
     avail: always,
     class: Class::Grace,
     group: Group::Ticket,
@@ -9185,6 +9214,17 @@ static PULL_REQUESTS: &[Binding] = &[
         prio: 30,
     },
     Binding {
+        keys: &[Key::Char('x')],
+        verb: Verb::PrAsidePrefix,
+        show: "x",
+        hint: |c| if c.pr_aside { "take back" } else { "set aside" },
+        avail: |c| c.pr_address,
+        class: Class::Plain,
+        group: Group::Ticket,
+        mutates: true,
+        prio: 40,
+    },
+    Binding {
         keys: &[Key::Char('q'), Key::Esc, Key::Ctrl('h')],
         verb: Verb::Back,
         show: "esc",
@@ -10513,6 +10553,7 @@ pub fn bindings(scope: Scope) -> &'static [Binding] {
         Scope::DeleteChord => DELETE,
         Scope::ArchiveChord => ARCHIVE,
         Scope::SnoozeChord => SNOOZE,
+        Scope::AsideChord => ASIDE,
         Scope::MergeChord => MERGE_CHORD,
         Scope::TagChord => TAG,
         Scope::Move => MOVE,
@@ -11109,6 +11150,7 @@ mod tests {
                 Scope::Cost => 46,
                 Scope::Helpers => 47,
                 Scope::HelperEdit => 48,
+                Scope::AsideChord => 49,
             }
         }
         for (i, s) in Scope::ALL.iter().enumerate() {
@@ -11403,6 +11445,16 @@ mod tests {
         assert_eq!(resolve(Scope::PullRequests, Key::Char('j'), &none), Some(Verb::CursorDown));
         assert_eq!(resolve(Scope::PullRequests, Key::Ctrl('h'), &none), Some(Verb::Back));
         assert_eq!(resolve(Scope::PullRequests, Key::Char('c'), &none), Some(Verb::LinkCopy));
+        // T-2055: a row with an address is set aside in two presses and
+        // taken back in one; a viewer of a shared board does neither.
+        let x = Key::Char('x');
+        assert_eq!(resolve(Scope::PullRequests, x, &none), None);
+        let row = Ctx { pr_address: true, ..Default::default() };
+        let hint = |c: &Ctx| hint_for(Scope::PullRequests, Verb::PrAsidePrefix, c);
+        assert_eq!(hint(&row), Some(("x", "set aside")));
+        assert_eq!(hint(&Ctx { pr_aside: true, ..row.clone() }), Some(("x", "take back")));
+        assert_eq!(hint(&Ctx { team_viewer: true, ..row.clone() }), None);
+        assert_eq!(resolve(Scope::AsideChord, x, &row), Some(Verb::PrAside));
         assert_ne!(resolve(Scope::Input, Key::Ctrl('h'), &on), Some(Verb::PullRequests));
     }
 
@@ -14139,6 +14191,7 @@ mod tests {
                     | Scope::DeleteChord
                     | Scope::ArchiveChord
                     | Scope::SnoozeChord
+                    | Scope::AsideChord
                     | Scope::MergeChord
                     | Scope::TagChord
                     // Asked first while a pick is live; `?` falls to the

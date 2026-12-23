@@ -7794,6 +7794,7 @@ pub(in crate::server) mod tests {
             landed_tips: Vec::new(),
             lacks: Vec::new(),
             reviewed: false,
+            aside: false,
         }
     }
 
@@ -8660,6 +8661,7 @@ pub(in crate::server) mod tests {
             landed_tips: Vec::new(),
             lacks: Vec::new(),
             reviewed: false,
+            aside: false,
         };
         d.forge.sets.insert(worker, vec![pr]);
     }

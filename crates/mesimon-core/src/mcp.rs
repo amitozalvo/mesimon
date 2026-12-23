@@ -2626,6 +2626,8 @@ pub fn agent_allows(cmd: &Command) -> bool {
         // Whether a branch lands on its own is the person's call, never the
         // agent's whose branch it is.
         | Command::SetManualMerge { .. }
+        // It lifts a merge gate (T-2055): the person's alone, never a crown's.
+        | Command::SetPrAside { .. }
         // Who wears the crown (T-411) is the person's call and nobody
         // else's: an agent that could crown itself, or a friend, would be
         // writing its own tier — the one thing this match exists to stop.
@@ -5700,6 +5702,11 @@ mod tests {
             Command::SeenTicket { id: t },
             Command::OpenedTicket { id: t },
             Command::SetManualMerge { id: t, on: true },
+            Command::SetPrAside {
+                ticket: t,
+                url: "https://github.com/o/r/pull/1".into(),
+                aside: true,
+            },
             // The crown is the person's to give (T-411).
             Command::CrownTicket { id: t },
             Command::Uncrown,

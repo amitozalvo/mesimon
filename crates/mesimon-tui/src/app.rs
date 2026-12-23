@@ -13009,6 +13009,8 @@ impl App {
             ticket_note_links: subject.is_some_and(|t| self.ticket_note_links(t)),
             ticket_summarised: subject.is_some_and(|t| self.ticket_summarised(t)),
             has_prs: subject.is_some_and(|t| self.all_prs().any(|p| p.ticket == t)),
+            pr_address: self.pr_cursor().is_some_and(|p| !p.url.is_empty()),
+            pr_aside: self.pr_cursor().is_some_and(|p| p.set_aside),
             summary_on_task: summary.as_ref().is_some_and(|(_, r)| r.child.is_none()),
             summary_on_link: summary
                 .as_ref()
@@ -15615,6 +15617,22 @@ impl App {
             Verb::PullRequests => {
                 if let Some(ticket) = self.subject() {
                     self.mode = Mode::PullRequests { ticket, idx: 0 };
+                }
+            }
+            Verb::PrAsidePrefix => {
+                if let Some(p) = self.pr_cursor() {
+                    let (ticket, url, aside) = (p.ticket, p.url.clone(), p.set_aside);
+                    if aside {
+                        self.set_pr_aside(ticket, url, false)?;
+                    } else {
+                        self.arm_chord(Chord::PrAside(ticket, url));
+                        self.status = "x again sets it aside".into();
+                    }
+                }
+            }
+            Verb::PrAside => {
+                if let Some(Chord::PrAside(ticket, url)) = self.chord.take() {
+                    self.set_pr_aside(ticket, url, true)?;
                 }
             }
             Verb::SummaryTick => return self.summary_tick(),
@@ -21859,8 +21877,13 @@ impl App {
     /// the closed ones too where every one is closed. A PR set aside beside
     /// one that carries the work is history the page and `^h` keep; on a
     /// ticket whose PRs are all closed it is why the board merges nothing.
+    /// One the person set aside (T-2055) goes the same way: the page and `^h`
+    /// keep it, the card only where every one is set aside.
     pub fn card_prs(&self, ticket: ulid::Ulid) -> Vec<&mesimon_core::command::PrItem> {
-        let prs = self.inline_prs(ticket);
+        let mut prs = self.inline_prs(ticket);
+        if prs.iter().any(|p| !p.set_aside) {
+            prs.retain(|p| !p.set_aside);
+        }
         if prs.iter().all(|p| p.state == "closed") {
             return prs;
         }
@@ -21873,6 +21896,27 @@ impl App {
         let Mode::PullRequests { ticket, idx } = &self.mode else { return None };
         let prs = self.prs_of(*ticket);
         prs.get((*idx).min(prs.len().saturating_sub(1))).copied()
+    }
+
+    /// Whether the first `x` named this row (T-2055).
+    pub(crate) fn pr_aside_armed(&self, p: &mesimon_core::command::PrItem) -> bool {
+        matches!(&self.chord, Some(Chord::PrAside(t, url)) if *t == p.ticket && *url == p.url)
+    }
+
+    fn set_pr_aside(&mut self, ticket: ulid::Ulid, url: String, aside: bool) -> Result<()> {
+        let label = self.pr_cursor().map(|p| p.label()).unwrap_or_default();
+        match self.client.request(Command::SetPrAside { ticket, url, aside })? {
+            Response::Err { message } => self.refuse(ticket, message),
+            _ => {
+                self.refresh_soon()?;
+                self.status = if aside {
+                    format!("{label} is set aside ∙ x takes it back")
+                } else {
+                    format!("{label} counts again")
+                };
+            }
+        }
+        Ok(())
     }
 
     /// Flip a ticket between the shared checkout and a worktree of its own —
@@ -24781,6 +24825,7 @@ pub(crate) mod test_support {
             ask_baseline: 0,
             first_ask_ms: None,
             ask_landing_id: Some(String::new()),
+            prs_aside: Vec::new(),
             work_counts: Default::default(),
             tier: None,
             import_origin: None,
@@ -26337,6 +26382,7 @@ mod tests {
             ask_baseline: 0,
             first_ask_ms: None,
             ask_landing_id: Some(String::new()),
+            prs_aside: Vec::new(),
             work_counts: Default::default(),
             tier: None,
             import_origin: None,
@@ -30814,6 +30860,66 @@ mod tests {
 
     fn press(app: &mut App, c: char) {
         app.handle_key(KeyCode::Char(c), KeyModifiers::NONE).unwrap();
+    }
+
+    /// `x x` in `^h` (T-2055): the first press sends nothing, the second the
+    /// row's address, and on a row set aside one press takes it back. A
+    /// first press on one row never lands on another, by key or by a
+    /// snapshot that moved the rows.
+    #[test]
+    fn x_x_in_the_pull_requests_dialog_sets_the_row_aside() {
+        let (mut app, sent) = App::for_test_logged(board_three_columns(), theme(), false);
+        let id = ulid::Ulid(1);
+        let item = |number: u64, set_aside: bool| mesimon_core::command::PrItem {
+            ticket: id,
+            forge: "github".into(),
+            repo: "o/r".into(),
+            number,
+            url: format!("https://github.com/o/r/pull/{number}"),
+            state: "open".into(),
+            set_aside,
+            ..Default::default()
+        };
+        let set = |app: &mut App, prs: Vec<mesimon_core::command::PrItem>| {
+            app.prs = prs;
+            app.mode = Mode::PullRequests { ticket: id, idx: 0 };
+        };
+        let presses = |sent: &std::rc::Rc<std::cell::RefCell<Vec<String>>>| {
+            sent.borrow()
+                .iter()
+                .filter(|c| c.starts_with("SetPrAside"))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let command = |number: u64, aside: bool| {
+            let url = format!("https://github.com/o/r/pull/{number}");
+            format!("SetPrAside {{ ticket: {id:?}, url: {url:?}, aside: {aside} }}")
+        };
+        set(&mut app, vec![item(2, false), item(1, false)]);
+        press(&mut app, 'x');
+        assert!(presses(&sent).is_empty());
+        // Any other key lets it go, and is spent on that.
+        press(&mut app, 'j');
+        assert_eq!(app.status, "set aside cancelled");
+        press(&mut app, 'j');
+        press(&mut app, 'x');
+        assert!(presses(&sent).is_empty(), "the second row's first press");
+        press(&mut app, 'x');
+        assert_eq!(presses(&sent), [command(1, true)]);
+        assert!(app.chord.is_none());
+
+        sent.borrow_mut().clear();
+        set(&mut app, vec![item(2, true)]);
+        press(&mut app, 'x');
+        assert_eq!(presses(&sent), [command(2, false)]);
+
+        sent.borrow_mut().clear();
+        set(&mut app, vec![item(2, false), item(1, false)]);
+        press(&mut app, 'x');
+        app.prs.remove(0);
+        app.check_chord_target();
+        assert!(app.chord.is_none(), "the row under the cursor is another PR");
+        assert_eq!(app.status, "set aside cancelled");
     }
 
     /// `t` on a merged branch (T-1577): the key is offered while the train

@@ -1665,6 +1665,84 @@ fn a_watch_on_a_two_repo_ticket_lasts_to_the_last_merge() {
     let _ = std::fs::remove_dir_all(&stub_dir);
 }
 
+/// T-2055: web's !2 merged and api's !8 open hold a ticket where it is. The
+/// person sets !8 aside: the card goes on at once, no read waited for, and an
+/// agent may not. The mark outlives a restart, which moves nothing, and
+/// taking !8 back moves nothing either.
+#[test]
+fn an_mr_set_aside_lets_the_ticket_go_on_and_stays_so_over_a_restart() {
+    let Some(TwoRepos { h, stub_dir, mrs, .. }) = two_repos("forge_aside") else { return };
+    let mut c = h.client("forge_aside");
+    through_prs(&mut c);
+    let (w, ws, branch, container) = cut(&mut c, "aside");
+    quiet(&mut c, w, ws);
+    let commit = |dir: &str| {
+        let leg = container.join(dir);
+        write(&leg.join("work.txt"), "work\n");
+        git(&leg, &["add", "."]);
+        git(&leg, &["commit", "-qm", "work"]);
+        git(&leg, &["rev-parse", "HEAD"]).trim().to_string()
+    };
+    let (api_tip, web_tip) = (commit("api"), commit("web"));
+    let list = |repo: &str, iid: u64, tip: &str, merge: Option<&str>| {
+        write(&mrs.with_extension(repo), &mr_json(repo, iid, &branch, tip, merge));
+    };
+    list("forge-lab-api", 8, &api_tip, None);
+    list("forge-lab-web", 2, &web_tip, Some("2222222222222222222222222222222222222222"));
+    let ok = |c: &mut TestClient, command: Command| {
+        let r = c.request(command);
+        assert!(matches!(r, Response::Ok), "{r:?}");
+    };
+    let mut review = c.board().column("REVIEW").unwrap().settings.clone();
+    review.arrives_on = Arrival::Merged;
+    ok(&mut c, Command::SetColumnSettings { name: "REVIEW".into(), settings: review });
+    let column = |c: &mut TestClient| c.board().ticket(w).unwrap().column.clone();
+    let from = column(&mut c);
+    let asides = |c: &mut TestClient| {
+        let mut all: Vec<_> = prs_of(c)
+            .into_iter()
+            .filter(|p| p.ticket == w)
+            .map(|p| (p.number, p.state, p.set_aside))
+            .collect();
+        all.sort();
+        all
+    };
+    let read = |aside| [(2, "merged".to_string(), false), (8, "open".to_string(), aside)];
+    wait_until(Duration::from_secs(20), "both legs ahead and both MRs read", || {
+        wt_of(&mut c, w).is_some_and(|w| w.repos.iter().any(|r| r.name == "api" && r.ahead == 1))
+            && asides(&mut c) == read(false)
+    });
+    assert_eq!(column(&mut c), from, "!8 is waited for");
+
+    let url = "https://gitlab.example.com/lab/forge-lab-api/-/merge_requests/8";
+    let set = |aside| Command::SetPrAside { ticket: w, url: url.into(), aside };
+    let r = c.send(Principal::Agent { session: uuid::Uuid::nil() }, set(true));
+    assert!(matches!(r, Response::Err { .. }), "an agent lifts no gate: {r:?}");
+    assert_eq!(asides(&mut c), read(false));
+
+    ok(&mut c, set(true));
+    assert_eq!(column(&mut c), "REVIEW", "at once");
+    assert_eq!(asides(&mut c), read(true));
+
+    ok(&mut c, Command::MoveTicket { id: w, column: from.clone(), before: None });
+    drop(c);
+    h.restart();
+    let mut c = h.client("forge_aside_again");
+    wait_until(Duration::from_secs(20), "the mark after a restart", || {
+        asides(&mut c) == read(true)
+    });
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(asides(&mut c), read(true), "a pass keeps it");
+    assert_eq!(column(&mut c), from, "no second arrival");
+
+    ok(&mut c, set(false));
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(asides(&mut c), read(false));
+    assert_eq!(column(&mut c), from);
+    let _ = c.request(Command::Shutdown);
+    let _ = std::fs::remove_dir_all(&stub_dir);
+}
+
 /// T-782, lab run 2: a ticket of two repositories, an MR on each. Its
 /// first delivery names each leg ahead. web's !2 merges while api's !8 is
 /// open: no leg flip reads the ticket merged, so the forge says `merged

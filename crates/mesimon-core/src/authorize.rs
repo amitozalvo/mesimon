@@ -125,6 +125,11 @@ pub enum Action {
     /// the person's alone, at the keyboard. No agent (the crown is one),
     /// phone, teammate, peer or rule of the daemon ends it.
     CloseTerminal,
+    /// Set one of a ticket's pull requests aside, or take it back (T-2055):
+    /// the gates and arrivals then stop waiting for its merge, so it is the
+    /// person's, at the keyboard. No agent (the crown is one), phone,
+    /// teammate, peer or rule of the daemon does it.
+    SetPrAside,
     /// Read a ticket's free text (T-2047): its description, its notes and
     /// its agent's latest line. For everyone who may `Read` the ticket this
     /// is that same read. A connected assistant is the one requester the
@@ -272,6 +277,12 @@ pub fn authorize(principal: &Principal, action: &Action, resource: &Resource) ->
         return match (principal, resource) {
             (Principal::Local, Resource::Ticket { .. }) => Decision::Allow,
             _ => deny("closing a ticket's terminal is the person's, at this machine"),
+        };
+    }
+    if *action == Action::SetPrAside {
+        return match (principal, resource) {
+            (Principal::Local, Resource::Ticket { .. }) => Decision::Allow,
+            _ => deny("setting a pull request aside is the person's, at this machine"),
         };
     }
     if matches!(
@@ -932,6 +943,7 @@ mod tests {
             ApplySetup,
             RestartHost,
             CloseTerminal,
+            SetPrAside,
         ];
         for a in &all {
             match a {
@@ -961,7 +973,8 @@ mod tests {
                 | ProposeSetup { .. }
                 | ApplySetup
                 | RestartHost
-                | CloseTerminal => {}
+                | CloseTerminal
+                | SetPrAside => {}
             }
         }
         all
@@ -1185,6 +1198,33 @@ mod tests {
             Principal::Peer { board: "b".into() },
         ] {
             assert!(authorize(&principal, &close, &ticket).denied(), "{principal:?}");
+        }
+    }
+
+    /// T-2055: setting a PR aside lifts a merge gate, so a ticket `Mutate` an
+    /// agent, a teammate or a rule has does not reach it, nor does a crown.
+    #[test]
+    fn only_the_person_at_the_machine_sets_a_pr_aside() {
+        use crate::command::Command;
+        let id = ulid::Ulid::nil();
+        let command = Command::SetPrAside { ticket: id, url: "u".into(), aside: true };
+        let meta = command.meta();
+        assert_eq!(
+            (&meta.action, meta.logged, meta.subject),
+            (&Action::SetPrAside, true, Some(id))
+        );
+        assert!(!crate::mcp::agent_allows(&command));
+        let ticket = Resource::Ticket { id };
+        assert_eq!(authorize(&Principal::Local, &meta.action, &ticket), Decision::Allow);
+        assert!(authorize(&Principal::Local, &meta.action, &Resource::Board).denied());
+        for principal in [
+            agent(),
+            automation(),
+            remote(),
+            Principal::Paired { device: "d".into(), grant: "g".into() },
+            Principal::Peer { board: "b".into() },
+        ] {
+            assert!(authorize(&principal, &meta.action, &ticket).denied(), "{principal:?}");
         }
     }
 
