@@ -96,9 +96,18 @@ enum DocView<'a> {
 
 /// Who a note's author string names, in the page's own words: a person at
 /// this board is `you`, and a retained agent record names its provider.
-pub(super) fn author_word(by: &str, _app: &App) -> String {
+pub(super) fn author_word(by: &str, app: &App) -> String {
     if by.starts_with("agent:") {
         keymap::AGENT_WORD.to_string()
+    } else if let Some(id) = by.strip_prefix("assistant:") {
+        // An assistant, by the name it paired under, kept after it is
+        // unpaired; one this board never knew is `assistant`. Never the
+        // person's `you` (T-2047).
+        app.control
+            .assistant_names
+            .get(id)
+            .map_or(mesimon_core::assistant::UNNAMED, String::as_str)
+            .to_string()
     } else if let Some(name) = by.strip_prefix("member:") {
         // A teammate, by the name they signed in with (T-335).
         name.to_string()

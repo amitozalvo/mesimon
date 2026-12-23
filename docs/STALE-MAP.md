@@ -69835,3 +69835,37 @@ filing and starting are named and refused until slice 4; no README or promise wo
 - **Tests.** `assistants::tests` (18), `assistant_e2e`, `golden_assistants_dialog`,
   `the_assistants_dialog_speaks_the_local_control_surface`, `an_assistant_only_reads_whatever_its_switches`.
   Goldens: four new `assistant_*`; the three `mesophon_*` gained the one row.
+
+**After the cold audit (five items).**
+- **A code stands for the switches on screen.** The next assistant's switches start off each time
+  the dialog opens and each time a code is spent; while a code stands the rows read that code's
+  own switches (`Info.assistant_code_switches`). Enter on one withdraws the code at the daemon
+  first (`AssistantCancel`) and mints nothing: a new code is the person's to ask for. Refuted:
+  minting a fresh code on the toggle, which would put a code on screen nobody asked for.
+- **`Disconnect <name>?` is one grant's.** The armed state holds the grant id; a list that
+  changes disarms it and the cursor follows its own row (`App::set_control`). Where that row is
+  gone, an open field closes and the next Enter acts on nothing and says the list changed.
+- **Notes off rewrites the offline copy in the same step**, not on the 30 s tick, and again as a
+  connection returns when the relay was out of reach. The copy says whether it was built with
+  words (`OfflineCopy.words`), and `offline_answer` takes the switches: a copy with words is
+  `unavailable` once notes are off, whoever still holds it.
+- **The file is read one grant at a time.** An entry missing a field, of a wrong type or whose
+  device is not its key's is skipped alone; only a file that is no file, or a newer schema, bars
+  the feature. The cap on kept names (256) never takes a name a current grant wears, and the
+  board is told the names (`Info.assistant_names`) so the Mac's own note rows read `Claude`
+  after an unpair and `assistant` where unknown, never `you`.
+- **Nothing of an attachment crosses.** `attachment::strip` takes the marker, the file name and
+  the id out of every title, tag, latest line, description and note an assistant is answered
+  with; a note named by a file is named again from what is left. The board's own text is untouched.
+- **The warning stands over its field**, both lines, for each waiting assistant, so the list's
+  scroll at 80×24 cannot take it off screen. A connected line longer than the row shows the name
+  and when it last asked, the switches on the detail line: the walk found it cut at 80×24.
+- **Tests added.** Daemon: `one_incomplete_grant_costs_only_itself`,
+  `a_connected_assistants_name_outlives_the_cap`, `a_code_carries_only_the_switches_it_was_minted_with`,
+  `turning_notes_off_replaces_the_offline_copy_at_once`,
+  `no_attachment_marker_name_or_id_reaches_an_assistant`. TUI:
+  `a_new_assistant_starts_from_off_and_a_changed_switch_withdraws_the_code`,
+  `a_disconnect_confirms_only_the_grant_it_armed`, `an_assistants_note_is_never_the_persons_on_the_board`,
+  `the_words_warning_is_whole_at_80x24_with_three_waiting`, `a_connected_assistants_line_is_never_cut`.
+  Goldens: `assistant_waiting_80x24` and `assistant_words_80x24` reminted (warning above the
+  field), `assistant_words_third_80x24` new.

@@ -1122,6 +1122,8 @@ impl Daemon {
             assistants: self.assistant_rows(),
             assistant_code: self.assistant_code(),
             assistant_hold: self.assistants_hold().map(str::to_owned),
+            assistant_code_switches: self.assistant_code_switches(),
+            assistant_names: self.assistant_names(),
         }
     }
     pub(super) fn control_local(&mut self, action: LocalAction) -> Response {

@@ -8,9 +8,9 @@
        │   Starting agents: off                                         │I   E
        │   Make a pairing code                                          │E
        │ WAITING FOR YOU                                                │W
-       │   Claude ∙ type its three words                                │
        │   only words your own assistant showed you in your own chat,   │
        │   never from a link or a message                               │
+       │   Claude ∙ type its three words                                │
        │     Notes, descriptions and latest lines: on                   │
        │     Offline copy while this Mac is away: off                   │
        │     Starting agents: off                                       │

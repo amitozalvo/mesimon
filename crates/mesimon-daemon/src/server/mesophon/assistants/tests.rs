@@ -566,9 +566,10 @@ fn a_phone_and_an_assistant_pair_in_either_order_and_share_nothing() {
                 )
                 .is_err());
                 // Fresh it is served; a week on it is `unavailable`.
-                assert_eq!(wire::offline_answer(true, Some(&copy), copy.at + 1), copy.held);
+                let on = Switches { offline: true, ..Default::default() };
+                assert_eq!(wire::offline_answer(on, Some(&copy), copy.at + 1), copy.held);
                 assert!(matches!(
-                    wire::offline_answer(true, Some(&copy), copy.at + wire::OFFLINE_MAX_AGE_MS + 1),
+                    wire::offline_answer(on, Some(&copy), copy.at + wire::OFFLINE_MAX_AGE_MS + 1),
                     wire::Reply::Unavailable { .. }
                 ));
             }
@@ -1016,6 +1017,8 @@ fn an_assistants_author_name_outlives_its_grant() {
     assert_eq!(b.d.control_author(&meta(&author)), "Claude");
     b.local(LocalAction::AssistantRevoke { grant: seat.grant.to_hex() }).unwrap();
     assert_eq!(b.d.control_author(&meta(&author)), "Claude", "after unpairing");
+    let id = author.strip_prefix("assistant:").unwrap();
+    assert_eq!(b.info().assistant_names.get(id).map(String::as_str), Some("Claude"));
     // A restart reads the name back from the file.
     b.d.control.assistants = Default::default();
     b.d.assistants_start();
@@ -1098,13 +1101,326 @@ fn an_older_file_reads_with_safe_defaults_and_an_unreadable_one_is_left_alone() 
         b.d.assistants_disabled();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text, "left as it was");
     }
-    // A device id that is not its key's is no grant at all.
+    // A device id that is not its key's is no grant at all, and bars
+    // nothing else (`one_incomplete_grant_costs_only_itself`).
     let other = DeviceKeys::generate();
     let forged = serde_json::json!([{"id": grant, "device": other.id(), "public": keys.public(),
                                      "stage": "active"}]);
     write(forged);
     load(&mut b);
+    assert!(b.info().assistant_hold.is_none());
+    assert!(b.info().assistants.is_empty());
+    assert!(b.d.assistant_principal(grant, other.id()).is_none());
+    assert!(b.d.assistant_principal(grant, keys.id()).is_none());
+}
+
+/// One grant in the file that lacks a field, holds a wrong type or names a
+/// key that is not its device's is skipped alone: the grants beside it
+/// load, connect and answer, and pairing still works.
+#[test]
+fn one_incomplete_grant_costs_only_itself() {
+    let mut b = bed();
+    b.ticket("Fix the parser", "");
+    let (good, bad) = (DeviceKeys::generate(), DeviceKeys::generate());
+    let (good_grant, bad_grant) = (BoardId::random(), BoardId::random());
+    let stored = b.d.control.stored.as_ref().unwrap();
+    let (board, host) = (stored.board, stored.host);
+    let whole = serde_json::json!({
+        "id": good_grant, "device": good.id(), "public": good.public(),
+        "assistant": "01GOOD", "name": "Claude", "stage": "active"
+    });
+    let broken = [
+        serde_json::json!({"device": bad.id(), "public": bad.public(), "stage": "active"}),
+        serde_json::json!({"id": bad_grant, "public": bad.public(), "stage": "active"}),
+        serde_json::json!({"id": bad_grant, "device": bad.id(), "stage": "active"}),
+        serde_json::json!({"id": 7, "device": bad.id(), "public": bad.public()}),
+        serde_json::json!({"id": bad_grant, "device": bad.id(), "public": "not a key"}),
+        serde_json::json!({"id": bad_grant, "device": good.id(), "public": bad.public(),
+                           "stage": "active"}),
+        serde_json::json!({"id": bad_grant, "device": bad.id(), "public": bad.public(),
+                           "stage": "no such stage"}),
+        serde_json::json!("not an entry"),
+        serde_json::json!(null),
+        // The same grant twice is one grant.
+        whole.clone(),
+    ];
+    let path = b.d.paths.state_dir.join(FILE);
+    for (n, entry) in broken.iter().enumerate() {
+        // Before the whole one and after it: its place in the list is no matter.
+        for grants in [vec![entry.clone(), whole.clone()], vec![whole.clone(), entry.clone()]] {
+            let file = serde_json::json!({"schema": 1, "board": board, "host": host,
+                "grants": grants, "owed": ["not a device", bad.id()],
+                "names": {"01OLD": "ChatGPT"}});
+            std::fs::write(&path, file.to_string()).unwrap();
+            b.d.control.assistants = Default::default();
+            b.d.assistants_start();
+            let info = b.info();
+            assert!(info.assistant_hold.is_none(), "entry {n}: {:?}", info.assistant_hold);
+            assert_eq!(info.assistants.len(), 1, "entry {n}");
+            assert_eq!(info.assistants[0].name, "Claude");
+            assert!(b.d.assistant_principal(good_grant, good.id()).is_some(), "entry {n}");
+            assert!(b.d.assistant_principal(bad_grant, bad.id()).is_none(), "entry {n}");
+            assert!(!b.d.assistant_holds(bad.id()), "entry {n}: no grant, so no hold on its key");
+            assert_eq!(b.d.assistant_name("01OLD"), Some("ChatGPT"));
+            assert_eq!(b.d.assistant_name("01GOOD"), Some("Claude"));
+            // An owed device that does not read is dropped alone too.
+            assert_eq!(b.d.control.assistants.stored.owed, vec![bad.id()], "entry {n}");
+        }
+    }
+    // The whole one connects and reads; a new one still pairs beside it.
+    b.published();
+    let mut seat =
+        b.join(DeviceKeys::from_seed(*good.seed()), "Claude", None).expect("it reconnects");
+    assert_eq!(cards(&b.ask(&mut seat, wire::Request::Board {})).len(), 1);
+    b.connect_assistant("Gemini", Switches::default());
+    // The next write holds the grants that read, and nothing of the rest.
+    let saved = b.file();
+    assert_eq!(saved["grants"].as_array().unwrap().len(), 2);
+    assert!(saved["grants"].as_array().unwrap().iter().all(|g| g["id"] != bad_grant.to_hex()));
+    // A list that is not a list is the whole file's fault.
+    std::fs::write(&path, serde_json::json!({"grants": {"id": 1}}).to_string()).unwrap();
+    b.d.control.assistants = Default::default();
+    b.d.assistants_start();
     assert_eq!(b.info().assistant_hold.as_deref(), Some(UNREADABLE));
+}
+
+/// The names kept for unpaired assistants are capped, and the cap never
+/// takes the name of one still connected, however long ago it paired.
+#[test]
+fn a_connected_assistants_name_outlives_the_cap() {
+    let mut b = bed();
+    let seat = b.connect_assistant("Claude", Switches::default());
+    // Claude is the oldest pairing there is, and the list is full.
+    let a = &mut b.d.control.assistants;
+    let was = std::mem::replace(&mut a.stored.grants[0].assistant, "00OLDEST".into());
+    a.stored.names.remove(&was);
+    a.stored.names.insert("00OLDEST".into(), "Claude".into());
+    for n in 0..NAMES_KEPT - 1 {
+        a.stored.names.insert(format!("01FILLER{n:04}"), format!("gone {n}"));
+    }
+    assert_eq!(a.stored.names.len(), NAMES_KEPT);
+    // Two more pair: the oldest unpaired names go, never Claude's.
+    b.pair_assistant("Gemini", Switches::default());
+    b.pair_assistant("ChatGPT", Switches::default());
+    let a = &b.d.control.assistants;
+    assert_eq!(a.stored.names.len(), NAMES_KEPT);
+    assert_eq!(b.d.assistant_name("00OLDEST"), Some("Claude"), "still connected");
+    assert!(b.d.assistant_name("01FILLER0000").is_none(), "the oldest unpaired went");
+    assert!(b.d.assistant_name("01FILLER0001").is_none());
+    assert!(b.d.assistant_name("01FILLER0002").is_some());
+    let by = b.d.assistant_principal(seat.grant, seat.keys.id()).unwrap();
+    assert_eq!(by.note_author(), "assistant:00OLDEST");
+    let meta: mesimon_core::board::NoteMeta = serde_json::from_value(serde_json::json!({
+        "id": ulid::Ulid::new().to_string(), "created_at": "@1", "created_by": by.note_author()
+    }))
+    .unwrap();
+    assert_eq!(b.d.control_author(&meta), "Claude");
+    // The board's own rows are told every name kept.
+    let info = b.info();
+    assert_eq!(info.assistant_names.get("00OLDEST").map(String::as_str), Some("Claude"));
+    assert_eq!(info.assistant_names.len(), NAMES_KEPT);
+}
+
+/// A code stands for the switches it was minted with and no others: a new
+/// one replaces it, a withdrawn one pairs nobody, and the dialog is told
+/// which switches the standing code carries.
+#[test]
+fn a_code_carries_only_the_switches_it_was_minted_with() {
+    let mut b = bed();
+    let generous = b.assistant_code(all_on());
+    assert_eq!(b.info().assistant_code_switches, all_on());
+    // The person turns a switch off after minting: the dialog withdraws
+    // the code, and the code they had on screen pairs nobody.
+    b.local(LocalAction::AssistantCancel).unwrap();
+    let info = b.info();
+    assert!(info.assistant_code.is_none());
+    assert_eq!(info.assistant_code_switches, Switches::default(), "no code, no switches");
+    assert!(b.join(DeviceKeys::generate(), "Late", Some(&generous)).is_none());
+    assert!(b.info().assistants.is_empty());
+    // The code minted next carries its own.
+    let modest = b.assistant_code(Switches { notes: true, ..Default::default() });
+    assert_eq!(b.info().assistant_code_switches, Switches { notes: true, ..Default::default() });
+    // A second mint without a cancel replaces the first all the same.
+    let last = b.assistant_code(Switches::default());
+    assert_eq!(b.info().assistant_code_switches, Switches::default());
+    for stale in [&generous, &modest] {
+        assert!(b.join(DeviceKeys::generate(), "Stale", Some(stale)).is_none());
+    }
+    let seat = b.join(DeviceKeys::generate(), "Claude", Some(&last)).expect("the standing code");
+    let info = b.info();
+    assert_eq!(info.assistants.len(), 1);
+    assert_eq!(info.assistants[0].switches, Switches::default(), "what its own code carried");
+    assert_eq!(seat.ready["reply"]["switches"], serde_json::json!(Switches::default()));
+    assert_eq!(info.assistant_code_switches, Switches::default());
+    // The relay was told each withdrawal: its last list names no code.
+    b.pump();
+    let last_listed = b
+        .log
+        .iter()
+        .rev()
+        .find_map(|w| match w {
+            Wire::Host { invites, .. } => Some(invites.len()),
+            _ => None,
+        })
+        .expect("a publish");
+    assert_eq!(last_listed, 0);
+}
+
+/// Notes turned off while the offline copy is on: the copy at the relay,
+/// built with notes on, is replaced in the same step and not on a later
+/// tick; and where the relay is out of reach, as the connection returns.
+#[test]
+fn turning_notes_off_replaces_the_offline_copy_at_once() {
+    let mut b = bed();
+    b.ticket("Fix the parser", "the description");
+    let seat =
+        b.connect_assistant("Claude", Switches { notes: true, offline: true, starts: false });
+    let grant = seat.grant.to_hex();
+    let device = seat.keys.id();
+    let board_id = b.d.control.stored.as_ref().unwrap().board;
+    let slot = control::shelf_slot(seat.grant, OFFLINE_SLOT);
+    let host = b.host.public();
+    let keys = DeviceKeys::from_seed(*seat.keys.seed());
+    let copies = move |b: &mut Bed| -> Vec<Option<wire::OfflineCopy>> {
+        b.take(|w| match w {
+            Wire::Shelve { device: d, keep, item } if *d == device => {
+                Some(item.as_ref().map(|item| {
+                    assert_eq!(*keep, vec![slot]);
+                    let body = control::open_shelf(board_id, seat.grant, item, &keys, &host)
+                        .expect("its own copy");
+                    serde_json::from_value(body).unwrap()
+                }))
+            }
+            _ => None,
+        })
+    };
+    let switch = |b: &mut Bed, on: bool| {
+        b.local(LocalAction::AssistantSwitch { grant: grant.clone(), switch: Switch::Notes, on })
+            .unwrap();
+    };
+    b.d.assistants_tick();
+    let first = copies(&mut b);
+    let [Some(with_words)] = first.as_slice() else { panic!("one copy: {first:?}") };
+    assert!(with_words.words, "built with notes on");
+
+    // Off: no tick runs between the switch and the frame.
+    switch(&mut b, false);
+    let replaced = copies(&mut b);
+    let [Some(bare)] = replaced.as_slice() else { panic!("replaced at once: {replaced:?}") };
+    assert!(!bare.words);
+    assert!(cards(&bare.held).iter().all(|c| c.latest.is_none()));
+    assert!(bare.at >= with_words.at);
+    // What a reader holding the old copy answers under the switches now.
+    let now = Switches { notes: false, offline: true, starts: false };
+    assert!(matches!(
+        wire::offline_answer(now, Some(with_words), with_words.at + 1),
+        wire::Reply::Unavailable { .. }
+    ));
+    assert_eq!(wire::offline_answer(now, Some(bare), bare.at + 1), bare.held);
+    // Nothing more on the tick: the copy there is the one just written.
+    b.d.control.assistants.copy_next = None;
+    b.d.assistants_tick();
+    assert!(copies(&mut b).is_empty());
+
+    // On again, then off while the relay is out of reach: nothing can be
+    // sent, and the new connection's first frames replace it, before a tick.
+    switch(&mut b, true);
+    assert!(matches!(copies(&mut b).as_slice(), [Some(c)] if c.words));
+    b.d.control.online = false;
+    b.d.control.jobs = None;
+    switch(&mut b, false);
+    let (tx, wires) = std::sync::mpsc::sync_channel(4096);
+    b.d.control.jobs = Some(tx);
+    b.wires = wires;
+    b.log.clear();
+    let generation = b.d.control.generation;
+    b.d.on_control(generation, NetEvent::Online("relay.example".into(), true, true));
+    let after = copies(&mut b);
+    assert!(matches!(after.as_slice(), [Some(c)] if !c.words), "{after:?}");
+
+    // Offline copy off: no copy is built for a notes switch to replace.
+    b.local(LocalAction::AssistantSwitch {
+        grant: grant.clone(),
+        switch: Switch::Offline,
+        on: false,
+    })
+    .unwrap();
+    assert_eq!(copies(&mut b), vec![None], "emptied");
+    switch(&mut b, true);
+    switch(&mut b, false);
+    assert!(copies(&mut b).is_empty());
+}
+
+/// With the notes switch on, nothing of an attachment reaches an assistant:
+/// no marker, no file name and no id, in a title, a note's name, a
+/// description or a note's text.
+#[test]
+fn no_attachment_marker_name_or_id_reaches_an_assistant() {
+    let mut b = bed();
+    let (picture, sheet, plan) = (ulid::Ulid::new(), ulid::Ulid::new(), ulid::Ulid::new());
+    let target = mesimon_core::attachment::target;
+    let long = "quarterly-forecast-".repeat(12);
+    let description = format!(
+        "See [Image #1]({}) and [sales.csv]({}) for the numbers.\n\nA plain line.",
+        target(picture),
+        target(sheet)
+    );
+    let id = b.ticket("Layout review", &description);
+    // A note that opens on a file whose name the note's own name is cut in.
+    let second = format!("[{long}.pdf]({})\n\nWhat the plan says.", target(plan));
+    let Response::NoteWritten { note, .. } =
+        b.d.write_note(id, None, second.clone(), None, &Principal::Local)
+    else {
+        panic!("a note")
+    };
+    let note = note.expect("its id");
+    let t = b.d.board.ticket(id).unwrap();
+    let stored = t.note(note).unwrap().name.clone();
+    assert!(stored.contains("quarterly-forecast"), "the board's own name holds it: {stored}");
+    // A title that holds a marker, as a pasted one would.
+    b.d.board.ticket_mut(id).unwrap().title =
+        format!("Layout review [Image #2]({})", target(picture));
+    let key = b.key(id);
+    let mut seat = b.connect_assistant("Claude", all_on());
+    let board = b.ask(&mut seat, wire::Request::Board {});
+    let ticket = b.ask(&mut seat, wire::Request::Ticket { ticket: key.clone() });
+    let read =
+        b.ask(&mut seat, wire::Request::Note { ticket: key.clone(), note: note.to_string() });
+    let first = t_description(&ticket);
+    for reply in [&board, &ticket, &read] {
+        let text = serde_json::to_string(reply).unwrap();
+        for leak in [
+            mesimon_core::attachment::PREFIX,
+            "mesimon-",
+            &picture.to_string(),
+            &sheet.to_string(),
+            &plan.to_string(),
+            "sales.csv",
+            "quarterly-forecast",
+            ".pdf",
+            "Image #",
+        ] {
+            assert!(!text.contains(leak), "{leak:?} in {text}");
+        }
+    }
+    // The words around them are whole.
+    assert_eq!(cards(&board)[0].title, "Layout review");
+    assert_eq!(first, "See  and  for the numbers.\n\nA plain line.");
+    let wire::Reply::Note { text, note: line, .. } = &read else { panic!("a note: {read:?}") };
+    assert_eq!(text.trim(), "What the plan says.");
+    assert_eq!(line.name, "What the plan says.", "named again from what is left");
+    let wire::Reply::Ticket { notes: Some(notes), .. } = &ticket else { panic!("notes") };
+    assert_eq!(notes[1].name, "What the plan says.");
+    // The board's own copy is untouched: the strip is the assistant's answer's.
+    let Response::Note { text, .. } = b.d.read_note(id, note) else { panic!("the note") };
+    assert_eq!(text, second);
+}
+
+fn t_description(reply: &wire::Reply) -> String {
+    match reply {
+        wire::Reply::Ticket { description: Some(d), .. } => d.clone(),
+        other => panic!("no description: {other:?}"),
+    }
 }
 
 /// A letter collected for an assistant is opened with its grant and read as

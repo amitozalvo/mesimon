@@ -90,6 +90,14 @@ pub struct Info {
     /// computer or shared with a team.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assistant_hold: Option<String>,
+    /// What the standing code's assistant would be allowed: the switches
+    /// the code was minted with, and nothing chosen since.
+    #[serde(default)]
+    pub assistant_code_switches: crate::assistant::Switches,
+    /// Every assistant this board ever paired, id to name, so a note one
+    /// wrote keeps its name on the board after it is unpaired.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub assistant_names: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

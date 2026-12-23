@@ -1,0 +1,24 @@
+ BOARD   mesimon › kanban-tui   6 tickets ∙ remote
+       ╭─ CONNECT AN ASSISTANT ─────────────────────────────────────────╮
+   TODO│ WAITING FOR YOU                                                │2   0
+       │   only words your own assistant showed you in your own chat,   │
+   Deca│   never from a link or a message                               │R   D
+       │   Claude ∙ type its three words                                │E   O
+   Keym│     Notes, descriptions and latest lines: off                  │V   N
+       │     Offline copy while this Mac is away: off                   │I   E
+       │     Starting agents: off                                       │E
+       │     Disconnect Claude                                          │W
+       │   only words your own assistant showed you in your own chat,   │
+       │   never from a link or a message                               │
+       │   ChatGPT ∙ type its three words                               │
+       │     Notes, descriptions and latest lines: off                  │
+       │     Offline copy while this Mac is away: off                   │
+       │     Starting agents: off                                       │
+       │     Disconnect ChatGPT                                         │
+       │   only words your own assistant showed you in your own chat,   │
+       │   never from a link or a message                               │
+       │   Gemini's three words: amber otter                            │
+       │                                                                │
+       │     it reads nothing until you do ∙ dropped in 9 min           │
+       ╰────────────────────────────────────── enter save ∙ esc cancel ─╯
+ ASSISTANTS  enter save ∙ esc cancel

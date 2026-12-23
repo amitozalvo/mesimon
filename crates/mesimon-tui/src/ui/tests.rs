@@ -8289,6 +8289,28 @@ fn note_meta(n: u128, name: &str, by: &str) -> mesimon_core::board::NoteMeta {
     }
 }
 
+/// A note an assistant wrote reads its name on the board, connected or
+/// long unpaired, and `assistant` where the board never knew it: never the
+/// person's `you` (T-2047).
+#[test]
+fn an_assistants_note_is_never_the_persons_on_the_board() {
+    let mut app = app_graphite(fixture(false));
+    let by = "assistant:01JASSISTANT";
+    let note = note_meta(92, "Filed from chat", by);
+    assert_eq!(super::ticket::author_word(by, &app), "assistant");
+    assert_eq!(super::ticket::note_author(&note, &app), "assistant");
+    // The daemon keeps the name after the grant is gone, and says it.
+    app.control.assistant_names.insert("01JASSISTANT".into(), "Claude".into());
+    assert!(app.control.assistants.is_empty(), "unpaired");
+    assert_eq!(super::ticket::author_word(by, &app), "Claude");
+    assert_eq!(super::ticket::note_author(&note, &app), "Claude");
+    assert_eq!(super::ticket::author_word("assistant:01JOTHER", &app), "assistant");
+    for by in [by, "assistant:01JOTHER", "assistant:"] {
+        assert_ne!(super::ticket::author_word(by, &app), "you", "{by}");
+    }
+    assert_eq!(super::ticket::author_word("local", &app), "you");
+}
+
 const SECOND_NOTE: &str = "Repro steps\n\n1. open the board\n2. press `p`\n3. watch the peek";
 
 fn app_noted() -> App {
@@ -13573,6 +13595,138 @@ fn golden_assistants_dialog() {
     assert!(rows.contains(&SharingRow::AssistantHold));
     assert!(!rows.contains(&SharingRow::AssistantPair));
     assert!(rows.iter().any(|r| matches!(r, SharingRow::AssistantRevoke(_))), "still its way out");
+}
+
+/// A connected assistant's line is never cut: whole where it fits the row,
+/// and where its switches make it longer, the name and when it last asked
+/// on the row and the switches under the list (found by the walk at 80×24).
+#[test]
+fn a_connected_assistants_line_is_never_cut() {
+    use mesimon_core::assistant::{Row, Stage, Switches};
+    let mut app = app_graphite(fixture_archived());
+    app.mesophon_available = true;
+    app.team.device = crate::app::shared_team_fixture().device;
+    app.mesophon_dialog = true;
+    app.assistant_dialog = true;
+    let now = mesimon_core::clock::now_ms();
+    let row = |switches: Switches| Row {
+        grant: "g".into(),
+        name: "ChatGPT".into(),
+        stage: Stage::Active,
+        switches,
+        last_asked_ms: Some(now - 12 * 60_000),
+        waits_secs: None,
+    };
+    let all = Switches { notes: true, offline: true, starts: true };
+    for (switches, label, detail) in [
+        (Switches::default(), "ChatGPT ∙ board, filing ∙ last asked 12 min ago", ""),
+        (
+            Switches { offline: true, ..Default::default() },
+            "ChatGPT ∙ last asked 12 min ago",
+            "board, filing, offline copy",
+        ),
+        (
+            all,
+            "ChatGPT ∙ last asked 12 min ago",
+            "board, filing, notes, offline copy, starting agents",
+        ),
+    ] {
+        app.control = mesimon_core::mesophon::Info {
+            enabled: true,
+            connected: true,
+            assistants: vec![row(switches)],
+            ..Default::default()
+        };
+        let idx =
+            app.sharing_rows().iter().position(|r| matches!(r, SharingRow::Assistant(_))).unwrap();
+        app.mode = Mode::Sharing { idx, editing: None, armed: false };
+        for (w, h) in [(80, 24), (120, 30)] {
+            let lines = render(&app, w, h);
+            assert!(lines.iter().any(|l| l.contains(&format!("{label} "))), "{label}: {lines:?}");
+            assert!(lines.iter().any(|l| l.contains(detail)), "{detail}: {lines:?}");
+            let cut: Vec<&String> = lines.iter().filter(|l| l.contains("~ │")).collect();
+            assert!(cut.is_empty(), "{w}x{h}: a row is cut: {cut:?}");
+        }
+    }
+}
+
+/// At 80×24 both lines of the warning are on screen whenever the three
+/// words are asked for or typed, whichever of three waiting assistants the
+/// cursor is on: the list scrolls, and the warning stands over its field.
+#[test]
+fn the_words_warning_is_whole_at_80x24_with_three_waiting() {
+    use mesimon_core::assistant::{Row, Stage, Switches};
+    let mut app = app_graphite(fixture_archived());
+    app.mesophon_available = true;
+    app.team.device = crate::app::shared_team_fixture().device;
+    app.mesophon_dialog = true;
+    app.assistant_dialog = true;
+    app.control = mesimon_core::mesophon::Info {
+        enabled: true,
+        connected: true,
+        assistants: ["Claude", "ChatGPT", "Gemini"]
+            .iter()
+            .enumerate()
+            .map(|(i, name)| Row {
+                grant: format!("g{i}"),
+                name: (*name).into(),
+                stage: Stage::Waiting,
+                switches: Switches::default(),
+                last_asked_ms: None,
+                waits_secs: Some(500),
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let rows = app.sharing_rows();
+    let fields: Vec<usize> = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| matches!(r, SharingRow::Assistant(_)))
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(fields.len(), 3);
+    for (n, idx) in fields.into_iter().enumerate() {
+        let name = ["Claude", "ChatGPT", "Gemini"][n];
+        for typing in [false, true] {
+            app.mode = Mode::Sharing { idx, editing: None, armed: false };
+            if typing {
+                app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+                app.handle_key(KeyCode::Char('a'), KeyModifiers::NONE).unwrap();
+            }
+            for (w, h) in [(80, 24), (120, 30)] {
+                let lines = render(&app, w, h);
+                let at = |needle: &str| {
+                    lines.iter().position(|l| l.contains(needle)).unwrap_or_else(|| {
+                        panic!(
+                            "{name} typing={typing} {w}x{h}: no {needle:?}\n{}",
+                            lines.join("\n")
+                        )
+                    })
+                };
+                let field = if typing {
+                    at(&format!("{name}'s three words: a"))
+                } else {
+                    at(&format!("{name} ∙ type its three words"))
+                };
+                // The two lines directly over the field, in order.
+                assert!(lines[field - 2]
+                    .contains("only words your own assistant showed you in your own chat,"));
+                assert!(lines[field - 1].contains("never from a link or a message"));
+            }
+            if typing {
+                app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+            }
+        }
+    }
+    // The third field, mid-word, as it is drawn.
+    let idx = rows.iter().rposition(|r| matches!(r, SharingRow::Assistant(_))).unwrap();
+    app.mode = Mode::Sharing { idx, editing: None, armed: false };
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    for c in "amber otter".chars() {
+        app.handle_key(KeyCode::Char(c), KeyModifiers::NONE).unwrap();
+    }
+    golden("assistant_words_third_80x24", &render(&app, 80, 24));
 }
 
 /// With board sharing held (T-653) the menu's row is Remote Control's and

@@ -131,11 +131,15 @@ pub struct Row {
 impl Row {
     /// `Claude ∙ board, filing ∙ last asked 12 min ago`.
     pub fn line(&self, now_ms: u64) -> String {
-        let asked = match self.last_asked_ms {
+        format!("{} ∙ {} ∙ {}", self.name, self.switches.words(), self.asked(now_ms))
+    }
+
+    /// `last asked 12 min ago`, or that it has not asked yet.
+    pub fn asked(&self, now_ms: u64) -> String {
+        match self.last_asked_ms {
             Some(at) => format!("last asked {}", age(now_ms.saturating_sub(at))),
             None => "has not asked yet".into(),
-        };
-        format!("{} ∙ {} ∙ {asked}", self.name, self.switches.words())
+        }
     }
 }
 
@@ -379,19 +383,28 @@ pub struct Answer {
 pub struct OfflineCopy {
     pub at: u64,
     pub held: Reply,
+    /// The copy was built with the notes switch on: it holds latest lines.
+    /// Absent, as a copy from before wrote it, it reads as holding none.
+    #[serde(default)]
+    pub words: bool,
 }
 
 /// What an assistant is answered from its offline copy. Off, missing or
 /// older than seven days is `unavailable`, never an empty board; so is a
-/// copy that holds anything but a board or a ticket.
-pub fn offline_answer(on: bool, copy: Option<&OfflineCopy>, now_ms: u64) -> Reply {
+/// copy that holds anything but a board or a ticket, and one built with
+/// the notes switch on once that switch is off (T-2047): what the person
+/// took back is not served from a copy made before they did.
+pub fn offline_answer(switches: Switches, copy: Option<&OfflineCopy>, now_ms: u64) -> Reply {
     let unavailable = |why: &str| Reply::Unavailable { message: why.into() };
-    if !on {
+    if !switches.offline {
         return unavailable("this board keeps no offline copy for this assistant");
     }
     let Some(copy) = copy else {
         return unavailable("this board's Mac is away and left no offline copy");
     };
+    if copy.words && !switches.notes {
+        return unavailable("this board's offline copy is from before its notes were turned off");
+    }
     if now_ms.saturating_sub(copy.at) > OFFLINE_MAX_AGE_MS {
         return unavailable("this board's offline copy is more than seven days old");
     }
@@ -720,15 +733,41 @@ mod tests {
     fn an_offline_copy_off_missing_or_stale_is_unavailable_never_empty() {
         let board =
             Reply::Board { at: 10, columns: vec!["TODO".into()], tickets: vec![], omitted: 0 };
-        let copy = OfflineCopy { at: 10, held: board.clone() };
+        let copy = OfflineCopy { at: 10, held: board.clone(), words: false };
         let unavailable = |r: Reply| matches!(r, Reply::Unavailable { .. });
-        assert!(unavailable(offline_answer(false, Some(&copy), 11)));
-        assert!(unavailable(offline_answer(true, None, 11)));
-        assert_eq!(offline_answer(true, Some(&copy), 10 + OFFLINE_MAX_AGE_MS), board);
-        assert!(unavailable(offline_answer(true, Some(&copy), 11 + OFFLINE_MAX_AGE_MS)));
+        let on = Switches { offline: true, ..Default::default() };
+        assert!(unavailable(offline_answer(Switches::default(), Some(&copy), 11)));
+        assert!(unavailable(offline_answer(on, None, 11)));
+        assert_eq!(offline_answer(on, Some(&copy), 10 + OFFLINE_MAX_AGE_MS), board);
+        assert!(unavailable(offline_answer(on, Some(&copy), 11 + OFFLINE_MAX_AGE_MS)));
         // A copy that holds something else is not served as a board.
-        let odd = OfflineCopy { at: 10, held: Reply::Revoked };
-        assert!(unavailable(offline_answer(true, Some(&odd), 11)));
+        let odd = OfflineCopy { at: 10, held: Reply::Revoked, words: false };
+        assert!(unavailable(offline_answer(on, Some(&odd), 11)));
+    }
+
+    /// A copy built while notes were on is not served once they are off,
+    /// however fresh; one built without them is served either way.
+    #[test]
+    fn a_copy_with_words_is_unavailable_once_notes_are_off() {
+        let board =
+            Reply::Board { at: 10, columns: vec!["TODO".into()], tickets: vec![], omitted: 0 };
+        let with_words = OfflineCopy { at: 10, held: board.clone(), words: true };
+        let bare = OfflineCopy { at: 10, held: board.clone(), words: false };
+        let offline = Switches { offline: true, ..Default::default() };
+        let both = Switches { offline: true, notes: true, ..Default::default() };
+        assert_eq!(offline_answer(both, Some(&with_words), 11), board);
+        assert!(matches!(
+            offline_answer(offline, Some(&with_words), 11),
+            Reply::Unavailable { .. }
+        ));
+        assert_eq!(offline_answer(offline, Some(&bare), 11), board);
+        assert_eq!(offline_answer(both, Some(&bare), 11), board);
+        // A copy from before the field reads as holding no words.
+        let old: OfflineCopy = serde_json::from_value(serde_json::json!({
+            "at": 10, "held": {"kind": "board", "at": 10, "columns": [], "tickets": []}
+        }))
+        .unwrap();
+        assert!(!old.words);
     }
 
     #[test]

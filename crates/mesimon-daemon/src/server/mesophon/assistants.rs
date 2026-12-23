@@ -72,6 +72,112 @@ pub(in crate::server) struct AssistantGrant {
     tries: u8,
 }
 
+/// A grant as the file holds it: every field may be absent, so one entry
+/// that lacks its key or its id is that entry's loss alone (`grant`).
+#[derive(Default, Deserialize)]
+struct Entry {
+    #[serde(default)]
+    id: Option<BoardId>,
+    #[serde(default)]
+    device: Option<DeviceId>,
+    #[serde(default)]
+    public: Option<DevicePublic>,
+    #[serde(default)]
+    assistant: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    switches: Switches,
+    #[serde(default)]
+    stage: Stage,
+    #[serde(default)]
+    words: Vec<String>,
+    #[serde(default)]
+    paired_ms: u64,
+    #[serde(default)]
+    last_asked_ms: u64,
+    #[serde(default)]
+    tries: u8,
+}
+
+impl Entry {
+    /// The grant, when the entry is whole: its id, and a key the device id
+    /// is the id of. An entry with no assistant id gets one of its own, so
+    /// nothing it writes is read as another's.
+    fn grant(self) -> Option<AssistantGrant> {
+        let (id, device, public) = (self.id?, self.device?, self.public?);
+        if device != public.id() {
+            return None;
+        }
+        Some(AssistantGrant {
+            id,
+            device,
+            public,
+            assistant: if self.assistant.trim().is_empty() {
+                ulid::Ulid::new().to_string()
+            } else {
+                self.assistant
+            },
+            name: wire::display_name(&self.name),
+            switches: self.switches,
+            stage: self.stage,
+            words: self.words,
+            paired_ms: self.paired_ms,
+            last_asked_ms: self.last_asked_ms,
+            tries: self.tries,
+        })
+    }
+}
+
+/// The file as read: each grant and each owed device on its own, so one
+/// that does not read costs nothing else.
+#[derive(Default, Deserialize)]
+struct Read {
+    #[serde(default)]
+    schema: u32,
+    #[serde(default)]
+    board: Option<BoardId>,
+    #[serde(default)]
+    host: Option<DeviceId>,
+    #[serde(default)]
+    grants: Vec<serde_json::Value>,
+    #[serde(default)]
+    names: BTreeMap<String, String>,
+    #[serde(default)]
+    owed: Vec<serde_json::Value>,
+}
+
+impl Read {
+    /// What this build serves of it. An entry that is incomplete, repeats
+    /// another's grant or key, or is past what a board holds is left out,
+    /// and is gone from the file at its next write.
+    fn saved(self) -> Saved {
+        let mut grants: Vec<AssistantGrant> = Vec::new();
+        for value in self.grants {
+            let Some(g) = serde_json::from_value::<Entry>(value).ok().and_then(Entry::grant) else {
+                continue;
+            };
+            if grants.len() < wire::GRANTS_MAX
+                && !grants.iter().any(|o| o.id == g.id || o.device == g.device)
+            {
+                grants.push(g);
+            }
+        }
+        let mut names = self.names;
+        for g in &grants {
+            names.entry(g.assistant.clone()).or_insert_with(|| g.name.clone());
+        }
+        Saved {
+            schema: self.schema,
+            board: self.board,
+            host: self.host,
+            grants,
+            names,
+            owed: self.owed.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct Saved {
     #[serde(default)]
@@ -190,8 +296,15 @@ fn state_word(s: &SessionRecord) -> State {
 /// Free text on its way to an assistant: the same boundary as any text that
 /// leaves the process, line breaks kept, and a bound on its length.
 fn outbound(text: &str) -> String {
-    let clean = mesimon_core::text::scrub_lines(text);
+    let clean = mesimon_core::text::scrub_lines(&mesimon_core::attachment::strip(text));
     mesimon_core::text::cap_bytes(&clean, WORDS_MAX_BYTES).to_string()
+}
+
+/// One line on its way to an assistant: a title, a tag, a name, a latest
+/// line. An assistant is sent no attachment and told of none, so a marker
+/// in such a line goes before the line does.
+fn outbound_line(text: &str) -> String {
+    mesimon_core::text::scrub_text(&mesimon_core::attachment::strip(text)).trim().to_string()
 }
 
 impl Daemon {
@@ -200,14 +313,10 @@ impl Daemon {
     pub(super) fn assistants_start(&mut self) {
         let a = &mut self.control.assistants;
         match std::fs::read(self.paths.state_dir.join(FILE)) {
-            Ok(bytes) => match serde_json::from_slice::<Saved>(&bytes) {
-                Ok(s)
-                    if s.schema <= SCHEMA
-                        && s.grants.len() <= wire::GRANTS_MAX
-                        && s.grants.iter().all(|g| g.device == g.public.id()) =>
-                {
-                    a.stored = s;
-                }
+            // The file as a whole must read and be this build's; a grant in
+            // it that does not is skipped alone.
+            Ok(bytes) => match serde_json::from_slice::<Read>(&bytes) {
+                Ok(read) if read.schema <= SCHEMA => a.stored = read.saved(),
                 _ => a.barred = true,
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -319,6 +428,19 @@ impl Daemon {
     /// or long unpaired.
     pub(super) fn assistant_name(&self, assistant: &str) -> Option<&str> {
         self.control.assistants.stored.names.get(assistant).map(String::as_str)
+    }
+
+    /// Every name kept, for the board's own note rows.
+    pub(super) fn assistant_names(&self) -> BTreeMap<String, String> {
+        self.control.assistants.stored.names.clone()
+    }
+
+    /// What the standing code's assistant would be allowed.
+    pub(super) fn assistant_code_switches(&self) -> Switches {
+        self.assistant_code()
+            .and(self.control.assistants.code.as_ref())
+            .map(|c| c.switches)
+            .unwrap_or_default()
     }
 
     pub(super) fn assistant_rows(&self) -> Vec<Row> {
@@ -445,6 +567,9 @@ impl Daemon {
         for device in empty {
             self.control.send(Wire::Shelve { device, keep: Vec::new(), item: None });
         }
+        // And a copy this Mac could not replace while it was away (notes
+        // turned off offline) is replaced now, not on the next tick.
+        self.assistants_copy_tick();
     }
 
     pub(super) fn assistant_gone(&mut self, peer: &str) {
@@ -654,6 +779,9 @@ impl Daemon {
                         self.control.send(Wire::Shelve { device, keep: Vec::new(), item: None });
                     }
                 }
+                if switch == Switch::Notes {
+                    self.assistant_recopy(id, device);
+                }
             }
             LocalAction::AssistantRevoke { grant } => {
                 let id = grant_of(&grant)?;
@@ -776,8 +904,14 @@ impl Daemon {
             };
             a.stored.names.insert(g.assistant.clone(), g.name.clone());
             while a.stored.names.len() > NAMES_KEPT {
-                // Ids are ULIDs: the first is the oldest pairing.
-                let Some(oldest) = a.stored.names.keys().next().cloned() else { break };
+                // Ids are ULIDs: the first is the oldest pairing. One still
+                // connected keeps its name however old it is.
+                let held = |id: &String| {
+                    *id == g.assistant || a.stored.grants.iter().any(|o| o.assistant == *id)
+                };
+                let Some(oldest) = a.stored.names.keys().find(|id| !held(id)).cloned() else {
+                    break;
+                };
                 a.stored.names.remove(&oldest);
             }
             a.stored.owed.retain(|d| *d != device);
@@ -970,8 +1104,9 @@ impl Daemon {
                     at: mesimon_core::clock::now_ms(),
                     card: self.assistant_card(t, words),
                     description,
-                    notes: words
-                        .then(|| t.notes.iter().map(|n| self.assistant_note_line(n)).collect()),
+                    notes: words.then(|| {
+                        t.notes.iter().map(|n| self.assistant_note_line(t.id, n)).collect()
+                    }),
                 }
             }
             wire::Request::Note { ticket, note } => {
@@ -986,7 +1121,7 @@ impl Daemon {
                 match meta.and_then(|m| Some((m, self.assistant_note_text(t.id, m.id)?))) {
                     Some((meta, text)) => wire::Reply::Note {
                         ticket: t.short_key.clone(),
-                        note: self.assistant_note_line(meta),
+                        note: self.assistant_note_line(t.id, meta),
                         text,
                     },
                     None => wire::Reply::refused(Refusal::NotFound, "no such note on that ticket"),
@@ -1011,10 +1146,27 @@ impl Daemon {
             .filter(|t| !t.is_archived())
     }
 
-    fn assistant_note_line(&self, meta: &mesimon_core::board::NoteMeta) -> NoteLine {
+    fn assistant_note_line(
+        &self,
+        ticket: ulid::Ulid,
+        meta: &mesimon_core::board::NoteMeta,
+    ) -> NoteLine {
+        // A note's name is its first line, cut at a cap: one that opens on
+        // an attachment may hold half a marker no reader could recognise.
+        // Such a name is taken again from the note without its attachments.
+        let name = if meta.name.contains('[') || meta.name.contains("mesimon-") {
+            match self.read_note(ticket, meta.id) {
+                Response::Note { text, .. } => {
+                    mesimon_core::board::note_name(&mesimon_core::attachment::strip(&text))
+                }
+                _ => "(note)".into(),
+            }
+        } else {
+            meta.name.clone()
+        };
         NoteLine {
             id: meta.id.to_string(),
-            name: mesimon_core::text::scrub_text(&meta.name),
+            name: outbound_line(&name),
             by: mesimon_core::text::scrub_text(&self.control_author(meta)),
             at: mesimon_core::board::stamp_secs(&meta.edited_at).unwrap_or(0) * 1000,
         }
@@ -1038,13 +1190,13 @@ impl Daemon {
         let latest = agent
             .filter(|_| words)
             .and_then(|s| self.control_words(s).2)
-            .map(|line| mesimon_core::text::scrub_text(&line))
+            .map(|line| outbound_line(&line))
             .and_then(|line| mesimon_core::text::nonblank(&line));
         Card {
             key: t.short_key.clone(),
-            title: mesimon_core::text::scrub_text(&t.title),
-            column: mesimon_core::text::scrub_text(&t.column),
-            tags: t.tags.iter().map(|g| mesimon_core::text::scrub_text(&g.name)).collect(),
+            title: outbound_line(&t.title),
+            column: outbound_line(&t.column),
+            tags: t.tags.iter().map(|g| outbound_line(&g.name)).collect(),
             state: agent.map_or(State::None, state_word),
             since: agent.and_then(|s| s.state_changed_at),
             needs,
@@ -1172,6 +1324,35 @@ impl Daemon {
         }
     }
 
+    /// The notes switch moved: the copy at the relay was built under the
+    /// other setting, and one built with notes on holds what the person
+    /// just took back. It is replaced in this same step, or emptied where
+    /// no copy can be built; never left for the tick, which a Mac put to
+    /// sleep right after would not reach for up to seven days.
+    fn assistant_recopy(&mut self, id: BoardId, device: DeviceId) {
+        let a = &mut self.control.assistants;
+        a.copies.remove(&id);
+        a.copy_next = None;
+        let wants = a
+            .stored
+            .grants
+            .iter()
+            .find(|g| g.id == id)
+            .filter(|g| g.stage == Stage::Active && g.switches.offline)
+            .cloned();
+        let Some(g) = wants else { return };
+        if !(self.control.online && self.control.shelf_relay && self.assistants_served()) {
+            // Not reachable: the first thing a new connection does.
+            return;
+        }
+        let wire = self.assistant_copy(&g, Instant::now()).unwrap_or(Wire::Shelve {
+            device,
+            keep: Vec::new(),
+            item: None,
+        });
+        self.control.send(wire);
+    }
+
     /// One grant's offline copy as a frame, when it is due: the board
     /// changed for this grant, or the copy it holds is five minutes old.
     fn assistant_copy(&mut self, g: &AssistantGrant, now: Instant) -> Option<Wire> {
@@ -1184,7 +1365,8 @@ impl Daemon {
             return None;
         }
         let at = mesimon_core::clock::now_ms();
-        let body = serde_json::to_value(wire::OfflineCopy { at, held }).ok()?;
+        let words = matches!(by, Principal::Assistant { notes: true, .. });
+        let body = serde_json::to_value(wire::OfflineCopy { at, held, words }).ok()?;
         let board = self.control.stored.as_ref()?.board;
         let keys = self.control.keys.as_ref()?;
         let slot = control::shelf_slot(g.id, OFFLINE_SLOT);
