@@ -104,7 +104,8 @@ impl EnvLook {
 /// Puts on each merged PR of `set` the environments its repository lacks
 /// (`Pr::lacks`). What `held`, the ticket's last reading, had proven for the
 /// same merge commit stands through a call that failed, which says nothing,
-/// and only while the repository's merges are settled. `home` names a PR's
+/// only while the repository's merges are settled, and until its list of
+/// environments, read for any of them, says otherwise. `home` names a PR's
 /// repository, host and path, `None` where nothing says the host: such a PR
 /// is never excused. `reads` is what this pass read of a repository's
 /// deployments, `list` its environments, asked only once everything else
@@ -135,7 +136,16 @@ pub(super) fn prove<'a>(
     for (repo, prs) in &repos {
         let merged: Vec<&Pr> = prs.iter().map(|i| &set[*i]).collect();
         let settled = merge_settled(&merged, now_ms).map(|newest| newest.merge_oid.clone());
-        let mut lacks: Vec<(&String, bool)> = Vec::new();
+        // The list is the repository's, whichever environment asked for it:
+        // one that cannot say `lacks` takes back a proof whose own
+        // deployments read failed. In reading order, the last word wins.
+        let ours = held.iter().filter(|h| home(h).as_ref() == Some(repo));
+        let known: Vec<&String> = envs.iter().chain(ours.flat_map(|h| &h.lacks)).collect();
+        let refuted = |list: &EnvList| -> Vec<(&String, bool)> {
+            let named = known.iter().filter(|env| list.lacks(env) == Some(false));
+            named.map(|env| (*env, false)).collect()
+        };
+        let mut lacks = looks.get(repo).map(|look| refuted(&look.list)).unwrap_or_default();
         for env in envs {
             let Some(read) = reads(repo).iter().find(|r| r.env == *env) else { continue };
             let look = looks.entry(repo.clone()).or_default();
@@ -149,6 +159,7 @@ pub(super) fn prove<'a>(
             if !seen || now_ms.saturating_sub(look.at_ms) >= look_every_ms() {
                 look.list = list(repo);
                 look.at_ms = now_ms;
+                lacks.extend(refuted(&look.list));
                 if !seen {
                     look.merges.push(newest.clone());
                 }
@@ -589,6 +600,60 @@ mod tests {
         let mut other = held.clone();
         other[0].merge_oid = "another".into();
         assert_eq!(kept(&[], Some(true), &other), 0, "another merge commit's");
+    }
+
+    /// The list is the repository's, whichever environment asked for it: a
+    /// proof whose own deployments read failed goes once a list says
+    /// otherwise, and the site's deployment is then no arrival.
+    #[test]
+    fn a_list_another_environment_read_takes_a_proof_back() {
+        let all = envs(&["staging", "qa", "production"]);
+        let app = |repo: &Remote| repo.path == "acme/app";
+        let one_pass = |site: &[&str],
+                        held: &[Pr],
+                        now: u64,
+                        looks: &mut HashMap<Remote, EnvLook>,
+                        read: &[EnvRead],
+                        list: &EnvList| {
+            let mut set = vec![mr("acme/site", 1, site), mr("acme/app", 2, &[])];
+            let reads = |repo: &Remote| if app(repo) { read } else { &[] };
+            prove(&mut set, held, &all, now, looks, at, reads, |_| list.clone());
+            set
+        };
+        let whole = |names: &[&str]| EnvList { names: envs(names), whole: true, cut: false };
+        let mut looks = HashMap::new();
+        let read = [empty("staging"), empty("production")];
+        let held = one_pass(&[], &[], NOW, &mut looks, &read, &whole(&[]));
+        assert_eq!(held[1].lacks, ["staging", "production"]);
+
+        // Six minutes on, staging's read fails and production's asks again.
+        let later = NOW + 6 * MIN;
+        let production = [empty("production")];
+        let arrives = |looks: &mut HashMap<Remote, EnvLook>, read: &[EnvRead], list: &EnvList| {
+            let now = one_pass(&["staging"], &held, later, looks, read, list);
+            let arrived = edge(&held, &now, &[], true).deployed == ["staging"];
+            assert_eq!(now[1].lacks.contains(&"staging".to_string()), arrived);
+            assert!(now[1].lacks.contains(&"production".to_string()) || list.cut);
+            arrived
+        };
+        assert!(arrives(&mut looks.clone(), &production, &whole(&["review/1"])), "still absent");
+        for name in ["staging", "Staging", "staging/eu"] {
+            assert!(!arrives(&mut looks.clone(), &production, &whole(&[name])), "{name}");
+        }
+        let cut = EnvList { cut: true, ..EnvList::default() };
+        assert!(!arrives(&mut looks.clone(), &production, &cut), "past the cap");
+
+        // Another ticket's pass read the list a minute before: none is due.
+        let mut shared = looks.clone();
+        for look in shared.values_mut() {
+            look.at_ms = later - MIN;
+            look.list = whole(&["staging"]);
+        }
+        assert!(!arrives(&mut shared.clone(), &production, &whole(&[])), "a list not yet due");
+        // What it named stands though a deployment it did not know of, read
+        // on the same pass, puts that list out of date.
+        let row = forge::parse_gitlab_env("qa", r#"[{"status":"success","sha":"x"}]"#).unwrap();
+        assert!(!arrives(&mut shared, &[row], &whole(&[])), "a list since dropped");
     }
 
     #[test]

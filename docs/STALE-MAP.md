@@ -70169,7 +70169,8 @@ The relay's own test runs this flow through the real `mesimon daemon`
   while the merge is settled: a manual job someone starts (`Waiting` to `Running`) takes the proof
   back. A deployment row takes it back too, one whose GitHub status could not be read included
   (such a read has no `latest`, so `deployed` stands and `empty` is false), as does a name in the
-  list or a list past the cap.
+  list or a list past the cap, whichever environment's turn read that list: staging's own
+  deployments call may have failed on the pass where production's look finds `staging` made.
 - **One list per repository** (`EnvLook`, memory only), whichever environment asked: read at most
   every five minutes (`MESIMON_FORGE_ENVS_MS`, a test seam), a failed look included, and at once
   for a merge commit no look has seen. A deployment to an environment the list does not name, or an
@@ -70180,7 +70181,10 @@ The relay's own test runs this flow through the real `mesimon daemon`
   URL's. A PR whose host nothing names is never excused. `newest_merged` compares hosts too, or
   another host's newer merge stopped the reads of this one's pipeline.
   **Left open:** a ticket holding the same path and the same number on two hosts keeps one of the
-  two (`ticket_set`, T-838), and `edge` matches PRs by path and number.
+  two (`ticket_set`, T-838), and `edge` matches PRs by path and number. Older than this slice and
+  unchanged by it: `commit_pipelines`, `deployed` and their commit keys in `forge.json` (T-800,
+  T-801), and the repositories `absorb_forge` counts as answered (`server.rs`), go by path with no
+  host, so two hosts serving one path share those readings.
 - **Said.** The feed's move line (`moved, acme/app has no staging`), the crown's wake with the
   arrival, once, also where the proof came last and no deployment is news, and REACHED in `^h`
   (`no staging`; stacked, a fact of its own, never `in no staging`).
