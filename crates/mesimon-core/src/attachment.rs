@@ -111,9 +111,11 @@ fn strip_links(line: &str) -> String {
     while let Some(found) = line[search..].find(NEEDLE) {
         let close = search + found;
         // An attachment's target as `links::markdown_link` reads one: the
-        // first word after the `(`, its `<angle>` brackets off.
+        // first word after the `(`, its `<angle>` brackets off. The blanks
+        // before it are `char::is_whitespace`'s, as `split_whitespace`
+        // skips them there: a no-break space as much as a tab.
         let after = &line[close + NEEDLE.len()..];
-        let word = after.trim_start_matches([' ', '\t']);
+        let word = after.trim_start_matches(char::is_whitespace);
         let word = word.strip_prefix('<').unwrap_or(word);
         if !word.starts_with(PREFIX) {
             search = close + NEEDLE.len();
@@ -263,6 +265,14 @@ mod tests {
                 "a  [docs](<https://example.org>) b".into(),
             ),
             (format!("# [plan.pdf](<{}", &t[..t.len() - 6]), "# ".into()),
+            // A blank before the target is any Unicode one, as `links`
+            // splits on (third audit): a no-break space, an ideographic one.
+            (format!("see [sales.csv](\u{a0}<{t}>) now"), "see  now".into()),
+            (format!("see [sales.csv](\u{3000}<{t}>) now"), "see  now".into()),
+            (format!("see [sales.csv](\u{a0}{t}\u{3000}) now"), "see  now".into()),
+            (format!("![chart.png](\u{3000}{t}\u{a0}\"chart.png\")"), String::new()),
+            (format!("# [plan.pdf](\u{a0}<{}", &t[..t.len() - 6]), "# ".into()),
+            (format!("# [plan.pdf](\u{3000}{}", &t[..t.len() - 6]), "# ".into()),
         ] {
             let got = strip(&text);
             assert_eq!(got, want, "{text}");
@@ -290,6 +300,23 @@ mod tests {
         ] {
             assert_eq!(references(&link), vec![id], "{link} is an attachment's link");
             assert_eq!(strip(&format!("see {link} now")), "see  now", "{link}");
+        }
+        // A Unicode blank after the `(` or before the `)` (third audit), in
+        // a line's first words and past its first 180 characters.
+        let lead = "word ".repeat(37);
+        assert_eq!(lead.len(), 185);
+        for blank in ['\u{a0}', '\u{3000}'] {
+            for link in [
+                format!("[sales.csv]({blank}<{t}>)"),
+                format!("[sales.csv]({blank}{t})"),
+                format!("[sales.csv](<{t}>{blank})"),
+                format!("[sales.csv]({blank}{blank}<{t}>{blank}\"the sheet\")"),
+                format!("[sales.csv]( {blank}\t{t} )"),
+            ] {
+                assert_eq!(references(&link), vec![id], "{link:?} is an attachment's link");
+                assert_eq!(strip(&format!("see {link} now")), "see  now", "{link:?}");
+                assert_eq!(strip(&format!("{lead}{link} now")), format!("{lead} now"), "{link:?}");
+            }
         }
     }
 }

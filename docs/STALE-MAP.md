@@ -69900,3 +69900,13 @@ filing and starting are named and refused until slice 4; no README or promise wo
   `a_latest_line_is_cut_after_its_attachments_are_gone` (both red on the old reader). TUI:
   `a_long_assistant_name_is_cut_before_when_it_last_asked`, and the `created_by` rows in
   `an_assistants_note_is_never_the_persons_on_the_board`.
+
+**After the third audit (one item, no UI change).**
+- **The blank before an attachment's target is any Unicode one.** `strip_links` skipped a space
+  or a tab; `links::target` splits on `char::is_whitespace`, so `[sales.csv](<U+00A0><…>)` (or
+  U+3000) was one attachment on the board and kept `[sales.csv](<>)` for an assistant, in a
+  note's name, its text and a latest line. It trims by `char::is_whitespace` now. A blank
+  before the `)` already went with the target. Tests: six rows and a both-blanks loop (first
+  words and past 180 characters) in the two core `strip` tests; daemon
+  `an_attachment_behind_a_unicode_blank_reaches_no_assistant` and four rows in
+  `a_latest_line_is_cut_after_its_attachments_are_gone` (both red on the old trim).

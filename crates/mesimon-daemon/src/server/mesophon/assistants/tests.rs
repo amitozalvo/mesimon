@@ -1416,6 +1416,60 @@ fn no_attachment_marker_name_or_id_reaches_an_assistant() {
     assert_eq!(text, second);
 }
 
+/// The blank the board skips before a link's target is any Unicode one, a
+/// no-break or an ideographic space as much as a space or a tab (third
+/// audit): behind either, an attachment still leaves no file name in a
+/// title, a note's name, a description or a note's text, in a line's first
+/// words or past its first 180 characters.
+#[test]
+fn an_attachment_behind_a_unicode_blank_reaches_no_assistant() {
+    let lead = "word ".repeat(37);
+    assert_eq!(lead.len(), 185);
+    for blank in ['\u{a0}', '\u{3000}'] {
+        let mut b = bed();
+        let sheet = ulid::Ulid::new();
+        let link = format!("[sales.csv]({blank}<{}>)", mesimon_core::attachment::target(sheet));
+        assert_eq!(mesimon_core::attachment::references(&link), vec![sheet], "the board reads one");
+        let description = format!("See {link} for the numbers.\n\n{lead}{link} and the rest.");
+        let id = b.ticket("Layout review", &description);
+        let second = format!("{link}\n\nWhat the sheet says.\n\n{lead}{link} and the rest.");
+        let Response::NoteWritten { note, .. } =
+            b.d.write_note(id, None, second.clone(), None, &Principal::Local)
+        else {
+            panic!("a note")
+        };
+        let note = note.expect("its id");
+        let stored = b.d.board.ticket(id).unwrap().note(note).unwrap().name.clone();
+        assert!(stored.contains("sales.csv"), "the board's own name holds it: {stored}");
+        b.d.board.ticket_mut(id).unwrap().title = format!("Layout review {link}");
+        let key = b.key(id);
+        let mut seat = b.connect_assistant("Claude", all_on());
+        let board = b.ask(&mut seat, wire::Request::Board {});
+        let ticket = b.ask(&mut seat, wire::Request::Ticket { ticket: key.clone() });
+        let read =
+            b.ask(&mut seat, wire::Request::Note { ticket: key.clone(), note: note.to_string() });
+        for reply in [&board, &ticket, &read] {
+            let text = serde_json::to_string(reply).unwrap();
+            for leak in ["mesimon-", &sheet.to_string(), "sales", "csv", "](", "<>"] {
+                assert!(!text.contains(leak), "{blank:?}: {leak:?} in {text}");
+            }
+        }
+        assert_eq!(cards(&board)[0].title, "Layout review");
+        assert_eq!(
+            t_description(&ticket),
+            format!("See  for the numbers.\n\n{lead} and the rest.")
+        );
+        let wire::Reply::Note { text, note: line, .. } = &read else { panic!("a note: {read:?}") };
+        assert_eq!(text.trim(), format!("What the sheet says.\n\n{lead} and the rest."));
+        assert_eq!(line.name, "What the sheet says.", "named again from what is left");
+        let wire::Reply::Ticket { notes: Some(notes), .. } = &ticket else { panic!("notes") };
+        assert_eq!(notes[1].name, "What the sheet says.");
+        // The board's own copy is untouched: the strip is the assistant's answer's.
+        let Response::Note { text, .. } = b.d.read_note(id, note) else { panic!("the note") };
+        assert_eq!(text, second);
+    }
+}
+
 fn t_description(reply: &wire::Reply) -> String {
     match reply {
         wire::Reply::Ticket { description: Some(d), .. } => d.clone(),
@@ -1608,6 +1662,11 @@ fn a_latest_line_is_cut_after_its_attachments_are_gone() {
         (format!("{lead}[sales.csv]({sheet}) and the rest"), "word word word"),
         (format!("{lead}[sales.csv](<{sheet}>) and the rest"), "word word word"),
         (format!("![Image #1]({sheet})\n\nThe numbers are in."), "The numbers are in."),
+        // A Unicode blank before the target, as the board reads one (third audit).
+        (format!("{lead}[sales.csv](\u{a0}<{sheet}>) and the rest"), "word word word"),
+        (format!("{lead}[sales.csv](\u{3000}<{sheet}>) and the rest"), "word word word"),
+        (format!("[sales.csv](\u{a0}<{sheet}>) The numbers are in."), "The numbers are in."),
+        (format!("![Image #1](\u{3000}{sheet})\n\nThe numbers are in."), "The numbers are in."),
     ] {
         n += 1;
         let path = dir.path().join(format!("{n}.jsonl"));
