@@ -198,6 +198,11 @@ pub(in crate::server) struct Operations {
     /// The file was read this daemon life: only then does a missing record
     /// mean there is none.
     started: bool,
+    /// Remote Control read its identity this daemon life, or was found to
+    /// have none to read (`control_tick`'s first pass): only from then is a
+    /// grant that does not answer a disconnected one. A daemon just started
+    /// has no identity yet, under the most valid grant.
+    identity_read: bool,
     /// The starts whose slots the file already held at this daemon's start,
     /// each by its grant and its operation (an operation id is one grant's
     /// own): what became of their launches, the last daemon saw and this
@@ -309,10 +314,28 @@ impl Daemon {
         if asks || answers || repaired {
             self.assistant_ops_save();
         }
-        // A hand left at an unknown delivery by an answer no record stands
-        // behind is the person's again.
-        self.assistant_hands_release();
+        // A hand left at an unknown delivery by an answer nothing stands
+        // behind is the person's again, but not on this start's word:
+        // which grants stand is known once Remote Control has read its
+        // identity (`assistant_identity_read`).
         self.assistant_slots_settle(true);
+    }
+
+    /// Remote Control has read its identity this daemon life, some or
+    /// none, or has none to read (off, or its file unreadable). From here
+    /// a grant that does not answer is disconnected, and what the start
+    /// put off is done: a hand left at an unknown delivery by an answer
+    /// nothing stands behind is the person's again.
+    pub(in crate::server) fn assistant_identity_read(&mut self) {
+        if std::mem::replace(&mut self.control.assistants.ops.identity_read, true) {
+            return;
+        }
+        self.assistant_hands_release();
+    }
+
+    /// Whether an answer's binding can be judged ended yet.
+    pub(in crate::server) fn assistant_bindings_read(&self) -> bool {
+        self.control.assistants.ops.identity_read
     }
 
     /// A filing whose ticket was written and whose record never said so (a

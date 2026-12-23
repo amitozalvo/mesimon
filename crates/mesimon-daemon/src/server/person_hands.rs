@@ -295,7 +295,11 @@ impl Daemon {
         self.save_ticket_change(ticket, |t| {
             t.open_hands = hands.open_hands;
             t.closed_hands = hands.closed_hands;
-        })
+        })?;
+        // An assistant's answer that came off one of these hands keeps its
+        // words only while the hand stands as it was given back (T-2066).
+        self.assistant_hand_words_settle(ticket);
+        Ok(())
     }
 
     /// A v7 `[raised]` left on a ticket the crown does not claim becomes one

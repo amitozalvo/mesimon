@@ -71022,8 +71022,8 @@ targets, a live Claude. `server.rs` changed, so the suite after merge is owed.
   a cold review): every attempt of it is removed, the hand is `Open` one revision later and the
   person answers it from the board or a phone by the ordinary roads. No assistant answers that
   hand until its revision moves on (`UNKNOWN_BEHIND`, a `conflict`; the list shows no replies).
-  The ledger record stays `unknown` and learns `delivered` from a late report of the words, by
-  their key; the hand does not. While the binding stands the hand stays at an unknown delivery,
+  The ledger record stays `unknown` and keeps the answer's words while the hand stands as it was
+  given back (below). While the binding stands the hand stays at an unknown delivery,
   and a Resend from the board or a phone keeps the assistant's name (a phone's adds its own
   origin; the operation's record is `["assistant_hand", grant, operation, {id}]`, which
   `sole_open_answer` proves). Refused: the proposal's hand left at an unknown delivery and
@@ -71071,6 +71071,28 @@ targets, a live Claude. `server.rs` changed, so the suite after merge is owed.
 - **A status read of an answer is the switch's to tell** (`assistant_hands_gate`): off, it is
   refused `switch_off` whatever became of the answer. The release waits for the ledger to be
   read (`Operations.started`): before it, no record would read as an ended binding.
+- **No binding is judged ended before Remote Control has read its identity** (second review).
+  A daemon just started has `control.identity` empty until `control_tick`'s first pass, so every
+  grant read as disconnected, and the start's release took a `Sending` or unknown answer and its
+  Resend off the hand on every restart. `Operations.identity_read` is set by that pass
+  (`assistant_identity_read`: an identity, none, Remote Control off or its file unreadable) and
+  gates the release, the settle and `assistant_hand_move`'s verdict; the release the start made
+  is made there, once. A Resend asked in between is put off in words. Refused: reading the
+  identity in `control_start`, which would skip the first pass's own revocations and generation.
+  The old restart fixture kept the bed's planted identity; `hand_stop`/`hand_start` build a new
+  `Control` and read the files.
+- **A hand given back still knows what the crown may hold** (second review). The record keeps
+  the words while the hand is open at the revision it was given back at
+  (`assistant_hand_words_settle`, on every hands save). The crown's late report of those words
+  then answers the hand: the response is laid back as delivered, the assistant named, and it
+  closes as any answered ask (`assistant_hand_confirmed_late`), so it takes no other decision.
+  Until then the person's first answer to it is refused once with `<name>'s answer “…” may
+  already have reached the crown. Send yours again to answer anyway.` (`assistant_hand_caution`,
+  board and phone alike, no new page state), and sent again it is taken and stands: a later
+  report changes the record alone. A phone's same operation again is a retry and is told the
+  same; its next press is a new operation. The board's sheet keeps one operation for every Enter
+  on a hand, so there the second Enter is the answer. Refused: the ledger learning `delivered`
+  while the hand stayed open and took a contradicting answer in silence.
 - **Relay half: see mesimon-relay (T-2066).** Its branch builds only against this one.
 
 **Checks.** `assistants::tests::hands` 24 of 24, and with the `get_ticket` filter or the
@@ -71084,3 +71106,7 @@ assistant connected to this board, which said it was passing on the person's cho
 the renderer's, not a live pane's: no walk scenario has a signed-in board. Not run: Clippy on all
 targets, a live assistant against a deployed relay. `core/authorize.rs`, a state file's schema
 and `server.rs` changed, so the suite after merge is owed. CHANGELOG line owed at the next bump.
+After the second review's two fixes: `assistants::tests::hands` 28 of 28, the five new or
+rewritten ones red before the fix and the settle's gate red when switched off alone; core
+`person_hand` 43 of 43; `cargo ut` green (6349); `assistant_e2e::` 4 of 4 on each road. No
+reruns. No agent-facing text changed, so no rig run.

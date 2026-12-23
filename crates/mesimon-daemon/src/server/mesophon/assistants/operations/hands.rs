@@ -23,17 +23,30 @@
 //! **Everything it was taken under is read again** at each step: the grant,
 //! its switch, the crown and its own session, and for a wake the start it
 //! needs. An answer whose binding ended is over for good: turning the switch
-//! back on revives nothing, and its id replays how it ended.
+//! back on revives nothing, and its id replays how it ended. A daemon just
+//! started judges no binding ended until Remote Control has read its
+//! identity (`assistant_identity_read`): before that every grant looks
+//! disconnected.
+//!
+//! **An answer the crown may hold, off its hand.** Where the binding ends
+//! on an unknown delivery the hand is the person's again, and the answer's
+//! own record keeps its words while that hand stands as it was given back.
+//! The person's first answer to it is met once with what the crown may
+//! already hold (`assistant_hand_caution`), and the crown's late report of
+//! the words, before the person answered, answers the hand
+//! (`assistant_hand_confirmed_late`). The person's own answer ends both.
 use super::*;
 use crate::server::mesophon::decisions::HandAuthority;
 use crate::server::peer::{AssistantBind, AssistantRide, FromBoard};
 use crate::server::person_hands::answers::{command_input, note_line};
-use crate::server::person_hands::delivery::{assistant_request, AssistantLay, AssistantMove};
+use crate::server::person_hands::delivery::{
+    assistant_name, assistant_request, AssistantLay, AssistantMove,
+};
 use mesimon_core::assistant::{CrownHand, HandReply};
 use mesimon_core::person_hand::rule::{Act, Road};
 use mesimon_core::person_hand::{
-    is_author, is_change, AssistantHandOrigin, HandOperation, HandReceipt, HandResponse,
-    HandStatus, OpenHand,
+    is_author, is_change, AnswerInput, AssistantHandOrigin, HandOperation, HandReceipt,
+    HandResponse, HandStatus, OpenHand,
 };
 
 const HANDS_OFF: &str =
@@ -93,6 +106,8 @@ const TEXT_MAX_BYTES: usize = 8192;
 const WAIT_MS: u64 = 24 * 60 * 60 * 1000;
 /// The list's own budget, well inside one reply.
 const LIST_MAX_BYTES: usize = 40 * 1024;
+/// The most of an answer's words the person is shown in the caution.
+const CAUTION_TEXT_MAX_BYTES: usize = 120;
 
 /// Where an assistant's answer stands.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,7 +127,9 @@ pub(super) enum HandStand {
 }
 
 /// One answer an assistant gave a hand, beside its operation's record. Its
-/// words are kept only until they are delivered or the answer ends.
+/// words are kept only until they are delivered or the answer ends; one that
+/// came off its hand at an unknown delivery keeps them while the hand stands
+/// as it was given back.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct HandAnswer {
     #[serde(default = "no_grant")]
@@ -162,6 +179,10 @@ pub(super) struct HandAnswer {
     released: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     key: Option<u64>,
+    /// The person was told, at their own answer to the hand given back,
+    /// that the crown may hold these words: the operation it was said to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cautioned: Option<Uuid>,
     #[serde(default)]
     at_ms: u64,
     #[serde(default)]
@@ -579,6 +600,7 @@ impl Daemon {
             woke: false,
             released: false,
             key: None,
+            cautioned: None,
             at_ms: mesimon_core::clock::now_ms(),
             message: String::new(),
         };
@@ -805,7 +827,11 @@ impl Daemon {
         to: AssistantMove,
     ) {
         let Some(at) = self.hand_answer_at(origin) else { return };
-        let ended = self.assistant_hand_binding(&self.hand_answers()[at], false);
+        // A daemon just started knows no binding to have ended.
+        let ended = self
+            .assistant_bindings_read()
+            .then(|| self.assistant_hand_binding(&self.hand_answers()[at], false))
+            .flatten();
         let a = &mut self.hand_answers_mut()[at];
         let crown = a.crown;
         let outcome = match to {
@@ -1027,7 +1053,8 @@ impl Daemon {
     /// ends; one going in or of unknown delivery whose binding ended is
     /// shut for good, and the delivery takes back what it still can.
     pub(in crate::server) fn assistant_hand_answers_settle(&mut self) -> bool {
-        if self.hand_answers().is_empty() {
+        // Nothing is judged before Remote Control has read its identity.
+        if self.hand_answers().is_empty() || !self.assistant_bindings_read() {
             return false;
         }
         let now = mesimon_core::clock::now_ms();
@@ -1066,6 +1093,13 @@ impl Daemon {
         if shut {
             // Its words still this Mac's to hold back are held now.
             self.drain_hand_answers();
+        }
+        // The net under every write that closes a hand past its own save.
+        let mut crowns: Vec<ulid::Ulid> =
+            self.hand_answers().iter().filter(|a| a.released).map(|a| a.crown).collect();
+        crowns.dedup();
+        for crown in crowns {
+            self.assistant_hand_words_settle(crown);
         }
         self.assistant_hands_release() || changed
     }
@@ -1177,13 +1211,16 @@ impl Daemon {
     /// kept) is the person's again: every attempt of that answer comes off
     /// it, and it is open at a new revision. Nothing unconfirmed of an
     /// assistant's stays on a hand past the end of what it was taken under.
-    /// The crown may hold the words: the answer's own record still says so,
-    /// and no assistant answers that hand until its revision moves on.
+    /// The crown may hold the words: the answer's own record still says so
+    /// and keeps them while the hand stands as it was given back, and no
+    /// assistant answers that hand until its revision moves on.
     pub(in crate::server) fn assistant_hands_release(&mut self) -> bool {
-        // Judged only by a ledger that was read and reads: before that, or
-        // where the file is a newer build's, nothing is known to have ended.
+        // Judged only by a ledger that was read and reads, and only once
+        // Remote Control has read its identity this daemon life: before
+        // that, or where the file is a newer build's, nothing is known to
+        // have ended.
         let ops = &self.control.assistants.ops;
-        if !ops.started || ops.barred {
+        if !ops.started || ops.barred || !ops.identity_read {
             return false;
         }
         let stranded = |d: &Self, h: &OpenHand| {
@@ -1245,7 +1282,7 @@ impl Daemon {
                 if a.stand != HandStand::Delivered {
                     (a.stand, a.shut) = (HandStand::Unknown, true);
                     (a.released, a.key, a.revision) = (true, key, revision);
-                    (a.text, a.note) = (String::new(), None);
+                    a.cautioned = None;
                     if a.message.is_empty() {
                         a.message = MAY_HAVE.into();
                     }
@@ -1265,25 +1302,27 @@ impl Daemon {
     /// is delivered after all.
     pub(in crate::server) fn assistant_hand_heard(&mut self, session: Uuid, words: Option<&str>) {
         let Some(words) = words else { return };
-        // Words that came off their hand as the binding ended: the answer's
-        // own record learns the crown has them. The hand stays the person's.
+        // Words that came off their hand as the binding ended.
         let heard = [
             Some(mesimon_core::crownact::words_key(words)),
             crate::server::pasted_content(words).map(mesimon_core::crownact::words_key),
         ];
-        let mut late = false;
-        for a in self.hand_answers_mut().iter_mut().filter(|a| {
-            a.session == session
-                && a.stand == HandStand::Unknown
-                && a.released
-                && a.key.is_some()
-                && heard.contains(&a.key)
-        }) {
-            (a.stand, a.message) = (HandStand::Delivered, String::new());
-            late = true;
+        let late: Vec<usize> = (0..self.hand_answers().len())
+            .filter(|at| {
+                let a = &self.hand_answers()[*at];
+                a.session == session
+                    && a.stand == HandStand::Unknown
+                    && a.released
+                    && a.key.is_some()
+                    && heard.contains(&a.key)
+            })
+            .collect();
+        for at in &late {
+            self.assistant_hand_confirmed_late(*at);
         }
-        if late {
+        if !late.is_empty() {
             self.assistant_ops_save();
+            self.broadcast();
         }
         let unknown: Vec<AssistantLay> = self
             .hand_answers()
@@ -1293,6 +1332,178 @@ impl Daemon {
             .collect();
         for lay in unknown {
             self.assistant_unknown_heard(&lay, words);
+        }
+    }
+
+    /// The crown's session reported the words of the answer at `at`, which
+    /// came off its hand as its binding ended. Where the hand still stands
+    /// as it was given back (open at that revision, the person's own
+    /// answer not on it) it is answered after all: the response is laid
+    /// back on it as delivered, the assistant named, and the hand closes
+    /// as any answered ask, so it takes no other decision. Where the
+    /// person answered meanwhile, or the hand is gone, theirs stands
+    /// untouched. Either way the record reads delivered and keeps no
+    /// words. The caller saves the ledger.
+    fn assistant_hand_confirmed_late(&mut self, at: usize) {
+        let a = self.hand_answers()[at].clone();
+        let now = mesimon_core::clock::now_ms();
+        let given_back = self.board.ticket(a.crown).map(|t| t.person_hands()).and_then(|hands| {
+            let at = hands.open_hands.iter().position(|h| {
+                h.id == a.hand
+                    && is_author(&h.by, a.session)
+                    && h.revision == a.revision
+                    && h.status == HandStatus::Open
+            })?;
+            Some((hands, at))
+        });
+        if let Some((mut hands, i)) = given_back.filter(|_| !a.text.is_empty()) {
+            let recipient = self.hand_recipient(a.session);
+            let h = &mut hands.open_hands[i];
+            // The attempt the words went out in: the last this answer left
+            // in the hand's record as it was given back.
+            let attempt = h
+                .operations
+                .iter()
+                .rev()
+                .find(|o| o.receipt.status == "unknown" && o.receipt.revision == a.revision)
+                .map_or(a.inner, |o| o.operation);
+            h.details.responses.push(HandResponse {
+                paired: None,
+                assistant: Some(a.origin()),
+                kind: a.kind.clone(),
+                text: a.text.clone(),
+                operation: attempt,
+                revision: a.revision,
+                recipient,
+                position: 0,
+                queued_ms: a.at_ms,
+                frame: None,
+                pane: None,
+                note: a.note.clone(),
+                wire_key: a.key,
+                sent_ms: Some(now),
+            });
+            h.details.revision += 1;
+            h.details.status = HandStatus::Delivered;
+            hands.close_answered(now);
+            if self.save_person_hands(a.crown, hands).is_ok() {
+                // The crown's own card says whose words they were.
+                if self.board.is_crowned(a.crown) {
+                    let extra = ActExtra {
+                        detail: assistant_name(&a.origin()).into(),
+                        words: a.key,
+                        ..ActExtra::default()
+                    };
+                    let act = mesimon_core::crownact::ASSISTANT_ANSWERED_HAND;
+                    self.record_crown_act(a.crown, a.crown, act, now, extra);
+                }
+                self.feed.board_outcome(
+                    "assistant",
+                    "assistant_hand_answer",
+                    Some(a.crown),
+                    "delivered",
+                );
+            }
+        }
+        let a = &mut self.hand_answers_mut()[at];
+        (a.stand, a.message) = (HandStand::Delivered, String::new());
+        (a.text, a.note) = (String::new(), None);
+    }
+
+    /// The person answers hands on `ticket` under `operation`. Where one of
+    /// them is a hand an assistant's answer of unknown delivery came off,
+    /// still as it was given back, the crown may already hold that answer:
+    /// said here once, in words, before the person's own is taken, and
+    /// theirs sent again is taken. From a phone (`paired`) the same
+    /// operation again is a retry whose answer may never have reached the
+    /// page: it is told the same, and the next press, a new operation, is
+    /// the one taken. The board's sheet sends every Enter on a hand under
+    /// one operation and reads each answer as it is made, so there the
+    /// second Enter is. `None` where there is nothing to say.
+    pub(in crate::server) fn assistant_hand_caution(
+        &mut self,
+        ticket: ulid::Ulid,
+        operation: Uuid,
+        paired: bool,
+        answers: &[AnswerInput],
+    ) -> Option<String> {
+        let open: Vec<(String, u64)> = self
+            .board
+            .ticket(ticket)?
+            .open_hands
+            .iter()
+            .filter(|h| h.status == HandStatus::Open)
+            .filter(|h| answers.iter().any(|a| a.id == h.id && a.revision == h.revision))
+            .map(|h| (h.id.clone(), h.revision))
+            .collect();
+        let asker =
+            if self.board.is_crowned(ticket) { "the crown" } else { "the agent that asked" };
+        let mut said = None;
+        let mut marked = false;
+        for a in self.hand_answers_mut().iter_mut().filter(|a| {
+            a.crown == ticket
+                && a.released
+                && matches!(a.stand, HandStand::Unknown | HandStand::Delivered)
+        }) {
+            if !open.iter().any(|(id, revision)| *id == a.hand && *revision == a.revision) {
+                continue;
+            }
+            match a.cautioned {
+                None => (a.cautioned, marked) = (Some(operation), true),
+                Some(told) if paired && told == operation => {}
+                Some(_) => continue,
+            }
+            said.get_or_insert_with(|| {
+                let who = match a.name.trim() {
+                    "" => "An assistant's".to_string(),
+                    name => format!("{name}'s"),
+                };
+                let text = mesimon_core::text::cap_bytes(a.text.trim(), CAUTION_TEXT_MAX_BYTES);
+                let answer = match text {
+                    "" => "answer".to_string(),
+                    text if text.len() < a.text.trim().len() => format!("answer “{text}…”"),
+                    text => format!("answer “{text}”"),
+                };
+                mesimon_core::text::scrub_text(&format!(
+                    "{who} {answer} may already have reached {asker}. Send yours again to \
+                     answer anyway."
+                ))
+            });
+        }
+        if marked {
+            self.assistant_ops_save();
+        }
+        said
+    }
+
+    /// The hands of `ticket` were saved. An answer that came off one of
+    /// them at an unknown delivery keeps its words only while that hand
+    /// stands as it was given back: once the person answered it, or it was
+    /// lowered, withdrawn or raised anew, they are kept no longer.
+    pub(in crate::server) fn assistant_hand_words_settle(&mut self, ticket: ulid::Ulid) {
+        let held = |a: &HandAnswer| {
+            a.crown == ticket && a.released && (!a.text.is_empty() || a.note.is_some())
+        };
+        if !self.hand_answers().iter().any(held) {
+            return;
+        }
+        let open: Vec<(String, u64)> = self
+            .board
+            .ticket(ticket)
+            .into_iter()
+            .flat_map(|t| t.open_hands.iter())
+            .filter(|h| h.status == HandStatus::Open)
+            .map(|h| (h.id.clone(), h.revision))
+            .collect();
+        let mut dropped = false;
+        for a in self.hand_answers_mut().iter_mut().filter(|a| held(a)) {
+            if !open.iter().any(|(id, revision)| *id == a.hand && *revision == a.revision) {
+                (a.text, a.note) = (String::new(), None);
+                dropped = true;
+            }
+        }
+        if dropped {
+            self.assistant_ops_save();
         }
     }
 

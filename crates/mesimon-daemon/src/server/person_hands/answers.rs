@@ -604,6 +604,13 @@ impl Daemon {
         if answers.is_empty() || answers.len() > MAX_OPEN {
             return error("select up to nine answers");
         }
+        // A hand an assistant's answer of unknown delivery came off
+        // (T-2066): the crown may hold that answer, and the person is told
+        // so once before their own is taken.
+        let caution = self.assistant_hand_caution(ticket, operation, paired.is_some(), &answers);
+        if let Some(caution) = caution {
+            return error(caution);
+        }
         let mut recipient = None;
         let now = now_ms();
         let mut ack = None;

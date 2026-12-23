@@ -1527,6 +1527,8 @@ impl Daemon {
         // which a newer build's board may have outlived.
         if self.control.barred || (self.control.stored.is_none() && self.control.retired.is_none())
         {
+            // No identity is coming: every assistant is disconnected.
+            self.assistant_identity_read();
             return;
         }
         let pending: Vec<_> = self.control.pending.keys().copied().collect();
@@ -1546,6 +1548,9 @@ impl Daemon {
             self.control.identity = identity.clone();
             self.control.invite = None;
         }
+        // Read, some or none: which assistants' grants stand is known from
+        // here (T-2066), and never before a daemon's first pass.
+        self.assistant_identity_read();
         if identity.is_none() {
             return;
         }

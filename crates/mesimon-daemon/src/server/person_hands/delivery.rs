@@ -1294,7 +1294,17 @@ impl Daemon {
         }
         // An assistant's answer goes again only while everything it was
         // taken under still stands (T-2066); otherwise the hand is the
-        // person's to answer themselves.
+        // person's to answer themselves. A daemon just started cannot say
+        // which yet, and ends nothing on that.
+        let assistants = hands.open_hands.iter().any(|h| {
+            h.responses.last().is_some_and(|r| r.operation == old && r.assistant.is_some())
+        });
+        if assistants && !self.assistant_bindings_read() {
+            return super::answers::error(
+                "This Mac has just started and has not yet read which assistants are connected. \
+                 Send it again in a moment.",
+            );
+        }
         let over = hands.open_hands.iter().find_map(|h| {
             let by = h.responses.last().filter(|r| r.operation == old)?.assistant.as_ref()?;
             (!self.assistant_hand_resendable(by)).then(|| assistant_name(by).to_owned())
