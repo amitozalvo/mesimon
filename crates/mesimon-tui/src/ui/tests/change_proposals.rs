@@ -1249,6 +1249,46 @@ fn a_long_value_is_drawn_whole_never_cut() {
     }
 }
 
+/// The page's rows as painted, a glyph wider than a cell read once.
+fn painted_rows(p: &Page) -> Vec<String> {
+    use ratatui::buffer::CellWidth;
+    let frame = p.frame();
+    let row = |y| {
+        let (mut x, mut out) = (0, String::new());
+        while x < frame.area.width {
+            let glyph = frame[(x, y)].symbol();
+            out.push_str(glyph);
+            x += glyph.cell_width().max(1);
+        }
+        out
+    };
+    (0..frame.area.height).map(row).collect()
+}
+
+/// Rows are measured as they are painted, glyph by glyph (T-1955): a lam-alef
+/// is one cell to `str::width` and two on screen, a halfwidth kana's sound
+/// mark none and one. Read off the frame's cells, where a row measured short
+/// loses its end; `sheet_text` holds the words either way.
+#[test]
+fn a_value_wider_painted_than_measured_loses_no_word() {
+    let arabic = "لا".repeat(20) + " END";
+    let kana = "ｽﾃｰｼﾞﾝｸﾞﾋﾞﾙﾄﾞﾃﾞﾊﾞｯｸﾞﾛｸﾞ: NEVER merge to main before review";
+    let solid = |s: &str| s.split_whitespace().collect::<String>();
+    for (value, end) in [(arabic.as_str(), "END"), (kana, "NEVER")] {
+        let b = crowned();
+        let set = json!({"column":"REVIEW","set":{"description":value}});
+        let p = built(&b, PLAYBOOK, &[set], REASON);
+        for size in (60..=90).map(|w| (w, 20)) {
+            let mut page = page_for(b.clone(), &p, PLAYBOOK, size);
+            page.enter();
+            let rows = painted_rows(&page);
+            let block: String = rows.iter().filter_map(|r| r.trim().strip_prefix('▎')).collect();
+            assert!(block.contains(end), "{end} at {size:?}\n{}", rows.join("\n"));
+            assert!(solid(&block).contains(&solid(value)), "{size:?}\n{}", rows.join("\n"));
+        }
+    }
+}
+
 /// A value taller than the window is read down before the cursor leaves its
 /// line (T-1955): a full description replaced by another, on the smallest
 /// page, has every word on screen by the time the cursor is on Approve.

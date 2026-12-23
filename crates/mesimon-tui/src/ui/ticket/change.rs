@@ -18,9 +18,22 @@ pub(super) struct Laid {
     pub focus: Option<(usize, usize)>,
 }
 
+/// The cells `s` takes on screen, glyph by glyph as ratatui paints it: a
+/// lam-alef or a halfwidth kana's sound mark is wider there than in
+/// `str::width`, and a row measured short loses its end (T-1955).
+fn painted(s: &str) -> usize {
+    use ratatui::buffer::CellWidth;
+    use unicode_segmentation::UnicodeSegmentation;
+    s.graphemes(true).map(|g| usize::from(g.cell_width())).sum()
+}
+
+/// [`painted`] over a run of spans.
+fn painted_spans(spans: &[Span<'_>]) -> usize {
+    spans.iter().map(|s| painted(&s.content)).sum()
+}
+
 /// A row of `left` spans with `right` at the row's right edge, the cursor's
-/// ground behind it where selected. The left side gives up its last cells
-/// to the right side's words.
+/// ground behind it where selected. Both fit: `line_rows` measured them.
 fn line(
     app: &App,
     lit: bool,
@@ -31,24 +44,10 @@ fn line(
 ) -> Line<'static> {
     let theme = &app.theme;
     let ground = if selected { theme.selected_row() } else { Style::default() };
-    let right_w = super::super::super::spans_width(&right);
-    let room = width.saturating_sub(right_w + if right_w > 0 { 3 } else { 1 });
-    let mut spans: Vec<Span<'static>> = Vec::new();
-    let mut used = 0;
-    for s in left {
-        let w = s.content.width();
-        if used + w <= room {
-            used += w;
-            spans.push(s);
-        } else {
-            let cut = truncate(&s.content, room.saturating_sub(used));
-            used += cut.width();
-            spans.push(Span::styled(cut, s.style));
-            break;
-        }
-    }
-    if right_w > 0 {
-        spans.push(Span::raw(" ".repeat(width.saturating_sub(used + right_w + 1))));
+    let mut spans = left;
+    if !right.is_empty() {
+        let used = painted_spans(&spans) + painted_spans(&right);
+        spans.push(Span::raw(" ".repeat(width.saturating_sub(used + 1))));
         spans.extend(right);
         spans.push(Span::raw(" "));
     }
@@ -70,8 +69,7 @@ fn line_rows(
     right: Vec<Span<'static>>,
     width: usize,
 ) -> Vec<Line<'static>> {
-    let spans_width = super::super::super::spans_width;
-    let (lw, rw) = (spans_width(&left), spans_width(&right));
+    let (lw, rw) = (painted_spans(&left), painted_spans(&right));
     if rw == 0 && lw < width || lw + rw + 3 <= width {
         return vec![line(app, lit, selected, left, right, width)];
     }
@@ -110,12 +108,12 @@ fn wrapped(spans: Vec<Span<'static>>, width: usize) -> Vec<Vec<Span<'static>>> {
     };
     for s in spans {
         for piece in s.content.split_inclusive(' ') {
-            if !fresh && used + piece.trim_end().width() > room {
+            if !fresh && used + painted(piece.trim_end()) > room {
                 new_row(&mut rows, &mut used, &mut fresh);
             }
             let mut run = String::new();
             for g in piece.graphemes(true) {
-                let w = g.width();
+                let w = painted(g);
                 // A space that falls at the break is the break's.
                 if g == " " && used + w > room {
                     continue;

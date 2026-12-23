@@ -70596,6 +70596,13 @@ Web only (`web/mesophon`). The crown folded in T-2008 for wide pages and T-2002'
   the window at 60x20, and `↓` went from the line to Approve past 17 words never on screen. The scroll
   an open `CROWN.md` diff had is now any line's: `↓` reads a line taller than the window down
   before the cursor leaves it (`change_key`, `on_line`). This also covers a new column with many settings.
+- **Rows are measured as painted** (found in review). `str::width` reads a lam-alef as one cell and a
+  halfwidth kana's sound mark as none; ratatui paints glyph by glyph, two and one, so a row measured
+  short lost its last words on screen while `sheet_text` still held them. `painted` in `change.rs` sums
+  ratatui's own `CellWidth`, and `line` no longer has a `~` cut at all.
+- **Left open:** a `CROWN.md` diff row still loses its end to halfwidth kana sound marks: it is wrapped
+  in core (`proposal.rs` `fits`), which counts the mark as no cell. Arabic there is counted right.
 - **Not built:** Approve held until the end was seen. The cue row (`↓ 10 more rows`) says there is more.
-- **Checks.** Two new tests failed before and pass after: `a_long_value_is_drawn_whole_never_cut` and
-  `a_value_taller_than_the_window_is_read_down_to_its_end`. One golden moved, `change_w5_120x30`.
+- **Checks.** Three new tests failed before and pass after: `a_long_value_is_drawn_whole_never_cut`,
+  `a_value_taller_than_the_window_is_read_down_to_its_end` and, off the frame's own cells at every width
+  from 60 to 90, `a_value_wider_painted_than_measured_loses_no_word`. One golden moved, `change_w5_120x30`.
