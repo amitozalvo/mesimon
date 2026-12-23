@@ -96,6 +96,12 @@ export function requestFields(permission) {
   return { ...(command === undefined ? {} : { command }), fields };
 }
 
+// What an agy command asks beside its words (T-1924): the board's own line
+// over the field agy names it in.
+const outsideSandbox = (permission) => permission.tool === "run_command" && permission.input?.BypassSandbox === true;
+export const SandboxNote = ({ permission, cls }) =>
+  outsideSandbox(permission) ? html`<p class=${cls}>Runs outside agy's sandbox.</p>` : null;
+
 // Each box is a `CodeBox` (T-1219): no field of a permission, on its card or
 // its ticket page, is cut short unseen above Approve once.
 export function RequestFields({ permission, cls = "attention-code" }) {
@@ -164,6 +170,7 @@ export function Attention({ store, ticket, entry, live }) {
       <h3 class="attention-head"><${Icon} name="shield" size=${18} cls="attn-ink" /><span>Permission · ${permission.tool}</span>
         <${TimeLeft} at=${permission.expires_at} /></h3>
       <${RequestFields} permission=${permission} cls="attention-code" />
+      <${SandboxNote} permission=${permission} cls="attention-note" />
       <p class="attention-note">${expired
         ? "This request expired here: answer it at your terminal."
         : "Here or at the terminal, whichever answers first wins."}</p>

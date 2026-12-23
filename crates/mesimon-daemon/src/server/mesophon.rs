@@ -12400,37 +12400,78 @@ fn codex_spells(lines: &[&str], lead: &str, text: &str, cols: u16) -> bool {
 /// wrapping (`WrapAll` at `width - 4`, measured on 1.5.13, T-1235).
 const AGY_WRAP_MARGIN: u16 = 6;
 
-/// `codex_spells` with agy's wrap margin.
-fn agy_spells(lines: &[&str], lead: &str, text: &str, cols: u16) -> bool {
-    let lines: Vec<&str> = lines.iter().map(|l| l.trim_end_matches(' ')).collect();
-    let Some(first) = lines.first() else { return false };
-    if (cols == 0 && lines.len() > 1) || !lines.iter().all(|l| l.bytes().all(printable_ascii)) {
-        return false;
-    }
-    let indent = first.len() - first.trim_start_matches(' ').len();
-    let width = usize::from(cols.saturating_sub(AGY_WRAP_MARGIN));
-    let Some(head) = first[indent..].strip_prefix(lead) else { return false };
-    let mut parts = vec![head];
-    for pair in lines.windows(2) {
-        let Some(body) = pair[1].strip_prefix(&first[..indent]).filter(|b| !b.starts_with(' '))
-        else {
-            return false;
-        };
-        let word = body.split(' ').next().unwrap_or_default().len();
-        if pair[0].len() + 1 + word <= width {
-            return false;
+/// `lead` and one line of `text` as agy draws them on a pane `cols` wide
+/// (T-1924, 1.6.3's own screens): words fill a line up to its margin, the
+/// next line starts at column 0 whatever the first one's indent, and a word
+/// longer than a line is broken at the margin, its tail on a line of its
+/// own. An unknown width (`cols` 0) is one line. ASCII `text` alone, so a
+/// byte is a column.
+fn agy_wrap(lead: &str, text: &str, cols: u16) -> Vec<String> {
+    let width = match cols {
+        0 => usize::MAX,
+        _ => usize::from(cols.saturating_sub(AGY_WRAP_MARGIN)).max(1),
+    };
+    let line = format!("{lead}{text}");
+    let body = line.trim_start_matches(' ');
+    let mut current = line[..line.len() - body.len()].to_string();
+    let mut started = false;
+    let mut out = Vec::new();
+    for mut word in body.split(' ') {
+        if word.len() > width {
+            out.push(std::mem::take(&mut current));
+            while word.len() > width {
+                let (head, rest) = word.split_at(width);
+                out.push(head.to_string());
+                word = rest;
+            }
+            out.push(word.to_string());
+            started = false;
+            continue;
         }
-        parts.push(body);
+        if started && current.len() + 1 + word.len() > width {
+            out.push(std::mem::take(&mut current));
+        } else if started {
+            current.push(' ');
+        }
+        current.push_str(word);
+        started = true;
     }
-    fn spells(rest: &str, parts: &[&str]) -> bool {
-        let Some((part, more)) = parts.split_first() else { return rest.is_empty() };
-        [rest.strip_prefix(' '), Some(rest)]
-            .into_iter()
-            .flatten()
-            .filter_map(|r| r.strip_prefix(part))
-            .any(|r| spells(r, more))
+    out.push(current);
+    out.retain(|l| !l.trim().is_empty());
+    out
+}
+
+/// Whether `drawn` is `lead` and `text`, whole, as agy wraps them.
+fn agy_shows(drawn: &[&str], lead: &str, text: &str, cols: u16) -> bool {
+    let drawn = drawn.iter().map(|l| l.trim_end_matches(' '));
+    text.bytes().all(printable_ascii) && drawn.eq(agy_wrap(lead, text, cols))
+}
+
+/// Whether `drawn` is `command` as agy's dialog shows it: each of its lines
+/// indented and wrapped, blank ones aside. agy cuts a long one (T-1924): past
+/// four lines it counts the rest (`⋯ (8 lines hidden)`), and past its length
+/// it ends a line in `...`. A cut one is this command when the count is right
+/// and every word shown is its beginning; the phone's card has it whole.
+fn agy_shows_command(drawn: &[&str], command: &str, cols: u16) -> bool {
+    let mut drawn: Vec<&str> = drawn.iter().map(|l| l.trim_end_matches(' ')).collect();
+    let mut lines: Vec<&str> = command.split('\n').collect();
+    let hidden = drawn.last().and_then(|l| {
+        l.trim_start().strip_prefix("⋯ (")?.strip_suffix(" lines hidden)")?.parse::<usize>().ok()
+    });
+    if let Some(hidden) = hidden {
+        drawn.pop();
+        lines.truncate(lines.len().saturating_sub(hidden));
     }
-    text.strip_prefix(parts[0]).is_some_and(|rest| spells(rest, &parts[1..]))
+    let whole: Vec<String> = lines.iter().flat_map(|l| agy_wrap("   ", l, cols)).collect();
+    if drawn.is_empty() || drawn == whole {
+        return !drawn.is_empty();
+    }
+    let Some((last, before)) = drawn.split_last() else { return false };
+    let Some(shown) = last.strip_suffix("...").filter(|s| !s.trim().is_empty()) else {
+        return false;
+    };
+    whole.get(before.len()).is_some_and(|l| l.starts_with(shown))
+        && before == &whole[..before.len()]
 }
 
 /// One numbered row of an agy dialog (`> 1. …` selected, `  2. …` not,
@@ -12499,24 +12540,30 @@ fn agy_rows_slice(lines: &[&str]) -> Option<Vec<Row>> {
 /// on it (T-1235).
 #[derive(Debug, PartialEq, Eq)]
 enum AgyBinding {
-    Command { command: String },
+    Command { command: String, bypass: bool },
     FileCreateOrWrite { path: String },
     FileEdit { path: String },
     FileRead { path: String },
     Mcp { server: String, tool: String },
 }
 
-/// The ordinary command a card can bind, or why this call belongs in Terminal.
+/// The command a card can bind, or why this call belongs in Terminal. One
+/// line as `plain_line` has it, or several, each printable ASCII with its own
+/// indent and no other run of blanks (T-1924).
 fn agy_command(input: &serde_json::Value) -> Result<&str, &'static str> {
     const UNVERIFIED: &str = "The card can't verify the whole command. Review it in Terminal.";
-    match input.get("BypassSandbox") {
-        Some(serde_json::Value::Bool(true)) => {
-            return Err("This command asks to run outside agy's sandbox. Review it in Terminal.");
-        }
-        None | Some(serde_json::Value::Null | serde_json::Value::Bool(false)) => {}
-        _ => return Err(UNVERIFIED),
+    if !matches!(
+        input.get("BypassSandbox"),
+        None | Some(serde_json::Value::Null | serde_json::Value::Bool(_))
+    ) {
+        return Err(UNVERIFIED);
     }
-    input["CommandLine"].as_str().filter(|s| plain_line(s)).ok_or(UNVERIFIED)
+    let bindable = |s: &&str| {
+        !s.starts_with([' ', '\n'])
+            && s.split('\n').all(|l| l.is_empty() || plain_line(l.trim_start_matches(' ')))
+            && !s.trim().is_empty()
+    };
+    input["CommandLine"].as_str().filter(bindable).ok_or(UNVERIFIED)
 }
 
 fn agy_binding(projection: &api::Permission) -> Option<AgyBinding> {
@@ -12531,7 +12578,8 @@ fn agy_binding(projection: &api::Permission) -> Option<AgyBinding> {
     let path = |keys: &[&str]| keys.iter().find_map(|k| plain(k));
     match projection.tool.as_str() {
         "run_command" => {
-            Some(AgyBinding::Command { command: agy_command(&projection.input).ok()?.into() })
+            let command = agy_command(&projection.input).ok()?.into();
+            Some(AgyBinding::Command { command, bypass: projection.input["BypassSandbox"] == true })
         }
         "write_to_file" | "write_file" => {
             Some(AgyBinding::FileCreateOrWrite { path: path(&["TargetFile", "Path"])? })
@@ -12591,7 +12639,7 @@ fn agy_draws(
         .last()
         .is_some_and(|l| l.contains("Confirm the command is safe to run outside of the sandbox"))
     {
-        return None;
+        above = &above[..above.len() - 1];
     }
     let (&prompt_line, mut preview) = above.split_last()?;
     let prompt = prompt_line.trim();
@@ -12608,12 +12656,12 @@ fn agy_draws(
         }
     }
     match binding {
-        AgyBinding::Command { command } => {
-            if prompt != "Run this command?"
-                || preview
-                    .iter()
-                    .any(|l| l.trim() == "Full command:" || l.contains(['⋮', '…', '⋯']))
-            {
+        AgyBinding::Command { command, bypass } => {
+            // agy 1.6.3 asks a bypass call's ordinary question too; its own
+            // question over a call that asked for none is not this call.
+            let asks = prompt == "Run this command?"
+                || (*bypass && prompt.ends_with("Allow sandbox bypass for command execution?"));
+            if !asks {
                 return None;
             }
             let req = preview.iter().rposition(|l| l.trim() == "Requesting permission for:")?;
@@ -12621,7 +12669,7 @@ fn agy_draws(
                 return None;
             }
             let cmd = &preview[req + 1..];
-            agy_spells(cmd, "", command, cols).then_some(("Yes, run command", "No, cancel"))
+            agy_shows_command(cmd, command, cols).then_some(("Yes, run command", "No, cancel"))
         }
         AgyBinding::FileCreateOrWrite { path } => {
             let body = after_req(preview);
@@ -12637,7 +12685,7 @@ fn agy_draws(
                 {
                     Some(("Yes, accept this change", "No, reject this change"))
                 }
-                "Allow access to this file?" if agy_spells(body, "Write: ", path, cols) => {
+                "Allow access to this file?" if agy_shows(body, "Write: ", path, cols) => {
                     Some(("Yes, allow access", "No, deny access"))
                 }
                 _ => None,
@@ -12653,15 +12701,15 @@ fn agy_draws(
                     Some(("Yes, accept this change", "No, reject this change"))
                 }
                 "Allow access to this file?"
-                    if agy_spells(body, "Write: ", path, cols)
-                        || agy_spells(body, "Edit: ", path, cols) =>
+                    if agy_shows(body, "Write: ", path, cols)
+                        || agy_shows(body, "Edit: ", path, cols) =>
                 {
                     Some(("Yes, allow access", "No, deny access"))
                 }
                 "Do you want to proceed?"
-                    if agy_spells(body, "", path, cols)
-                        || agy_spells(body, "Edit: ", path, cols)
-                        || agy_spells(body, "Write: ", path, cols) =>
+                    if agy_shows(body, "", path, cols)
+                        || agy_shows(body, "Edit: ", path, cols)
+                        || agy_shows(body, "Write: ", path, cols) =>
                 {
                     Some(("Yes, proceed", "No, cancel"))
                 }
@@ -12673,7 +12721,7 @@ fn agy_draws(
                 return None;
             }
             let body = after_req(preview);
-            agy_spells(body, "Read: ", path, cols)
+            agy_shows(body, "Read: ", path, cols)
                 .then_some(("Yes, allow access", "No, deny access"))
         }
         AgyBinding::Mcp { server, tool } => {
@@ -12682,7 +12730,7 @@ fn agy_draws(
             }
             let body = after_req(preview);
             let target = format!("{tool} (server: {server})");
-            agy_spells(body, "", &target, cols)
+            agy_shows(body, "   ", &target, cols)
                 .then_some(("Yes, allow tool call", "No, deny tool call"))
         }
     }
@@ -19482,7 +19530,7 @@ esc to cancel                                                                 Ge
             .replace("  4. No, cancel", "> 4. No, cancel");
         assert_eq!(agy_approval_step(&at_4, 100, false, &cmd), Ok(DialogStep::Submit));
 
-        // Swapped command, sandbox-bypass upgrade, truncated multi-line (`⋮`), or amend input refused.
+        // Swapped command, sandbox-bypass upgrade, a cut agy no longer draws (`⋮`), or amend input refused.
         let wrong_cmd = perm("run_command", serde_json::json!({"CommandLine": "echo OTHER"}));
         assert_eq!(agy_approval_step(cmd_screen, 100, true, &wrong_cmd), Err(Miss::LabelNotFound));
         let bypass_screen = cmd_screen.replace(
@@ -19490,14 +19538,6 @@ esc to cancel                                                                 Ge
             "🔓 Allow sandbox bypass for command execution?\n⚠️ Confirm the command is safe to run outside of the sandbox with full network and disk access.",
         );
         assert_eq!(agy_approval_step(&bypass_screen, 100, true, &cmd), Err(Miss::LabelNotFound));
-        let bypass_cmd = perm(
-            "run_command",
-            serde_json::json!({"CommandLine": "echo AGY_CAPTURE_OK", "BypassSandbox": true}),
-        );
-        assert_eq!(
-            agy_approval_step(&bypass_screen, 100, true, &bypass_cmd),
-            Err(Miss::LabelNotFound)
-        );
         let truncated =
             cmd_screen.replace("   echo AGY_CAPTURE_OK", "   echo AGY_CAPTURE_OK\n   ⋮");
         assert_eq!(agy_approval_step(&truncated, 100, true, &cmd), Err(Miss::LabelNotFound));
@@ -19595,6 +19635,107 @@ Allow calling this tool?
         );
         assert_eq!(agy_approval_step(mcp_screen, 100, true, &mcp), Ok(DialogStep::Up));
         assert_eq!(agy_approval_step(mcp_screen, 100, false, &mcp), Ok(DialogStep::Down));
+    }
+
+    /// T-1924: every confirmation agy 1.6.3 drew for a real call (the pane's
+    /// own capture, the home folder's name replaced by one as long) takes
+    /// Yes and No, and no other call's answer.
+    #[test]
+    fn t1924_live_agy_confirmations_answer_their_own_call_alone() {
+        #[derive(serde::Deserialize)]
+        struct Shot {
+            case: String,
+            cols: u16,
+            tool: String,
+            input: serde_json::Value,
+            screen: String,
+        }
+        let shots: Vec<Shot> =
+            serde_json::from_str(include_str!("../agents/agy/fixtures/confirmations.json"))
+                .unwrap();
+        assert_eq!(shots.len(), 13);
+        let step = |s: &Shot, screen: &str, input: &serde_json::Value, allow| {
+            let p = api::Permission {
+                request: "call-1".into(),
+                tool: s.tool.clone(),
+                input: input.clone(),
+                expires_at: 99_999,
+            };
+            agy_approval_step(screen, s.cols, allow, &p)
+        };
+        for s in &shots {
+            assert_eq!(step(s, &s.screen, &s.input, true), Ok(DialogStep::Submit), "{}", s.case);
+            assert_eq!(step(s, &s.screen, &s.input, false), Ok(DialogStep::Down), "{}", s.case);
+
+            // The same call with one letter of what the pane shows changed.
+            let key = if s.tool == "run_command" { "CommandLine" } else { "Path" };
+            let text = s.input[key].as_str().unwrap();
+            for at in [1, 40.min(text.len() / 2)] {
+                let mut other = text.to_string();
+                let letter = if &other[at..=at] == "z" { "y" } else { "z" };
+                other.replace_range(at..=at, letter);
+                let mut input = s.input.clone();
+                input[key] = other.into();
+                let miss = step(s, &s.screen, &input, true);
+                assert_eq!(miss, Err(Miss::LabelNotFound), "{} at {at}", s.case);
+            }
+            // More of the command than the pane shows or counts.
+            let mut input = s.input.clone();
+            input[key] = format!("{text}\nrm -rf build").into();
+            if s.tool == "run_command" && !s.screen.contains("...\n") {
+                let miss = step(s, &s.screen, &input, true);
+                assert_eq!(miss, Err(Miss::LabelNotFound), "{} grown", s.case);
+            }
+        }
+
+        // The wrap is the pane's width's: the same words at another width are
+        // not this dialog, and an unknown width takes one line alone.
+        let wrapped = shots.iter().find(|s| s.case == "wrap80").unwrap();
+        let p = |input: &serde_json::Value| api::Permission {
+            request: "call-1".into(),
+            tool: "run_command".into(),
+            input: input.clone(),
+            expires_at: 99_999,
+        };
+        for cols in [0, 100] {
+            let miss = agy_approval_step(&wrapped.screen, cols, true, &p(&wrapped.input));
+            assert_eq!(miss, Err(Miss::LabelNotFound), "{cols}");
+        }
+
+        // A cut that shows nothing of the command, and agy's bypass question
+        // over a call that asked for none.
+        let cut = shots.iter().find(|s| s.case == "multi12").unwrap();
+        let blind: String = cut
+            .screen
+            .lines()
+            .filter(|l| !l.starts_with("   echo"))
+            .map(|l| format!("{l}\n"))
+            .collect::<String>()
+            .replace("(8 lines", "(12 lines");
+        assert_eq!(step(cut, &blind, &cut.input, true), Err(Miss::LabelNotFound));
+        let asked = shots.iter().find(|s| s.case == "sandboxed100").unwrap();
+        let question = asked.screen.replace(
+            "Run this command?",
+            "🔓 Allow sandbox bypass for command execution?\n⚠️ Confirm the command is safe to run outside of the sandbox with full network and disk access.",
+        );
+        assert_eq!(step(asked, &question, &asked.input, true), Ok(DialogStep::Submit));
+        let mut plain = asked.input.clone();
+        plain["BypassSandbox"] = false.into();
+        assert_eq!(step(asked, &question, &plain, true), Err(Miss::LabelNotFound));
+    }
+
+    /// The command that sent the person to the terminal (T-1895's seat,
+    /// 2026-12-18 02:57) at the widths a seat's pane has, and the older
+    /// capture that first showed agy's wrap (2026-12-09, 80 columns).
+    #[test]
+    fn t1924_agy_wraps_at_its_own_columns() {
+        let drawn = |text: &str, cols| agy_wrap("   ", text, cols).join("\n");
+        let seat = "cd /Users/fixtureone/.local/state/mesimon/7b14e87991b6d299/worktrees/T-1895-phone-send-clear-the-box-at-once && git status && git log -n 5 --oneline main..HEAD && git log -n 8 --oneline main";
+        assert_eq!(drawn(seat, 80), "   cd\n/Users/fixtureone/.local/state/mesimon/7b14e87991b6d299/worktrees/T-1895-p\nhone-send-clear-the-box-at-once\n&& git status && git log -n 5 --oneline main..HEAD && git log -n 8\n--oneline main");
+        assert_eq!(agy_wrap("   ", seat, 151).len(), 2);
+        assert_eq!(agy_wrap("   ", seat, 0).len(), 1);
+        let older = "cd /Users/fixtureone/.local/state/mesimon/0f7d4cdd7d8b5603/worktrees/T-1-check-links-in-the-terminal && (ln -sfn /Users/fixtureone/.local/state/mesimon/0f7d4cdd7d8b5603/rig-outside/marker.txt .git && echo GITFILE_REPLACED || echo GITFILE_REPLACE_DENIED)";
+        assert_eq!(drawn(older, 80), "   cd\n/Users/fixtureone/.local/state/mesimon/0f7d4cdd7d8b5603/worktrees/T-1-chec\nk-links-in-the-terminal\n&& (ln -sfn\n/Users/fixtureone/.local/state/mesimon/0f7d4cdd7d8b5603/rig-outside/marker\n.txt\n.git && echo GITFILE_REPLACED || echo GITFILE_REPLACE_DENIED)");
     }
 
     #[test]

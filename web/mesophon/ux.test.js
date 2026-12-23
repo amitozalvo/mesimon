@@ -14240,7 +14240,33 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
       await page.evaluate(() => fixture.requests.filter((r) => r.op === "permission").at(-1)),
       { op: "permission", request: "agy-perm-1", decision: "allow", ticket: "m2", session: "m2-session" },
     );
-    const refusal = "This command asks to run outside agy's sandbox. Review it in Terminal.";
+    // T-1924: one that leaves agy's sandbox says so on its card and its
+    // page, with every line of the command, and is approved on the page.
+    const outside = "Runs outside agy's sandbox.";
+    assert.equal(await page.getByText(outside).count(), 0);
+    await page.evaluate(() => {
+      fixture.tickets[0].agent.permission = {
+        request: "agy-perm-2",
+        tool: "run_command",
+        input: { BypassSandbox: true, CommandLine: "cd /work/a-long-worktree\n  git status", WaitMsBeforeAsync: 5000 },
+        expires_at: Date.now() + 40000,
+      };
+      fixture.update();
+    });
+    await page.locator("#attention").getByText(outside).waitFor();
+    assert.equal(await page.locator("#attention pre").first().textContent(), "cd /work/a-long-worktree\n  git status");
+    if (size === "phone") await page.locator("#back").click();
+    await fieldsCard.getByText(outside).waitFor();
+    assert.equal(await fieldsCard.getByRole("button", { name: "Approve once" }).count(), 0);
+    await fieldsCard.locator(".need-more").click();
+    await page.locator("#attention").getByText(outside).waitFor();
+    await page.waitForTimeout(510);
+    await attention("Approve once").click();
+    assert.deepEqual(
+      await page.evaluate(() => fixture.requests.filter((r) => r.op === "permission").at(-1)),
+      { op: "permission", request: "agy-perm-2", decision: "allow", ticket: "m2", session: "m2-session" },
+    );
+    const refusal = "The card can't verify the whole command. Review it in Terminal.";
     await page.evaluate((reason) => {
       fixture.tickets[0].agent.permission = null;
       fixture.tickets[0].agent.permission_refusal = reason;

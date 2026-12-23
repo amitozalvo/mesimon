@@ -2487,6 +2487,22 @@ fn an_agy_phone_approves_denies_and_answers_every_captured_dialog_shape() {
     assert_eq!(decide(&mut phone, &p.request, PermissionDecision::Deny), ("answered".into(), None));
     c.await_state(id, "running after cmd deny", |s| *s == SessionState::Running);
 
+    // T-1924: the command that sent the person to the terminal, wrapped over
+    // the pane's width with its path broken mid-word.
+    let wrapped = "cd /Users/fixtureone/.local/state/mesimon/7b14e87991b6d299/worktrees/T-1895-phone-send-clear-the-box-at-once && git status && git log -n 5 --oneline main..HEAD && git log -n 8 --oneline main";
+    for (request, decision) in [
+        ("call-wrap-allow", PermissionDecision::Allow),
+        ("call-wrap-deny", PermissionDecision::Deny),
+    ] {
+        bed.cue_dialog(serde_json::json!({
+            "id": request, "name": "run_command", "args": { "CommandLine": wrapped },
+        }));
+        let p = phone.await_permission(t, "wrapped command card");
+        assert_eq!((p.request.as_str(), &p.input["CommandLine"]), (request, &wrapped.into()));
+        assert_eq!(decide(&mut phone, &p.request, decision), ("answered".into(), None));
+        c.await_state(id, "running after a wrapped command", |s| *s == SessionState::Running);
+    }
+
     // 4. File access (`view_file`, cursor starting on `always allow`).
     bed.cue_dialog(serde_json::json!({
         "id": "call-view-1",
@@ -2614,6 +2630,8 @@ fn an_agy_phone_approves_denies_and_answers_every_captured_dialog_shape() {
             ("call-sed-1".into(), serde_json::json!("Yes, accept this change")),
             ("call-cmd-allow".into(), serde_json::json!("Yes, run command")),
             ("call-cmd-deny".into(), serde_json::json!("No, cancel")),
+            ("call-wrap-allow".into(), serde_json::json!("Yes, run command")),
+            ("call-wrap-deny".into(), serde_json::json!("No, cancel")),
             ("call-view-1".into(), serde_json::json!("Yes, allow access")),
             ("call-mcp-1".into(), serde_json::json!("Yes, allow tool call")),
             ("call-q-choice".into(), serde_json::json!(["Green"])),
@@ -2634,7 +2652,7 @@ fn an_agy_phone_approves_denies_and_answers_every_captured_dialog_shape() {
 /// Replay agy 1.5.14: PreToolUse, working, working, confirmation pending.
 /// A retry has its own call id even when the command is byte-for-byte identical.
 #[test]
-fn intervening_working_titles_preserve_the_command_and_refused_calls_never_type() {
+fn intervening_working_titles_preserve_the_command_and_stale_or_refused_calls_never_type() {
     let Some((bed, http_port)) = Bed::boot_with_relay("agy-command-card") else { return };
     let mut c = TestClient::connect(&bed.h.paths.orch_sock());
     agy_board(&mut c);
@@ -2663,33 +2681,47 @@ fn intervening_working_titles_preserve_the_command_and_refused_calls_never_type(
         ("answered".into(), None)
     );
 
-    for (request, command, bypass, reason) in [
-        ("retry", "printf hello", true, "outside agy's sandbox"),
-        (
-            "multiline",
-            "printf 'one\ntwo\nthree\nfour\nfive\nsix'",
-            false,
-            "verify the whole command",
-        ),
+    // T-1924, the person's decision over T-1403: a bypass retry and a command
+    // agy cuts are answered here too, each by its own request alone.
+    let long = "printf 'one\ntwo\nthree\nfour\nfive\nsix'";
+    let mut last = "ordinary";
+    for (request, command, bypass, decision, row) in [
+        ("retry", "printf hello", true, PermissionDecision::Allow, "Yes, run command"),
+        ("multiline", long, false, PermissionDecision::Deny, "No, cancel"),
+        ("multiline-2", long, false, PermissionDecision::Allow, "Yes, run command"),
     ] {
+        let before = bed.decisions().len();
         cue(request, command, bypass);
-        wait_until(Duration::from_secs(10), reason, || {
-            let agent = phone.agent(t);
-            agent.permission.is_none()
-                && agent.permission_refusal.as_deref().is_some_and(|s| s.contains(reason))
-        });
-        for stale_or_current in ["ordinary", request] {
-            for decision in [PermissionDecision::Allow, PermissionDecision::Deny] {
-                assert!(matches!(
-                    phone.call(answer(stale_or_current, decision)).1,
-                    Reply::Rejected { .. }
-                ));
-            }
+        let card = phone.await_permission(t, request);
+        assert_eq!((card.request.as_str(), &card.input["CommandLine"]), (request, &command.into()));
+        for stale in [PermissionDecision::Allow, PermissionDecision::Deny] {
+            assert!(matches!(phone.call(answer(last, stale)).1, Reply::Rejected { .. }));
         }
         let keys: Vec<serde_json::Value> = bed.jsonl("agy-dialog-keys.jsonl");
-        assert!(keys.iter().all(|key| key["id"] == "ordinary"), "{keys:?}");
-        assert_eq!(bed.decisions().len(), 1);
+        assert!(keys.iter().all(|key| key["id"] != request), "{keys:?}");
+        assert_eq!(phone.settle(answer(request, decision)), ("answered".into(), None));
+        let made = bed.decisions();
+        assert_eq!(made.len(), before + 1);
+        assert_eq!((&made[before]["id"], &made[before]["choice"]), (&request.into(), &row.into()));
+        last = request;
     }
+
+    // A command the pane's screen cannot be matched to is Terminal's.
+    let before = bed.decisions().len();
+    cue("unverified", "printf h\u{e9}llo", false);
+    wait_until(Duration::from_secs(10), "the reason", || {
+        let agent = phone.agent(t);
+        agent.permission.is_none()
+            && agent.permission_refusal.is_some_and(|s| s.contains("verify the whole command"))
+    });
+    for request in [last, "unverified"] {
+        for decision in [PermissionDecision::Allow, PermissionDecision::Deny] {
+            assert!(matches!(phone.call(answer(request, decision)).1, Reply::Rejected { .. }));
+        }
+    }
+    let keys: Vec<serde_json::Value> = bed.jsonl("agy-dialog-keys.jsonl");
+    assert!(keys.iter().all(|key| key["id"] != "unverified"), "{keys:?}");
+    assert_eq!(bed.decisions().len(), before);
 }
 
 /// A worker finish reaches the same card on the board and a paired phone.

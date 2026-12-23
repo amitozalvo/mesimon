@@ -70750,3 +70750,36 @@ crown. T-2012's "live idle deaths remain quiet" is reversed here, by the person'
   attaches the note keeps the field's words to copy, in place of the attached note's. It dropped them.
 - **A note stays one line**: line breaks written in the editor become spaces, as in a paste.
 - **Left out.** The one-line ask field, which already grows into the ask room, where `^g` is.
+## A wrapped agy command is approved from the phone (T-1924, 2026-12-23, the person: "i cant approve agy permission request from remote control. Have to use the terminal view.")
+
+- **Where it broke: the daemon's reading of agy's dialog.** The phone had the card and sent the
+  answer; `agy_approval_step` could not match the command on the screen, pressed no key and closed
+  the card (`label_not_found`). The failing input is an ordinary call: `cd <worktree> && git status
+  && git log …`, 190 characters, no `BypassSandbox`. `agy_spells` was Codex's wrap rule with
+  another margin. It wanted the first line's indent on every line and no line ending early.
+- **agy's wrap, measured on 1.6.3** (`agents/agy/fixtures/confirmations.json`, thirteen dialogs of
+  real calls at 80, 100 and 151 columns): lines fill to `cols - 6`, the next starts at column 0
+  whatever the first one's indent, and a word longer than a line is broken there with its tail on a
+  line of its own. A capture of 2026-12-09 wraps the same way. `agy_wrap` draws those lines and the
+  screen must equal them. Main's rule answered one of the thirteen.
+- **Refuted: the triage's cause**, that `BypassSandbox` and cut commands were the failure. They
+  were refused on purpose (T-1403), before any card. **The person lifted both** (2026-12-23), as
+  Claude Code's request to leave its sandbox is already answered from the phone. The card says
+  "Runs outside agy's sandbox." 1.6.3 asks its ordinary question for such a call, under `--sandbox`
+  too; its older bypass question is taken only over a call that asked for a bypass.
+- **A cut command.** Past four of the command's own lines agy counts the rest (`⋯ (8 lines
+  hidden)`), and past a length it ends a line in `...`. The count must be right and every word
+  shown the command's beginning. What agy hides, the board cannot check on the screen; the answer
+  is bound to the pending call's id, and the phone shows the whole command.
+- **Still Terminal's:** a character outside printable ASCII, a tab, a run of blanks that is not a
+  line's indent, and the `⋮` cut of 1.5.13, which 1.6.3 does not draw.
+- **An agy turn's error is named** (T-1961, folded in): `Stop`'s `HTTP N` or `code N` reads as
+  server error, invalid request or model not found in `get_ticket`'s `failed` and the crown's wake.
+  No status, a sign-in or a permission error stays `unknown`. An agy that fails before its first
+  call ("failed to construct executor") fires no `Stop` at all, so this names nothing there.
+- **Checks.** `cargo ut` 6,248. `agents agy_e2e::` and `approve_bridge` 83: the seat's command
+  approved and denied, a bypass, a cut one both ways, stale ids pressing nothing, Claude's own
+  prompt still answered. Live on agy 1.6.3 (Neon) through the paired test phone: a wrapped, a cut
+  and a `BypassSandbox: true` command ran on Approve, a denied one did not, and the person's
+  `settings.json` kept its hash across them. The first live runs timed out on the check itself: a
+  ten-second wait for a thinking model, then Auto mode, which approved the harmless command alone.

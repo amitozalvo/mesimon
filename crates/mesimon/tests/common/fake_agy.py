@@ -136,6 +136,30 @@ def models():
     print("gemini-3.8-flash-low\tGemini 3.8 Flash (Low)")
 
 
+def wrapped(line):
+    """One line as agy 1.6.3 wraps it (T-1924, its own screens): to six
+    columns short of the pane, the next line at column 0, a longer word broken
+    there and its tail on a line of its own."""
+    width = shutil.get_terminal_size((80, 24)).columns - 6
+    indent = len(line) - len(line.lstrip(" "))
+    rows, row, begun = [], line[:indent], False
+    for word in line[indent:].split(" "):
+        if len(word) > width:
+            rows.append(row)
+            while len(word) > width:
+                rows.append(word[:width])
+                word = word[width:]
+            rows.append(word)
+            row, begun = "", False
+        elif begun and len(row) + 1 + len(word) > width:
+            rows.append(row)
+            row = word
+        else:
+            row += (" " if begun else "") + word
+            begun = True
+    return [r for r in rows + [row] if r.strip()]
+
+
 def build_confirm_dialog(spec):
     name, args = spec["name"], spec["args"]
     cur = spec.get("initial_cursor", 0)
@@ -144,7 +168,7 @@ def build_confirm_dialog(spec):
         first = cmd.split()[0] if cmd.split() else cmd
         # 1.5.14 shows the ordinary question even on a BypassSandbox retry.
         lines = cmd.splitlines()
-        preview = ["   " + line for line in lines[:4]]
+        preview = [row for line in lines[:4] for row in wrapped("   " + line)]
         if len(lines) > 4:
             preview.append(f"   ⋯ ({len(lines) - 4} lines hidden)")
         return {

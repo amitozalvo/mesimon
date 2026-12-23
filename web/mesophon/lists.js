@@ -6,7 +6,7 @@
 import { Fragment, html, useLayoutEffect, useRef, useState } from "./html.js";
 import { Icon, Tick } from "./icons.js";
 import { Shin } from "./shin.js";
-import { CodeBox, DIALOG_OMITTED, RequestFields, TrustAccept, answerable, optionButton, requestFields } from "./dialogs.js";
+import { CodeBox, DIALOG_OMITTED, RequestFields, SandboxNote, TrustAccept, answerable, optionButton, requestFields } from "./dialogs.js";
 import { startWaiting } from "./starts.js";
 import { copyText } from "./markdown.js";
 import { answerBusy, permissionClosed, receiptTick } from "./sessions.js";
@@ -382,6 +382,7 @@ function NeedCard({ store, ticket, board, live, inbox = false }) {
         : html`${asked.command !== undefined && html`<${CodeBox} key=${`${permission.request}:command`} cls="need-code" text=${asked.command} what="command" />`}
           <button data-press="more" type="button" class="need-more" onClick=${() => store.select(ticket.id)}><${Icon} name="file" size=${14} />
             <span>${asked.command !== undefined ? `${more} more ${more === 1 ? "field" : "fields"}` : `${more} ${more === 1 ? "field" : "fields"}`} · open the ticket to read ${more === 1 ? "it" : "them"}</span></button>`}
+      <${SandboxNote} permission=${permission} cls="need-note" />
     </div>`}
     ${trust && html`<div class="need-body" data-acts-on=${JSON.stringify(["trust", ticket.id, trust.request])}>
       <p class="need-line">${!inbox && html`<${Icon} name="shield" size=${15} cls="attn-ink" />`}<span>Asks to trust this folder before it starts</span></p>
