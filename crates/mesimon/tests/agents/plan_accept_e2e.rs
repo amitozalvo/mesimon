@@ -1546,8 +1546,9 @@ fn an_id_less_permission_request_keeps_a_call_only_as_a_repeat() {
 
     // ---- the replacement: B names no call, and A's is let go ---------------
     let Some(mut b) = Bed::boot("planidless") else { return };
+    // No wait for a tail poll before a restart, here or in the next part
+    // (T-2064): the cursor dies with the daemon, and only the record crosses.
     b.start();
-    std::thread::sleep(Duration::from_millis(2500));
     b.call("ExitPlanMode", "toolu_a");
     b.stop_on("ExitPlanMode", "toolu_a");
     b.call("AskUserQuestion", "toolu_b");
@@ -1567,7 +1568,6 @@ fn an_id_less_permission_request_keeps_a_call_only_as_a_repeat() {
     // ---- the control, after a restart: a repeat keeps A's call -------------
     let Some(mut b) = Bed::boot("planrepeatcall") else { return };
     b.start();
-    std::thread::sleep(Duration::from_millis(2500));
     // A's call line stays off the transcript (as if past the window), so
     // only the call the record names can tie A's result to A.
     b.stop_on("ExitPlanMode", "toolu_a");

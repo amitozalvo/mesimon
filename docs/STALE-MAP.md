@@ -71118,3 +71118,39 @@ rewritten ones red before the fix and the settle's gate red when switched off al
 reruns. No agent-facing text changed, so no rig run. After the third review's fix:
 `another_device_key_under_the_old_hosts_files_honours_no_grant` red before it, hands 29 of 29,
 `cargo ut` green (6350), `assistant_e2e::` 4 of 4 on each road, no reruns.
+
+## A sleep before a restart was waste; a sleep before a tail poll was not (T-2064, 2026-12-23)
+
+The pilot from T-2059, on the three `plan_accept_e2e` tests that hold every test thread on macOS.
+Wall time on the author's Mac, load 3 to 5, nothing else compiling, three runs each, spread under
+0.4 s a test:
+
+| test | before | after |
+|---|---|---|
+| `an_id_less_permission_request_keeps_a_call_only_as_a_repeat` | 22.2 s | 17.1 s |
+| `an_old_interrupt_replayed_in_a_later_read_leaves_a_newer_dialog_standing` | 18.9 s | unchanged |
+| `an_esc_inside_an_accept_s_settle_rests_interrupted` | 7.2 s | unchanged |
+| the three | 48.3 s | 43.2 s |
+
+- **Shipped: two 2.5 s sleeps deleted**, not polled. Each waited for the tail poll to mint a cursor
+  just before `restart_after`, and the cursor dies with the daemon. The test still goes red with
+  the rule broken either way: every id-less request a repeat (part 1), none a repeat (part 2).
+- **Refuted: polling for the cursor instead of sleeping 2.5 s.** The mint can be seen: beside a
+  held dialog, an unrelated interrupt is dropped as `tail_abort_beside_a_dialog` by the first poll
+  that has a cursor. Built in all three tests and green, it saved nothing over the deletions
+  (43.2 s, one run). `TAIL_POLL_TICKS` is a 2 s grid, so what is written after the wait is read
+  on the same later tick whether the wait ended at 2.0 or 2.5 s. Not kept.
+- **Kept as timing:** the phase stagger, and the 2 s waits past the 1.5 s settle, which prove
+  that nothing moves. A `CROWN.md` marker for the poll fails too: any command refreshes it.
+
+Next candidates, ranked, none measured or filed:
+1. The poll's grid itself: a test seam for `TAIL_POLL_TICKS`, as `MESIMON_WT_REFRESH_TICKS` is.
+   It is what the rest of this file waits on (58 sleeps of 0.5 s or more, 150 s of literals, a
+   loop's counted once), but the settle races are tuned to 2 s against 1.5 s and would need it left.
+2. Independent beds side by side inside one exclusive test: the replay test's two, the id-less
+   test's three. It gives up some of the quiet those tests are run alone for.
+3. `forge_e2e` (63 sleeps, 114 s, 38 of them 1.5 s): not exclusive, so it costs a full run less.
+   Read each for a poll grid behind it first.
+
+**Checks.** `plan_accept_e2e::` 28 of 28 on hooks, the changed test green on the mod road too,
+`cargo ut` green (6350), no reruns. No full suite run: the saving in one is expected, not measured.
