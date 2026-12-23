@@ -70783,3 +70783,6 @@ crown. T-2012's "live idle deaths remain quiet" is reversed here, by the person'
   and a `BypassSandbox: true` command ran on Approve, a denied one did not, and the person's
   `settings.json` kept its hash across them. The first live runs timed out on the check itself: a
   ten-second wait for a thinking model, then Auto mode, which approved the harmless command alone.
+  Mesophon: state and assets 516; the full matrix green but WebKit tablet, whose `decision` flow
+  stopped on a hand's radio (`Clicking the checkbox did not change its state`, nothing of this
+  change's); that cell passed whole on its rerun, 31 cases. The cause was not looked for.
