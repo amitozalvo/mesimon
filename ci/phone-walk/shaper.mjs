@@ -34,6 +34,14 @@ export const PROFILES = {
 };
 const PIECE = 8192;
 
+// A length a timer can hold, or an error (the control port's 400): NaN and
+// anything past 2^31 ms fire at once, ending the cut they were to extend.
+function seconds(given, otherwise) {
+  const secs = Number(given || otherwise);
+  if (!(secs >= 0 && secs <= 3600)) throw new Error(`secs must be 0 to 3600, not ${given}`);
+  return secs;
+}
+
 export class Shaper {
   constructor({ upstream, profile = "unshaped", log = () => {} }) {
     this.upstream = upstream;
@@ -225,9 +233,9 @@ export class Shaper {
         if (url.pathname === "/state") return reply(200, this.state());
         if (req.method !== "POST") return reply(405, { error: "POST" });
         if (url.pathname === "/profile") this.set(q.name);
-        else if (url.pathname === "/stall") this.stall(Number(q.secs || 30));
+        else if (url.pathname === "/stall") this.stall(seconds(q.secs, 30));
         else if (url.pathname === "/cut") {
-          const secs = Number(q.secs || 10);
+          const secs = seconds(q.secs, 10);
           if (q.on === "send") {
             this.armed = { secs, mode: q.mode === "drop" ? "drop" : "forward" };
             this.event("armed", this.armed);

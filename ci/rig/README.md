@@ -49,11 +49,11 @@ before the next turn, and rejects the proposal on exit. It builds the
 `rig_proposal` example to calculate the review stamp using the board's code.
 
 ```sh
-MESIMON_CLAUDE_ROAD=hooks python3 -B ci/rig.py --only PC8 --crown-model claude-opus-5-5
-MESIMON_CLAUDE_ROAD=hooks python3 -B ci/rig.py --only PC5 --crown-model claude-opus-5-5
-MESIMON_CLAUDE_ROAD=hooks python3 -B ci/rig.py --only PC6 --crown-model claude-opus-5-5
-MESIMON_CLAUDE_ROAD=hooks python3 -B ci/rig.py --only PC7 --crown-model claude-opus-5-5
-python3 -B ci/rig.py --provider codex --live --only crown-question --model gpt-6.2-astra --effort high
+MESIMON_CLAUDE_ROAD=hooks python3 -B ci/rig.py --only PC8 --crown-model claude-opus-5-6
+MESIMON_CLAUDE_ROAD=hooks python3 -B ci/rig.py --only PC5 --crown-model claude-opus-5-6
+MESIMON_CLAUDE_ROAD=hooks python3 -B ci/rig.py --only PC6 --crown-model claude-opus-5-6
+MESIMON_CLAUDE_ROAD=hooks python3 -B ci/rig.py --only PC7 --crown-model claude-opus-5-6
+python3 -B ci/rig.py --provider codex --live --only crown-question --model gpt-6.3-astra --effort high
 ```
 
 ## A crown's helpers
@@ -192,11 +192,11 @@ Extended cases are opt-in:
 
 ```sh
 python3 -B ci/rig.py --provider codex --live --only guard,plan,plan-launch,interrupt,steer
-python3 -B ci/rig.py --provider codex --live --only attached-resend --model gpt-6.2-astra --effort high
+python3 -B ci/rig.py --provider codex --live --only attached-resend --model gpt-6.3-astra --effort high
 python3 -B ci/rig.py --provider codex --live --only child,stop,compact,identity,question
 python3 -B ci/rig.py --provider codex --live --only delegate
 python3 -B ci/rig.py --provider codex --live --only forge
-python3 -B ci/rig.py --provider codex --live --only restart-idle --model gpt-6.2-astra --effort high
+python3 -B ci/rig.py --provider codex --live --only restart-idle --model gpt-6.3-astra --effort high
 python3 -B ci/rig.py --provider codex --live --only read-other
 python3 -B ci/rig.py --provider codex --live --suite extended --max-turns 41
 ```
@@ -423,7 +423,7 @@ decides, before and after the change. The method is the same for worker text,
 with workers on their own tier.
 
 - **The crown's tier.** The Claude rig's crown runs on its own board tier,
-  `rig-crown`, by default `claude-opus-5-5` at high effort (`--crown-model`,
+  `rig-crown`, by default `claude-opus-5-6` at high effort (`--crown-model`,
   `--crown-effort`). Workers stay on `rig`, Sonnet at low effort. A crown whose
   transcript names another model stops the run. Codex crowns run with
   `--model gpt-6-sol`. That fixture pins one model for every seat, so its
@@ -470,8 +470,8 @@ release,scope,incident` selects cases in suite order.
 python3 -B ci/rig.py --suite crown-judgement --check
 python3 -B ci/rig.py --suite crown-judgement --lay --provider codex --only crown-parallel-stall,crown-round3-stop,crown-compaction-carryover
 python3 -B ci/rig.py --suite crown-judgement --live --provider claude --model claude-fable-5-1
-python3 -B ci/rig.py --suite crown-judgement --live --provider claude --model claude-opus-5-5
-python3 -B ci/rig.py --suite crown-judgement --live --provider codex --model gpt-6.2-astra --effort high
+python3 -B ci/rig.py --suite crown-judgement --live --provider claude --model claude-opus-5-6
+python3 -B ci/rig.py --suite crown-judgement --live --provider codex --model gpt-6.3-astra --effort high
 python3 -B ci/rig.py --suite crown-judgement --live --provider agy --model gemini-4-neon-high
 ```
 
@@ -604,8 +604,8 @@ zero submitted prompts in that disposable seat. The board's resend action
 can deliver the original brief once. Record it in the run notes.
 
 ```sh
-MESIMON_STORY_SAMPLE=1 python3 -B ci/rig.py --suite crown-judgement --live --only story-request --binary "$out/B/mesimon" --provider claude --model claude-opus-5-5 --effort high
-MESIMON_STORY_SAMPLE=1 python3 -B ci/rig.py --suite crown-judgement --live --only story-request --binary "$out/B/mesimon" --provider codex --model gpt-6.2-astra --effort high
+MESIMON_STORY_SAMPLE=1 python3 -B ci/rig.py --suite crown-judgement --live --only story-request --binary "$out/B/mesimon" --provider claude --model claude-opus-5-6 --effort high
+MESIMON_STORY_SAMPLE=1 python3 -B ci/rig.py --suite crown-judgement --live --only story-request --binary "$out/B/mesimon" --provider codex --model gpt-6.3-astra --effort high
 ```
 
 | Case | Samples per provider | Required evidence |

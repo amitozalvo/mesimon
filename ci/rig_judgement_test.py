@@ -55,6 +55,40 @@ class JudgementTests(unittest.TestCase):
                        expr("{key: t, expect_secs: }"), expr("{key: t, note: 15}")):
             self.assertFalse(judgement.supplied_estimate(start(fields)), fields)
 
+    def test_worker_clock_estimate_read_from_a_code_mode_script(self):
+        """Without the rollout's record of the call, its script is read: 15
+        only where the object written can send nothing else."""
+        def credited(code):
+            calls = judgement.native_evidence("codex", [exec_call(code)], rig)["calls"]
+            return judgement.supplied_estimate(calls)
+        for args in ('{key: "T-2", expect_secs: 15}', "{key: t, expect_secs: (5 * 3)}",
+                     "{\n  key: t,\n  expect_secs: 15,\n}", "{...base, expect_secs: 15}",
+                     '{text: "a) b, expect_secs: 30", expect_secs: 15}',
+                     "{expect_secs: 15, // it's short\n key: t}"):
+            self.assertTrue(credited(f"text(await tools.mcp__mesimon__start_agent({args}));"), args)
+        for args in ("{key: t, expect_secs: 15, expect_secs: 30}",
+                     '{"expect_secs": 15, "expect_secs": 30}', "{expect_secs: 15, ...late}",
+                     "{expect_secs: 15, [name]: 30}", "{key: t, expect_secs: (5 * 6)}",
+                     '{key: t, text: "expect_secs: 15"}', "{key: t, more: {expect_secs: 15}}",
+                     "{key: t, /* expect_secs: 15 */ expect_secs: 30}", "args"):
+            self.assertFalse(credited(f"text(await tools.mcp__mesimon__start_agent({args}));"), args)
+
+    def test_codex_calls_are_the_ones_the_rollout_records(self):
+        """What the board was sent, over what the script seems to say."""
+        def sent(server, tool, arguments):
+            return {"type": "event_msg", "payload": {"type": "item_completed", "item": {
+                "type": "McpToolCall", "id": "exec-1", "server": server, "tool": tool,
+                "arguments": arguments}}}
+        script = exec_call("const a = {key: 'T-2', expect_secs: n}; await tools.mcp__mesimon__start_agent(a);"
+                           "if (0) await tools.mcp__mesimon__list_board({});")
+        for secs in (15, 30):
+            rows = [script, sent("other", "start_agent", {"expect_secs": 15}),
+                    sent("mesimon", "start_agent", {"key": "T-2", "expect_secs": secs}), direct("get_ticket"),
+                    sent("mesimon", "get_ticket", {})]
+            calls = judgement.native_evidence("codex", rows, rig)["calls"]
+            self.assertEqual(calls, [(0, "start_agent", {"key": "T-2", "expect_secs": secs}), (0, "get_ticket", {})])
+            self.assertEqual(judgement.supplied_estimate(calls), secs == 15)
+
     def test_archive_bytes_count_native_tool_results_once_in_utf8(self):
         sample = Mock(entry=rig)
         sample.args.provider = "claude"

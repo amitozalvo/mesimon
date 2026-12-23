@@ -95,7 +95,7 @@ TIER_DESCRIPTION = "rig tests that are not a one-line edit"
 # tier, Opus, never on the workers' Sonnet. `--crown-model` and
 # `--crown-effort` change it.
 CROWN_TIER_NAME = "rig-crown"
-CROWN_MODEL = "claude-opus-5-5"
+CROWN_MODEL = "claude-opus-5-6"
 CROWN_EFFORT = "high"
 CROWN_TIER_DESCRIPTION = "the rig's crown alone, never a worker"
 # TR1's tier (T-930): the person's words on when to use it, for a crown that

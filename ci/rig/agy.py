@@ -1833,15 +1833,23 @@ os.execv({binary!r}, [{binary!r}, "--sandbox", *args])
         self.mark(f"person_hand:{case}", passed, detail)
 
     def check_server_list(self):
-        def listed():
-            row = [line for line in self.screen().splitlines() if " mesimon " in line + " "]
-            return row if row and "Tools:" in row[0] else None
         try:
-            row = self.wait("mesimon in agy's server list", listed, 30)[0].strip()
-            self.mark("agy lists the board's tools", "✓" in row and "get_ticket" in row, row[:200])
+            row = self.wait("mesimon in agy's server list", lambda: board_tools_row(self.screen()), 30)
+            self.mark("agy lists the board's tools", True, row[:200])
         except Inconclusive:
             self.mark("agy lists the board's tools", False, self.screen()[-600:])
         (self.out / "screen-mcp.txt").write_text(self.screen())
+
+
+def board_tools_row(screen):
+    """agy's `/mcp` row for a connected board, by the daemon's own rule
+    (`agy_startup.rs`) and with a tool named, or None. agy 1.6 names the
+    first five and `+N more`, so no one tool can be asked for."""
+    for line in screen.splitlines():
+        words = line.lstrip(" >").split()
+        if words[:2] == ["✓", "mesimon"] and "Tools:" in words[2:-1]:
+            return line.strip()
+    return None
 
 
 def run(repo, args, parser):

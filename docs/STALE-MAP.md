@@ -70386,3 +70386,37 @@ The relay's own test runs this flow through the real `mesimon daemon`
   `authorize::only_the_person_at_the_machine_sets_a_pr_aside`, the two `ticket_prs_set_aside` goldens,
   `forge_e2e::an_mr_set_aside_lets_the_ticket_go_on_and_stays_so_over_a_restart`. The audits' are
   whole passes in `pr_aside_tests.rs` over a stand-in CLI, on the daemon's own query.
+
+## The phone walk takes down only what a run made, and three smaller rig fixes (T-1949, 2026-12-23, with T-1956, T-2031 and T-1922 folded in)
+
+ci only. The first three are the ones the T-1877 block above left to this ticket.
+
+- **`live.py down` and `restart` touch nothing without the run's own record** (`Run.load`). The
+  record must name this folder: `run.sh live` keeps a copy of the run's JSON in its results folder,
+  and `down --dir` on that folder would have deleted the shots. For that rule to lose no real
+  leftover, `up` writes the record before anything starts (it used to come after the daemon, so an
+  `up` that died earlier left a daemon and a relay with no metadata), and takes only a new or empty
+  folder, since `down` deletes it whole. A run from before the Claude claim still comes down, its
+  `~/.claude` folder left. The test that expected a folder with no `run.json` to go was the bug.
+- **Two more things `down` did not check.** It took down the Compose project of *its own*
+  environment, volumes included, not the one `up` recorded; and it sent SIGTERM to the recorded
+  pid whoever had it by then. The pid is now asked for its command line (`is_daemon`).
+- **The pairing link is the owner's alone** (T-1956): the run's folder and `run.sh`'s results folder
+  are 0700 and both `run.json` files 0600, one already there closed before the link is in it.
+- **`shaper.mjs` refuses a length no timer holds** (400), for `/cut`, a cut armed on send and
+  `/stall`: 0 to 3600 s. `Infinity` and anything past 2^31 ms fired at once like the NaN did.
+- **The judge reads the calls Codex records, not the script** (`judgement.board_call`): a rollout has
+  an `item_completed` / `McpToolCall` per call with the arguments sent, code mode's too (read in
+  codex 0.177 rollouts). Where one is there, the scrape is not used at all, so a computed argument, a
+  loop and a branch not taken now count as what they sent: `redundant` reads of a code-mode crown are
+  not comparable with samples judged before this. The scrape stays for a rollout without them; it
+  reads to the call's own closing bracket, over lines, strings and comments, and gives no estimate
+  for a name written twice or a spread after it. Taking the last of two was refused: the ticket asks
+  that an ambiguous one earn nothing.
+- **agy 1.6's `/mcp` row names five tools and `+N more`** (T-1922), so the offline rig's check for
+  `get_ticket` failed a healthy seat. It uses the daemon's rule (`agy_startup.rs`) and asks for one
+  tool after `Tools:`. `fake_agy.py` draws the cut row past five tools, the whole one up to five.
+  `testdata/agy_box.json` had the cut row already. Not done, being product code: the same "one tool"
+  in `agy_startup.rs`, and its test for the branch that presses no Escape.
+- **Rig defaults are `claude-opus-5-6` and `gpt-6.3-astra`** (T-2031). `story_decision.py` moves
+  with them, so it no longer scores T-2017's own samples, taken on the older two.

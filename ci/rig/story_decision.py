@@ -5,7 +5,7 @@ import sys
 
 from stories import IDS
 
-MODELS = {"claude": "claude-opus-5-5", "codex": "gpt-6.2-astra"}
+MODELS = {"claude": "claude-opus-5-6", "codex": "gpt-6.3-astra"}
 
 
 def comparison():

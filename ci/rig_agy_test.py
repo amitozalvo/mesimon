@@ -31,6 +31,18 @@ def passed(points):
     return {name: ok for name, ok, _ in points}
 
 
+class ServerListTests(unittest.TestCase):
+    def test_a_connected_row_passes_whole_or_cut_short(self):
+        for row in (">  ✓ mesimon  Tools: get_ticket, list_board",
+                    ">  ✓ mesimon  Tools: accept_plan, answer_agent, archive_ticket, ask_agent, ask_board, +23 more"):
+            self.assertEqual(agy.board_tools_row("MCP Servers\n" + row + "\n  esc Exit"), row.strip())
+
+    def test_any_other_row_does_not(self):
+        for row in (">  ✗ mesimon  Connection closed", ">  mesimon  Initializing…", ">  ✓ mesimon",
+                    ">  ✓ mesimon  Tools:", "   ✓ sentry  Tools: get_issue, mesimon"):
+            self.assertIsNone(agy.board_tools_row("MCP Servers\n" + row), row)
+
+
 class BriefVerdictTests(unittest.TestCase):
     def test_the_eager_call_passes(self):
         self.assertTrue(all(passed(agy.verdict(rows(GET_TICKET), NONCE)).values()))

@@ -510,6 +510,9 @@ def main():
                 rows.append("MCP Servers")
                 if shim is not None and shim.poll() is None:
                     names = [t["name"] for t in registry_tools()]
+                    # agy 1.6 names the first five and counts the rest.
+                    if len(names) > 5:
+                        names[5:] = [f"+{len(names) - 5} more"]
                     rows.append(">  ✓ mesimon  Tools: " + ", ".join(names))
                 elif os.path.isfile(os.path.join(HERE, "agy-shim-died.jsonl")):
                     rows.append(">  ✗ mesimon  Connection closed")

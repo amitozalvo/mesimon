@@ -60,7 +60,9 @@ Real agents do not follow a script, so `drive.mjs` serves the phone one step at 
 (`POST localhost:18456/do`, ops in its header): look, choose the next step, send it.
 `live.py tokens --dir RUN` sums each turn's tokens from the transcripts, and
 `live.py down --dir RUN` removes the daemon, its tmux, the transcripts, the relay and the
-folder. Claude Code itself keeps the folder in its trusted-project list once its trust card
+folder. RUN is the `dir` in the JSON `up` printed, never the results folder beside it: `down`
+touches nothing in a folder whose own `run.json` does not name it, and `up` takes only a new
+or empty one. Both `run.json` files hold the pairing link and are the owner's alone (0600). Claude Code itself keeps the folder in its trusted-project list once its trust card
 is accepted.
 
 The shaper treats a WebSocket upgrade with no `Origin` as the host's (the daemon's control

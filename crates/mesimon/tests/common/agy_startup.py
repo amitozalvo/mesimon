@@ -252,7 +252,8 @@ def fallback(w, ticket):
         return (rec.get("unsent") or {}).get("brief")
     until("the person's launch is visibly unsent", unsent, deadline)
     assert rows("closing") and cursor_in_composer(name), "published before Escape restored the box"
-    # Late provider readiness must not submit the held brief or press a key.
+    # The registry let go after the board gave up: nothing submits the held
+    # brief or presses a key.
     before = rows("input")
     hold.unlink(missing_ok=True)
     time.sleep(0.65)

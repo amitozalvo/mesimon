@@ -31,6 +31,7 @@ OUT=${PHONE_WALK_OUT:-$ROOT/target/phone-walk/$(date +%Y%m%d-%H%M%S)}
 shaper() {
     # The run's folder, even with a shaper already up: `live` tees into it.
     mkdir -p "$OUT"
+    chmod 700 "$OUT"
     if curl -sf "http://127.0.0.1:$CONTROL/state" >/dev/null; then return; fi
     SHAPER_QUIET=1 node "$HERE/shaper.mjs" --listen "$MESIMON_SANDBOX_PORT" \
         --upstream "127.0.0.1:$MESIMON_SANDBOX_PUBLISH" --control "$CONTROL" >"$OUT/shaper.log" 2>&1 &
@@ -57,6 +58,9 @@ case "${1:-all}" in
         # its daemon signs in, or Remote Control waits on a closed address.
         export COMPOSE_PROJECT_NAME=mesimon-phone-live
         shaper
+        # The run's JSON has its pairing link: the file is its owner's alone
+        # before anything is in it.
+        install -m 600 /dev/null "$OUT/run.json"
         python3 -B "$HERE/live.py" up | tee "$OUT/run.json"
         node "$HERE/drive.mjs" --out "$OUT" --control "$CONTROL"
         ;;

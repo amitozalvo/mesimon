@@ -129,6 +129,36 @@ test("a shorter cut during a cut does not end it early", async () => {
   done();
 });
 
+test("a cut with no usable length is refused and changes no cut under way", async (t) => {
+  const { shaper, done } = await rig("unshaped");
+  const control = await shaper.control(0);
+  t.after(() => {
+    clearTimeout(shaper.reopen);
+    control.close();
+    control.closeAllConnections();
+    done();
+  });
+  const post = (path) => fetch(`http://127.0.0.1:${control.address().port}${path}`, { method: "POST" });
+  assert.equal((await post("/cut?secs=0.4")).status, 200);
+  const ends = shaper.reopenAt;
+  for (const secs of ["bad", "-1", "Infinity", "1e9"]) {
+    assert.equal((await post(`/cut?secs=${secs}`)).status, 400, secs);
+    assert.equal((await post(`/cut?secs=${secs}&on=send`)).status, 400, secs);
+    assert.equal((await post(`/stall?secs=${secs}`)).status, 400, secs);
+  }
+  assert.equal(shaper.reopenAt, ends);
+  assert.equal(shaper.armed, null);
+  assert.equal(shaper.stallUntil, 0);
+  await new Promise((ok) => setTimeout(ok, 150));
+  await assert.rejects(connect(shaper.port), "the cut under way ended early");
+  assert.equal((await post("/cut?secs=0.5")).status, 200);
+  assert.ok(shaper.reopenAt > ends, "a valid cut extends it");
+  await new Promise((ok) => setTimeout(ok, 350));
+  await assert.rejects(connect(shaper.port), "the extended cut ended at the first one's end");
+  await new Promise((ok) => setTimeout(ok, 300));
+  (await connect(shaper.port)).destroy();
+});
+
 test("a stall holds bytes until it ends", async () => {
   const { shaper, done } = await rig("unshaped");
   const s = await connect(shaper.port);

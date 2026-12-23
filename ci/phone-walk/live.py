@@ -25,6 +25,9 @@ What is whose:
     with `/`, `.` and `_` all turned to `-`, so two paths can share one.
     `up` refuses a run whose folder something already has; `down` removes
     the run's own transcripts and their session folders, and nothing else.
+  * The run's folder is new or empty at `up`, which records it in its
+    run.json (the owner's alone: the pairing link is in it) before anything
+    starts. `down` and `restart` touch nothing without that record.
   * Tiers: Haiku at low effort for workers, Sonnet at medium for the crown.
 
 Everything is stopped by its own pid or socket, never by a process name.
@@ -74,10 +77,12 @@ def sandbox_env():
     return env
 
 
-def compose(*args, capture=False):
+def compose(*args, capture=False, project=None):
+    env = sandbox_env()
+    if project:
+        env["COMPOSE_PROJECT_NAME"] = project
     return subprocess.run([os.path.join(ROOT, "ci/sandbox.sh"), "compose", *args],
-                          env=sandbox_env(), check=True, text=True,
-                          capture_output=capture).stdout
+                          env=env, check=True, text=True, capture_output=capture).stdout
 
 
 def relay_pin():
@@ -104,11 +109,24 @@ class Run:
         os.environ["HOME"] = old
 
     def load(self):
-        with open(self.meta) as f:
-            return json.load(f)
+        """The record `up` made of this run, or an exit: a folder without
+        one, or with another run's (a copy), is not known to be a run's."""
+        try:
+            with open(self.meta) as f:
+                data = json.load(f)
+        except (OSError, ValueError) as e:
+            sys.exit(f"live: left {self.dir}: no record that `up` made it ({e})")
+        theirs = data.get("dir") if isinstance(data, dict) else None
+        if theirs != self.dir or (data.get("repo"), data.get("home")) != (self.repo, self.home) \
+                or not data.get("project"):
+            sys.exit(f"live: left {self.dir}: its run.json is not this folder's, but of {theirs}")
+        return data
 
     def save(self, data):
-        with open(self.meta, "w") as f:
+        # The pairing link is a credential while the run lives.
+        with open(os.open(self.meta, os.O_WRONLY | os.O_CREAT, 0o600), "w") as f:
+            os.fchmod(f.fileno(), 0o600)
+            f.truncate()
             json.dump(data, f, indent=1)
 
     def wire(self, wait=5.0):
@@ -189,19 +207,25 @@ def pair_link(w):
 
 def up(args):
     d = args.dir or tempfile.mkdtemp(prefix="mesimon-phone-live-")
-    os.makedirs(d, exist_ok=True)
+    os.makedirs(d, mode=0o700, exist_ok=True)
     run = Run(d)
     claimed = claim_project(run)
+    if os.listdir(run.dir):
+        sys.exit(f"live: {run.dir} is not empty, and `down` would delete all of it. "
+                 "Pass another --dir.")
+    os.chmod(run.dir, 0o700)
+    # The record first: an `up` that dies below leaves a run `down` can take.
+    data = {"dir": run.dir, "repo": run.repo, "home": run.home, "project": PROJECT,
+            "rt_dir": run.paths.rt_dir, "state_dir": run.paths.state_dir,
+            "claude_project": claimed, "started": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+    run.save(data)
     say(f"live: run folder {run.dir}")
     say("live: the sandbox relay (its own compose project)")
     compose("up", "-d", "relay")
     pin = relay_pin()
     run.lay()
-    pid, w = run.start_daemon()
-    say(f"live: daemon pid {pid}")
-    data = {"dir": run.dir, "repo": run.repo, "home": run.home, "daemon_pid": pid,
-            "project": PROJECT, "rt_dir": run.paths.rt_dir, "state_dir": run.paths.state_dir,
-            "claude_project": claimed, "started": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+    data["daemon_pid"], w = run.start_daemon()
+    say(f"live: daemon pid {data['daemon_pid']}")
     run.save(data)
     # Setup answered as for one person on one repository; every ticket in
     # the checkout itself, so no worktree path waits on Claude Code's trust.
@@ -378,9 +402,17 @@ def alive(pid):
         return False
 
 
+def is_daemon(pid, run):
+    """Whether `pid` is still the run's daemon, by the repository on its
+    command line: the number of one that ended can be another process's."""
+    words = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(pid)],
+                           capture_output=True, text=True).stdout.strip()
+    return words.endswith(f"daemon --repo {run.repo}")
+
+
 def down(args):
     run = Run(args.dir)
-    data = run.load() if os.path.exists(run.meta) else {}
+    data = run.load()
     try:
         w = run.wire(wait=1)
         try:
@@ -395,7 +427,7 @@ def down(args):
         if not pid or not alive(pid):
             break
         time.sleep(0.1)
-    if pid and alive(pid):
+    if pid and alive(pid) and is_daemon(pid, run):
         os.kill(pid, signal.SIGTERM)
         say(f"live: daemon {pid} sent SIGTERM")
     if os.path.exists(run.paths.tmux_sock):
@@ -403,7 +435,7 @@ def down(args):
     shutil.rmtree(run.paths.rt_dir, ignore_errors=True)
     clean_project(run, data)
     if not args.keep_relay:
-        compose("down", "-v")
+        compose("down", "-v", project=data["project"])
     shutil.rmtree(run.dir, ignore_errors=True)
     say(f"live: removed {run.dir}")
 

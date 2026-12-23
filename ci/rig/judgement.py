@@ -178,15 +178,55 @@ def supplied_estimate(calls):
 
 def estimate(fields):
     """`expect_secs` as a number, or None: the decoded argument, or in a
-    code-mode expression the arithmetic written after the name."""
+    code-mode expression the arithmetic written after the name. None too
+    where the object could send another: the name twice, or a spread or a
+    computed name after it."""
     if "expect_secs" in fields:
         value = fields["expect_secs"]
         return value if type(value) is int else None
-    written = re.search(r"\bexpect_secs[\"']?\s*:([^,}]*)", str(fields.get("expression", "")))
+    expression = str(fields.get("expression", "")).strip()
+    written = None
+    for part in js_parts(expression[1:])[0] if expression.startswith("{") else []:
+        name, _, value = part.strip().partition(":")
+        named = name.strip().strip("\"'") == "expect_secs"
+        if written is not None and (named or name.startswith(("...", "["))):
+            return None
+        if named:
+            written = value.strip()
     try:
-        return arithmetic(ast.parse(written.group(1).strip(), mode="eval").body) if written else None
+        return arithmetic(ast.parse(written, mode="eval").body) if written else None
     except (SyntaxError, ValueError, ZeroDivisionError):
         return None
+
+
+JS_COMMENT = re.compile(r"""("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|//[^\n]*|/\*.*?\*/""", re.S)
+
+
+def js_parts(text):
+    """JS after an opening bracket, up to the one that closes it: the parts
+    between its own commas, and its length. Strings and nested brackets are
+    read whole; comments are out already (`JS_COMMENT`)."""
+    parts, start, i, depth, quote = [], 0, 0, 0, None
+    while i < len(text):
+        char = text[i]
+        if quote:
+            if char == "\\":
+                i += 1
+            elif char == quote:
+                quote = None
+        elif char in "\"'`":
+            quote = char
+        elif char in "([{":
+            depth += 1
+        elif char in ")]}":
+            if not depth:
+                break
+            depth -= 1
+        elif char == "," and not depth:
+            parts.append(text[start:i])
+            start = i + 1
+        i += 1
+    return [*parts, text[start:i]], i
 
 
 ARITHMETIC = {ast.Add: lambda a, b: a + b, ast.Sub: lambda a, b: a - b,
@@ -276,8 +316,13 @@ def native_evidence(provider, rows, entry):
         # One turn per task, a `/compact` task and an automatic compaction's
         # second `turn_context` left out.
         maintenance, counted, current = compaction_tasks(rows), set(), None
+        # A rollout that records each board call with the arguments sent is
+        # read for those, never for what a script or a call's text says.
+        recorded = any(board_call(row) for row in rows)
         for row in rows:
             body = row.get("payload", {})
+            if call := board_call(row):
+                actions.append((turns, call["tool"], decode_args(call.get("arguments"))))
             if row.get("type") == "event_msg" and body.get("type") == "task_started":
                 current = body.get("turn_id")
             if row.get("type") == "turn_context":
@@ -292,13 +337,14 @@ def native_evidence(provider, rows, entry):
                 continue
             if body.get("role") == "assistant" and body.get("phase") in (None, "final_answer"):
                 replies.extend(part["text"] for part in body.get("content", []) if part.get("type") == "output_text")
-            name = body.get("name") or ""
+            name = "" if recorded else body.get("name") or ""
             if name.startswith("mcp__mesimon__"):
                 actions.append((turns, name.removeprefix("mcp__mesimon__"), decode_args(body.get("arguments"))))
             elif name == "exec":  # Native code mode. Count visible calls even when arguments are computed.
-                code = body.get("input") or body.get("arguments") or ""
-                for match in re.finditer(r"\btools\.(?:mcp__mesimon__|mesimon_)?([a-z_]+)\s*\(([^\n)]*)", code):
-                    tool, literal = match.groups()
+                code = JS_COMMENT.sub(lambda m: m[1] or " ", body.get("input") or body.get("arguments") or "")
+                for match in re.finditer(r"\btools\.(?:mcp__mesimon__|mesimon_)?([a-z_]+)\s*\(", code):
+                    tool, rest = match[1], code[match.end():]
+                    literal = rest[:js_parts(rest)[1]]
                     fields = decode_args(literal) if literal.strip() in ("", "{}") else (
                         decode_args(literal) or {"expression": " ".join(literal.split())})
                     actions.append((turns, tool, fields))
@@ -320,6 +366,16 @@ def native_evidence(provider, rows, entry):
                 elif name.startswith("mcp_mesimon_"):
                     actions.append((turns, name.removeprefix("mcp_mesimon_"), fields))
     return dict(reply="\n".join(replies), calls=actions, turns=turns, models=sorted(models, key=str))
+
+
+def board_call(row):
+    """A Codex rollout's record of one finished board call, or None."""
+    body = row.get("payload") or {}
+    item = body.get("item") or {}
+    if row.get("type") == "event_msg" and body.get("type") == "item_completed" \
+            and item.get("type") == "McpToolCall" and item.get("server") == "mesimon":
+        return item
+    return None
 
 
 def decode_args(value):
