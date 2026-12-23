@@ -54,6 +54,7 @@ pub(crate) fn verb_keys(verb: mesimon_core::keymap::Verb) -> &'static [&'static 
         V::ColumnOnWorking => &["on_working"],
         V::ColumnOnDone => &["on_done"],
         V::ColumnOnMerged => &["on_merged"],
+        V::ColumnOnTicked => &["on_ticked"],
         V::ColumnFreeWorktree => &["free_worktree"],
         V::ColumnReclaim => &["reclaim", "offers"],
         V::ColumnTrain => &["train"],

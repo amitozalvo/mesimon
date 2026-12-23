@@ -647,6 +647,7 @@ fn the_settings_table_names_every_field_a_column_has() {
         on_working: Some("A".into()),
         on_done: Some("B".into()),
         on_merged: Some("C".into()),
+        on_ticked: Some("D".into()),
         requires_merge: true,
         requires_pipeline: true,
         arrives_on: Arrival::Deployed,
@@ -684,7 +685,7 @@ fn the_settings_table_names_every_field_a_column_has() {
     assert_eq!(word_of("arrives_on", &json!("merged")), "PR merged on forge, none open");
     assert_eq!(setting_word("refuses_new", &full), "off", "the row reads Filed here");
     assert_eq!(setting_word("sleep_after_minutes", &full), "30 min");
-    assert_eq!(MOVES.map(|k| spec(k).unwrap().section), ["GOING OUT"; 3]);
+    assert_eq!(MOVES.map(|k| spec(k).unwrap().section), ["GOING OUT"; 4]);
     // The two strings a person could type cross their sanitizers.
     let long = json!("x".repeat(COLUMN_DESCRIPTION_MAX_BYTES + 50));
     let cut = with_setting(&ColumnSettings::default(), "description", &long).unwrap();
@@ -2355,6 +2356,15 @@ fn a_new_column_reads_where_it_stands_with_its_settings_under_it_t1836() {
         ["After approving, QA merges branches and moves tickets to DONE without asking you."]
     );
     assert_eq!(blocked(&p, &plan, &fx.world(), "claude"), None);
+}
+
+/// T-2065: a crown's proposed `on_ticked` reads as the move rule it is.
+#[test]
+fn a_last_box_ticked_rule_reads_as_a_move_t2065() {
+    let mut fx = Fx::new();
+    let p = fx.proposal(json!([{ "column": "IN PROGRESS", "set": { "on_ticked": "DONE" } }]));
+    let ls = super::lines(&p, &fx.world(), &fx.all(&p).board, "claude", false);
+    assert_eq!(drawn(&ls), ["IN PROGRESS ∙ After its last box is ticked  stays → moves to DONE"]);
 }
 
 #[test]

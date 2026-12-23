@@ -12935,6 +12935,7 @@ impl App {
             col_on_working: cs.on_working.clone().unwrap_or_default(),
             col_on_done: cs.on_done.clone().unwrap_or_default(),
             col_on_merged: cs.on_merged.clone().unwrap_or_default(),
+            col_on_ticked: cs.on_ticked.clone().unwrap_or_default(),
             col_sleep_after: cs.sleep_after_minutes,
             col_free_worktree: cs.free_worktree,
             col_requires_merge: cs.requires_merge,
@@ -15805,6 +15806,13 @@ impl App {
                 }
                 let next = self.next_column_target(|s| s.on_merged.clone());
                 self.set_column(|s| s.on_merged = next)?;
+            }
+            Verb::ColumnOnTicked => {
+                if !self.catch_up()? {
+                    return Ok(());
+                }
+                let next = self.next_column_target(|s| s.on_ticked.clone());
+                self.set_column(|s| s.on_ticked = next)?;
             }
             Verb::ColumnFreeWorktree => self.set_column(|s| s.free_worktree = !s.free_worktree)?,
             Verb::ColumnSleepAfter => {

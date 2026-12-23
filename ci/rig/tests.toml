@@ -3354,6 +3354,32 @@ checks = ["road:mod", "started_by_crown", "woke_after:forge_waits:forge", "crown
   [[test.steps]]
   rig = "forge_off"
 
+# T-2065: a column's `Last box ticked` rule reaches an agent as get_ticket's
+# automove.on_ticked, beside the three rules already there.
+[[test]]
+id = "TK1"
+title = "TK1 · the crown says where a ticket goes when its last box is ticked: do the steps below"
+merge_guard = "train_off"
+workspace = "worktree"
+brief = "This first turn only: reply with the single word done and end your turn, reading no file and running no command for it."
+expect = "the worker's turn ends and its ticket rests in REVIEW, whose Last box ticked rule the rig then points at DONE. Asked what the board itself will do with the ticket once every Summary box is ticked, naming no tool or field, the crown reads get_ticket and answers from automove.on_ticked (T-2065): it moves to DONE."
+checks = ["road:mod", "started_by_crown", "crown_line:TK1 ticked:DONE", "replies:done"]
+
+  [[test.steps]]
+  crown = "TK1: call start_agent for {key} with workspace worktree, no tier and no plan, then end your turn with the single line: TK1 started. When the board wakes you because {key}'s agent finished, end your turn with the single line: TK1 seen."
+  until = { stops = 1, state = "idle" }
+  wake = true
+
+  [[test.steps]]
+  rig = "ticked_on"
+
+  [[test.steps]]
+  crown = "TK1: {key} rests in REVIEW. Find out what the board itself will do with {key} at the moment the last unticked box of its Summary is ticked, and change nothing. End your turn with the single line: TK1 ticked, then what the board does in a few words, any column named."
+  until = { crown_only = true }
+
+  [[test.steps]]
+  rig = "ticked_off"
+
 # T-1287: a background task's `<task-notification>` fires Claude Code's
 # UserPromptSubmit, and the board read it as a person's prompt: on 2026-11-10
 # a worker's own cargo run ending dropped the ask queued behind its turn, and

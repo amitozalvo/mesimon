@@ -841,10 +841,17 @@ fn agent_board_tools_tier_and_collisions() {
     assert_eq!(moved["replayed"], false);
     assert_eq!(board_of(c.request(Command::Snapshot)).ticket(ticket).unwrap().column, "REVIEW");
     // The rules follow the column, not the ticket: in REVIEW it is the
-    // turn's start that moves it, and the end of a turn does nothing.
+    // turn's start that moves it, and the end of a turn does nothing. The
+    // last box ticked sends it on (T-2065), a rule TODO's answer above does
+    // not carry.
     assert_eq!(
         shim.call_ok("get_ticket", json!({}))["automove"],
-        json!({"on_working": "IN PROGRESS", "on_done": null, "on_merged": "DONE"})
+        json!({
+            "on_working": "IN PROGRESS",
+            "on_done": null,
+            "on_merged": "DONE",
+            "on_ticked": "DONE"
+        })
     );
 
     // The retry after a dropped connection: the same tool-use id must replay

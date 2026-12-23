@@ -3820,6 +3820,11 @@ pub struct AgentAutomoveView {
     /// unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_merged: Option<String>,
+    /// Where the ticket goes when its last summary box is ticked while it
+    /// sits in this column (T-2065). Absent where the column has no such
+    /// rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_ticked: Option<String>,
     /// The board's last automatic move of this ticket that a column or the
     /// move gate refused (T-749), in the refusal's words, while it stands.
     /// Otherwise why the ticket's next forge arrival waits, where it has a

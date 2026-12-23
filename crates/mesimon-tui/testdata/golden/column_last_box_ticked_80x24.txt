@@ -1,0 +1,24 @@
+ BOARD   mesimon › kanban-tui   7 tickets
+  ╭─ COLUMN ∙ REVIEW ────────────────────────────────────────────────────────╮
+  │ COMING IN                                                                │
+  │  Moves in when           nothing                                         │
+  │  Needs merged branch     ○ off                                           │
+  │  Needs passed pipeline   ○ off                                           │
+  │  Block entry with tags   none                                            │
+  │  Needs boxes ticked      ○ off                                           │
+  │                                                                          │
+  │ GOING OUT                                                                │
+  │  Agent starts working    stays                                           │
+  │  Turn end or plan        stays                                           │
+  │  Branch merged           stays                                           │
+  │  Last box ticked         moves to done                                   │
+  │                                                                          │
+  │ FINISHED TICKETS                                                         │
+  │  Free worktree           ○ off                                           │
+  │  Offer                   off                                             │
+  │  Auto merge              ● off   ○ rebase only   ○ on                    │
+  │                                                                          │
+  │  Agent behaviour         mode auto ∙ tools full ∙ sleep off ›            │
+  │  with nothing left to merge ∙ waits for its agents and hands             │
+  ╰──────────────────────────────────── jk select ∙ enter choose ∙ esc back ─╯
+ COLUMN                                                                  ? keys

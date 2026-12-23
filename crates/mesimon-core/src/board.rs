@@ -2246,7 +2246,7 @@ impl CodexApproval {
 /// Everything a column decides (T-117). Every automation the daemon runs
 /// on a ticket is a field here, read off the ticket's column through
 /// `Board::column` and never off a column NAME: `on_working`/`on_done` ARE
-/// automove, `on_merged` its merge edge (T-1037), `train` is the merge train's reach, `requires_merge` is the
+/// automove, `on_merged` its merge edge (T-1037), `on_ticked` its last-box edge (T-2065), `train` is the merge train's reach, `requires_merge` is the
 /// DONE gate (`requires_ticked` its summary-box twin), `reclaim` is the
 /// sleep/archive offer. The defaults are what a column with no template
 /// settings did before: nothing moves, tools full, mode inherited, train
@@ -2317,6 +2317,15 @@ pub struct ColumnSettings {
     /// only leaves a merged ticket where it was, as every build before did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_merged: Option<String>,
+    /// The column a ticket moves to at the moment its last `Summary` box
+    /// becomes ticked while it sits here (T-2065): a note write that ticks
+    /// it, or a sub-task ticket reaching a done column or the archive. Only
+    /// with nothing left to merge, and once no agent of the ticket is
+    /// working and no hand is up. Arriving already complete is no such
+    /// moment. `None` = stay. No schema bump: a build that drops it only
+    /// leaves the ticket where it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_ticked: Option<String>,
     /// Entry is refused while the ticket's worktree branch is unmerged.
     #[serde(default, skip_serializing_if = "is_false")]
     pub requires_merge: bool,
@@ -2444,21 +2453,23 @@ impl ColumnSettings {
         self.collapsed_when_empty = c == Collapse::WhenEmpty;
     }
 
-    /// The three move rules in the one order every reader keeps: the word a
+    /// The four move rules in the one order every reader keeps: the word a
     /// person reads, the field's name, and the column it names.
-    pub fn moves(&self) -> [(&'static str, &'static str, &Option<String>); 3] {
+    pub fn moves(&self) -> [(&'static str, &'static str, &Option<String>); 4] {
         [
             ("working", "on_working", &self.on_working),
             ("done", "on_done", &self.on_done),
             ("merged", "on_merged", &self.on_merged),
+            ("ticked", "on_ticked", &self.on_ticked),
         ]
     }
 
-    fn moves_mut(&mut self) -> [(&'static str, &mut Option<String>); 3] {
+    fn moves_mut(&mut self) -> [(&'static str, &mut Option<String>); 4] {
         [
             ("on_working", &mut self.on_working),
             ("on_done", &mut self.on_done),
             ("on_merged", &mut self.on_merged),
+            ("on_ticked", &mut self.on_ticked),
         ]
     }
 
@@ -4353,6 +4364,7 @@ pub fn template_settings(name: &str) -> Option<ColumnSettings> {
         "REVIEW" => ColumnSettings {
             on_working: Some("IN PROGRESS".into()),
             on_merged: Some("DONE".into()),
+            on_ticked: Some("DONE".into()),
             train: TrainReach::Merge,
             refuses_new: true,
             ..d()
@@ -4508,7 +4520,7 @@ impl Board {
     }
 
     /// Give every column named like the template its template settings, then
-    /// drop any `on_working`/`on_done`/`on_merged` naming a column this board
+    /// drop any `on_working`/`on_done`/`on_merged`/`on_ticked` naming a column this board
     /// does not have (a quarantine-rebuilt board may lack one). The v3→v4 road and the
     /// fresh board's; returns whether anything changed.
     pub fn seed_template_settings(&mut self) -> bool {
@@ -4524,7 +4536,7 @@ impl Board {
         changed | !self.prune_dangling_refs().is_empty()
     }
 
-    /// Clear every `on_working`/`on_done`/`on_merged` that names a column the
+    /// Clear every `on_working`/`on_done`/`on_merged`/`on_ticked` that names a column the
     /// board does not have. Returns `(column, field)` for each one cleared, so the
     /// caller can say so.
     pub fn prune_dangling_refs(&mut self) -> Vec<(String, &'static str)> {
@@ -4667,7 +4679,7 @@ impl Board {
 
     /// Rename a column, carrying every ticket in it — ARCHIVED ONES INCLUDED,
     /// since an archive keeps its column for the restore — and every other
-    /// column's `on_working`/`on_done`/`on_merged` naming it. Returns the ticket ids
+    /// column's `on_working`/`on_done`/`on_merged`/`on_ticked` naming it. Returns the ticket ids
     /// that changed so the caller writes only those files.
     pub fn rename_column(&mut self, from: &str, to: &str) -> Result<Vec<ulid::Ulid>, String> {
         if self.column(from).is_none() {
@@ -4705,7 +4717,7 @@ impl Board {
     /// Delete a column. Refused while any live ticket is in it — an archived
     /// one keeps its column string and the restore falls back to the first
     /// column — and refused for the last column. Clears every
-    /// `on_working`/`on_done`/`on_merged` pointing at it; returns those, as
+    /// `on_working`/`on_done`/`on_merged`/`on_ticked` pointing at it; returns those, as
     /// `prune_dangling_refs` does.
     pub fn delete_column(&mut self, name: &str) -> Result<Vec<(String, &'static str)>, String> {
         let pairs = self.stacked_pairs();
@@ -4774,7 +4786,7 @@ impl Board {
         Ok(())
     }
 
-    /// Replace a column's settings whole. `on_working`/`on_done`/`on_merged` must name a
+    /// Replace a column's settings whole. `on_working`/`on_done`/`on_merged`/`on_ticked` must name a
     /// column the board has, other than this one — a self-loop is refused,
     /// not resolved.
     pub fn set_column_settings(&mut self, name: &str, s: ColumnSettings) -> Result<(), String> {
@@ -7770,6 +7782,8 @@ mod tests {
         assert_eq!(b.column("REVIEW").unwrap().settings.train, TrainReach::Merge);
         // A branch the train merges out of REVIEW closes there (T-1037).
         assert_eq!(b.column("REVIEW").unwrap().settings.on_merged.as_deref(), Some("DONE"));
+        // And a ticket whose last box is ticked there, with nothing to merge (T-2065).
+        assert_eq!(b.column("REVIEW").unwrap().settings.on_ticked.as_deref(), Some("DONE"));
         assert!(b.column("DONE").unwrap().settings.requires_merge);
         assert!(b.column("DONE").unwrap().settings.reclaim);
         assert!(b.column("DONE").unwrap().settings.free_worktree);
@@ -7815,10 +7829,14 @@ mod tests {
         assert_eq!(b.column("DOING").unwrap().settings.on_done.as_deref(), Some("REVIEW"));
         b.rename_column("DONE", "SHIPPED").unwrap();
         assert_eq!(b.column("REVIEW").unwrap().settings.on_merged.as_deref(), Some("SHIPPED"));
+        assert_eq!(b.column("REVIEW").unwrap().settings.on_ticked.as_deref(), Some("SHIPPED"));
         // A deleted target is cleared and said, as the automoves are.
         b.columns.retain(|c| c.name != "SHIPPED");
-        assert!(b.prune_dangling_refs().contains(&("REVIEW".into(), "on_merged")));
+        let pruned = b.prune_dangling_refs();
+        assert!(pruned.contains(&("REVIEW".into(), "on_merged")));
+        assert!(pruned.contains(&("REVIEW".into(), "on_ticked")));
         assert_eq!(b.column("REVIEW").unwrap().settings.on_merged, None);
+        assert_eq!(b.column("REVIEW").unwrap().settings.on_ticked, None);
     }
 
     #[test]
@@ -7972,6 +7990,13 @@ mod tests {
             "when merged: a column cannot move a ticket to itself"
         );
         let s = ColumnSettings { on_merged: Some("NOPE".into()), ..Default::default() };
+        assert!(b.set_column_settings("REVIEW", s).unwrap_err().contains("no such column"));
+        let s = ColumnSettings { on_ticked: Some("REVIEW".into()), ..Default::default() };
+        assert_eq!(
+            b.set_column_settings("REVIEW", s).unwrap_err(),
+            "when ticked: a column cannot move a ticket to itself"
+        );
+        let s = ColumnSettings { on_ticked: Some("NOPE".into()), ..Default::default() };
         assert!(b.set_column_settings("REVIEW", s).unwrap_err().contains("no such column"));
         let s = ColumnSettings {
             on_done: Some("DONE".into()),
@@ -8328,6 +8353,7 @@ mod tests {
                 "takes no new tickets",
                 "working → IN PROGRESS",
                 "merged → DONE",
+                "ticked → DONE",
                 "merge train: auto-merge"
             ]
         );

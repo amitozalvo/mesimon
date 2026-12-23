@@ -8,13 +8,13 @@
   │  Agent starts working    moves to IN PROGRESS        │
   │  Turn end or plan        stays                       │
   │  Branch merged           moves to DONE     proposed  │
+  │  Last box ticked         moves to DONE               │
   │                                                      │
   │ FINISHED TICKETS                                     │
   │  Free worktree           ○ off             proposed  │
   │  Offer                   off                         │
   │  Auto merge              on                          │
   │                                                      │
-  │  Agent behaviour         mode auto ∙ tools full ∙~ › │
   │  by auto merge, the crown or m ∙ the card moves the~ │
   ╰──────────────── jk select ∙ enter choose ∙ esc back ─╯
  COLUMN                                              ? keys

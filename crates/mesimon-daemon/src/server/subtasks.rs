@@ -9,6 +9,9 @@ use ulid::Ulid;
 #[derive(Default)]
 pub(super) struct Boxes {
     manual_open: usize,
+    /// The manual boxes that are ticked: with the open ones and the key
+    /// rows, how many boxes the ticket has at all (T-2065).
+    manual_done: usize,
     keys: Lines,
 }
 
@@ -17,10 +20,28 @@ impl Boxes {
         for row in summary::extract(body) {
             if mode.key(&row).is_some() {
                 self.keys.push((row.line, row.text));
-            } else if !row.done {
+            } else if row.done {
+                self.manual_done += 1;
+            } else {
                 self.manual_open += 1;
             }
         }
+    }
+
+    /// At least one box, and none open (T-2065): what `on_ticked` waits
+    /// for. A ticket with no boxes is never complete.
+    pub(super) fn complete(&self, board: &Board, story: Ulid) -> bool {
+        self.manual_open + self.manual_done + self.keys.len() > 0
+            && self.open(board, story).count == 0
+    }
+
+    /// Whether a key row here resolves to `child`, under any spelling of
+    /// its key.
+    pub(super) fn names(&self, board: &Board, story: Ulid, child: Ulid) -> bool {
+        self.keys.iter().any(|(_, key)| {
+            matches!(Subtask::resolve(board, story, key),
+                Subtask::Linked { ticket, .. } if ticket.id == child)
+        })
     }
 
     pub(super) fn open(&self, board: &Board, story: Ulid) -> Open {
@@ -143,6 +164,34 @@ impl Index {
         }
     }
 
+    fn insert(&mut self, source: Source, rev: u64, keys: Lines) -> bool {
+        if keys.is_empty() {
+            return false;
+        }
+        for (_, key) in &keys {
+            self.by_key.entry(Self::canonical(key)).or_default().insert((source, rev));
+        }
+        self.by_note.insert(source, (rev, keys));
+        true
+    }
+
+    /// The tickets with a note whose rows are not indexed yet: written a
+    /// moment ago, or read at a start still under way (T-2065).
+    pub(super) fn unread(&self) -> impl Iterator<Item = Ulid> + '_ {
+        self.pending.keys().map(|(story, _)| *story)
+    }
+
+    /// The stories whose notes name `child` in a key row, by the reverse
+    /// index: under its board key or, once promoted, the provisional key
+    /// the note still spells (T-2065).
+    pub(super) fn stories_naming(&self, board: &Board, child: Ulid) -> BTreeSet<Ulid> {
+        self.references(board)
+            .filter(|(_, target, _)| target.is_some_and(|t| t.id == child))
+            .flat_map(|(_, _, sources)| sources.iter().map(|((story, _), _)| *story))
+            .filter(|story| *story != child)
+            .collect()
+    }
+
     pub(super) fn queue(
         &mut self,
         ticket: &Ticket,
@@ -229,13 +278,7 @@ impl Index {
                 continue;
             }
             self.remove(source);
-            if !keys.is_empty() {
-                for (_, key) in &keys {
-                    self.by_key.entry(Self::canonical(key)).or_default().insert((source, stamp.0));
-                }
-                self.by_note.insert(source, (stamp.0, keys));
-                changed = true;
-            }
+            changed |= self.insert(source, stamp.0, keys);
         }
         changed
     }

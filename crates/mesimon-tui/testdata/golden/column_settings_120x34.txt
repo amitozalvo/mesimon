@@ -23,12 +23,12 @@
                   │  Agent starts working    stays                                                   │
                   │  Turn end or plan        stays                                                   │
                   │  Branch merged           stays                                                   │
+                  │  Last box ticked         stays                                                   │
                   │                                                                                  │
                   │ FINISHED TICKETS                                                                 │
                   │  Free worktree           ○ off                                                   │
                   │  Offer                   ● off   ○ sleep         ○ archive   ○ sleep + archive   │
                   │  Auto merge              ● off   ○ rebase only   ○ on                            │
-                  │                                                                                  │
                   │  what this column is for ∙ agents read it to pick a column                       │
                   ╰──────────────────────────────────────────── jk select ∙ enter choose ∙ esc back ─╯
  COLUMN                                                                                                          ? keys

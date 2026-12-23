@@ -314,6 +314,11 @@ impl MoveGate {
         self.depth = self.depth.saturating_sub(1);
     }
 
+    /// No automatic move is on the stack.
+    pub fn idle(&self) -> bool {
+        self.depth == 0
+    }
+
     /// Forget a ticket entirely — it was deleted.
     pub fn forget(&mut self, ticket: ulid::Ulid) {
         self.last.remove(&ticket);

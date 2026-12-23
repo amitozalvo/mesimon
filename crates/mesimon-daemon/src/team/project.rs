@@ -229,6 +229,7 @@ fn shared_column(c: &Column, registry: &[mesimon_core::board::Tag]) -> Option<Sh
         on_working: s.on_working.clone(),
         on_done: s.on_done.clone(),
         on_merged: s.on_merged.clone(),
+        on_ticked: s.on_ticked.clone(),
         requires_merge: s.requires_merge,
         requires_pipeline: s.requires_pipeline,
         arrives_on: s.arrives_on,

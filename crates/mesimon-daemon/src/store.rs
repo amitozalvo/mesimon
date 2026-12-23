@@ -4484,6 +4484,7 @@ order = "a0"
                     on_working: Some("QA".into()),
                     on_done: None,
                     on_merged: None,
+                    on_ticked: None,
                     requires_merge: true,
                     requires_ticked: true,
                     blocked_tags: vec![],

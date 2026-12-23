@@ -299,6 +299,8 @@ pub struct SharedColumn {
     pub on_done: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_merged: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_ticked: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub requires_merge: bool,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -1422,6 +1424,7 @@ mod tests {
             on_working: Some("DOING".into()),
             on_done: Some("REVIEW".into()),
             on_merged: Some("DONE".into()),
+            on_ticked: Some("SHIPPED".into()),
             requires_merge: true,
             requires_pipeline: true,
             arrives_on: crate::board::Arrival::PrOpened,
@@ -1439,7 +1442,7 @@ mod tests {
         for (key, value) in shared.as_object().unwrap() {
             assert_eq!(live.get(key), Some(value), "{key} is not ColumnSettings' {key}");
         }
-        assert_eq!(shared.as_object().unwrap().len(), 13, "every field set above is on the wire");
+        assert_eq!(shared.as_object().unwrap().len(), 14, "every field set above is on the wire");
     }
 
     #[test]

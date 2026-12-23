@@ -252,7 +252,7 @@ pub enum Op {
         #[serde(default)]
         value: Value,
     },
-    /// `on_working`, `on_done` or `on_merged`: the column a ticket moves to,
+    /// `on_working`, `on_done`, `on_merged` or `on_ticked`: the column a ticket moves to,
     /// held by handle, `None` for "stays".
     Target {
         col: ColRef,
@@ -458,6 +458,7 @@ pub const SETTINGS: &[SettingSpec] = &[
     spec_of("on_working", "Agent starts working", "GOING OUT"),
     spec_of("on_done", "Turn end or plan", "GOING OUT"),
     spec_of("on_merged", "Branch merged", "GOING OUT"),
+    spec_of("on_ticked", "Last box ticked", "GOING OUT"),
     spec_of("free_worktree", "Free worktree", "FINISHED TICKETS"),
     // An older board's one switch for both offers, read where `offers` is unset.
     spec_of("reclaim", "Offer sleep and archive", "FINISHED TICKETS"),
@@ -471,8 +472,8 @@ pub const SETTINGS: &[SettingSpec] = &[
     spec_of("sleep_after_minutes", "Sleep after", "AGENT BEHAVIOUR"),
 ];
 
-/// The three settings whose value is another column.
-pub const MOVES: [&str; 3] = ["on_working", "on_done", "on_merged"];
+/// The four settings whose value is another column.
+pub const MOVES: [&str; 4] = ["on_working", "on_done", "on_merged", "on_ticked"];
 
 pub fn spec(key: &str) -> Option<&'static SettingSpec> {
     SETTINGS.iter().find(|s| s.key == key)
@@ -548,6 +549,7 @@ pub fn setting_word(key: &str, s: &ColumnSettings) -> String {
         "on_working" => stays(&s.on_working),
         "on_done" => stays(&s.on_done),
         "on_merged" => stays(&s.on_merged),
+        "on_ticked" => stays(&s.on_ticked),
         "free_worktree" => on(s.free_worktree),
         "reclaim" => on(s.reclaim),
         "offers" => s.offers.unwrap_or_default().word().into(),

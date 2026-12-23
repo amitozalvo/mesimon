@@ -71234,3 +71234,62 @@ had no request to take, `ask_agent` refused every word, and each wake resumed th
 - Live, agy 1.6.3 on Gemini 4 Neon: the new rig case `crown-clear-review` passed on its second run
   (the first stopped at "agy tools unavailable" beside `cargo ut`, before the worker's first prompt).
   Its crown is a fixture: that a live crown model acts on the refusal's words is not tested.
+## A column moves a ticket on when its last summary box is ticked: `on_ticked` (T-2065, 2026-12-24)
+
+An umbrella whose slices had all landed sat in REVIEW until a person dragged it: no rule saw
+"every box ticked, nothing to merge". `ColumnSettings::on_ticked` is the fourth move rule beside
+`on_working`, `on_done` and `on_merged`: the dialog's `Last box ticked` row under GOING OUT,
+`ticked → DONE` in the header summary, `automove.on_ticked` in `get_ticket`, a proposal's
+`on_ticked`. The kanban template's REVIEW carries `on_ticked = DONE` for a new board; a board on
+disk gains nothing until its person sets the row (no schema bump: the field is skipped when unset).
+
+- **An edge, never a standing condition.** Two things make one (`server/ticked.rs`): a note write
+  that leaves the ticket complete (at least one box, none open) where it was not, read before
+  the bytes change; and a sub-task ticket becoming done (placed in a done column or archived for
+  good) that was not done before. A ticket that arrives complete, a turn's end, a restart, an
+  undo and the row switched on are no edge. So an agent that ticks its own boxes mid-turn (the
+  card is in IN PROGRESS then, where the rule is not) still waits in REVIEW for a person.
+- **Its own guard reads memory alone:** no branch, a branch still at its cut, or legs that read
+  merged pass; an open pull request, a branch past its cut and a merge state not read yet are
+  `no move: …` in the feed and no hold, since that ticket's merge moves it. The destination's
+  doors then judge it as a hand move's (`try_place`), and a refusal is `automove.held`.
+- **Agents and hands hold the edge** (`ticked_held`, memory only): an agent of the ticket working,
+  a helper too, or a hand up or its answer on the way. The hold is judged once at the ticket's
+  first quiet moment, read after every message but the tick, and only where the card then sits in
+  the column the edge happened in. A hand move, an opened box and a sub-task leaving done end it.
+- **Nothing moves inside another move.** Every site queues (`ticked_queue`), and the writer's loop
+  drains after the turn that queued, outside the gate's depth and a merge's landing. A story
+  placed in a done column queues the stories that name it into the same pass, and a ticket moves
+  at most once in a pass. The crown and an archived story are never moved.
+- **A story is found whether or not its note is indexed yet.** `Index::stories_naming` finds the
+  stories that name a done sub-task (a promoted `P-…` key too); a note whose index read is still
+  out (`Index::unread`: written a moment ago, its sub-task landing on the next message) is found
+  on disk. Only stories in a column with the rule are read, and disk decides for both: a row the
+  index alone holds is no edge.
+- **A worktree whose branch never left its cut is freed** (`eviction_admission`): it was refused
+  as `branch is not merged` though the DONE door admits it. The worker's dirty-tree and moved-tip
+  refusals stand.
+
+**Refuted.** (1) The ticket's premise that `requires_merge` refuses a ticket with no branch or no
+commits: `unmerged_detail` answers none for both, and such tickets already list DONE in
+`allowed_columns`. The gap was only that nothing moved them. (2) A level rule ("complete and
+quiet, so move") was rejected: it would carry every self-ticked ticket past REVIEW at its turn's
+end. (3) The relay needs no change: a shared column is a sealed object and the relay reads no
+column field. (4) The proposal's synchronous `Index::saved` was built and taken out: four tests
+pin that a saved note's rows reach the phone's Notes answer only once its read lands
+(`only_saved_lines_authorize_answers_and_late_reads_cannot_revive_them` and three more), and the
+rule needs only its own lookup to be current, which the disk read gives it.
+
+**Checks.** Each guard red with it taken out, one at a time (the read before the save, the
+`!was_done` edge, the archived skip, the pending-note disk read, the row-on-disk check, the merge
+guard, the agent hold and the hand hold, no release on the tick, once per pass, the hand move, a
+reopened sub-task, the single drain, the hold's own column, the crown, the untouched eviction):
+16 of 16. `cargo ut` green (6378), then one core wording test added and run alone. E2e on hooks:
+`column_e2e::` 2 of 2 (the new one drives both edges through the daemon's own loop), `mcp_e2e::`
+6 of 6, and the two other files that tick a box, `notes_e2e::` 5 of 5 and `archive_e2e::` 2 of 2.
+One rerun: `column_e2e`'s new test read the feed before its flush on the first run and now
+waits for it. Goldens: six column-dialog frames gained the row, two new ones hold the cursor on
+it at 120×30 and 80×24. Rig `TK1`, one live run, crown on `claude-opus-5-6`: PASS ("the board
+moves T-1 to DONE"). Walk on a disposable board, frames in `walk-frames/T-2065/`. Not run: the
+mod road, Clippy on all targets. `command.rs` and `server.rs` changed, so the suite after merge
+is owed.

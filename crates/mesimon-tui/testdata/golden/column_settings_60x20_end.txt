@@ -1,6 +1,5 @@
  BOARD   mesimon › kanban-tui   7 tickets
   ╭─ COLUMN ∙ IN PROGRESS ───────────────────────────────╮
-  │  Needs passed pipeline   ○ off                       │
   │  Block entry with tags   none                        │
   │  Needs boxes ticked      ○ off                       │
   │                                                      │
@@ -8,6 +7,7 @@
   │  Agent starts working    stays                       │
   │  Turn end or plan        stays                       │
   │  Branch merged           stays                       │
+  │  Last box ticked         stays                       │
   │                                                      │
   │ FINISHED TICKETS                                     │
   │  Free worktree           ○ off                       │

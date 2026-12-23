@@ -3802,6 +3802,7 @@ impl Daemon {
         let notes = shared.notes.clone();
         let archive = shared.archived;
         let tags = project::shared_tags(&shared.tags);
+        let was_done = self.ticked_done(id);
         if let Some(t) = self.board.ticket_mut(id) {
             t.title = title;
             t.order = order;
@@ -3828,6 +3829,9 @@ impl Daemon {
             }
         }
         store::save_ticket(&self.paths, self.board.ticket(id).expect("existing ticket"))?;
+        // A teammate's archive is done to the stories that name the ticket,
+        // and its return an open box, as this board's own are (T-2065).
+        self.ticked_child(id, was_done);
         self.feed.board(by.actor(), "team_update", Some(id));
         self.broadcast();
         Ok(())
@@ -3849,6 +3853,7 @@ impl Daemon {
         let mut updated = t.clone();
         let key = t.short_key.clone();
         let ticket = t.id;
+        let ticked_before = self.ticked_before(ticket);
         if shared.deleted {
             // The body last: a ticket not saved still lists the note.
             updated.notes.retain(|n| n.id != note);
@@ -3858,6 +3863,7 @@ impl Daemon {
             self.subtasks.remove((ticket, note));
             self.team.note_revs.remove(&note);
             self.team_retire_note_attachments(note, |_| true);
+            self.ticked_noted(ticket, ticked_before);
             self.broadcast();
             return Ok(());
         }
@@ -3919,6 +3925,7 @@ impl Daemon {
         }
         self.subtasks.saved(&updated, note, &text);
         *self.board.ticket_mut(ticket).expect("existing ticket") = updated;
+        self.ticked_noted(ticket, ticked_before);
         if unnamed {
             self.team.note_revs.remove(&note);
         } else {
@@ -4814,6 +4821,7 @@ impl Daemon {
             s.on_working = to(&shared.on_working);
             s.on_done = to(&shared.on_done);
             s.on_merged = to(&shared.on_merged);
+            s.on_ticked = to(&shared.on_ticked);
             s.requires_merge = shared.requires_merge;
             s.requires_pipeline = shared.requires_pipeline;
             s.arrives_on = shared.arrives_on;

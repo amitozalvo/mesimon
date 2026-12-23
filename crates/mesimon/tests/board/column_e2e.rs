@@ -72,6 +72,7 @@ fn columns_are_added_renamed_sorted_deleted_and_survive_a_restart() {
     assert_eq!(settings(&board, "TODO").on_working.as_deref(), Some("IN PROGRESS"));
     assert_eq!(settings(&board, "IN PROGRESS").on_done.as_deref(), Some("REVIEW"));
     assert_eq!(settings(&board, "REVIEW").train, TrainReach::Merge);
+    assert_eq!(settings(&board, "REVIEW").on_ticked.as_deref(), Some("DONE"));
     assert!(settings(&board, "DONE").requires_merge && settings(&board, "DONE").reclaim);
     // T-764: a ticket reaches IN PROGRESS and REVIEW by moving, never a mint.
     for name in ["IN PROGRESS", "REVIEW"] {
@@ -308,4 +309,73 @@ fn columns_are_added_renamed_sorted_deleted_and_survive_a_restart() {
 
     let _ = c.request(Command::Shutdown);
     let _ = daemon.join();
+}
+
+/// T-2065: `on_ticked` through the daemon's own loop, which no unit test
+/// runs. A slice's last box is ticked in REVIEW: the slice moves to DONE,
+/// and the story that names it, complete at that moment, moves in the same
+/// pass. A ticket that arrives in REVIEW already complete stays, and the
+/// rule is written to `columns.toml`.
+#[test]
+fn the_last_box_ticked_moves_a_slice_and_the_story_that_names_it() {
+    let fixture = common::TestFixture::new("column-ticked");
+    let repo = fixture.dir.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let paths = fixture.paths(&repo);
+    let sock = paths.orch_sock();
+    let _daemon = fixture.daemon(&repo);
+    wait_until(Duration::from_secs(5), "the daemon's socket", || sock.exists());
+    let mut c = TestClient::connect(&sock);
+    assert!(matches!(
+        c.request(Command::Hello {
+            version: mesimon_core::command::PROTOCOL_VERSION,
+            client: "column-ticked".into()
+        }),
+        Response::Hello { .. }
+    ));
+    let write = |c: &mut TestClient, ticket, note, text: String| match c
+        .request(Command::WriteNote { ticket, note, text, rev: None })
+    {
+        Response::NoteWritten { note: Some(id) } => id,
+        other => panic!("note write: {other:?}"),
+    };
+    let to_review = |c: &mut TestClient, id| {
+        assert!(matches!(
+            c.request(Command::MoveTicket { id, column: "REVIEW".into(), before: None }),
+            Response::Ok
+        ));
+    };
+    let column = |c: &mut TestClient, id| {
+        board_of(c.request(Command::Snapshot)).ticket(id).unwrap().column.clone()
+    };
+
+    let slice = create(&mut c, "TODO", "slice");
+    let story = create(&mut c, "TODO", "story");
+    let early = create(&mut c, "TODO", "ticked before review");
+    let key = board_of(c.request(Command::Snapshot)).ticket(slice).unwrap().short_key.clone();
+    write(&mut c, story, None, format!("## Summary\n- [ ] {key}\n- [x] agreed\n"));
+    let boxes = write(&mut c, slice, None, "## Summary\n- [ ] built\n".into());
+    write(&mut c, early, None, "## Summary\n- [x] built\n".into());
+    for id in [slice, story, early] {
+        to_review(&mut c, id);
+    }
+    assert_eq!(column(&mut c, early), "REVIEW", "complete on arrival is no edge");
+    assert_eq!((column(&mut c, slice), column(&mut c, story)), ("REVIEW".into(), "REVIEW".into()));
+
+    write(&mut c, slice, Some(boxes), "## Summary\n- [x] built\n".into());
+    assert_eq!(column(&mut c, slice), "DONE", "the last box ticked");
+    assert_eq!(column(&mut c, story), "DONE", "its last open box was the slice");
+    assert_eq!(column(&mut c, early), "REVIEW");
+
+    let on_disk = std::fs::read_to_string(repo.join(".mesimon/board/columns.toml")).unwrap();
+    assert!(on_disk.contains("on_ticked = \"DONE\""), "{on_disk}");
+    // The feed is written on the daemon's own clock: both moves say so.
+    let moved = || {
+        std::fs::read_to_string(paths.state_dir.join("activity.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.contains("\"movement_decision\"") && l.contains("\"moved\""))
+            .count()
+    };
+    wait_until(Duration::from_secs(10), "both moves in the feed", || moved() == 2);
 }

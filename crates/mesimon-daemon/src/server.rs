@@ -176,6 +176,7 @@ mod steer;
 mod structure;
 mod subtasks;
 mod teamglue;
+mod ticked;
 mod tiers;
 #[cfg(test)]
 mod train_tests;
@@ -1402,6 +1403,16 @@ pub struct Daemon {
     /// merge is judged where the merge found the ticket (`train_takes`).
     /// Memory only: it speaks for a look in flight across one merge.
     merged_out_of: HashMap<ulid::Ulid, (String, String)>,
+    /// What `on_ticked` has yet to judge (T-2065): the sub-tasks that
+    /// became done and the tickets a note made complete, drained by the
+    /// writer's loop after the turn that queued them (`ticked.rs`).
+    ticked_queue: std::collections::VecDeque<ticked::Ticked>,
+    /// A drain is under way: its own moves queue, and start no second one.
+    ticked_draining: bool,
+    /// The tickets whose last box was ticked while an agent of theirs
+    /// worked or a hand was up, each with the column that happened in.
+    /// Memory only: a restart forgets a hold, and the card stays.
+    ticked_held: HashMap<ulid::Ulid, String>,
     /// Sessions whose running turn is the merged notice's (T-1247), set by
     /// the ack of that paste (`Owed::notice`) and taken by the turn's end or
     /// the next prompt. The board's own sentence moves no card: on DONE's
@@ -2285,7 +2296,13 @@ pub fn run(paths: Paths) -> Result<()> {
     // If the disk refuses shutdown, their workers must still be heard.
     let mut deferred = std::collections::VecDeque::new();
     let mut merge_reads = Vec::new();
+    // Whether the last turn was the tick's, which releases no `on_ticked`
+    // hold: a release may make a gated move, and the tick forks nothing.
+    let mut ticked = true;
     loop {
+        // `on_ticked` (T-2065), for what the last turn ticked or made done:
+        // here, outside every move and every merge's landing.
+        d.ticked_turn(std::mem::replace(&mut ticked, false));
         // A merge's next trip, begun by whatever the last turn handled.
         if let Some(work) = d.merges.take_due() {
             d.off_writer(move || Msg::MergeStep(Box::new(work.run())));
@@ -2410,6 +2427,7 @@ pub fn run(paths: Paths) -> Result<()> {
             Msg::AgentSampled(..) => "agent sampled".into(),
         };
         d.tick_slowest = ("", Duration::ZERO);
+        ticked = matches!(msg, Msg::Tick);
         match msg {
             Msg::AnswerLocated(ticket, id, ms, location) => {
                 d.record_answer_location(ticket, &id, ms, location)
@@ -3059,6 +3077,9 @@ impl Daemon {
             crown_written_for: None,
             crown_landed: Vec::new(),
             merged_out_of: HashMap::new(),
+            ticked_queue: Default::default(),
+            ticked_draining: false,
+            ticked_held: HashMap::new(),
             notice_turns: Default::default(),
             turn_asks: Default::default(),
             turns_open: Default::default(),
@@ -16112,6 +16133,7 @@ impl Daemon {
                         on_working: c.settings.on_working.clone(),
                         on_done: c.settings.on_done.clone(),
                         on_merged: c.settings.on_merged.clone(),
+                        on_ticked: c.settings.on_ticked.clone(),
                         held: self
                             .held_items()
                             .into_iter()
@@ -16740,6 +16762,7 @@ impl Daemon {
         if automatic {
             self.moves.leave();
         }
+        self.ticked_placed(id, &from, by);
         Ok(dest.to_string())
     }
 
@@ -18547,6 +18570,9 @@ impl Daemon {
         // The undo keeps the ticket whole, its hands for the person with it
         // (ruling A); the delete takes the terminal's one undo slot.
         self.archive_undo = None;
+        // A deleted sub-task is an open box to the stories that name it.
+        self.ticked_reopened(id);
+        self.ticked_held.remove(&id);
         let ticket = self.board.tickets.remove(pos);
         for n in &ticket.notes {
             self.subtasks.remove((ticket.id, n.id));
@@ -20779,6 +20805,9 @@ impl Daemon {
         let now = now_iso();
         let author = by.note_author();
         self.open_box_counts.forget(ticket);
+        // Whether every box was ticked, before the write changes the bytes
+        // (T-2065): `on_ticked` moves on the write that ticks the last one.
+        let ticked_before = self.ticked_before(ticket);
         // The Summary's pull requests before the write (T-895): a change in
         // them asks the forge now, not on the minute.
         let summary_before = self.summary_prs_of(ticket);
@@ -20902,6 +20931,7 @@ impl Daemon {
             }
         };
         if matches!(response, Response::NoteWritten { .. }) {
+            self.ticked_noted(ticket, ticked_before);
             if note.is_some() {
                 // A parked seat's review (T-1593) is bound again at its wake
                 // only over the plan note it left: an edit or a deletion of
@@ -23849,6 +23879,7 @@ impl Daemon {
         if self.ticket_stranded(id) {
             return false;
         }
+        let was_done = self.ticked_done(id);
         // An archive closes the person's open hands (ruling 3), and the
         // undo offered for it brings them back exactly (ruling A).
         if let Some(t) = self.board.ticket(id) {
@@ -23862,6 +23893,9 @@ impl Daemon {
         let _ = store::save_ticket(&self.paths, &t);
         self.drop_crown_if(id);
         self.reclaim_on_archive(id);
+        // An archive is done to a story that names the ticket, where a done
+        // column had not said so already (T-2065).
+        self.ticked_child(id, was_done);
         true
     }
 
@@ -24834,6 +24868,7 @@ impl Daemon {
             self.board.sorted_columns().first()?.name.clone()
         };
         let moved = col != t.column;
+        let was_done = self.ticked_done(id);
         let order = match &land {
             Some(pos) => self.order_within(&col, id, pos),
             None if moved => self.order_within(&col, id, &Position::Before(None)),
@@ -24855,6 +24890,8 @@ impl Daemon {
         }
         let t = t.clone();
         let _ = store::save_ticket(&self.paths, &t);
+        // Back on the board outside a done column, it is an open box again.
+        self.ticked_child(id, was_done);
         Some(())
     }
 

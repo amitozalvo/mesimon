@@ -364,6 +364,37 @@ fn a_note_before_its_parent_is_published_only_when_it_can_apply() {
     assert!(b.state().pending_records.is_empty());
 }
 
+/// T-2065: a teammate's note that ticks the last box is the same edge as
+/// this board's own write, and their archive of a sub-task the same done.
+#[test]
+fn a_teammates_tick_and_archive_are_on_ticked_edges() {
+    let mut b = Bed::new();
+    b.d.board.column_mut("TODO").unwrap().settings.on_ticked = Some("REVIEW".into());
+    let (t, n, story, sn) =
+        (ulid::Ulid::new(), ulid::Ulid::new(), ulid::Ulid::new(), ulid::Ulid::new());
+    b.apply(b.record(t, 1, 0, ticket("ticked")));
+    b.apply(b.record(n, 1, 0, project::note_body(t, "## Summary\n- [ ] a".into())));
+    b.d.ticked_turn(false);
+    assert_eq!(b.d.board.ticket(t).unwrap().column, "TODO");
+    b.apply(b.record(n, 2, 0, project::note_body(t, "## Summary\n- [x] a".into())));
+    b.d.ticked_turn(false);
+    assert_eq!(b.d.board.ticket(t).unwrap().column, "REVIEW");
+    // A story that names a second ticket, which the teammate archives.
+    let child = ulid::Ulid::new();
+    b.apply(b.record(child, 1, 0, ticket("child")));
+    let key = b.d.board.ticket(child).unwrap().short_key.clone();
+    b.apply(b.record(story, 1, 0, ticket("story")));
+    b.apply(b.record(sn, 1, 0, project::note_body(story, format!("## Summary\n- [ ] {key}"))));
+    b.d.ticked_turn(false);
+    assert_eq!(b.d.board.ticket(story).unwrap().column, "TODO");
+    let SharedObject::Ticket(mut archived) = ticket("child").object else { unreachable!() };
+    archived.archived = true;
+    b.apply(b.record(child, 2, 0, RecordBody::new(SharedObject::Ticket(archived))));
+    assert!(b.d.board.ticket(child).unwrap().is_archived());
+    b.d.ticked_turn(false);
+    assert_eq!(b.d.board.ticket(story).unwrap().column, "REVIEW");
+}
+
 #[test]
 fn a_deferred_note_cannot_replace_a_later_tombstone() {
     let mut b = Bed::new();

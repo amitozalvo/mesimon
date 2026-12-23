@@ -2563,6 +2563,38 @@ fn golden_column_free_worktree_120() {
     golden("column_free_worktree_120x34", &lines);
 }
 
+/// T-2065: `Last box ticked` under GOING OUT, the cursor on it so its detail
+/// line says what the move waits for, on a wide screen and a small one.
+#[test]
+fn golden_column_last_box_ticked() {
+    for (w, h) in [(120, 30), (80, 24)] {
+        let mut board = fixture(false);
+        board.column_mut("review").unwrap().settings.on_ticked = Some("done".into());
+        let mut app = app_graphite(board);
+        app.cursor_col = 2;
+        app.cursor_row = None;
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        let row = mesimon_core::keymap::column_items(&app.ctx())
+            .iter()
+            .position(|m| m.verb == mesimon_core::keymap::Verb::ColumnOnTicked)
+            .unwrap();
+        if let Mode::ColumnSettings { idx, .. } = &mut app.mode {
+            *idx = row;
+        }
+        let lines = render(&app, w, h);
+        assert!(lines.iter().any(|l| l.contains("COLUMN ∙ REVIEW")), "{lines:?}");
+        let said = lines.iter().find(|l| l.contains("Last box ticked")).expect("the row");
+        assert!(said.contains("moves to done"), "{said}");
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("with nothing left to merge ∙ waits for its agents and hands")),
+            "{lines:?}"
+        );
+        golden(&format!("column_last_box_ticked_{w}x{h}"), &lines);
+    }
+}
+
 /// T-806: on a short screen the column dialog is a window over its rows
 /// that keeps the cursor's in view, as the Settings page is: at the foot,
 /// the door and the sections above it, the top rows scrolled away.

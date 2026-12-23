@@ -34,7 +34,7 @@ BOARD_STEPS = set("""
     person_start helper_start helper_file rebase terminal_capture terminal_close person_note reviewer_notes restart_drop_mod phone_allow phone_deny
     peer_board peer_stop hold_branch free_branch train_on train_off binary_moved
     block_train binary_back restart restart_old_claude restart_mods_off restart_dead_launch
-    async_review restart_plain gate_pipeline gate_off doctor_mcp doctor forge_lab forge_off
+    async_review restart_plain gate_pipeline gate_off ticked_on ticked_off doctor_mcp doctor forge_lab forge_off
     seat_hold seat_free codex_refusal_fixture
 """.split())
 

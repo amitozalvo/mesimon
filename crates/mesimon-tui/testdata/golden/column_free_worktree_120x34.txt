@@ -1,11 +1,10 @@
  BOARD   mesimon › kanban-tui   7 tickets
                   ╭─ COLUMN ∙ IN PROGRESS ───────────────────────────────────────────────────────────╮
-   TODO           │  Description             none                                                    │               1
-                  │                                                                                  │
-   Decay treatment│ LOOK                                                                             │ accent bar  >1y
-                  │  Collapsed               ● off   ○ always   ○ when empty                         │
-   Keymap validato│  Stack                   ● off   ○ under todo                                    │
-                  │  Sort once               newest first                                            │
+   TODO           │                                                                                  │               1
+                  │ LOOK                                                                             │
+   Decay treatment│  Collapsed               ● off   ○ always   ○ when empty                         │ accent bar  >1y
+                  │  Stack                   ● off   ○ under todo                                    │
+   Keymap validato│  Sort once               newest first                                            │
                   │                                                                                  │
                   │ NEW TICKETS                                                                      │
                   │  Filed here              ● on                                                    │
@@ -22,6 +21,7 @@
                   │  Agent starts working    stays                                                   │
                   │  Turn end or plan        stays                                                   │
                   │  Branch merged           stays                                                   │
+                  │  Last box ticked         stays                                                   │
                   │                                                                                  │
                   │ FINISHED TICKETS                                                                 │
                   │  Free worktree           ○ off                                                   │

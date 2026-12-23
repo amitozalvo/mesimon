@@ -2485,6 +2485,8 @@ class Rig:
         # on a pipeline its ticket never runs.
         self.gate_pipeline(False)
         self.await_staging(False)
+        # REVIEW's `on_ticked` is TK1's alone (T-2065), for the same reason.
+        self.on_ticked(False)
         # The crown may watch a ticket a person started (T-712, W1); a board
         # from before T-732 wrote it off.
         if not board.get("crown_watches", True):
@@ -2500,6 +2502,17 @@ class Rig:
             return
         settings = {k: v for k, v in col.items() if k not in ("name", "order")}
         settings["requires_pipeline"] = on
+        self.wire.request({"cmd": "set_column_settings", "name": "REVIEW", "settings": settings})
+
+    def on_ticked(self, on):
+        """REVIEW's `Last box ticked` rule (T-2065), to DONE or off."""
+        col = next(c for c in self.board()["columns"] if c["name"] == "REVIEW")
+        want = "DONE" if on else None
+        if col.get("on_ticked") == want:
+            return
+        settings = {k: v for k, v in col.items() if k not in ("name", "order", "on_ticked")}
+        if want:
+            settings["on_ticked"] = want
         self.wire.request({"cmd": "set_column_settings", "name": "REVIEW", "settings": settings})
 
     def await_staging(self, on):
@@ -4744,6 +4757,11 @@ responses = [{{kind = "answer", text = "{choice}", note = "{extra}", revision = 
             # H1 (T-749): REVIEW refuses a ticket whose pipeline has not
             # passed, so a turn's end in IN PROGRESS is held there.
             self.gate_pipeline(what == "gate_pipeline")
+            return True
+        if what in ("ticked_on", "ticked_off"):
+            # TK1 (T-2065): REVIEW sends a ticket on when its last box is
+            # ticked, so get_ticket's automove carries on_ticked there.
+            self.on_ticked(what == "ticked_on")
             return True
         if what == "doctor_mcp":
             out = subprocess.run([self.bin, "doctor", "--mcp"], cwd=self.repo, capture_output=True,

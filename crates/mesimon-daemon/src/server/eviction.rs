@@ -107,7 +107,12 @@ impl Daemon {
             leg.branch_oid = f.tip.clone();
             judged.push(f.clone());
         }
-        if !worktree::aggregate(&judged).merged {
+        // A branch that never left its cut has nothing unmerged (T-2065),
+        // as the DONE gate reads it (`leg_lands`): a ticket with no commits
+        // of its own, moved here by `on_ticked` or by hand, frees its tree
+        // too. The worker still refuses a moved tip and a dirty tree.
+        let untouched = judged.iter().all(|f| !f.touched());
+        if !untouched && !worktree::aggregate(&judged).merged {
             return Err("branch is not merged".into());
         }
         Ok((b, legs))
@@ -406,6 +411,53 @@ mod tests {
         assert!(!outcome.evicted);
         assert!(outcome.trouble.as_deref().unwrap_or_default().contains("branch changed"));
         assert!(path.join("file").exists());
+    }
+
+    /// T-2065: a branch still at its cut has nothing unmerged, so its tree
+    /// is freed as a merged one is. The worker's own checks stand: a dirty
+    /// tree is kept, and a branch past its cut is refused as before.
+    #[test]
+    fn an_untouched_tree_is_freed_clean_and_kept_dirty() {
+        for dirty in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut d, id, rx) = bed(dir.path());
+            let b = d.worktrees[&id].clone();
+            let at = |tip: &str| {
+                vec![worktree::RepoFlags {
+                    name: String::new(),
+                    base_oid: b.base_oid.clone(),
+                    tip: tip.into(),
+                    ..Default::default()
+                }]
+            };
+            let judge = |d: &mut Daemon| {
+                d.column_evictions.get_mut(&id).unwrap().due = Instant::now();
+                d.process_column_evictions();
+            };
+            d.wt_repos.insert(id, at("moved"));
+            judge(&mut d);
+            assert_eq!(refusal(&d, id), "worktree kept: branch is not merged");
+            d.wt_repos.insert(id, at(&b.base_oid));
+            if dirty {
+                std::fs::write(b.path.join("stray"), "kept").unwrap();
+            }
+            judge(&mut d);
+            assert!(d.column_evictions[&id].probing, "admitted, unmerged and untouched");
+            let empty: Result<Vec<std::path::PathBuf>, ()> = Ok(Vec::new());
+            d.absorb_evictions(Some(&[]), Some(&empty));
+            let outcome = loop {
+                match rx.recv_timeout(Duration::from_secs(20)).expect("the worker reports") {
+                    Msg::ColumnEvicted { ticket, outcome } if ticket == id => break outcome,
+                    _ => {}
+                }
+            };
+            assert_eq!(outcome.evicted, !dirty, "{:?}", outcome.trouble);
+            assert_eq!(b.path.exists(), dirty);
+            if dirty {
+                let why = outcome.trouble.unwrap_or_default();
+                assert!(why.contains("uncommitted changes or untracked files"), "{why}");
+            }
+        }
     }
 
     /// T-1147: a workspace's legs fold as the card's do. A leg the branch

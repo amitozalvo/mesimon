@@ -87,6 +87,7 @@ fn move_label(key: &str) -> Option<&'static str> {
         "on_working" => "When an agent starts",
         "on_done" => "When a turn ends or a plan arrives",
         "on_merged" => "After its branch merges",
+        "on_ticked" => "After its last box is ticked",
         _ => return None,
     })
 }
@@ -375,7 +376,7 @@ fn act(key: &str, after: &str) -> Option<String> {
     Some(match key {
         "train" if after == "auto-merge" => "merges branches".into(),
         "train" => "asks agents to rebase".into(),
-        "on_working" | "on_done" | "on_merged" => format!("moves tickets to {after}"),
+        key if MOVES.contains(&key) => format!("moves tickets to {after}"),
         "arrives_on" => format!("takes in tickets by itself ({after})"),
         "arrives_env" => format!("takes in tickets deployed to {after}"),
         "free_worktree" => "frees merged worktrees".into(),
