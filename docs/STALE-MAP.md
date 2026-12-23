@@ -70048,7 +70048,8 @@ answer again after the restart.
 - **The ticket page says it.** The state line of a ticket whose start hold stands reads
   `created … by Claude ∙ waits for your start` (`ui::ticket::START_HOLD`), gone once the owner
   starts it. No golden changed.
-- **Tests.** Daemon, twelve more in `assistants/tests/operations.rs`, each red on `98caa6f4`:
+- **Tests.** Daemon, twelve more in `assistants/tests/operations.rs` (not run against
+  `98caa6f4`: they use the new ledger fields and would not compile there):
   `a_restart_reads_the_panes_before_it_frees_a_seat_or_a_merge_hold`,
   `a_launch_nothing_remembers_keeps_its_merge_hold_and_reads_unknown`,
   `a_matched_session_that_already_exited_reads_applied`,
@@ -70063,3 +70064,5 @@ answer again after the restart.
   `a_ledger_with_fields_missing_reads_and_bars_nothing`. TUI:
   `ticket_page_names_the_assistant_that_filed_and_says_it_waits`. The staged-agy cases drive
   `agy_published` on a record laid by hand; no agy e2e was added.
+- **Walk.** Four rows on `ci/demo/testboard ticket-page`, in the ticket's `Walk` note: the
+  page's line before and after a restart, the owner's `enter start agent`, and `t`.
