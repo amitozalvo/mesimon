@@ -89,6 +89,8 @@ def validate_case(case):
         fail(f"unknown workspace {case['workspace']!r}")
     if not isinstance(uncrowned, bool):
         fail("uncrowned must be a boolean")
+    if not isinstance(case.get("imported", False), bool):
+        fail("imported must be a boolean")
     if guard not in (None, "fixture", "train_off"):
         fail(f"unknown merge_guard {guard!r}")
     if (guard or uncrowned) and case["workspace"] != "worktree":

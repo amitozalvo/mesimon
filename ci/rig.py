@@ -2600,7 +2600,15 @@ class Rig:
         return [s for s in self.board()["sessions"] if s["ticket"] == test["ticket"]]
 
     def file_one(self, test, title):
-        tid = self.wire.create_ticket(test.get("column", "TODO"), title)
+        if test.get("imported"):
+            # As a person takes another board's ticket in (T-1954): its words
+            # are from outside, so its agent is the person's to start.
+            tid = self.wire.request({
+                "cmd": "import_ticket", "column": test.get("column", "TODO"),
+                "content": {"title": title, "notes": []},
+                "origin": {"source": ulid(), "item": ulid()}})["id"]
+        else:
+            tid = self.wire.create_ticket(test.get("column", "TODO"), title)
         if "worker_model" in test:
             name = "rig-" + test["id"].lower()
             existing = next((t for t in self.board()["tiers"] if t["name"] == name), None)

@@ -123,6 +123,10 @@ impl Daemon {
         }
         let key = rec.seat_key();
         if self.queued.iter().any(|q| q.key() == key) {
+            // The person asks for the wake that waits there: theirs now.
+            for q in self.queued.iter_mut().filter(|q| q.key() == key) {
+                q.wakes_for = None;
+            }
             return Some(self.drain_ask_and_reply(key, "wake", false));
         }
         Some(self.enqueue_ask(key, QueuedSeat::Wake(id), String::new(), false, false))

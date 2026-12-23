@@ -1212,6 +1212,11 @@ impl CrownWake {
         self.unstarted.is_some() && !self.helper.is_empty()
     }
 
+    #[cfg(test)]
+    pub(super) fn unstarted_words(&self) -> &str {
+        self.unstarted.as_deref().unwrap_or_default()
+    }
+
     pub(super) fn clear_hold_age(&self) {
         self.held_since.set(None);
     }
@@ -5066,12 +5071,17 @@ impl Daemon {
     /// ` reviewer ∙ fable`, which agent of its ticket a helper's news
     /// is of; nothing for a primary's.
     pub(super) fn helper_words(&self, seat: SeatKey) -> String {
-        seat.helper.and_then(|id| self.helper_slot(id)).map_or_else(String::new, |slot| {
-            let tier = self.tier_book().get(&slot.tier).map_or(slot.tier, |t| t.name);
-            let scrub = mesimon_core::text::scrub_text;
-            let (role, tier) = (scrub(&slot.role), scrub(&tier));
-            format!(" {role} ∙ {tier}")
-        })
+        seat.helper
+            .and_then(|id| self.helper_slot(id))
+            .map_or_else(String::new, |slot| self.slot_words(&slot))
+    }
+
+    /// `helper_words` of a slot at hand: a start's helper is known by the
+    /// start alone.
+    pub(super) fn slot_words(&self, slot: &HelperSlot) -> String {
+        let tier = self.tier_book().get(&slot.tier).map_or(slot.tier.clone(), |t| t.name);
+        let scrub = mesimon_core::text::scrub_text;
+        format!(" {} ∙ {}", scrub(&slot.role), scrub(&tier))
     }
 
     /// Every wake owed, in the order they happened, each with what changed

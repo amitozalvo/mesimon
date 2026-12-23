@@ -449,6 +449,9 @@ impl Daemon {
             ));
         }
         if asleep {
+            if let Some(message) = self.crown_start_refusal(seat.ticket) {
+                return Err(message);
+            }
             if self.pending_resumes.iter().any(|r| r.session == id) {
                 return Err(format!("{who} already has a wake pending"));
             }
@@ -484,7 +487,8 @@ impl Daemon {
             };
             return Ok(self.helper_receipt(seat, key.into(), up, asleep, prompt, seen));
         }
-        let reply = self.resume_session_for(id, false, false, self.resume_cause(id));
+        let reply = self
+            .waking_for(own, id, |d| d.resume_session_for(id, false, false, d.resume_cause(id)));
         self.persist_and_notify();
         let started = match reply {
             Response::Spawned { .. } => true,
@@ -628,6 +632,13 @@ impl Daemon {
         // empty seat is `start_agent`'s (T-412), never a start on
         // the crown's words — the title is the person's prompt.
         let seat = self.seat_at(target);
+        // Words to a seat with no pane start or wake its agent, which a
+        // ticket whose words came from outside keeps for the person (T-1954).
+        if !matches!(seat, QueuedSeat::Pane(_)) {
+            if let Some(message) = self.crown_start_refusal(target.ticket) {
+                return Response::Err { message };
+            }
+        }
         if matches!(seat, QueuedSeat::Start(..)) {
             return Response::Err {
                 message: format!("{key} has no agent to receive the words; start_agent first"),

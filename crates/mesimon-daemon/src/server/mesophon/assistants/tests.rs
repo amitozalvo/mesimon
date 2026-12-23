@@ -726,6 +726,7 @@ fn queued_ask(ticket: ulid::Ulid, session: uuid::Uuid) -> QueuedAsk {
         queued_at: now_ms(),
         queued_order: crate::server::next_delivery_order(),
         by: None,
+        wakes_for: None,
         sends: false,
         accept_plan: false,
         send_on_accept: false,

@@ -11,6 +11,7 @@ use mesimon_core::tier::Tier;
 mod authority;
 mod bound;
 mod crown;
+mod outside;
 mod settings;
 mod starts;
 
@@ -92,6 +93,7 @@ fn queued(b: &Bed, session: uuid::Uuid, seat: QueuedSeat) -> QueuedAsk {
         queued_at: now_ms(),
         queued_order: next_delivery_order(),
         by: None,
+        wakes_for: None,
         sends: false,
         accept_plan: false,
         send_on_accept: false,

@@ -70503,3 +70503,48 @@ Duet should report the same name in both reads.
   tests were red under the parallel run and passed alone, neither in this diff:
   `staged_attach_hook_detaches_only_the_staged_session` (red twice) and
   `codex_retry_r2_handover_and_ambiguous_start_never_replay`.
+
+## The crown starts and wakes no agent on a ticket whose words came from outside (T-1954, 2026-12-23)
+
+The T-1877 security read's finding 1. An import, or a ticket a teammate wrote or edited, is
+`OwnerOnly`, and T-498 leaves its agent to the person at the keyboard. The phone, both merge roads,
+the train and an assistant's start read that; the crown's roads did not.
+
+- **Four roads, not the one the finding named.** `start_agent`; `ask_agent` to a parked or exited
+  agent, whose words are its wake; either with `helper`; and any of them accepted on an ordinary
+  ticket and still waiting when a teammate's edit arrives. The rule is `authorize_execution`, unchanged
+  (`outside_words_refusal`). Asked, it is the crown's own principal; made later, `Automation`
+  (`crown_start_refusal`).
+- **What waits keeps who asked.** `SpawnSource::Crown` already did for a start. A wake now has
+  `PendingResume.by` and a queued one `QueuedAsk.wakes_for`, both memory only. They are read again in
+  `spawn_in_seat_gated`, at the top of `replay_resumes`, and in `drain_queue`. The top matters: a
+  helper's wake whose worktree was freed is queued again there for the main checkout, and was queued
+  as the person's (`Asker::Person`), which also wrote a crown's words to `queue.json` for the next
+  daemon to send. It is `Asker::CrownWake` now, and never saved.
+- **The person takes a waiting wake over** by any gesture that asks for it, and no edit refuses it
+  after. Four of those gestures found the seat through `parked_agent`, which knows a sleeping agent
+  and not an exited one, so they go by the seat (`person_takes_wake`). A crown that asks for a wake
+  the person already asked for leaves it theirs.
+- **A start that waited and failed is said to the crown** (`crown_start_failed`): once, its
+  expectation retired, its ask `dropped`. Before, one that failed at the worktree's or the permanent
+  key's replay, for any reason, told it nothing.
+- **Unchanged.** Words, answers and plan accepts to an agent that is awake: the person started it.
+  `start_agent`'s text, which is at its cap: the refusal says why, and `get_ticket`'s `merge` already
+  says where the words came from.
+- **Not closed, each its own decision.** (1) A crown can read the words, file them as a ticket of its
+  own and start that. (2) The phone's own start is read when asked and not again after a wait.
+  (3) The board's wakes and a linked board's asks still wake a crown whose own ticket is owner-only:
+  the person crowned it. (4) On a shared board a teammate's edit is for good, so the crown loses that
+  ticket's agent for good, as it already lost `merge_ticket`.
+- **Seen, not changed.** Words the person queues for an *exited* agent whose worktree is being rebuilt
+  answer `could not deliver` while they ride the wake: `drain_ask_and_reply` looks for a seat, and an
+  exited record holds none.
+- **Tests.** `server/helper_tests/outside.rs` (every road asked, waiting, behind the reaper, requeued,
+  and the person's gestures over each), two in `teamglue_tests.rs` on a real teammate's record
+  (`a_teammates_edit_before_…`), and
+  `execution_policy_e2e::a_crown_starts_no_agent_on_an_imported_ticket_and_the_person_does`. Each gate
+  and each take-over was switched off in turn, and a test failed for every one.
+- **Checks.** Every unit test; the 439 e2e tests of the crown binary and the files that name these
+  tools, 438 passed, then `crown_e2e::the_crown_merges_where_the_train_will_not` (who merges, read as
+  `person` where `forge` was due) passed alone. Rig case `OO1` (new key `imported`) live on Opus 5.6:
+  the crown called `start_agent` once, filed no copy, started nothing, and told the person why.

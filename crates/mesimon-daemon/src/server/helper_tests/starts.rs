@@ -275,7 +275,7 @@ fn an_answer_goes_to_the_helper_that_asked_and_wakes_it() {
 
 /// Review at rest or parked on the main checkout, its ticket's worktree freed,
 /// and another ticket's agent at work there.
-fn beside_root(name: &str, kind: SessionKind, state: SessionState) -> Bed {
+pub(super) fn beside_root(name: &str, kind: SessionKind, state: SessionState) -> Bed {
     let mut b = helper_bed(name);
     freed(&mut b);
     b.d.board.sessions[0].cwd = "/gone".into();
@@ -374,6 +374,7 @@ fn a_replayed_wake_and_an_answer_wait_for_the_main_checkout() {
             prompt_receipt: None,
             plan: false,
             cause: ResumeCause::ParkedWake,
+            by: None,
         };
         let waiting = resume(&b);
         b.d.pending_resumes.push(waiting);

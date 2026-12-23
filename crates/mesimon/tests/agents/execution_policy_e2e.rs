@@ -3,7 +3,7 @@
 
 use crate::common;
 use common::*;
-use mesimon_core::board::{ExecutionPolicy, WorkspaceStrategy};
+use mesimon_core::board::{ExecutionPolicy, SessionKind, WorkspaceStrategy};
 use mesimon_core::command::{Command, Response};
 use mesimon_core::content::{ImportOrigin, TicketContent};
 use mesimon_core::Principal;
@@ -125,4 +125,73 @@ fn owner_only_import_is_inert_and_copies_keep_the_restriction() {
     assert!(c.board().ticket(id).is_none());
     let _ = c.request(Command::Shutdown);
     daemon.join().unwrap();
+}
+
+/// T-1954: a crowned agent's `start_agent` on an imported ticket is refused in
+/// words that say why, with no session, worktree or budget taken, and an
+/// ordinary ticket beside it starts. The person's own start then runs.
+#[test]
+fn a_crown_starts_no_agent_on_an_imported_ticket_and_the_person_does() {
+    let Some(h) = Harness::boot_with_env(
+        "crown_import",
+        Some(RECORDING_STUB),
+        &[("MESIMON_NO_TAG_SEED", "1"), ("MESIMON_PANE_QUIET_MS", "600000")],
+    ) else {
+        return;
+    };
+    init_repo(&h.repo, "a.txt", "hello\n");
+    let mut c = h.client("crown_import");
+    let crown = c.create_ticket("coordinate");
+    let ours = c.create_ticket("filed here");
+    let import = Command::ImportTicket {
+        column: "TODO".into(),
+        content: TicketContent { title: "Incoming question".into(), notes: vec!["Look.".into()] },
+        origin: ImportOrigin { source: ulid::Ulid::new(), item: ulid::Ulid::new() },
+    };
+    let (theirs, key) = match c.request(import) {
+        Response::Imported { id, key, created: true } => (id, key),
+        other => panic!("{other:?}"),
+    };
+    let session = c.spawn_claude(crown);
+    assert!(matches!(c.request(Command::CrownTicket { id: crown }), Response::Ok));
+    let start = |c: &mut TestClient, key: &str| {
+        let seen = c.agent_read(session, key).unwrap().seen;
+        c.send(
+            Principal::Agent { session },
+            Command::AgentStartTicket {
+                key: key.into(),
+                seen,
+                plan: false,
+                tier: None,
+                workspace: Some("worktree".into()),
+                expect_secs: None,
+            },
+        )
+    };
+    match start(&mut c, &key) {
+        Response::Err { message } => {
+            assert!(message.contains(&key) && message.contains("came from outside"), "{message}");
+            assert!(message.contains("only the person starts"), "{message}");
+        }
+        other => panic!("the crown's start of an import: {other:?}"),
+    }
+    let ordinary = c.key_of(ours);
+    let started = start(&mut c, &ordinary);
+    assert!(matches!(started, Response::AgentStarted { .. }), "{started:?}");
+    wait_until(std::time::Duration::from_secs(15), "the ordinary ticket's agent", || {
+        c.board().live_agent(ours).is_some()
+    });
+    assert!(c.board().live_agent(theirs).is_none(), "nothing came up on the import");
+
+    let person = c.request(Command::SpawnSession {
+        ticket: theirs,
+        kind: SessionKind::Claude,
+        submit_prompt: true,
+        plan: false,
+    });
+    assert!(!matches!(person, Response::Err { .. }), "{person:?}");
+    wait_until(std::time::Duration::from_secs(15), "the person's start", || {
+        c.board().live_agent(theirs).is_some()
+    });
+    assert_eq!(c.board().live_agent(theirs).unwrap().started_by, None);
 }

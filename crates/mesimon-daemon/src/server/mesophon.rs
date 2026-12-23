@@ -19242,6 +19242,7 @@ mod keys_resume_tests {
             queued_at: now_ms(),
             queued_order: crate::server::next_delivery_order(),
             by: None,
+            wakes_for: None,
             sends: false,
             accept_plan: false,
             send_on_accept: false,

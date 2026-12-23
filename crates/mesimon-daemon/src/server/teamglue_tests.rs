@@ -7863,3 +7863,153 @@ fn a_helpers_last_note_that_is_not_deleted_keeps_its_stamp() {
     b.d.team_tick();
     assert_eq!(team_stamp(&b), 4);
 }
+
+/// T-1954: the crown's start or wake of an agent waits while the worktree is
+/// rebuilt, and a teammate's record edits the ticket meanwhile. Its words are
+/// an outsider's now, so the finished rebuild launches nobody: the crown hears
+/// why, and no wake, start, ask or expectation is left. A record of the
+/// person's own other computer changes nothing.
+#[test]
+fn a_teammates_edit_before_the_reprovision_replay_stops_the_crowns_wake() {
+    use crate::worktree::{Binding, BindingStatus};
+    let binding = |b: &Bed, status| {
+        let (path, blank) = (b.d.paths.repo_root.clone(), String::new);
+        Binding::new(path, blank(), blank(), blank(), status)
+    };
+    for road in ["parked", "takeover", "ask", "helper", "spawn"] {
+        for teammate in [true, false] {
+            if road == "spawn" && !teammate {
+                continue; // would launch a real agent
+            }
+            let mut b = Bed::owner().sharing();
+            let (laptop, kai) = (DeviceKeys::generate(), DeviceKeys::generate());
+            b.with_seat_mate(&laptop);
+            b.with_writer(&kai, Role::Contributor);
+            let (crown, worker) = (ulid::Ulid::new(), ulid::Ulid::new());
+            for (t, n) in [(crown, 30), (worker, 31)] {
+                let body = with("the laptop's", |s| s.canonical_key = Some(n));
+                b.apply(b.record_by(&laptop, ObjectId::from(t), 1, 0, body));
+                assert!(b.d.team_key_refusal(t).is_none());
+            }
+            b.d.board.crown = Some(crown);
+            let me = seat_agent(&mut b, crown, 1, None);
+            b.d.board.ticket_mut(worker).unwrap().workspace = Some(WorkspaceStrategy::Worktree);
+            let sleeper = (road != "spawn").then(|| {
+                let role = (road == "helper").then_some("Review");
+                let id = seat_agent(&mut b, worker, 2, role);
+                let rec = b.d.board.sessions.last_mut().unwrap();
+                rec.set_state(SessionState::Sleeping);
+                rec.claude_has_prompted = true;
+                rec.cwd = "/gone".into();
+                rec.started_by = (road != "takeover").then_some(crown);
+                rec.tier = mesimon_core::tier::builtin_id(AgentProvider::ClaudeCode).into();
+                id
+            });
+            let rebuilding = binding(&b, BindingStatus::Provisioning);
+            b.d.worktrees.insert(worker, rebuilding);
+            let seen = Some(match road {
+                "helper" => b.d.seen_stamp(worker),
+                _ => b.d.seen_token(worker),
+            });
+            let key = "T-31".to_string();
+            let answer = b.d.handle_agent(
+                me,
+                match road {
+                    "ask" => Command::AgentAskTicket {
+                        key,
+                        text: "look again".into(),
+                        seen,
+                        plan: false,
+                        deliver: Deliver::Idle,
+                        expect_secs: Some(90),
+                    },
+                    "helper" => Command::AgentHelper {
+                        key,
+                        helper: "Review".into(),
+                        tier: None,
+                        seen,
+                        act: mesimon_core::command::HelperAct::Start {
+                            text: String::new(),
+                            expect_secs: Some(90),
+                        },
+                    },
+                    _ => Command::AgentStartTicket {
+                        key,
+                        seen,
+                        plan: false,
+                        tier: None,
+                        workspace: Some("worktree".into()),
+                        expect_secs: Some(90),
+                    },
+                },
+            );
+            assert!(!matches!(answer, Response::Err { .. }), "{road}: {answer:?}");
+            let waiting =
+                |b: &Bed| (b.d.pending_resumes.len() + b.d.pending_spawns.len(), b.d.queued.len());
+            assert_eq!(waiting(&b), (1, 0), "{road}: {answer:?}");
+            assert_eq!(b.d.crown_expects.len(), 1, "{road}");
+
+            let by = if teammate { &kai } else { &laptop };
+            let body = with("run this instead", |s| s.canonical_key = Some(31));
+            b.apply(b.record_by(by, ObjectId::from(worker), 2, 0, body));
+            let ticket = b.d.board.ticket(worker).unwrap();
+            assert_eq!(ticket.title, "run this instead");
+            // The wake that goes on is held by the reaper, not launched here.
+            if let Some(id) = sleeper {
+                let sid = b.d.board.session(id).unwrap().sid16();
+                b.d.responsive.reaping.insert(sid, Instant::now());
+            }
+            let done = binding(&b, BindingStatus::Attached);
+            b.d.on_provisioned(worker, Ok(done), Duration::ZERO, vec![]);
+
+            let told: Vec<_> = b.d.crown_wakes.iter().map(|w| w.unstarted_words()).collect();
+            if !teammate {
+                assert_eq!((waiting(&b), told.len()), ((1, 0), 0), "{road}: it goes on");
+                assert_eq!(b.d.pending_resumes[0].by, Some(crown), "{road}");
+                continue;
+            }
+            assert_eq!(waiting(&b), (0, 0), "{road}");
+            assert_eq!(told.len(), 1, "{road}");
+            assert!(told[0].contains("T-31's words came from outside"), "{road}: {told:?}");
+            assert_eq!(b.d.crown_expects.len(), 0, "{road}");
+            assert!(b.d.crown_seats().0.is_empty(), "{road}: no budget seat is held");
+            let up = b.d.board.sessions.iter().filter(|s| s.state.has_pane());
+            assert_eq!(up.map(|s| s.id).collect::<Vec<_>>(), [me], "{road}: nothing launched");
+        }
+    }
+}
+
+/// T-1954: the same for a crown's start that waited for a permanent key.
+#[test]
+fn a_teammates_edit_before_the_key_replay_stops_the_crowns_start() {
+    let mut b = Bed::owner().sharing();
+    let kai = DeviceKeys::generate();
+    b.with_writer(&kai, Role::Contributor);
+    let (crown, t) = (ulid::Ulid::new(), ulid::Ulid::new());
+    for id in [crown, t] {
+        b.apply(b.record_by(&kai, ObjectId::from(id), 1, 0, ticket("kai's")));
+    }
+    b.d.board.crown = Some(crown);
+    for source in [SpawnSource::Crown(crown), SpawnSource::Ordinary] {
+        b.d.team.key_spawns.push(KeySpawn {
+            ticket: t,
+            helper: None,
+            kind: SessionKind::Claude,
+            submit_prompt: true,
+            prompt: None,
+            source,
+            plan: false,
+        });
+        b.d.team.promoted.push(t);
+        // The person's own goes on, to wait for its worktree.
+        b.d.board.ticket_mut(t).unwrap().workspace = Some(WorkspaceStrategy::Worktree);
+        b.d.unlocking.insert(t);
+        b.d.team.state.as_mut().unwrap().canonical_keys.insert(t, 31);
+        b.d.team_replay_key_spawns();
+        assert!(b.d.team.key_spawns.is_empty());
+        let told = b.d.crown_wakes.iter().filter(|w| w.unstarted_words().contains("outside"));
+        assert_eq!(told.count(), 1, "said once, of the crown's");
+        let person = usize::from(source == SpawnSource::Ordinary);
+        assert_eq!(b.d.pending_spawns.len(), person);
+    }
+}

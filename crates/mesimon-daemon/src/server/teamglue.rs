@@ -4480,7 +4480,9 @@ impl Daemon {
                 .partition(|s| promoted.contains(&s.ticket));
         self.team.key_spawns = waiting;
         for s in ready {
-            let _ = self.spawn_in_seat(
+            let seat = HelperSlot::key(s.ticket, s.helper.as_ref());
+            let helper = s.helper.as_ref().map_or_else(String::new, |h| self.slot_words(h));
+            let answer = self.spawn_in_seat(
                 s.ticket,
                 s.helper,
                 s.kind,
@@ -4489,6 +4491,10 @@ impl Daemon {
                 s.source,
                 s.plan,
             );
+            if let (Response::Err { message }, Some(crown)) = (answer, s.source.started_by()) {
+                self.feed.board("daemon", "spawn_replay_failed", Some(s.ticket));
+                self.crown_start_failed(crown, seat, &helper, &message);
+            }
         }
     }
 
