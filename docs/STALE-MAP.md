@@ -70367,7 +70367,9 @@ The relay's own test runs this flow through the real `mesimon daemon`
   only what is proven, and `Had` which merges the arrival stood on and where each was: it silences the
   same environment until a PR the ticket waits for is open, one merged since counts, or a deployment
   came or went. It is written only while the proof is gone; else the set says it. An arrival still
-  held back was not had.
+  held back was not had. Its merges are keyed by the path in lower case, and `carry` and `unlisted`
+  match a path in any case: a respelled repository stood beside itself and arrived again.
+  `ticket_set` still tells two spellings apart, since a leg finds its PR by its own remote's.
 - **Its address is matched as the forge routes it** (`forge::same_address`: shape, host, path in any
   case, number). By its letters, `/Web/` for `/web/` gave the hold back, and the old spelling's return
   was a second arrival. A PR bound by the ticket's last reading alone is matched so too (`holds`): by

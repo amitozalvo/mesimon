@@ -748,8 +748,8 @@ pub fn remark(set: &mut [Pr], marks: &[String]) {
     }
 }
 
-/// A merged PR as an arrival had stood on it: its repository, number and
-/// merge commit.
+/// A merged PR as an arrival had stood on it: its repository in lower case,
+/// as the forges route it in any, its number and its merge commit.
 type MergeKey = (String, u64, String);
 
 /// An arrival in one environment the ticket has had, whose proof has lapsed
@@ -768,7 +768,7 @@ pub struct Had {
 
 impl Had {
     fn key(p: &Pr) -> MergeKey {
-        (p.repo.clone(), p.number, p.merge_oid.clone())
+        (p.repo.to_ascii_lowercase(), p.number, p.merge_oid.clone())
     }
 
     fn of(env: &str, set: &[Pr]) -> Self {
@@ -1981,8 +1981,10 @@ fn github_pr(r: &RepoQuery, number: u64, timeout: Duration) -> Result<Pr, OneErr
 /// it is gone.
 pub fn unlisted<'a>(held: &'a [Pr], listed: &[Pr], full: &HashSet<String>) -> Vec<&'a Pr> {
     held.iter()
-        .filter(|h| full.contains(&h.repo))
-        .filter(|h| !listed.iter().any(|p| p.repo == h.repo && p.number == h.number))
+        .filter(|h| full.iter().any(|path| path.eq_ignore_ascii_case(&h.repo)))
+        .filter(|h| {
+            !listed.iter().any(|p| p.number == h.number && p.repo.eq_ignore_ascii_case(&h.repo))
+        })
         .collect()
 }
 
@@ -3468,11 +3470,14 @@ pub fn load_or_recover(paths: &Paths) -> (ForgeFile, Vec<Notice>, bool) {
 /// the pass did not list. A forge that did not answer said nothing, and a
 /// card does not lose its PRs to a timeout, nor a loaded set to the first
 /// pass after a restart. An open PR whose pipeline read failed keeps the
-/// pipeline last read at the same head: unknown is no news.
+/// pipeline last read at the same head: unknown is no news. A repository
+/// answers for its path in any case (T-2055), or one spelled another way
+/// since would stand beside itself.
 pub fn carry(old: Option<&[Pr]>, new: Vec<Pr>, answered: &HashSet<&str>) -> Vec<Pr> {
     let Some(old) = old else { return new };
-    let kept = old.iter().filter(|p| !answered.contains(p.repo.as_str())).cloned();
-    let mut set: Vec<Pr> = new.into_iter().filter(|p| answered.contains(p.repo.as_str())).collect();
+    let heard = |p: &Pr| answered.iter().any(|path| path.eq_ignore_ascii_case(&p.repo));
+    let kept = old.iter().filter(|p| !heard(p)).cloned();
+    let mut set: Vec<Pr> = new.into_iter().filter(heard).collect();
     for p in set.iter_mut().filter(|p| p.state.is_open() && p.pipeline == Pipeline::Unknown) {
         let last = old.iter().find(|o| {
             o.repo == p.repo

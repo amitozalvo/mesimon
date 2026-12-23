@@ -787,6 +787,39 @@ fn only_a_change_on_the_forge_makes_a_had_arrival_news() {
     }
 }
 
+/// A repository spelled another way while its proof is lapsed is the same
+/// one: its rows are not kept beside the new ones, a PR a full list cut off
+/// is still asked for, and the deployment that was there is no arrival, in
+/// that spelling or back in the first.
+#[test]
+fn a_repository_spelled_another_way_keeps_the_arrival_had() {
+    use std::collections::HashSet;
+    let row = |repo: &str, n: u64, deployed: &[&str], lacks: bool| {
+        let mut p = pr(n, Merged, "h", deployed);
+        p.repo = repo.into();
+        p.url = format!("https://github.com/{repo}/pull/{n}");
+        p.lacks = lacks.then(|| "production".to_string()).into_iter().collect();
+        p
+    };
+    let set = |web: &str, proven: bool| {
+        vec![row(web, 3, &["production"], false), row("o/app", 1, &[], proven)]
+    };
+    let mut state = crate::forge::State::default();
+    let t = ulid::Ulid::new();
+    let mut old = set("o/web", true);
+    for (web, proven) in [("o/Web", false), ("o/Web", true), ("o/web", false), ("o/web", true)] {
+        let answered = HashSet::from([web, "o/app"]);
+        let new = crate::forge::carry(Some(&old), set(web, proven), &answered);
+        let mut edge = crate::forge::edge(&old, &new, &[], true);
+        state.had_already(t, &old, &new, &mut edge);
+        assert_eq!((new.len(), edge.deployed), (2, vec![]), "{web}, proven {proven}");
+        old = new;
+    }
+    let full = HashSet::from(["o/Web".to_string()]);
+    let cut = |listed: &[Pr]| crate::forge::unlisted(&old, listed, &full).len();
+    assert_eq!((cut(&[]), cut(&set("o/Web", true))), (1, 0));
+}
+
 /// An open MR taken back is waited for again, so setting it aside once more
 /// is an arrival of its own, on what is proven by then: the merge alone,
 /// while the older `app` runs and the newer one is aside.
