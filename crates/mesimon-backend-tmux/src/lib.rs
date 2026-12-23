@@ -777,19 +777,30 @@ impl TmuxBackend {
             return self.send_text(sid16, prefix);
         }
         let buffer = self.load_paste_buffer(text)?;
+        self.paste_loaded(sid16, prefix, &buffer)
+    }
+
+    /// `paste_text`'s keys for words `load_paste_buffer` holds already.
+    pub fn submit_loaded(&self, sid16: &str, buffer: &str) -> Result<()> {
+        self.paste_loaded(sid16, "", buffer)?;
+        self.send_enter(sid16)
+    }
+
+    pub fn drop_paste_buffer(&self, buffer: &str) {
+        let _ = self.run(&["delete-buffer", "-b", buffer]);
+    }
+
+    fn paste_loaded(&self, sid16: &str, prefix: &str, buffer: &str) -> Result<()> {
         let mut keys = Vec::new();
         if !prefix.is_empty() {
             keys.extend(["send-keys", "-t", sid16, "-l", "--", prefix, ";"]);
         }
-        keys.extend(["paste-buffer", "-p", "-b", &buffer, "-d", "-t", sid16]);
-        if let Err(error) = self.run(&keys) {
-            let _ = self.run(&["delete-buffer", "-b", &buffer]);
-            return Err(error);
-        }
-        Ok(())
+        keys.extend(["paste-buffer", "-p", "-b", buffer, "-d", "-t", sid16]);
+        self.run(&keys).map(|_| ()).inspect_err(|_| self.drop_paste_buffer(buffer))
     }
 
-    fn load_paste_buffer(&self, text: &str) -> Result<String> {
+    /// Words loaded for a paste to come: no key reaches any pane.
+    pub fn load_paste_buffer(&self, text: &str) -> Result<String> {
         // Each load/paste pair owns its buffer. Steers can now paste on a
         // worker while another seat receives words from the board.
         static NEXT_BUFFER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

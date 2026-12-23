@@ -315,8 +315,11 @@ fn the_train_merges_asks_to_rebase_once_and_stops_with_its_board() {
         is_ancestor(&repo, &branch_c, "staging")
     });
     assert!(!is_ancestor(&repo, &branch_c, "main"), "re-armed train still targets staging");
-    let board = c2.board();
-    assert!([b, cid].iter().all(|t| board.ticket(*t).unwrap().column == "DONE"));
+    // Git lands on a worker (T-2045): the board answers before the card moves.
+    wait_until(Duration::from_secs(5), "B and C in DONE", || {
+        let board = c2.board();
+        [b, cid].iter().all(|t| board.ticket(*t).unwrap().column == "DONE")
+    });
     std::thread::sleep(Duration::from_millis(1500));
     assert!(
         !h.got().contains(&format!("Your branch {branch_c}")),
@@ -853,7 +856,14 @@ PATH="$REAL_GIT_PATH" exec git "$@"
     assert_eq!(c.board().ticket(id).unwrap().column, "REVIEW");
     drop(c);
     h.restart();
-    assert_eq!(h.client("after-restart").board().ticket(id).unwrap().column, "REVIEW");
+    let mut c = h.client("after-restart");
+    assert_eq!(c.board().ticket(id).unwrap().column, "REVIEW");
+    // The disk takes the ticket again: the landing is finished, once.
+    std::fs::remove_dir(tmp).unwrap();
+    wait_until(Duration::from_secs(20), "the card moved", || {
+        c.board().ticket(id).unwrap().column == "DONE"
+    });
+    assert_eq!(feed_count(&h, "merge_train_merged", id), 1);
 }
 
 /// T-809: a delivered ticket whose agent a tier switch relaunched. The

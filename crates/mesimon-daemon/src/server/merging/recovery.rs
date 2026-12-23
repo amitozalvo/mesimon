@@ -5,21 +5,35 @@ use super::*;
 
 /// A Claude seat a restart left unread takes the notice after this long.
 const UNREAD_SEAT_MS: u64 = 5_000;
+/// How long the ticket waits for a notice whose agent's state is not known.
+const OWED_HOLDS_MS: u64 = 60_000;
+/// How soon a step the disk refused is tried again.
+const RETRY_MS: u64 = 5_000;
+
+/// A merged notice to send once its agent is at rest.
+pub(super) struct Due {
+    record: Record,
+    /// Not before this.
+    after: u64,
+    /// What would meet the merge waits until then, or until its agent turns
+    /// out to be at work.
+    pub(super) holds_until: u64,
+}
 
 impl Daemon {
-    pub(in crate::server) fn restore_merges(
-        &mut self,
-        records: Vec<Record>,
-        barred: std::collections::HashSet<ulid::Ulid>,
-    ) {
+    pub(in crate::server) fn restore_merges(&mut self, records: Vec<Record>, barred: Barred) {
         self.merges.barred = barred;
         for record in records {
-            if self.board.ticket(record.ticket).is_none() {
-                Record::forget(&self.paths, record.ticket);
-            } else if record.landed {
-                self.owe_notice(record);
-            } else {
-                self.merges.unfinished.push_back(record);
+            let id = record.ticket;
+            match record.phase {
+                _ if self.board.ticket(id).is_none() => Record::forget(&self.paths, id),
+                Phase::Merging => self.merges.unfinished.push_back(record),
+                Phase::Landed => self.owe_notice(record),
+                // Its words may be in: said, and never said twice.
+                Phase::Dispatched => {
+                    self.feed.board("automation", "merge_notice_unconfirmed", Some(id));
+                    Record::forget(&self.paths, id);
+                }
             }
         }
         self.recover_merge();
@@ -32,10 +46,14 @@ impl Daemon {
         }
         let Some(record) = self.merges.unfinished.pop_front() else { return };
         let id = record.ticket;
+        if self.board.ticket(id).is_none() {
+            Record::forget(&self.paths, id);
+            return self.recover_merge();
+        }
         self.merges.due = Some(Work::Recover {
             record: record.clone(),
+            paths: self.paths.clone(),
             base: self.worktree_base_cached(),
-            repo: self.paths.repo_root.clone(),
             query: self.branch_query(id),
             flags: self.merge_sample(id),
         });
@@ -58,22 +76,29 @@ impl Daemon {
     pub(super) fn merge_recovered(
         &mut self,
         record: Record,
-        made: bool,
+        settled: Settled,
         base: Option<String>,
         reads: Vec<gate_reads::LegRead>,
         samples: Vec<worktree::RepoSample>,
     ) -> bool {
         let id = record.ticket;
-        let key = self.board.ticket(id).map(|t| t.short_key.clone()).unwrap_or_default();
         if self.worktree_base_cached().is_none() {
             self.base_branch = base;
         }
+        // That git may still make it: asked again, the ticket held meanwhile.
+        if settled == Settled::AtWork {
+            self.merges.unfinished.push_back(record);
+            return false;
+        }
         // A target changed by hand since is not the one this merge met.
-        let made = made && record.into == self.board.merge_into;
-        self.journal.line(&format!(
-            "the last daemon stopped while it merged {key} ∙ {}",
-            if made { "git had made the merge" } else { "nothing to finish" }
-        ));
+        let made = settled == Settled::Made && record.into == self.board.merge_into;
+        if !record.told {
+            let key = self.board.ticket(id).map(|t| t.short_key.clone()).unwrap_or_default();
+            self.journal.line(&format!(
+                "the last daemon stopped while it merged {key} ∙ {}",
+                if made { "git had made the merge" } else { "nothing to finish" }
+            ));
+        }
         if !made {
             Record::forget(&self.paths, id);
             self.refresh_worktree_flags();
@@ -81,86 +106,185 @@ impl Daemon {
         }
         self.absorb_merge_sample(id, samples);
         self.refresh_worktree_flags();
-        if self.board.ticket(id).is_some_and(|t| t.column == record.column) {
-            self.merges.landed = Some((id, reads));
-            self.move_on_merged(id);
-            self.merges.landed = None;
-        }
+        let moved = self.board.ticket(id).is_none_or(|t| t.column != record.column);
+        let unsaved = if moved { None } else { self.move_landed(id, reads) };
         self.persist_and_notify();
-        self.keep_merge(record.clone());
-        match &record.by {
-            By::Train => self.feed.board("automation", "merge_train_merged", Some(id)),
-            by => {
-                let by = by.principal();
-                self.feed.board_outcome(by.actor(), "merge_ticket", Some(id), "merged");
+        // A card that had moved already was told of before the kill.
+        if !record.told && !moved {
+            match &record.by {
+                By::Train => self.feed.board("automation", "merge_train_merged", Some(id)),
+                by => {
+                    let by = by.principal();
+                    self.feed.board_outcome(by.actor(), "merge_ticket", Some(id), "merged");
+                }
             }
         }
-        if let Some(record) = self.merges.kept.remove(&id) {
-            self.owe_notice(record);
+        if self.merge_kept(&record, unsaved) {
+            if let Some((record, _)) = self.merges.kept.remove(&id) {
+                self.owe_notice(record);
+            }
         }
         true
     }
 
+    /// The card's move after its merge landed, judged on the worker's
+    /// reading; why it could not be saved, where it could not.
+    pub(super) fn move_landed(
+        &mut self,
+        id: ulid::Ulid,
+        reads: Vec<gate_reads::LegRead>,
+    ) -> Option<String> {
+        self.merges.landed = Some((id, reads));
+        let unsaved = self.move_on_merged(id);
+        self.merges.landed = None;
+        unsaved
+    }
+
     fn owe_notice(&mut self, record: Record) {
         if record.notice.is_some() {
-            self.merges.owed.insert(record.ticket, record);
+            let (after, holds_until) = (0, now_ms() + OWED_HOLDS_MS);
+            self.merges.owed.insert(record.ticket, Due { record, after, holds_until });
         } else {
             Record::forget(&self.paths, record.ticket);
         }
     }
 
-    /// The card has moved and is saved: from here the notice alone is owed,
-    /// or nothing is.
-    pub(super) fn keep_merge(&mut self, mut record: Record) {
+    /// The landing is on the disk, card and record both, and only the notice
+    /// is owed from here, or nothing is. Where the disk took one of them not
+    /// (`unsaved`: the card), the whole step is tried again later and no
+    /// notice goes before it.
+    pub(super) fn merge_kept(&mut self, record: &Record, unsaved: Option<String>) -> bool {
         let id = record.ticket;
-        record.landed = true;
-        if record.notice.is_none() {
-            return Record::forget(&self.paths, id);
+        let landed = Record { phase: Phase::Landed, told: true, ..record.clone() };
+        let why = match unsaved {
+            Some(why) => {
+                // Said once: the tries after this one are the same refusal.
+                if !record.told {
+                    let from = self.board.column(&record.column);
+                    let dest = from.and_then(|c| c.settings.on_merged.clone());
+                    let outcome = format!("refused: {why}");
+                    self.feed.movement_decision(id, &record.column, dest.as_deref(), &outcome);
+                }
+                why
+            }
+            None if record.notice.is_none() => {
+                Record::forget(&self.paths, id);
+                return true;
+            }
+            None => match landed.save(&self.paths) {
+                Ok(()) => {
+                    self.merges.kept.insert(id, (landed, now_ms()));
+                    return true;
+                }
+                Err(e) => format!("could not save the merge's record: {e}"),
+            },
+        };
+        let again = Record { told: true, ..record.clone() };
+        if !record.told {
+            self.journal.line(&format!("a landed merge waits for the disk: {why}"));
+            self.feed.board_outcome("daemon", "merge_landing_waits", Some(id), &why);
+            // So the next daemon says nothing twice, where the disk takes it.
+            let _ = again.save(&self.paths);
         }
-        if let Err(e) = record.save(&self.paths) {
-            // The older file still says it all but this: the card's column
-            // does, and it is not moved twice.
-            self.journal.line(&format!("a merge's record could not be saved: {e}"));
-        }
-        self.merges.kept.insert(id, record);
+        self.merges.later.push((now_ms() + RETRY_MS, again));
+        false
     }
 
-    /// The notice leaves for the agent now. Forgotten before its first key: a
-    /// daemon killed between the two sends none, and never a second.
-    pub(in crate::server) fn notice_leaves(&mut self, ticket: ulid::Ulid) {
-        if self.merges.kept.remove(&ticket).is_some() {
-            Record::forget(&self.paths, ticket);
+    /// The notice may leave for the agent now, and the record says so first:
+    /// a daemon killed after that sends no second. `false` where the disk
+    /// would not take it: nothing may be typed, and it is owed again.
+    pub(in crate::server) fn notice_leaves(&mut self, ticket: ulid::Ulid) -> bool {
+        let Some((record, _)) = self.merges.kept.get_mut(&ticket) else { return true };
+        if record.phase == Phase::Dispatched {
+            return true;
         }
+        record.phase = Phase::Dispatched;
+        let Err(e) = record.save(&self.paths) else { return true };
+        record.phase = Phase::Landed;
+        let why = format!("could not save the merge's record: {e}");
+        if let Some((record, _)) = self.merges.kept.remove(&ticket) {
+            let after = now_ms() + RETRY_MS;
+            // The disk may be long: the ticket is not held for it.
+            self.merges.owed.insert(ticket, Due { record, after, holds_until: 0 });
+        }
+        if self.merges.unwritten.insert(ticket) {
+            self.journal.line(&format!("a merged notice waits for the disk: {why}"));
+            self.feed.board_outcome("daemon", "merge_notice_waits", Some(ticket), &why);
+        }
+        false
     }
 
     /// `notice_leaves` for the words `session` is owed, where they are it.
-    pub(in crate::server) fn owed_notice_leaves(&mut self, session: uuid::Uuid) {
-        if let Some(ticket) = self.owed.get(&session).filter(|o| o.notice).map(|o| o.ticket) {
-            self.notice_leaves(ticket);
+    /// On `false` they are taken back, and none may go.
+    pub(in crate::server) fn owed_notice_leaves(&mut self, session: uuid::Uuid) -> bool {
+        let Some(o) = self.owed.get(&session).filter(|o| o.notice) else { return true };
+        let (ticket, receipt, frame) = (o.ticket, o.receipt_id, o.frame.clone());
+        if self.notice_leaves(ticket) {
+            return true;
         }
+        if let Some(frame) = frame {
+            self.cancel_board_prompt(session, &frame);
+            self.mod_unqueue(session, &frame);
+        }
+        self.codex_input_due.remove(&session);
+        self.drop_owed(session);
+        self.notice_told(receipt, false);
+        false
     }
 
     /// Whether these words are a notice the next daemon sends by its record.
     pub(in crate::server) fn notice_kept(&self, o: &Owed) -> bool {
-        o.notice && self.merges.kept.contains_key(&o.ticket)
+        o.notice && self.merges.kept.get(&o.ticket).is_some_and(|(r, _)| r.phase == Phase::Landed)
     }
 
-    /// Records whose notice went nowhere are over, and one a restart left
-    /// goes to its agent once it is at rest.
+    /// Records whose notice is settled are over, one a restart left goes to
+    /// its agent once it is at rest, and what the disk refused is tried again.
     pub(in crate::server) fn tick_merge_notices(&mut self, now: u64) {
-        self.forget_unsent_notices();
-        // A tmux that never answers holds nobody past a prompt's own window.
-        self.merges.typing.retain(|_, (_, since)| now < *since + INFLIGHT_MS);
+        self.forget_settled_notices();
+        let (again, later) =
+            std::mem::take(&mut self.merges.later).into_iter().partition(|(at, _)| *at <= now);
+        self.merges.later = later;
+        self.merges.unfinished.extend(again.into_iter().map(|(_, record)| record));
+        self.recover_merge();
         if self.merges.owed.is_empty() {
             return;
         }
-        let ready: Vec<ulid::Ulid> =
-            self.merges.owed.keys().copied().filter(|t| self.notice_ready(*t, now)).collect();
+        // An agent found at a turn, or at a question of its own, has the
+        // notice after it, and a person's hand on it does not wait for that.
+        let busy: Vec<ulid::Ulid> = self
+            .merges
+            .owed
+            .keys()
+            .copied()
+            .filter(|t| {
+                self.board.pane_target(*t).is_some_and(|s| {
+                    !matches!(s.state, SessionState::Idle { .. } | SessionState::Unknown { .. })
+                })
+            })
+            .collect();
+        for id in busy {
+            if let Some(due) = self.merges.owed.get_mut(&id) {
+                due.holds_until = 0;
+            }
+        }
+        let ready: Vec<ulid::Ulid> = self
+            .merges
+            .owed
+            .iter()
+            .filter(|(t, due)| due.after <= now && self.notice_ready(**t, now))
+            .map(|(t, _)| *t)
+            .collect();
         for id in ready {
-            let Some(record) = self.merges.owed.remove(&id) else { continue };
+            let Some(mut due) = self.merges.owed.remove(&id) else { continue };
+            if self.merges.unwritten.contains(&id) && due.record.save(&self.paths).is_err() {
+                due.after = now + RETRY_MS;
+                self.merges.owed.insert(id, due);
+                continue;
+            }
+            let record = due.record;
             let session = record.notice;
             let (by, train) = (record.by.principal(), record.by == By::Train);
-            self.merges.kept.insert(id, record);
+            self.merges.kept.insert(id, (record, now));
             if self.board.pane_target(id).map(|s| s.id) == session {
                 self.send_merged_notice(id, &by, train);
             } else {
@@ -169,11 +293,11 @@ impl Daemon {
                 self.feed.board("automation", word, Some(id));
             }
         }
-        self.forget_unsent_notices();
+        self.forget_settled_notices();
     }
 
     /// A kept record with no notice on its way has nothing left to say.
-    pub(super) fn forget_unsent_notices(&mut self) {
+    pub(super) fn forget_settled_notices(&mut self) {
         let over: Vec<ulid::Ulid> = self
             .merges
             .kept
@@ -182,7 +306,9 @@ impl Daemon {
             .filter(|t| !self.owed.values().any(|o| o.notice && o.ticket == *t))
             .collect();
         for id in over {
-            self.notice_leaves(id);
+            self.merges.kept.remove(&id);
+            self.merges.unwritten.remove(&id);
+            Record::forget(&self.paths, id);
         }
     }
 

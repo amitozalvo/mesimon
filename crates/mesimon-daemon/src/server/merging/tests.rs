@@ -133,6 +133,26 @@ impl Bed {
         std::fs::read_dir(self.d.paths.merges_dir()).map_or(0, |d| d.count())
     }
 
+    fn fed(&mut self, word: &str) -> usize {
+        self.d.feed.flush().unwrap();
+        let log = std::fs::read_to_string(self.d.paths.activity_log()).unwrap_or_default();
+        log.lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .filter(|r| r["cmd"] == word)
+            .count()
+    }
+
+    /// The notices its mod is handed at `now`, and once more after.
+    fn told_at(&mut self, now: u64) -> Vec<String> {
+        self.d.tick_merge_notices(now);
+        self.d.merge_to_end(Response::Ok);
+        self.d.tick_merge_notices(now);
+        let mut told = self.poll(None);
+        let taken = self.d.owed.get(&self.worker).and_then(|o| o.frame.clone());
+        told.extend(self.poll(taken));
+        told
+    }
+
     fn column(&self) -> &str {
         &self.d.board.ticket(self.id).unwrap().column
     }
@@ -480,10 +500,11 @@ fn a_merge_the_last_daemon_was_killed_in_is_finished_once() {
     let told = b.poll(None);
     assert_eq!(told.len(), 1, "{told:?}");
     assert!(told[0].contains("has been merged into main"), "{told:?}");
-    assert_eq!((b.column(), b.records()), ("REVIEW", 0));
+    assert_eq!((b.column(), b.records()), ("REVIEW", 1), "until its receipt");
     b.killed();
     b.d.tick_merge_notices(now_ms());
     assert!(b.d.owed.is_empty(), "never a second");
+    assert_eq!((b.records(), b.fed("merge_notice_unconfirmed")), (0, 1));
 }
 
 /// Killed before git moved anything: there is nothing to finish, and the
@@ -494,8 +515,7 @@ fn a_merge_git_never_made_is_let_go_after_a_kill() {
     b.d.hand_merge(b.id);
     let looked = b.trip();
     assert!(b.hear(looked).is_none());
-    let Some(Work::Land { legs, record: Some((mut record, paths)), .. }) = b.d.merges.take_due()
-    else {
+    let Some(Work::Land { legs, mut record, paths, .. }) = b.d.merges.take_due() else {
         panic!("a landing with its record")
     };
     record.aim(&legs);
@@ -541,7 +561,7 @@ fn a_merge_is_in_hand_until_its_notice_is_typed_or_refused() {
     // The bed's pane is no pane: the worker finds none, and that settles it.
     b.d.type_notices();
     assert!(b.d.owed.is_empty() && !b.d.waits_for_merge(&kill));
-    b.d.forget_unsent_notices();
+    b.d.forget_settled_notices();
     assert_eq!(b.records(), 0);
 }
 
@@ -570,8 +590,266 @@ fn a_tree_is_unlocked_off_the_writer() {
         if started {
             b.state(SessionState::Running);
         }
+        b.d.board.ticket_mut(b.id).unwrap().workspace = Some(WorkspaceStrategy::Worktree);
+        // A start waits: it would trust the lock that is coming off.
+        assert_eq!(b.d.resolve_spawn_cwd(b.id), Ok(None));
         b.d.worktree_unlocked(b.id, released);
+        if started {
+            assert!(!locked(&b) || b.d.unlocking.contains(&b.id), "not on this thread");
+            let taken = loop {
+                match b.rx.recv_timeout(Duration::from_secs(10)).unwrap() {
+                    Msg::WorktreeRelocked(_, taken) => break taken,
+                    _ => continue,
+                }
+            };
+            b.d.worktree_relocked(b.id, taken);
+        }
+        assert_eq!(b.d.resolve_spawn_cwd(b.id), Ok(Some(tree)));
         assert_eq!((b.d.worktrees[&b.id].locked, locked(&b)), (started, started));
         assert!(b.d.unlocking.is_empty());
+    }
+}
+
+fn writable(dir: &std::path::Path, yes: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = if yes { 0o755 } else { 0o555 };
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// The branch goes on inside git's own `post-merge`: the gate answers by the
+/// worker's reading, and with no repository left there it asks git nothing.
+#[test]
+fn a_branch_that_goes_on_during_the_landing_is_judged_without_git() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut b = bed();
+    let hook = b.repo.join(".git/hooks/post-merge");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    let script = "#!/bin/sh\ngit update-ref refs/heads/topic \
+                  $(git commit-tree -p topic -m more topic^{tree})\n";
+    std::fs::write(&hook, script).unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let landed = b.landing();
+    assert_eq!(b.main(), b.tip);
+    assert_ne!(worktree::branch_tip(&b.repo, "topic"), b.tip, "it went on");
+    std::fs::rename(b.repo.join(".git"), b.repo.join("gone")).unwrap();
+    let r = b.hear(landed);
+    assert!(matches!(r, Some(Response::Merge { outcome: MergeOutcome::Merged, .. })), "{r:?}");
+    assert_eq!(b.column(), "REVIEW");
+    let why = b.d.column_gate(b.id, "DONE");
+    b.d.feed.flush().unwrap();
+    let log = std::fs::read_to_string(b.d.paths.activity_log()).unwrap();
+    assert!(log.contains("it has commits since that merge"), "{why:?} {log}");
+}
+
+/// A box not drawn yet is the worker's to read again: the words are never
+/// parked for the tick, which would type them on the writer.
+#[test]
+fn a_young_pane_s_notice_stays_with_its_worker() {
+    for drawn in [true, false] {
+        let mut b = bed();
+        b.notices();
+        let seat = &mut b.d.board.sessions[0];
+        (seat.road, seat.launched_at) = (Road::Hooks, Some(now_ms()));
+        b.state(SessionState::Idle { stop_reason: StopReason::Unknown });
+        let landed = b.landing();
+        b.hear(landed);
+        let (id, receipt) = b.d.merges.take_notices().pop().unwrap().names();
+        let read = |lines: &[&str]| PaneRead {
+            clients: PaneClients::Away,
+            screen: Some(mesimon_backend_tmux::InputScreen {
+                lines: lines.iter().map(|l| l.to_string()).collect(),
+                cursor: (lines.len() > 1).then_some((2, 1)),
+            }),
+        };
+        let kill = envelope(Principal::Local, Command::KillSession { id });
+        assert_eq!(b.d.notice_seen(id, receipt, read(&["starting"])), Permit::ReadAgain);
+        let later = now_ms() + INFLIGHT_MS + 1;
+        b.d.settle_owed(later);
+        b.d.tick_merge_notices(later);
+        let owed = &b.d.owed[&id];
+        assert!(owed.parked.is_none() && owed.next_press.is_none() && owed.sent_at.is_none());
+        assert!(b.d.waits_for_merge(&kill), "however long it takes");
+        assert_eq!(b.fed("merge_notified"), 0, "not said to be in");
+        if drawn {
+            let rule = "─".repeat(40);
+            let screen = read(&[&rule, "❯ ", &rule]);
+            assert_eq!(b.d.notice_seen(id, receipt, screen), Permit::Type);
+            assert!(b.d.owed[&id].sent_at.is_some());
+            b.d.notice_pasted(id, receipt, Ok(()));
+            assert_eq!(b.fed("merge_notified"), 1);
+        } else {
+            b.d.owed.get_mut(&id).unwrap().ready_by = Some(1);
+            assert_eq!(b.d.notice_seen(id, receipt, read(&["starting"])), Permit::Leave);
+            assert!(b.d.board.session(id).unwrap().unsent.is_some());
+            assert_eq!(b.fed("merge_notified"), 0);
+        }
+        assert!(!b.d.waits_for_merge(&kill));
+    }
+}
+
+/// With an earlier record it cannot read, the board has no way to finish a
+/// merge it is killed in, so it makes none until the file is gone.
+#[test]
+fn a_record_that_cannot_be_read_stops_its_ticket_s_merges() {
+    for text in [r#"{"schema_version": 999}"#, "{\"schema_ver"] {
+        let mut b = bed();
+        std::fs::create_dir_all(b.d.paths.merges_dir()).unwrap();
+        let file = b.d.paths.merges_dir().join(format!("{}.json", b.id));
+        std::fs::write(&file, text).unwrap();
+        // Set aside by one daemon, it stands in the way of the next too.
+        load_merges(&b.d.paths);
+        let (records, _, barred) = load_merges(&b.d.paths);
+        assert!(records.is_empty());
+        let left = barred[&b.id].clone();
+        b.d.restore_merges(records, barred);
+        let begun = b.d.hand_merge(b.id);
+        let why = detail(Some(b.d.merge_to_end(begun)));
+        assert!(why.contains(left.to_str().unwrap()), "{why}");
+        assert_eq!((b.main(), b.column()), (b.base.clone(), "REVIEW"));
+        std::fs::remove_file(left).unwrap();
+        let begun = b.d.hand_merge(b.id);
+        let r = b.d.merge_to_end(begun);
+        assert!(matches!(r, Response::Merge { outcome: MergeOutcome::Merged, .. }), "{r:?}");
+    }
+}
+
+/// The disk stops taking records once git has landed: nothing is said to the
+/// agent before one stands, and then it is said once, by this daemon or by
+/// the next.
+#[test]
+fn a_merge_whose_record_cannot_be_saved_tells_its_agent_once_and_later() {
+    for killed in [false, true] {
+        let mut b = bed();
+        b.notices();
+        let landed = b.landing();
+        let merges = b.d.paths.merges_dir();
+        writable(&merges, false);
+        let r = b.hear(landed);
+        assert!(
+            matches!(&r, Some(Response::Merge { outcome: MergeOutcome::Merged, notified: false, detail })
+                if detail.contains("once its disk takes it")),
+            "{r:?}"
+        );
+        assert_eq!(b.column(), "DONE");
+        let now = now_ms();
+        assert!(b.told_at(now + 2 * 5_001).is_empty(), "still no record");
+        assert_eq!(b.records(), 1);
+        writable(&merges, true);
+        if killed {
+            b.killed();
+            b.poll(None);
+        }
+        let told = b.told_at(now + 4 * 5_001);
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(b.fed("merge_ticket"), 1);
+        b.killed();
+        assert!(b.told_at(now + 8 * 5_001).is_empty());
+        assert_eq!(b.fed("merge_ticket"), 1);
+    }
+}
+
+/// The same for the record's last step, as the words are about to leave.
+#[test]
+fn a_notice_leaves_only_once_its_record_says_so() {
+    let mut b = bed();
+    b.notices();
+    let landed = b.landing();
+    b.hear(landed);
+    let merges = b.d.paths.merges_dir();
+    writable(&merges, false);
+    assert!(b.poll(None).is_empty());
+    assert!(b.d.owed.is_empty(), "taken back");
+    let now = now_ms();
+    assert!(b.told_at(now + 5_001).is_empty());
+    writable(&merges, true);
+    let told = b.told_at(now + 3 * 5_001);
+    assert_eq!(told.len(), 1, "{told:?}");
+}
+
+/// Recovery's notice is still owed when git has been asked: what would meet
+/// the merge goes on waiting, and the words name the base it went into.
+#[test]
+fn a_recovered_merge_holds_its_ticket_until_its_agent_has_heard() {
+    let mut b = bed();
+    b.notices();
+    crate::testrepo::run(&b.repo, &["branch", "release"]);
+    b.landing();
+    b.killed();
+    b.d.merge_to_end(Response::Ok);
+    assert_eq!(b.column(), "DONE");
+    let kill = envelope(Principal::Local, Command::KillSession { id: b.worker });
+    let import = envelope(
+        Principal::Local,
+        Command::ImportBoard {
+            folder: "/elsewhere".into(),
+            parts: Default::default(),
+            digest: String::new(),
+            read: None,
+        },
+    );
+    let archive =
+        mesimon_core::mesophon::Request::Archive { ticket: b.id.to_string(), restore: false };
+    let phone = mesimon_core::mesophon::Command {
+        operation: None,
+        incarnation: String::new(),
+        id: 1,
+        request: archive,
+    };
+    assert!(!b.d.merges.running());
+    assert!(b.d.waits_for_merge(&kill) && b.d.waits_for_merge(&import));
+    assert!(b.d.phone_waits_for_merge("p", &phone));
+    let stop = envelope(Principal::Local, Command::Shutdown);
+    assert!(!b.d.waits_for_merge(&stop), "the next daemon has the record");
+    let mut next = b.d.board.clone();
+    next.merge_into = MergeInto::Branch("release".into());
+    assert!(matches!(b.d.commit_structure(next), Response::Ok));
+    b.poll(None);
+    let told = b.told_at(now_ms());
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("has been merged into main"), "{told:?}");
+    assert!(!b.d.waits_for_merge(&kill) && !b.d.phone_waits_for_merge("p", &phone));
+}
+
+/// An agent at a turn hears of the merge after it, and is not kept from a
+/// person's hand until then.
+#[test]
+fn an_agent_at_work_after_a_restart_is_not_held_for_its_notice() {
+    let mut b = bed();
+    b.notices();
+    b.landing();
+    b.killed();
+    b.d.merge_to_end(Response::Ok);
+    b.state(SessionState::Running);
+    b.d.tick_merge_notices(now_ms());
+    let kill = envelope(Principal::Local, Command::KillSession { id: b.worker });
+    assert!(!b.d.waits_for_merge(&kill));
+    assert_eq!(b.records(), 1, "still owed");
+}
+
+/// The card's own move is refused by the disk: the merge is not over, and is
+/// finished once the disk takes it, by this daemon or by the next.
+#[test]
+fn a_card_that_cannot_be_saved_keeps_its_merge_until_it_can() {
+    for killed in [false, true] {
+        let mut b = bed();
+        b.notices();
+        let ticket = b.d.board.ticket(b.id).unwrap().clone();
+        store::save_ticket(&b.d.paths, &ticket).unwrap();
+        let dir = store::ticket_path(&b.d.paths, "T-1").parent().unwrap().to_owned();
+        let landed = b.landing();
+        writable(&dir, false);
+        let r = b.hear(landed);
+        assert!(matches!(r, Some(Response::Merge { notified: false, .. })), "{r:?}");
+        let now = now_ms();
+        assert!(b.told_at(now + 5_001).is_empty());
+        assert_eq!((b.column(), b.records()), ("REVIEW", 1));
+        writable(&dir, true);
+        if killed {
+            b.killed();
+            b.poll(None);
+        }
+        let told = b.told_at(now + 3 * 5_001);
+        assert_eq!((b.column(), told.len()), ("DONE", 1), "{told:?}");
+        assert_eq!(b.fed("merge_ticket"), 1);
     }
 }

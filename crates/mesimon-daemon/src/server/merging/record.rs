@@ -6,10 +6,8 @@ use super::*;
 use serde::{Deserialize, Serialize};
 
 const SCHEMA: u32 = 1;
-/// How long a git the last daemon started may outlive it before its merge
-/// counts as not made, and how long one is waited for that shows no sign.
+/// How long one trip waits for a git that outlived the last daemon.
 const GIT_LINGERS: Duration = Duration::from_secs(15);
-const GIT_STARTS: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -30,9 +28,32 @@ impl By {
     }
 }
 
+/// How far a merge is, as the next daemon must take it up.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Phase {
+    /// Git may have made it, and the card has not moved.
+    #[default]
+    Merging,
+    /// The card has moved and is saved: the notice alone is owed.
+    Landed,
+    /// The notice's keys may have gone in: it is never sent again.
+    Dispatched,
+}
+
+/// What the last daemon's git did, as far as can be said now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::server) enum Settled {
+    Made,
+    Never,
+    /// It is alive and may still make it.
+    AtWork,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Leg {
+    name: String,
     repo: std::path::PathBuf,
     base: String,
     /// The branch's tip as it was sent into `base`.
@@ -42,7 +63,7 @@ pub(super) struct Leg {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(in crate::server) struct Record {
-    schema_version: u32,
+    pub(super) schema_version: u32,
     pub(super) ticket: ulid::Ulid,
     pub(super) branch: String,
     /// Where the card stood: one that is elsewhere has been moved already.
@@ -52,8 +73,9 @@ pub(in crate::server) struct Record {
     /// The session the merged notice is for, where one is to go.
     pub(super) notice: Option<uuid::Uuid>,
     pub(super) legs: Vec<Leg>,
-    /// The board has moved the card and saved it: the notice alone is owed.
-    pub(super) landed: bool,
+    pub(super) phase: Phase,
+    /// The feed has its line, and whoever asked their answer.
+    pub(super) told: bool,
 }
 
 fn file(paths: &Paths, ticket: ulid::Ulid) -> std::path::PathBuf {
@@ -70,8 +92,8 @@ impl Record {
         notice: Option<uuid::Uuid>,
     ) -> Self {
         let schema_version = SCHEMA;
-        let (legs, landed) = (Vec::new(), false);
-        Record { schema_version, ticket, branch, column, into, by, notice, legs, landed }
+        let (legs, phase, told) = (Vec::new(), Phase::Merging, false);
+        Record { schema_version, ticket, branch, column, into, by, notice, legs, phase, told }
     }
 
     /// The branches about to move, read where they are about to be moved.
@@ -80,14 +102,37 @@ impl Record {
             .iter()
             .map(|leg| (leg, worktree::branch_tip(&leg.repo, &self.branch)))
             .filter(|(leg, tip)| !tip.is_empty() && leg.touched(tip))
-            .map(|(leg, tip)| Leg { repo: leg.repo.clone(), base: leg.base.clone(), tip })
+            .map(|(leg, tip)| Leg {
+                name: leg.name.clone(),
+                repo: leg.repo.clone(),
+                base: leg.base.clone(),
+                tip,
+            })
             .collect();
+    }
+
+    /// The base it went into, as its notice names it, whatever the board's
+    /// target has become since.
+    pub(super) fn base_words(&self, workspace: bool) -> Option<String> {
+        let word = |l: &Leg| match workspace {
+            true => format!("{} ({})", l.base, worktree::leg_word(&l.name)),
+            false => l.base.clone(),
+        };
+        (!self.legs.is_empty()).then(|| self.legs.iter().map(word).collect::<Vec<_>>().join(", "))
     }
 
     pub(super) fn save(&self, paths: &Paths) -> anyhow::Result<()> {
         std::fs::create_dir_all(paths.merges_dir())?;
         let text = serde_json::to_string_pretty(self)?;
         store::write_atomic(&file(paths, self.ticket), &text, store::PRIVATE)
+    }
+
+    /// The saved record, locked for the gits of its merge to hold
+    /// (`worktree::git_holding`): while one lives, so does the lock.
+    pub(super) fn hold(&self, paths: &Paths) -> std::io::Result<std::fs::File> {
+        let held = std::fs::File::open(file(paths, self.ticket))?;
+        lock(&held)?;
+        Ok(held)
     }
 
     /// Its work is done, and stays done through a power loss.
@@ -107,44 +152,63 @@ impl Record {
     }
 
     /// Whether git made the merge. A git outlives the daemon that started it,
-    /// so one still at work is waited for before the answer is no.
-    pub(super) fn settle(&self) -> bool {
+    /// so the answer is no only once none holds the record.
+    pub(super) fn settle(&self, paths: &Paths) -> Settled {
         let began = Instant::now();
         loop {
-            let waited = began.elapsed();
-            let at_work = || self.legs.iter().any(|l| worktree::index_locked(&l.repo, &l.base));
             if self.made() {
-                return true;
+                return Settled::Made;
             }
-            if waited >= GIT_LINGERS || (waited >= GIT_STARTS && !at_work()) {
-                return self.made();
+            let at_work = std::fs::File::open(file(paths, self.ticket))
+                .and_then(|f| lock(&f))
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock);
+            if !at_work {
+                // One that ended since the look above may have made it.
+                return if self.made() { Settled::Made } else { Settled::Never };
+            }
+            if began.elapsed() >= GIT_LINGERS {
+                return Settled::AtWork;
             }
             std::thread::sleep(Duration::from_millis(100));
         }
     }
 }
 
-/// The merges the last daemon did not finish, and the tickets whose file this
-/// build may not write.
-pub(in crate::server) fn load(
-    paths: &Paths,
-) -> (Vec<Record>, Vec<Notice>, std::collections::HashSet<ulid::Ulid>) {
+fn lock(file: &std::fs::File) -> std::io::Result<()> {
+    use rustix::fs::{flock, FlockOperation};
+    Ok(flock(file, FlockOperation::NonBlockingLockExclusive)?)
+}
+
+/// The records no merge may be made over, by ticket: a newer build's, one that
+/// could not be read, and one set aside for it. Deleting the file ends it.
+pub(in crate::server) type Barred = HashMap<ulid::Ulid, std::path::PathBuf>;
+
+/// The merges the last daemon did not finish, and the records it cannot read.
+pub(in crate::server) fn load(paths: &Paths) -> (Vec<Record>, Vec<Notice>, Barred) {
     let (mut records, mut notices) = (Vec::new(), Vec::new());
-    let mut barred = std::collections::HashSet::new();
-    for entry in std::fs::read_dir(paths.merges_dir()).into_iter().flatten().flatten() {
-        let path = entry.path();
-        if path.extension().is_none_or(|e| e != "json") {
-            continue;
-        }
-        let named = path.file_stem().and_then(|s| ulid::Ulid::from_string(s.to_str()?).ok());
-        let Some(ticket) = named else { continue };
+    let mut barred = Barred::new();
+    let named = || {
+        let files = std::fs::read_dir(paths.merges_dir()).into_iter().flatten().flatten();
+        let named = |path: std::path::PathBuf| {
+            let name = path.file_name()?.to_str()?.to_owned();
+            let (ticket, rest) = name.split_once('.')?;
+            Some((ulid::Ulid::from_string(ticket).ok()?, rest.to_owned(), path))
+        };
+        files.filter_map(|f| named(f.path())).collect::<Vec<_>>()
+    };
+    for (ticket, _, path) in named().into_iter().filter(|(_, rest, _)| rest == "json") {
         let (record, said, bar) =
             store::load_versioned::<Record>(&path, SCHEMA, "a merge in hand", "");
         notices.extend(said);
         if bar {
-            barred.insert(ticket);
+            barred.insert(ticket, path);
         }
         records.extend(record.filter(|r| r.ticket == ticket));
+    }
+    for (ticket, _, path) in
+        named().into_iter().filter(|(_, rest, _)| rest.starts_with("json.quarantine"))
+    {
+        barred.insert(ticket, path);
     }
     (records, notices, barred)
 }

@@ -1,7 +1,10 @@
 //! The merged notice typed into a Claude or agy pane, off the writer: a
-//! worker reads who is there and what the box holds, the writer judges that
-//! reading by `paste_at`'s own rules, and the worker then types.
+//! worker loads the words, reads who is there and what the box holds, the
+//! writer judges that reading by `paste_at`'s own rules, and the worker then
+//! types. A box not drawn yet is read again until it is, or its wait is over.
 use super::*;
+
+const READ_AGAIN: Duration = Duration::from_millis(500);
 
 /// What `paste_at` reads of a pane before any key.
 pub(in crate::server) struct PaneRead {
@@ -18,6 +21,23 @@ pub(in crate::server) struct NoticeJob {
     backend: TmuxBackend,
 }
 
+/// What the writer says to a worker's reading of the pane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::server) enum Permit {
+    Type,
+    /// The box is not drawn yet.
+    ReadAgain,
+    /// The writer has settled the words itself.
+    Leave,
+}
+
+/// A notice a worker has: its ticket, since when, and who waits to hear.
+pub(super) struct Typing {
+    pub(super) ticket: ulid::Ulid,
+    pub(super) since: u64,
+    asker: Option<Sender<Result<(), String>>>,
+}
+
 /// The worker's end: `None` where the writer let no key go, and has settled
 /// the words itself.
 pub(in crate::server) type NoticeEnd = Option<Result<(), String>>;
@@ -31,33 +51,53 @@ impl NoticeJob {
     pub(in crate::server) fn start(self, tx: Sender<Msg>) {
         std::thread::spawn(move || {
             let (session, receipt) = (self.session, self.receipt);
-            let end = self.run(|read| {
-                let (ask, permit) = channel();
-                tx.send(Msg::NoticeSeen(session, receipt, Box::new(read), ask)).is_ok()
-                    && permit.recv().unwrap_or(false)
-            });
+            // A worker that died without a word would hold its ticket for good.
+            let end = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.run(|read| {
+                    let (ask, permit) = channel();
+                    match tx.send(Msg::NoticeSeen(session, receipt, Box::new(read), ask)) {
+                        Ok(()) => permit.recv().unwrap_or(Permit::Leave),
+                        Err(_) => Permit::Leave,
+                    }
+                })
+            }))
+            .unwrap_or_else(|_| Some(Err("the notice's worker stopped".into())));
             if let Some(result) = end {
                 let _ = tx.send(Msg::NoticePasted(session, receipt, result));
             }
         });
     }
 
-    pub(super) fn run(self, permit: impl FnOnce(PaneRead) -> bool) -> NoticeEnd {
+    pub(super) fn run(self, mut permit: impl FnMut(PaneRead) -> Permit) -> NoticeEnd {
         // The pane itself, not the session's name, which a wake reuses.
         let pane = match steer::target(&self.backend, &self.sid, self.key.as_deref()) {
             Ok(pane) => pane,
             Err(why) => return Some(Err(why)),
         };
-        let clients = match self.backend.client_activities(&format!("={}", self.sid)) {
-            Ok(clients) => PaneClients::of(&clients, now_ms(), crownwake::person_idle_ms()),
-            Err(_) => PaneClients::Here,
+        let undelivered = |e| format!("could not deliver: {e}");
+        // Ahead of the reading, so the keys follow the writer's word at once
+        // and a daemon killed in a slow load has typed nothing.
+        let buffer = match self.backend.load_paste_buffer(&self.text) {
+            Ok(buffer) => buffer,
+            Err(e) => return Some(Err(undelivered(e))),
         };
-        let screen = self.backend.capture_input_screen(&pane).ok();
-        permit(PaneRead { clients, screen }).then(|| {
-            self.backend
-                .paste_text(&pane, &self.text)
-                .map_err(|e| format!("could not deliver: {e}"))
-        })
+        loop {
+            let clients = match self.backend.client_activities(&format!("={}", self.sid)) {
+                Ok(clients) => PaneClients::of(&clients, now_ms(), crownwake::person_idle_ms()),
+                Err(_) => PaneClients::Here,
+            };
+            let screen = self.backend.capture_input_screen(&pane).ok();
+            match permit(PaneRead { clients, screen }) {
+                Permit::Type => {
+                    return Some(self.backend.submit_loaded(&pane, &buffer).map_err(undelivered))
+                }
+                Permit::ReadAgain => std::thread::sleep(READ_AGAIN),
+                Permit::Leave => {
+                    self.backend.drop_paste_buffer(&buffer);
+                    return None;
+                }
+            }
+        }
     }
 }
 
@@ -78,18 +118,19 @@ impl Daemon {
             notice: true,
             sent_at: None,
             sent: Some(Parked { text: text.to_owned(), brief: false, title: false }),
+            // Its worker ends it, however slow its tmux is.
+            expires: None,
             ..Owed::pasted(key, ack, now_ms())
         };
         let receipt = owed.receipt_id;
         self.owed.insert(id, owed);
-        self.merges.typing.insert(receipt, (key.ticket, now_ms()));
-        if let Some(calls) = &mut self.steer_calls {
+        let asker = self.steer_calls.as_mut().map(|calls| {
             let (result, wait) = channel();
             calls.push(wait);
-            self.steer_effects.entry(receipt).or_default().push(Box::new(move |_, sent| {
-                let _ = result.send(if sent { Ok(()) } else { Err("not delivered".into()) });
-            }));
-        }
+            result
+        });
+        let typing = Typing { ticket: key.ticket, since: now_ms(), asker };
+        self.merges.typing.insert(receipt, typing);
         self.merges.notices.push(NoticeJob {
             session: id,
             receipt,
@@ -104,31 +145,34 @@ impl Daemon {
     /// Whether the notice went in is known: whoever waits to hear is told,
     /// and the merge is no longer in hand.
     pub(in crate::server) fn notice_told(&mut self, receipt: ulid::Ulid, sent: bool) {
-        self.merges.typing.remove(&receipt);
+        let asker = self.merges.typing.remove(&receipt).and_then(|t| t.asker);
+        if let Some(asker) = asker {
+            let _ = asker.send(if sent { Ok(()) } else { Err("not delivered".into()) });
+        }
         for apply in self.steer_effects.remove(&receipt).unwrap_or_default() {
             apply(self, sent);
         }
+        self.forget_settled_notices();
     }
 
-    /// The worker's reading, judged: `true` lets its keys go, with the entry
+    /// The worker's reading, judged. `Type` lets its keys go, with the entry
     /// already as after a paste, since the agent's own receipt can come
-    /// before the worker's word.
+    /// before the worker's word, and the record saying they may be in.
     pub(in crate::server) fn notice_seen(
         &mut self,
         id: uuid::Uuid,
         receipt: ulid::Ulid,
         read: PaneRead,
-    ) -> bool {
+    ) -> Permit {
         let verdict = self.notice_verdict(id, receipt, read);
         let Some(owed) = self.owed.get(&id).filter(|o| o.receipt_id == receipt) else {
             self.notice_told(receipt, false);
-            return false;
+            return Permit::Leave;
         };
         let (seat, ticket, ack) = (owed.seat, owed.ticket, owed.ack);
         let text = owed.sent.as_ref().map(|p| p.text.clone()).unwrap_or_default();
         match verdict {
-            Ok(true) => {
-                self.notice_leaves(ticket);
+            Ok(Permit::Type) if self.notice_leaves(ticket) => {
                 self.supersede_claude_command(id);
                 let owed = Owed {
                     receipt_id: receipt,
@@ -140,43 +184,81 @@ impl Daemon {
                 let idle = self.box_idle(id);
                 self.owe_entered(id, &text, owed, true);
                 self.agy_entered(id, idle, road::is_command(&text), false);
-                true
+                Permit::Type
             }
-            // Its box is not drawn yet: parked, as any words to it are.
-            Ok(false) => {
-                self.owed.remove(&id);
-                let parked = self.park_until_composer(id, ticket, &text, ack).is_ok();
-                if let Some(o) = self.owed.get_mut(&id).filter(|_| parked) {
-                    (o.receipt_id, o.asked, o.notice) = (receipt, Some(TurnAsk::Merge), true);
+            Ok(Permit::ReadAgain) => {
+                // The wait can outlast whoever asked for the merge: the words
+                // are the board's to send from here, as any young pane's are.
+                if let Some(t) = self.merges.typing.get_mut(&receipt) {
+                    if let Some(asker) = t.asker.take() {
+                        let _ = asker.send(Ok(()));
+                        self.feed.board("daemon", "prompt_waits_for_composer", Some(ticket));
+                    }
                 }
-                self.notice_told(receipt, parked);
-                false
+                Permit::ReadAgain
             }
-            Err(_) => {
+            _ => {
                 self.drop_owed(id);
                 self.notice_told(receipt, false);
                 self.broadcast();
-                false
+                Permit::Leave
             }
         }
     }
 
-    /// `Ok(false)` parks the words for a box not drawn yet.
     fn notice_verdict(
         &mut self,
         id: uuid::Uuid,
         receipt: ulid::Ulid,
         read: PaneRead,
-    ) -> Result<bool, String> {
+    ) -> Result<Permit, String> {
+        use crate::agents::claude::composer::Composer;
         self.steer_allowed(id, receipt)?;
         let rec = self.board.session(id).ok_or("no live agent session on this ticket")?;
         let (kind, ticket) = (rec.kind, rec.ticket);
+        // A person answers these in their own time.
+        let asks = rec.on_trust_dialog() || rec.on_agy_sign_in();
+        let types = matches!(
+            rec.state,
+            SessionState::Spawning | SessionState::Idle { .. } | SessionState::Running
+        );
         let text = self.owed[&id].sent.as_ref().map(|p| p.text.clone()).unwrap_or_default();
-        if road::is_command(&text) {
+        let command = road::is_command(&text);
+        // Once a box was waited for, only a box read as one takes the words.
+        if let Some(by) = self.owed[&id].ready_by {
+            let drawn = read.screen.as_ref().is_some_and(|s| {
+                matches!(crate::agents::read_box(kind, s), Composer::Empty | Composer::Holding)
+            });
+            if asks {
+                self.wait_for_box(id);
+                return Ok(Permit::ReadAgain);
+            }
+            if types && !drawn && now_ms() < by {
+                return Ok(Permit::ReadAgain);
+            }
+            if !types || !drawn {
+                let words = self.owed[&id].sent.clone();
+                self.mark_unsent(id, UnsentSource::Other, words);
+                let word =
+                    if types { "prompt_submit_not_ready" } else { "prompt_submit_abandoned" };
+                self.feed.board("daemon", word, Some(ticket));
+                return Err(BOX_NOT_READY.into());
+            }
+        }
+        if command {
             self.command_box(id, ticket, kind, &text, read.screen.as_ref())?;
         }
-        let command = road::is_command(&text);
-        self.words_box(id, ticket, kind, command, read.clients, || read.screen)
+        if self.words_box(id, ticket, kind, command, read.clients, || read.screen)? {
+            return Ok(Permit::Type);
+        }
+        self.wait_for_box(id);
+        Ok(Permit::ReadAgain)
+    }
+
+    fn wait_for_box(&mut self, id: uuid::Uuid) {
+        if let Some(o) = self.owed.get_mut(&id) {
+            o.ready_by = Some(now_ms() + composer_wait_ms());
+        }
     }
 
     pub(in crate::server) fn notice_pasted(

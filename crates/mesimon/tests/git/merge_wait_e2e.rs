@@ -131,6 +131,15 @@ impl Bed {
     }
 }
 
+/// `real`, held in any call with `word` while `hold-<word>` stands, 20 s at
+/// most, and `at-<word>` says so.
+fn held_script(dir: &std::path::Path, word: &str, real: &str) -> String {
+    format!(
+        "#!/bin/sh\nfor a do\nif [ \"$a\" = {word} ] && [ -e '{0}/hold-{word}' ]; then\n: > '{0}/at-{word}'\nn=0\nwhile [ -e '{0}/hold-{word}' ] && [ $n -lt 200 ]; do sleep 0.1; n=$((n+1)); done\nfi\ndone\nexec '{real}' \"$@\"\n",
+        dir.display()
+    )
+}
+
 fn answer(rx: &Receiver<Option<Response>>) -> Response {
     rx.recv_timeout(Duration::from_secs(15)).unwrap().expect("an answer, not a closed connection")
 }
@@ -180,6 +189,8 @@ fn a_stop_during_a_merge_waits_for_it_and_loses_nothing() {
     b.go();
     merged(&merge);
     let _ = answer(&stop);
+    // Or `restart` could ask a stop of the daemon already leaving.
+    wait_until(Duration::from_secs(10), "it to leave", || !b.h.paths.orch_sock().exists());
     b.h.restart();
     let mut c = b.h.client("after");
     assert_eq!(c.board().ticket(b.ticket).unwrap().column, "DONE");
@@ -220,6 +231,72 @@ fn a_daemon_killed_inside_a_merge_leaves_it_to_the_next_to_finish_once() {
     let _ = b.c.request(Command::Shutdown);
 }
 
+/// Killed with git's own transaction on the base prepared and not made: that
+/// git outlives the daemon, so the next one waits for its answer.
+#[test]
+fn a_git_that_outlives_its_daemon_is_waited_for() {
+    let Some(mut b) = bed_with("merge-orphan", LOGGING_STUB, |_| {}) else { return };
+    let hook = b.h.repo.join(".git/hooks/reference-transaction");
+    let script = format!(
+        "#!/bin/sh\n[ \"$1\" = prepared ] && grep -q refs/heads/main || exit 0\n: > '{0}/prepared'\nn=0\nwhile [ ! -e '{0}/commit' ] && [ $n -lt 200 ]; do sleep 0.1; n=$((n+1)); done\n",
+        b.h.dir.display()
+    );
+    std::fs::write(&hook, script).unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    b.go();
+    let arm = Command::SetAutomation { merge_train: true, merge_notice: true };
+    assert!(matches!(b.c.request(arm), Response::Ok));
+    let prepared = b.h.dir.join("prepared");
+    wait_until(Duration::from_secs(15), "git at its transaction", || prepared.exists());
+    b.hard_kill();
+    b.h.restart();
+    b.c = b.h.client("after");
+    // Past the time a git with no lock to show was once given.
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(!is_ancestor(&b.h.repo, &b.branch, "main"));
+    let kill = b.ask(Command::KillSession { id: b.sid });
+    assert!(kill.recv_timeout(Duration::from_millis(700)).is_err(), "it waits");
+    std::fs::write(b.h.dir.join("commit"), "").unwrap();
+    wait_until(Duration::from_secs(20), "the card moved", || {
+        b.c.board().ticket(b.ticket).unwrap().column == "DONE"
+    });
+    // The kill comes after the notice recovery owes, not in its place.
+    assert!(matches!(answer(&kill), Response::Ok));
+    wait_until(Duration::from_secs(5), "the merged notice", || b.notices() == 1);
+    assert!(is_ancestor(&b.h.repo, &b.branch, "main"));
+    let _ = b.c.request(Command::Shutdown);
+}
+
+/// Killed as tmux takes the notice's words, before any key: the next daemon
+/// says them, once.
+#[test]
+fn a_daemon_killed_as_the_notice_loads_leaves_it_to_the_next() {
+    let tmux = mesimon_backend_tmux::tmux_bin().display().to_string();
+    let Some(mut b) = bed_with("merge-load", LOGGING_STUB, |f| {
+        stage_tmux(f, &held_script(&f.dir, "load-buffer", &tmux));
+    }) else {
+        return;
+    };
+    b.train();
+    let (hold, at) = (b.h.dir.join("hold-load-buffer"), b.h.dir.join("at-load-buffer"));
+    std::fs::write(&hold, "").unwrap();
+    b.go();
+    wait_until(Duration::from_secs(10), "tmux held", || at.exists());
+    let within = Duration::from_secs(1);
+    let r = b.c.try_send_within(Principal::Local, Command::Snapshot, within);
+    assert!(matches!(r, Some(Response::Board { .. })), "the board waits on the notice's load");
+    b.hard_kill();
+    std::fs::remove_file(&hold).unwrap();
+    b.h.restart();
+    b.c = b.h.client("after");
+    wait_until(Duration::from_secs(20), "the merged notice", || b.notices() == 1);
+    b.h.restart();
+    std::thread::sleep(Duration::from_secs(7));
+    assert_eq!(b.notices(), 1);
+    assert_eq!(feed_count(&b.h, "merge_train_merged", b.ticket), 1, "{}", b.h.feed());
+    let _ = b.h.client("last").request(Command::Shutdown);
+}
+
 /// A kill of the worker asked during the train's merge comes after the notice
 /// it is owed, not in its place.
 #[test]
@@ -249,22 +326,15 @@ fn a_stalled_notice_or_unlock_leaves_the_board_free() {
         let out = std::process::Command::new("which").arg(name).output().unwrap();
         String::from_utf8(out.stdout).unwrap().trim().to_owned()
     };
-    // Held while `hold-<word>` stands, 20 s at most, and `at-<word>` says so.
-    let script = |dir: &std::path::Path, word: &str, real: &str| {
-        format!(
-            "#!/bin/sh\nfor a do\nif [ \"$a\" = {word} ] && [ -e '{0}/hold-{word}' ]; then\n: > '{0}/at-{word}'\nn=0\nwhile [ -e '{0}/hold-{word}' ] && [ $n -lt 200 ]; do sleep 0.1; n=$((n+1)); done\nfi\ndone\nexec '{real}' \"$@\"\n",
-            dir.display()
-        )
-    };
     let tmux = mesimon_backend_tmux::tmux_bin().display().to_string();
     let Some(mut b) = bed_with("merge-stall", LOGGING_STUB, |f| {
         std::fs::create_dir_all(bin(f)).unwrap();
         let git = bin(f).join("git");
-        std::fs::write(&git, script(&f.dir, "unlock", &real("git"))).unwrap();
+        std::fs::write(&git, held_script(&f.dir, "unlock", &real("git"))).unwrap();
         std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
         let path = std::env::var("PATH").unwrap();
         f.set_env("PATH", format!("{}:{path}", bin(f).display()));
-        stage_tmux(f, &script(&f.dir, "list-clients", &tmux));
+        stage_tmux(f, &held_script(&f.dir, "list-clients", &tmux));
     }) else {
         return;
     };

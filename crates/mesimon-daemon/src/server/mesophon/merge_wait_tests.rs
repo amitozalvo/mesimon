@@ -6,7 +6,7 @@ use super::*;
 
 /// What the loop does with the held commands once the merge is over.
 fn release(d: &mut Daemon) -> usize {
-    let held = d.merges.released();
+    let held = d.released_requests();
     let n = held.len();
     for h in held {
         let Held::Phone(peer, command) = h else { panic!("a client's") };

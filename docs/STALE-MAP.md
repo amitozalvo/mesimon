@@ -69693,12 +69693,12 @@ retry what used to work.
   is written before the base moves (each leg's base and tip, the target, who asked, whom to tell);
   if it cannot be written, nothing is merged. The next daemon asks git whether every tip is in
   its base, and finishes the merge or drops the record. The notice is **at most once**: the record
-  goes just before the first key, so a kill in those few milliseconds loses the notice and never
-  repeats it. The keys and the disk cannot be one step, and the review asked that none repeat.
+  says `dispatched` just before the first key, so a kill in those few milliseconds loses the notice
+  and never repeats it. The keys and the disk cannot be one step, and the review asked that none
+  repeat.
 - **Subprocesses left on the writer.** The merged notice reads and types into its pane on a worker
   (`merging/notice.rs`); the writer only judges what was read. `git worktree unlock` after a
-  tree's last session runs on a worker, and a session that started meanwhile has the tree locked
-  again, that one lock on the writer.
+  tree's last session runs on a worker.
 
 `refresh_ticket_flags` (T-1183), git on the writer, went with its only caller. `PromoteMain` still
 runs git on the writer.
@@ -69721,3 +69721,43 @@ new e2es (SIGKILL inside `post-merge`, a kill of the worker during the train's m
 `list-clients` and a hung `worktree unlock`) go red on the daemon as it was reviewed. The phone, the
 changed target and the unwritable record are unit tests. Still not run: the mod road, Clippy on
 all targets, a live daemon.
+
+**After the second review (six holds).**
+- **The writer runs no git and no tmux for a merge.** The DONE gate answers from the worker's
+  reading even where the branch went on inside `post-merge`: the card stays, with "it has commits
+  since that merge". A pane too young to type into is read again by the notice's own worker every
+  500 ms; its words are no longer parked for the tick, which typed them on the writer.
+- **No merge without a record.** One that cannot be written, one from a newer build and one that
+  cannot be read or was set aside each refuse that ticket's merges, naming the file. Before, the
+  last three merged unrecorded.
+- **A git that outlives its daemon.** The git child holds a lock on the record's file (`flock`, by
+  its stdin), so it ends with that git and not with the daemon. Recovery waits on it, 15 s at a
+  time, and drops a record only once no git can still commit. Refused: looking for `index.lock`,
+  which a fast-forward has let go of before it moves the ref.
+- **A record has three phases**, `merging`, `landed`, `dispatched`, and goes when the notice is
+  settled, not when it leaves. The words are loaded into tmux first and the record says
+  `dispatched` next; only then are they pasted. A phase that cannot be saved stops the paste, and
+  the notice is owed again. A kill at `load-buffer` therefore sends it once, from the next daemon.
+  A record found `dispatched` is dropped with `merge_notice_unconfirmed` in the feed.
+- **A card or record the disk refuses** keeps the merge: no notice, `merge_landing_waits` once, a
+  try every 5 s, and the next daemon's after that.
+- **The barrier** lasts through a recovered notice until it is settled, 60 s at most and not for an
+  agent found at work, and through a slow `load-buffer` however long. A stop is the exception: it
+  waits for git and 10 s for keys, since the next daemon has the record. The notice names the base
+  the record holds, whatever `merge_into` says by then.
+- **Unlock.** A start waits for the ticket's `git worktree unlock`. A tree of several repositories
+  is unlocked whole or locked again whole, and both run on a worker.
+
+- **The feed** is flushed with the landing. Its lines wait for the tick, and a SIGKILL before it
+  left a merge the record called told with no line at all.
+
+**Checks, second pass.** Every unit test green (6030), and 124 of 124 e2es on hooks in the whole
+`git` binary, `crown_hold`, `slow_tmux` and `mesophon_restart`; `merge_wait_e2e::` three times
+more. Before the last edits (two feed lines and their flush) the wider run, with the crown, agent,
+provider and MCP files, was 402 of 404. Its two reds: the full-disk train test had lost the feed's
+`refused: could not save` line, put back; and `the_train_merges_asks_to_rebase_once…` read the
+board between git's fast-forward and the card's move, which the board now allows, so it waits for
+the card. `a_stop_during_a_merge…` failed once by asking a second stop of the daemon already
+leaving; it waits for that one to go. New e2es: a git held at its ref transaction that outlives a
+SIGKILL, and a SIGKILL at `load-buffer`. Not run: the mod road, Clippy on all targets, a live
+daemon. The suite after merge is still owed.

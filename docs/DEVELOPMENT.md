@@ -235,8 +235,9 @@ serialised, so a tick stage reads before it writes. `crown.json` (T-602) is the 
 wake ledger, so a restart neither loses a wake nor says one twice; `train.json` (T-635) keeps
 the merge train's rebase asks whose turn is still open, so a restart mid-rebase keeps the hold; `forge.json` (T-752) keeps each ticket's PRs, so a
 restart's first snapshot carries them. `merges/<ticket>.json` (T-2045, `server/merging/record.rs`)
-is one merge from before its base moves until its notice goes, so a killed daemon's successor
-finishes it once. `crown-acts.jsonl` (T-1162, `daemon/src/crownacts.rs`) is
+is one merge from before its base moves until its notice is settled (`merging`, `landed`,
+`dispatched`), so a killed daemon's successor finishes it once; the git making the merge holds a
+lock on it, and without a record that can be written and read back no merge is made. `crown-acts.jsonl` (T-1162, `daemon/src/crownacts.rs`) is
 not one of those: an append-only log like the feed, one `core::crownact::CrownAct` per crown act,
 written at once from `crown_mark` and rotated to `.1` at 1 MiB, read by the TUI straight from the
 file for the ticket page's conversation. It holds board facts and a key of the words an act
@@ -271,7 +272,8 @@ same `msmn/` branch inside one container, and flags, merge, locks, diff and tear
 legs — never `paths.repo_root` alone. **Merges are ff-only.** **The board's own merge is off the
 writer** (`server/merging.rs`, T-2045): a worker reads the branch, the writer judges the ticket
 again, a worker fast-forwards, and what would meet that merge waits for it (`tree_held`,
-`waits_for_merge`, and `phone_waits_for_merge`), a stop included, until its notice is typed. A branch reads merged by ancestry *or* by
+`waits_for_merge`, and `phone_waits_for_merge`) until its notice is typed, or until its agent is
+found at work after a restart; a stop waits for git and at most 10 s for the keys. A branch reads merged by ancestry *or* by
 patch-id against one target ref — and that comparison **writes nothing**, because README promise
 1 does not allow a loose object in the repo. The DONE gate and the delete gate go through
 `ticket_merged`, and **they must answer as the card does**. Teardown waits for the reaper: never

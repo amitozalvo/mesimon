@@ -739,6 +739,12 @@ impl Daemon {
                     })
             })
         });
+        // A merged notice leaves only once its record says so (T-2045).
+        let id = at.and_then(|i| Some(self.modroad.outbox.get(&session)?.get(i)?.frame.id.clone()));
+        let owed = self.owed.get(&session).is_some_and(|o| o.frame.is_some() && o.frame == id);
+        if owed && !self.owed_notice_leaves(session) {
+            return Vec::new();
+        }
         let Some(next) = at.and_then(|i| self.modroad.outbox.get_mut(&session)?.get_mut(i)) else {
             return Vec::new();
         };
@@ -750,9 +756,6 @@ impl Daemon {
         }
         if phone.as_ref() == Some(&sent) {
             self.control_pasted(session);
-        }
-        if self.owed.get(&session).is_some_and(|o| o.frame.as_ref() == Some(&sent)) {
-            self.owed_notice_leaves(session);
         }
         vec![frame]
     }

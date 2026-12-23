@@ -731,10 +731,12 @@ enum Msg {
     /// A phone's command the merge held (T-2045), and its connection.
     PhoneHeld(String, Box<mesimon_core::mesophon::Command>),
     /// The merged notice's worker read its pane and asks to type.
-    NoticeSeen(uuid::Uuid, ulid::Ulid, Box<merging::PaneRead>, Sender<bool>),
+    NoticeSeen(uuid::Uuid, ulid::Ulid, Box<merging::PaneRead>, Sender<merging::Permit>),
     NoticePasted(uuid::Uuid, ulid::Ulid, Result<(), String>),
     /// A tree's lock was let go (or not) after its last session left.
     WorktreeUnlocked(ulid::Ulid, bool),
+    /// A worker locked the tree again: whether git took it.
+    WorktreeRelocked(ulid::Ulid, bool),
     /// A forge pass landed (T-739): the generation it was asked under, and
     /// what it found.
     /// Daemon-owned Remote Control keep-awake state changed (T-1527).
@@ -2216,7 +2218,7 @@ pub fn run(paths: Paths) -> Result<()> {
             notice.start(d.tx.clone());
         }
         // What waited for a merge, once its notice is in too.
-        deferred.extend(d.merges.released().into_iter().map(|held| match held {
+        deferred.extend(d.released_requests().into_iter().map(|held| match held {
             merging::Held::Client(env, protocol, reply, stream) => {
                 Msg::Request(env, protocol, reply, stream)
             }
@@ -2302,7 +2304,7 @@ pub fn run(paths: Paths) -> Result<()> {
             Msg::MergeStep(_) => "merge".into(),
             Msg::PhoneHeld(..) => "mesophon".into(),
             Msg::NoticeSeen(..) | Msg::NoticePasted(..) => "merged notice".into(),
-            Msg::WorktreeUnlocked(..) => "worktree unlocked".into(),
+            Msg::WorktreeUnlocked(..) | Msg::WorktreeRelocked(..) => "worktree unlocked".into(),
             Msg::WorktreeFlags(..) => "worktree flags".into(),
             Msg::ForgeRemotes(..) => "forge remotes".into(),
             Msg::ForgePrepared(..) => "forge prepared".into(),
@@ -2369,7 +2371,9 @@ pub fn run(paths: Paths) -> Result<()> {
             // thread, with the machines in hand.
             // Never over a merge: git may have made it, and the board has not
             // heard (T-2045). The flag stands until it has.
-            Msg::Tick if !d.merges.in_hand() && TERM_REQUESTED.swap(false, Ordering::Relaxed) => {
+            Msg::Tick
+                if !d.merges.holds_stop() && TERM_REQUESTED.swap(false, Ordering::Relaxed) =>
+            {
                 d.begin_shutdown("SIGTERM");
             }
             Msg::Tick => d.on_tick(),
@@ -2412,6 +2416,7 @@ pub fn run(paths: Paths) -> Result<()> {
             }
             Msg::NoticePasted(id, receipt, result) => d.notice_pasted(id, receipt, result),
             Msg::WorktreeUnlocked(ticket, released) => d.worktree_unlocked(ticket, released),
+            Msg::WorktreeRelocked(ticket, taken) => d.worktree_relocked(ticket, taken),
             Msg::WorktreeFlags(sample) => {
                 d.on_worktree_flags(sample);
                 if !d.wt_refresh_pending {
@@ -4072,6 +4077,19 @@ fn young_seat(state: &SessionState, launched_at: Option<u64>, now: u64, wait: u6
 }
 
 const REVIEW_WAKE: &str = "review wake after restart";
+
+/// Why a ticket was not moved.
+enum Unplaced {
+    Refused(String),
+    /// Nothing refused it: the disk did not take it.
+    Unsaved(String),
+}
+
+impl From<String> for Unplaced {
+    fn from(why: String) -> Self {
+        Unplaced::Refused(why)
+    }
+}
 
 impl QueuedAsk {
     /// The agent the words are for.
@@ -7813,7 +7831,10 @@ impl Daemon {
                 self.want_person(&sid);
                 continue;
             }
-            self.owed_notice_leaves(id);
+            if !self.owed_notice_leaves(id) {
+                dirty = true;
+                continue;
+            }
             if shell {
                 if crate::agents::codex::composer_holds_text(&screen)
                     || self.backend.paste_after_literal(&sid, "!", &text[1..]).is_err()
@@ -9131,8 +9152,8 @@ impl Daemon {
         let read = words.brief && self.description_body(ticket).is_some();
         let key = ack.board_authored.then(|| mesimon_core::text::fnv1a(text.bytes()));
         // A bridge already waiting has the frame before its entry is owed.
-        if ack.landed && self.mod_waits(id) {
-            self.notice_leaves(ticket);
+        if ack.landed && self.mod_waits(id) && !self.notice_leaves(ticket) {
+            return false;
         }
         let frame = self.mod_enqueue(id, ModCommand::Submit { text });
         // A crown wake parked on a launch goes down as this frame (T-936):
@@ -10971,7 +10992,6 @@ impl Daemon {
                     if self.control_owns(id) {
                         self.control_pasted(id);
                     }
-                    self.owed_notice_leaves(id);
                     self.supersede_claude_command(id);
                     let pasted = if text.is_empty() {
                         self.backend.send_enter(&sid16).is_ok()
@@ -16164,7 +16184,10 @@ impl Daemon {
     /// the mover hears (T-749 reads it again to clear a held line).
     fn column_gate(&self, id: ulid::Ulid, dest: &str) -> Option<String> {
         // A merge landing now was read on its worker, a moment ago.
-        let unmerged = || (!self.landing_reads(id)).then(|| self.unmerged_detail(id)).flatten();
+        let unmerged = || match self.landing_reads(id) {
+            Some(landed) => (!landed).then(|| "it has commits since that merge".to_string()),
+            None => self.unmerged_detail(id),
+        };
         self.gate_with(id, dest, unmerged, Reading::Fresh)
     }
 
@@ -16299,10 +16322,24 @@ impl Daemon {
         turn_of: Option<uuid::Uuid>,
         rule: &str,
     ) -> std::result::Result<String, String> {
+        self.try_place(id, dest, pos, by, turn_of, rule).map_err(|e| match e {
+            Unplaced::Refused(why) | Unplaced::Unsaved(why) => why,
+        })
+    }
+
+    fn try_place(
+        &mut self,
+        id: ulid::Ulid,
+        dest: &str,
+        pos: Position,
+        by: &Principal,
+        turn_of: Option<uuid::Uuid>,
+        rule: &str,
+    ) -> std::result::Result<String, Unplaced> {
         let mut moved = self.open_ticket(id).map_err(str::to_string)?.clone();
         let from = moved.column.clone();
         if !self.board.columns.iter().any(|c| c.name == dest) {
-            return Err(format!("no such column: {dest}"));
+            return Err(format!("no such column: {dest}").into());
         }
         // A move to the column it is already in is not a column move: it must
         // not reach the feed, the ping-pong guard or the flap fuse. But the
@@ -16329,22 +16366,22 @@ impl Daemon {
                 self.owe_forge_read(id);
             }
             self.held.refused(id, dest, &refusal, by, true, now_ms());
-            return Err(refusal);
+            return Err(refusal.into());
         }
         if let Decision::Deny { reason } =
             authorize(by, &Action::MoveTicket, &Resource::Ticket { id })
         {
-            return Err(format!("denied: {reason}"));
+            return Err(format!("denied: {reason}").into());
         }
         if let Decision::Deny { reason } =
             authorize(by, &Action::MoveTicket, &Resource::Column { name: dest.to_string() })
         {
-            return Err(format!("denied: {reason}"));
+            return Err(format!("denied: {reason}").into());
         }
         if let Err(refusal) = self.moves.check(id, &from, dest, by, Instant::now()) {
             self.feed.board(by.actor(), &format!("move_refused:{}", refusal.tag()), Some(id));
             self.held.refused(id, dest, &refusal.message(), by, false, now_ms());
-            return Err(refusal.message());
+            return Err(refusal.message().into());
         }
 
         let stamp = now_iso();
@@ -16355,8 +16392,9 @@ impl Daemon {
         // Publish only a placement the next boot can read. A shared record
         // stages all its fields together and owns its final save and rollback.
         if !self.team_defers_ticket_write() {
-            store::save_ticket(&self.paths, &moved)
-                .map_err(|e| format!("could not save {}'s move: {e}", moved.short_key))?;
+            store::save_ticket(&self.paths, &moved).map_err(|e| {
+                Unplaced::Unsaved(format!("could not save {}'s move: {e}", moved.short_key))
+            })?;
         }
         let automatic = !by.is_human();
         if automatic {
@@ -18763,26 +18801,27 @@ impl Daemon {
     /// the column's gates and the move gate hold as for an automove. It runs
     /// inside the merge, before the merged notice the train, the crown or a
     /// person's `m` sends, so that notice's turn starts in the new column
-    /// and not on REVIEW's `on_working`.
-    fn move_on_merged(&mut self, id: ulid::Ulid) {
-        let Some(from) = self.board.ticket(id).map(|t| t.column.clone()) else { return };
-        let Some(dest) = self.board.column(&from).and_then(|c| c.settings.on_merged.clone()) else {
-            return;
-        };
+    /// and not on REVIEW's `on_working`. A move the disk did not take is
+    /// answered with why, for the merge to try again.
+    fn move_on_merged(&mut self, id: ulid::Ulid) -> Option<String> {
+        let from = self.board.ticket(id).map(|t| t.column.clone())?;
+        let dest = self.board.column(&from).and_then(|c| c.settings.on_merged.clone())?;
         if self.board.is_crowned(id) {
             self.feed.movement_decision(id, &from, None, "crowned");
-            return;
+            return None;
         }
         let by = Principal::Automation { rule: "on_merged".into() };
-        let outcome = match self.place_ticket(id, &dest, Position::Top, &by, None, "on_merged") {
+        let outcome = match self.try_place(id, &dest, Position::Top, &by, None, "on_merged") {
             Ok(_) => {
                 let tip = self.wt_agg.get(&id).map(|a| a.tip.clone()).unwrap_or_default();
                 self.merged_out_of.insert(id, (from.clone(), tip));
                 "moved".to_string()
             }
-            Err(reason) => format!("refused: {reason}"),
+            Err(Unplaced::Refused(reason)) => format!("refused: {reason}"),
+            Err(Unplaced::Unsaved(why)) => return Some(why),
         };
         self.feed.movement_decision(id, &from, Some(&dest), &outcome);
+        None
     }
 
     /// The m flow's inject stages: paste a rebase request or the merged
@@ -18849,6 +18888,11 @@ impl Daemon {
                     .collect();
             }
             base = named.join(", ");
+        }
+        // A merge that landed went where its record says, whatever the
+        // board's target has become since (T-2045).
+        if let Some(into) = self.merged_base(id).filter(|_| ack.landed) {
+            base = into;
         }
         // The board's template, or mesimon's own words where nobody wrote one
         // (T-353). The two facts the sentence is about — which branch, which
@@ -19126,6 +19170,9 @@ impl Daemon {
             // The words themselves, so a hold before the paste parks them
             // again (T-1672, Carbon R4).
             owed.sent = Some(Parked { text: text.to_owned(), brief: false, title: false });
+            if ack.landed && !self.notice_leaves(ticket) {
+                return Err(PROMPT_WAITING.into());
+            }
             self.owed.insert(id, owed);
             self.agy_launch_input(id, token, text.to_owned(), None);
             return Ok(());
@@ -25012,7 +25059,7 @@ impl Daemon {
             WorkspaceStrategy::SharedCheckout => Ok(Some(self.paths.repo_root.clone())),
             WorkspaceStrategy::AdoptExisting => match self.worktrees.get(&ticket) {
                 Some(b) if b.status == BindingStatus::Attached && !self.tree_busy(&ticket) => {
-                    Ok(Some(b.path.clone()))
+                    Ok((!self.unlocking.contains(&ticket)).then(|| b.path.clone()))
                 }
                 _ => Err("no worktree bound to this ticket — adopt one first".into()),
             },
@@ -25030,8 +25077,12 @@ impl Daemon {
                 // On a workspace root (repositories nested one level under
                 // it) the provision cuts one worktree per nested repo
                 // (T-368, `queue_provision` asks the census).
-                if self.tree_busy(&ticket) || self.merging(ticket) {
-                    // An agent starts once the merge is over (T-2045), and a
+                if self.tree_busy(&ticket)
+                    || self.merging(ticket)
+                    || self.unlocking.contains(&ticket)
+                {
+                    // An agent starts once the merge is over, or its tree's
+                    // last lock is off (T-2045), and a
                     // tree being removed on a worker (T-561) is no place for
                     // one: the binding still reads `Attached`, but its
                     // directory is going. Park; `replay_worktree_waiters` or
@@ -25460,19 +25511,9 @@ impl Daemon {
             return;
         }
         let key = self.board.ticket(ticket).map(|t| t.short_key.clone()).unwrap_or_default();
-        // Every leg (T-368): a lock taken in each repository the branch is
-        // checked out in; one refused releases the ones taken.
         let legs = b.legs(&self.paths.repo_root, "");
-        let mut taken = Vec::new();
-        for leg in &legs {
-            if worktree::lock(&leg.repo, &leg.path, &key, session, std::process::id()).is_ok() {
-                taken.push(leg);
-            } else {
-                for done in taken {
-                    let _ = worktree::unlock(&done.repo, &done.path);
-                }
-                return;
-            }
+        if !worktree::lock_legs(&legs, &key, session) {
+            return;
         }
         if let Some(b) = self.worktrees.get_mut(&ticket) {
             b.locked = true;
@@ -27162,10 +27203,11 @@ impl Daemon {
             if locked && attached && self.tree_session(tid).is_none() && self.unlocking.insert(tid)
             {
                 let legs = self.legs_of(tid);
+                let key = self.board.ticket(tid).map(|t| t.short_key.clone()).unwrap_or_default();
+                let last = self.board.sessions.iter().rev().find(|s| s.ticket == tid);
+                let last = last.map(|s| s.id).unwrap_or_default();
                 self.off_writer(move || {
-                    let released =
-                        legs.iter().all(|leg| worktree::unlock(&leg.repo, &leg.path).is_ok());
-                    Msg::WorktreeUnlocked(tid, released)
+                    Msg::WorktreeUnlocked(tid, worktree::unlock_legs(&legs, &key, last))
                 });
             }
         }
@@ -27182,20 +27224,43 @@ impl Daemon {
     }
 
     /// The tree's lock is off, or git would not let it go and the next sample
-    /// tries again. A session that started meanwhile found the tree still
-    /// marked locked, and locks it here.
+    /// tries again. A start that came meanwhile waited (`resolve_spawn_cwd`)
+    /// and goes now, taking the lock as any does.
     fn worktree_unlocked(&mut self, ticket: ulid::Ulid, released: bool) {
+        if released {
+            if let Some(b) = self.worktrees.get_mut(&ticket) {
+                b.locked = false;
+            }
+            self.persist_worktrees();
+            // A session that came by no start of ours: its lock is a worker's
+            // to take back, and starts wait for that too.
+            if let Some(session) = self.tree_session(ticket) {
+                let legs = self.legs_of(ticket);
+                let key =
+                    self.board.ticket(ticket).map(|t| t.short_key.clone()).unwrap_or_default();
+                self.off_writer(move || {
+                    Msg::WorktreeRelocked(ticket, worktree::lock_legs(&legs, &key, session))
+                });
+                return;
+            }
+        }
+        self.unlock_over(ticket);
+    }
+
+    fn worktree_relocked(&mut self, ticket: ulid::Ulid, taken: bool) {
+        if let Some(b) = self.worktrees.get_mut(&ticket).filter(|_| taken) {
+            b.locked = true;
+        }
+        self.persist_worktrees();
+        self.unlock_over(ticket);
+    }
+
+    fn unlock_over(&mut self, ticket: ulid::Ulid) {
         self.unlocking.remove(&ticket);
-        if !released {
-            return;
-        }
-        if let Some(b) = self.worktrees.get_mut(&ticket) {
-            b.locked = false;
-        }
-        match self.tree_session(ticket) {
-            Some(session) => self.lock_worktree(ticket, session),
-            None => self.persist_worktrees(),
-        }
+        self.replay_worktree_waiters(ticket);
+        self.drain_queue();
+        self.persist_sessions();
+        self.broadcast();
     }
 
     fn kill_session(&mut self, id: uuid::Uuid) -> Response {

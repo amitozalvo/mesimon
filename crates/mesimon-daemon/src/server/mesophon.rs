@@ -6589,7 +6589,7 @@ impl Daemon {
             return;
         }
         // A merge in hand ends first (T-2045), as for any stop.
-        let free = !self.shutting_down && !self.merges.in_hand();
+        let free = !self.shutting_down && !self.merges.holds_stop();
         if r.due.is_some_and(|at| Instant::now() >= at) && free {
             r.due = None;
             r.respawn = true;
