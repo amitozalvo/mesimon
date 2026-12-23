@@ -623,6 +623,37 @@ pub fn lacks_words(repo: &str, env: &str) -> String {
     format!("{} has no {}", mesimon_core::text::scrub_text(repo), forge::job_word(env))
 }
 
+/// Whether a PR of the ticket's own is open: what keeps a crown's watch past
+/// a merge (T-2054). One it reviewed is another ticket's (T-859).
+fn own_open(set: &[Pr]) -> bool {
+    forge::own(set).any(|p| p.state.is_open())
+}
+
+/// The ticket's last open PRs of its own merged or closed between two reads
+/// (T-2054), after a merge: one of its own, or its branch's (`landed`). Where
+/// one of them closed unmerged, no merge's line says it, so its words do:
+/// `closed !6, the rest merged`, every closed PR of the ticket's named, or the
+/// rest did not merge. `None` while one is open, where none merged, and where
+/// the open one only left the set, which is neither.
+pub fn last_settled(old: &[Pr], new: &[Pr], landed: bool) -> Option<Option<String>> {
+    let merged = forge::own(new).any(|p| p.state == PrState::Merged);
+    if !own_open(old) || own_open(new) || !(merged || landed) {
+        return None;
+    }
+    let settled: Vec<&Pr> = forge::own(new)
+        .filter(|p| forge::own(old).any(|o| o.state.is_open() && forge::same_url(&o.url, &p.url)))
+        .collect();
+    if settled.is_empty() {
+        return None;
+    }
+    Some(settled.iter().any(|p| p.state == PrState::Closed).then(|| {
+        let closed: Vec<String> =
+            forge::own(new).filter(|p| p.state == PrState::Closed).map(Pr::label).collect();
+        let rest = if merged { ", the rest merged" } else { "" };
+        format!("closed {}{rest}", closed.join(" "))
+    }))
+}
+
 /// Every PR of the set merged, and one at least (T-768): a closed PR is no
 /// PR to wait for (T-797).
 fn all_merged(set: &[Pr]) -> bool {
@@ -2824,6 +2855,11 @@ impl State {
             }
         }
         found
+    }
+
+    /// Whether the ticket's last read held an open PR of its own (T-2054).
+    pub fn own_open(&self, ticket: ulid::Ulid) -> bool {
+        self.sets.get(&ticket).is_some_and(|s| own_open(s))
     }
 
     /// Whether an open PR of the ticket's set has the forge's conflict.

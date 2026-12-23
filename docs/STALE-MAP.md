@@ -70254,3 +70254,36 @@ The relay's own test runs this flow through the real `mesimon daemon`
   a_card_parked_in_staging_is_quiet, a_held_merge_is_quiet_…, a_held_arrival_names_…}`, golden `ticket_arrival_wait_120x30`, and
   `forge_e2e::a_{github,gitlab}_repository_without_the_environment_…`. Rig F16 asks the crown why,
   passed live on Opus 5.6 (mod road): `store-app's environments could not be read (HTTP 403 …)`.
+
+## A watch lasts to the ticket's last open pull request (T-2054, 2026-12-23, T-2048 slice S4)
+
+- **Seen.** On a ticket with an MR in each of two repositories, the first merge ended the crown's
+  watch (T-712, T-1071), and the second woke nobody.
+- **The rule** (`crownwake::end_merge_watch`, so on the four roads that hear or consume a merge): a
+  merge ends the watch unless a PR of the ticket's own is open in the forge's last read
+  (`forge::State::own_open`). A reviewed PR is not its own (T-859); a commit nobody opened a PR from
+  keeps nothing. The crown's own `merge_ticket` (`crown_observed_merge`) ends it whatever is open. A
+  PR opened after the end is not watched. `watch_ticket` says it.
+- **The read that settles the last one** (`forge::last_settled`): the last open PR merged or closed
+  between two reads, after a merge. A closing is said, on watched tickets alone: `closed #6, the
+  rest merged`, in one line with any merge the read found. Every closed PR of the ticket's is named,
+  or "the rest merged" would be false. All closed and none merged keeps the watch, silently.
+- **The end waits for its line** (`crown_watch_over`, `end_settled_watches`): while the landing is
+  queued in `crown_landed`, the restart's look included, the watch stands; ended first, that merge
+  would wake nobody. The set is memory only, as `crown_landed` is: a daemon that dies between the
+  read and the tick leaves the watch standing, until a later merge or `unwatch`.
+- **A merge git saw first.** The flags can wake the crown while the forge's last read still says
+  open, on a ticket of one PR too. The watch then ends at the read that finds it merged, up to a
+  minute later, with nothing said again. A branch merged locally whose PR is closed by hand ends it
+  too: `closed #1`, with no "rest".
+- **T-1071's hole is closed.** One branch merged into two targets: the flags say the first merge and
+  do not flip again, and the forge left the second to them. The forge now says it, for a worker the
+  crown started too, where an earlier PR of the repository had already merged at that tip.
+- **Left open.** An open PR that leaves the set without merging or closing (deleted on the forge)
+  ends nothing: the crown would not be told, so the watch stays.
+- **Tests:** `watch_end_tests` (each case over whole passes, the queued landing, the restart's look),
+  `crownwake::tests::a_consumed_merge_ends_a_watch_only_with_no_pr_open` (the other roads),
+  `forge_e2e::a_watch_on_a_two_repo_ticket_lasts_to_the_last_merge`. T-1071's tests are unedited. Rig
+  W6 asks the crown whether its watch stands between the two merges, passed live on Opus 5.6 (mod
+  road): `standing: it ends when no pull request of T-1 is still open after a merge, or with
+  unwatch`.

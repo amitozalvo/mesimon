@@ -964,7 +964,7 @@ fn crown_archives(on: bool) -> Record {
 fn crown_watches(on: bool) -> Record {
     if on {
         rec(Level::Note, "crown watches", "on - the crown may watch tickets it did not start")
-            .advice("watch_ticket has the board wake the crown when a ticket you started delivers, finishes a turn, raises its hand or is merged, as it does for the agents the crown started; nothing is sent to that ticket's agent, and its questions stay yours. The watch ends at the merge. Settings > Agents > Crown watches tickets turns it off, which ends every watch.")
+            .advice("watch_ticket has the board wake the crown when a ticket you started delivers, finishes a turn, raises its hand or is merged, as it does for the agents the crown started; nothing is sent to that ticket's agent, and its questions stay yours. The watch ends when no pull request of the ticket is still open after a merge. Settings > Agents > Crown watches tickets turns it off, which ends every watch.")
     } else {
         rec(Level::Ok, "crown watches", "off - the crown hears only of the agents it started")
             .advice("A crown asked to wait for a ticket you started cannot be woken for it; it is refused in words naming the row. Settings > Agents > Crown watches tickets lets it watch such a ticket.")

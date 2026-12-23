@@ -10,7 +10,7 @@ use mesimon_core::forge::{Forge, Pipeline, Pr, PrState, Remote};
 use crate::server::crownask::ledger_tests::{bed, Bed};
 use crate::worktree::RepoFlags;
 
-fn pr(number: u64, state: PrState, head: &str, deployed: &[&str]) -> Pr {
+pub(super) fn pr(number: u64, state: PrState, head: &str, deployed: &[&str]) -> Pr {
     Pr {
         forge: Forge::GitHub,
         repo: "o/r".into(),
@@ -39,7 +39,7 @@ fn pr(number: u64, state: PrState, head: &str, deployed: &[&str]) -> Pr {
 /// merge, PRODUCTION on a deploy there, DONE; the worker in IN PROGRESS,
 /// its agent working (the bed's), its one leg the root, a checkout of
 /// `o/r` at `tip`.
-fn forge_bed(name: &str, tip: &str) -> Bed {
+pub(super) fn forge_bed(name: &str, tip: &str) -> Bed {
     let mut b = bed(&format!("arrival-{name}"));
     let col = |name: &str, order: &str, on: Arrival, env: Option<&str>| {
         let mut c = Column::new(name, order);
@@ -414,7 +414,7 @@ fn column(b: &Bed) -> String {
     b.d.board.ticket(b.worker).unwrap().column.clone()
 }
 
-fn quiet(b: &mut Bed) {
+pub(super) fn quiet(b: &mut Bed) {
     b.d.board.sessions[0].state = SessionState::Idle { stop_reason: StopReason::EndTurn };
 }
 

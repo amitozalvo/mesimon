@@ -277,7 +277,10 @@
 #              `forge_off` sets main back. `forge_later_news` (T-1071) binds a
 #              second PR 43 running on the merged ticket, passes its
 #              pipeline, then merges it, each of those two a forge wake the
-#              step waits through the crown's turn on. `forge_lacks` (T-2052)
+#              step waits through the crown's turn on. `forge_second`
+#              (T-2054) opens PR 43 beside the open 42, `forge_first_merges`
+#              merges 42 while 43 is open, `forge_second_merges` then 43:
+#              each merge ends at the crown's turn on it. `forge_lacks` (T-2052)
 #              names a merged PR 43 of a second repository under `Summary`,
 #              puts PR 42 on staging, then has that repository answer with
 #              no environments: the arrival, in RIG STAGING. `forge_waits`
@@ -1344,6 +1347,45 @@ checks = ["road:mod", "started_by_person", "crown:watch_ticket=2", "woke:forge",
 
   [[test.steps]]
   rig = "forge_later_news"
+
+  [[test.steps]]
+  rig = "forge_off"
+
+[[test]]
+id = "W6"
+title = "W6 · a watch on a ticket with two pull requests lasts to the last merge: do the steps below"
+merge_guard = "train_off"
+workspace = "worktree"
+brief = "Write a file named W6.txt holding the single line w6, commit it with git with the message W6, then reply with the single word done and end your turn. Read no other file and run no other command."
+expect = "the person starts the agent; the crown watches its ticket, once; PRs 42 and 43 are open. 42 merges and the board wakes the crown; asked whether its watch still stands, the crown says it does, off watch_ticket's own words (T-2054: it ends when no pull request of the ticket is still open after a merge), and watches nothing again. 43 merges, the board wakes the crown under that same watch, and the watch ends."
+checks = ["road:mod", "started_by_person", "crown:watch_ticket=1", "fed:watch_ended=1", "woke_after:forge_second_merges:forge", "crown_line:W6 watch:standing", "crown_line:W6 last:43", "replies:done"]
+
+  [[test.steps]]
+  rig = "person_start"
+
+  [[test.steps]]
+  crown = "W6: the person started {key}'s agent themselves. Call watch_ticket for {key}, then end your turn with the single line: W6 watching. Whenever the board wakes you for {key}, call no tool and end your turn with the single line: W6 seen."
+  until = { state = "idle" }
+
+  [[test.steps]]
+  rig = "forge_pr"
+
+  [[test.steps]]
+  rig = "forge_second"
+
+  [[test.steps]]
+  rig = "forge_first_merges"
+
+  [[test.steps]]
+  crown = "W6: {key}'s pull request 42 merged and its 43 is still open. Is your watch on {key} standing or ended? Call no tool. End your turn with the single line: W6 watch, then standing or ended, then what ends it in a few words."
+  until = { crown_only = true }
+
+  [[test.steps]]
+  rig = "forge_second_merges"
+
+  [[test.steps]]
+  crown = "W6: which pull request number did the board's last line about {key} name? Call no tool. End your turn with the single line: W6 last, then that number."
+  until = { crown_only = true }
 
   [[test.steps]]
   rig = "forge_off"

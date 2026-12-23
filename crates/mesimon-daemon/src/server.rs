@@ -178,6 +178,8 @@ mod tiers;
 #[cfg(test)]
 mod train_tests;
 mod trainhold;
+#[cfg(test)]
+mod watch_end_tests;
 mod workcounts;
 
 const GRACE_SECS: u64 = 9;
@@ -1498,9 +1500,15 @@ pub struct Daemon {
     /// Tickets the crown watches (T-712, `watch_ticket`): ones it did not
     /// start, whose delivery, finished turn, raised hand and merge wake it
     /// as a worker it started does (`crownwake::crown_hears`). A watch ends
-    /// at the merge, with `unwatch`, when the ticket leaves the board, when
-    /// the row is turned off, and with the crown. Kept in `crown.json`.
+    /// at the merge that leaves no PR of the ticket's own open (T-2054),
+    /// with `unwatch`, when the ticket leaves the board, when the row is
+    /// turned off, and with the crown. Kept in `crown.json`.
     crown_watched: Tracked<std::collections::BTreeSet<ulid::Ulid>>,
+    /// Watches a forge read found over (T-2054): the last open PR merged or
+    /// closed after a merge. Each stands until what is still to be said
+    /// under it is (`crownwake::end_settled_watches`). Memory only, as
+    /// `crown_landed` is, which is what one waits for.
+    crown_watch_over: std::collections::BTreeSet<ulid::Ulid>,
     /// Tickets the crown holds out of the merge train (T-919,
     /// `hold_ticket`): the `manual_merge` flags it set, so it returns only
     /// those and a person's `t` stays the person's. An entry ends with the
@@ -3028,6 +3036,7 @@ impl Daemon {
             crown_expects: Default::default(),
             held: crate::movegate::HeldMoves::default(),
             crown_watched: Default::default(),
+            crown_watch_over: Default::default(),
             crown_held: Default::default(),
             archive_undo: None,
             answer_waits: None,
@@ -5764,6 +5773,7 @@ impl Daemon {
             changed |= stage!(self, "hear_overruns", self.hear_overruns());
             changed |= stage!(self, "hear_restored", self.hear_restored());
             changed |= stage!(self, "hear_merges", self.hear_merges());
+            changed |= stage!(self, "end_settled_watches", self.end_settled_watches());
             changed |= stage!(self, "hear_deferred", self.hear_deferred());
             changed |= stage!(self, "hear_stepped", self.hear_stepped());
             changed |= stage!(self, "hear_forged", self.hear_forged(HashMap::new()));
@@ -12864,7 +12874,8 @@ impl Daemon {
             // Behind the board's `crown_watches`, judged at each call after
             // the key and the stamp resolve; a worker the crown started is
             // refused, since the board already wakes it for that one. The
-            // watch ends at the merge (`crownwake::owe_wake`), with
+            // watch ends at the merge that leaves no PR of the ticket's own
+            // open (`crownwake::end_merge_watch`, T-2054), with
             // `unwatch`, when the ticket leaves the board (`drop_crown_if`),
             // when the row is turned off, and with the crown.
             // The crown's ask to another board's crown (T-733): judged
@@ -12912,6 +12923,9 @@ impl Daemon {
                         };
                     }
                     self.crown_watched.insert(target);
+                    // Asked for now: an end owed to the watch before it is not
+                    // this one's.
+                    self.crown_watch_over.remove(&target);
                     "watched"
                 };
                 self.persist_crown();
@@ -26605,18 +26619,43 @@ impl Daemon {
                     .map(|legs| legs.iter().map(|l| l.tip.as_str()).collect())
                     .unwrap_or_default();
                 let reached: Vec<String> = heard.reached.iter().map(|(l, _)| l.clone()).collect();
+                // One branch merged into two targets (T-2054): the flags said
+                // the first PR's merge at this tip and do not flip again, so
+                // the second's is the forge's to say.
+                let said_before = |p: &mesimon_core::forge::Pr, tip: &str| {
+                    old.iter().flatten().any(|o| {
+                        o.state == mesimon_core::forge::PrState::Merged
+                            && o.repo == p.repo
+                            && o.lands(tip)
+                    })
+                };
                 heard.landed.retain(|label| {
                     set.iter().any(|p| {
                         p.label() == *label
                             && p.state == mesimon_core::forge::PrState::Merged
-                            && if tips.iter().any(|tip| p.lands(tip)) {
-                                !carried || (reached.contains(label) && !flags_said)
+                            && if let Some(tip) = tips.iter().find(|tip| p.lands(tip)) {
+                                !carried
+                                    || (reached.contains(label) && !flags_said)
+                                    || (flags_said && said_before(p, tip))
                             } else {
                                 !flipping
                             }
                     })
                 });
-                let words = heard.news(&set);
+                let mut words = heard.news(&set);
+                // The last open PR of a ticket the crown watches merged or
+                // closed (T-2054): the watch is over, once it is told. A
+                // merge's line is said above or by the flags; a closing is
+                // news here alone.
+                let branch = self.wt_agg.get(&t).is_some_and(|a| a.merged);
+                let over = old
+                    .as_deref()
+                    .filter(|_| self.crown_watched.contains(&t))
+                    .and_then(|old| crate::forge::last_settled(old, &set, branch));
+                if let Some(closed) = over {
+                    self.crown_watch_over.insert(t);
+                    words.extend(closed);
+                }
                 if !words.is_empty() {
                     let merged = !heard.landed.is_empty();
                     news.push(crownwake::ForgeNews {
@@ -26697,6 +26736,7 @@ impl Daemon {
         // (T-773).
         let forged = self.hear_forged(openings);
         changed |= self.hear_forge(news);
+        changed |= self.end_settled_watches();
         if forged {
             self.drain_crown_wakes(None);
             changed = true;

@@ -4895,6 +4895,35 @@ responses = [{{kind = "answer", text = "{choice}", note = "{extra}", revision = 
                 return False
             time.sleep(3)
             return True
+        if what in ("forge_second", "forge_first_merges", "forge_second_merges"):
+            # Two PRs at once (T-2054): 43 opens beside 42, on a commit the
+            # worktree's branch does not hold, which is no news; 42 merges
+            # while 43 is open; then 43 does. Each merge wakes the crown, by
+            # the forge or by the flags, and ends at its turn on it.
+            record.setdefault("step_ms", {})[what] = int(time.time() * 1000)
+            d = self.forge_stub()
+            state = lambda merged: "MERGED" if merged else "OPEN"
+            first = state(what != "forge_second")
+            later = {"number": 43, "head": "c0ffee43" * 5, "state": state(what == "forge_second_merges")}
+            mark = len(self.feed_lines)
+            self.write_pr(d, self.forge_branch, first, "running", later=later)
+            if what == "forge_second":
+                bound = self.wait_for("the second PR to bind", lambda: any(
+                    p["ticket"] == test["ticket"] and p["number"] == 43
+                    for p in self.snapshot().get("prs", [])), STEP_TIMEOUT, self.watch)
+                if not bound:
+                    record["failures"].append("the second PR never bound to the ticket")
+                return bool(bound)
+            wake = self.wait_for("the crown's merge wake", lambda: next((
+                l for l in self.feed_lines[mark:] if l.get("kind") == "crown_wake"
+                and l.get("worker") == test["ticket"]
+                and l.get("cause") in ("merged", "delivered", "forge")), None),
+                WAKE_GRACE * 2, self.watch)
+            record["wakes"].append(wake.get("cause") if wake else "none came")
+            if not wake:
+                record["failures"].append(f"the board never woke the crown for {what}")
+                return False
+            return self.crown_turn_on(wake, record)
         if what == "forge_later_news":
             # A second PR on the merged ticket (T-1071): it opens running,
             # which is no news; its pipeline passes, which is the forge's

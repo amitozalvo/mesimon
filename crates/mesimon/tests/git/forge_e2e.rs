@@ -80,7 +80,8 @@
 //!
 //! A watch ends at the merge, never at news on a merged branch (T-1071): a
 //! watched person's ticket merged once keeps its new watch through a later
-//! PR's pipeline news, and that PR's merge wakes the crown once.
+//! PR's pipeline news, and that PR's merge wakes the crown once. With an MR
+//! in each of two repositories it lasts to the last one's merge (T-2054).
 //!
 //! The stub is the forge: `auth status` passes, `pr list` prints the file
 //! the test writes, `api …/check-runs` and `api …/status` the merge
@@ -1538,15 +1539,17 @@ fn mr_json(repo: &str, iid: u64, branch: &str, tip: &str, merge_sha: Option<&str
     )
 }
 
-/// T-782, lab run 2: a ticket of two repositories, an MR on each. Its
-/// first delivery names each leg ahead. web's !2 merges while api's !8 is
-/// open: no leg flip reads the ticket merged, so the forge says `merged
-/// !2`, and its merge commit's wait (`waiting on deploy:production !2`)
-/// though the set's own pipeline is !8's. api's !8 then merges: the flags'
-/// `merged` wake, and no second `merged !2`.
-#[test]
-fn a_two_repo_tickets_first_merge_and_its_wait_are_said() {
-    let stub_dir = std::env::temp_dir().join(format!("msmn-forge-two-{}", std::process::id()));
+/// A folder of two repositories, api and web, whose MRs a stub `glab`
+/// answers from `mrs.<repo>`.
+struct TwoRepos {
+    h: Harness,
+    stub_dir: PathBuf,
+    mrs: PathBuf,
+    pipelines: PathBuf,
+}
+
+fn two_repos(name: &str) -> Option<TwoRepos> {
+    let stub_dir = std::env::temp_dir().join(format!("msmn-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&stub_dir);
     std::fs::create_dir_all(&stub_dir).unwrap();
     let glab = stub_dir.join("glab");
@@ -1563,8 +1566,8 @@ fn a_two_repo_tickets_first_merge_and_its_wait_are_said() {
         stub_dir.display(),
         std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into())
     );
-    let Some(h) = Harness::boot_with_env(
-        "forge_two",
+    let h = Harness::boot_with_env(
+        name,
         Some(RECORDING_STUB),
         &[
             ("MESIMON_NO_TAG_SEED", "1"),
@@ -1576,9 +1579,7 @@ fn a_two_repo_tickets_first_merge_and_its_wait_are_said() {
             ("MSMN_GLAB_PIPELINES", &pipelines.display().to_string()),
             ("MSMN_GLAB_LOG", &stub_dir.join("calls.log").display().to_string()),
         ],
-    ) else {
-        return;
-    };
+    )?;
     let root = h.repo.clone();
     for (dir, file, repo) in
         [("api", "server.ts", "forge-lab-api"), ("web", "page.tsx", "forge-lab-web")]
@@ -1587,6 +1588,92 @@ fn a_two_repo_tickets_first_merge_and_its_wait_are_said() {
         let url = format!("https://gitlab.example.com/lab/{repo}.git");
         git(&root.join(dir), &["remote", "add", "origin", &url]);
     }
+    Some(TwoRepos { h, stub_dir, mrs, pipelines })
+}
+
+/// T-2054: a person's ticket of two repositories, an MR on each, which the
+/// crown watches. web's !2 merges: the crown is woken and the watch goes on.
+/// api's !8 merges: the crown is woken again, by the watch alone, and the
+/// watch ends. Before, !2's merge ended it and !8's woke nobody.
+#[test]
+fn a_watch_on_a_two_repo_ticket_lasts_to_the_last_merge() {
+    let Some(TwoRepos { h, stub_dir, mrs, .. }) = two_repos("forge_watch_two") else { return };
+    let mut c = h.client("forge_watch_two");
+    through_prs(&mut c);
+    let got = h.dir.join("got.txt");
+    let a = c.create_ticket("coordinate");
+    let sa = h.crown_idle(&mut c, a);
+    let (w, _ws, branch, container) = cut(&mut c, "person");
+    let kw = c.key_of(w);
+    let named = format!("{kw} \"person\"");
+    let commit = |dir: &str| {
+        let leg = container.join(dir);
+        write(&leg.join("work.txt"), "work\n");
+        git(&leg, &["add", "."]);
+        git(&leg, &["commit", "-qm", "work"]);
+        git(&leg, &["rev-parse", "HEAD"]).trim().to_string()
+    };
+    let (api_tip, web_tip) = (commit("api"), commit("web"));
+    let api = |merge: Option<&str>| {
+        let body = mr_json("forge-lab-api", 8, &branch, &api_tip, merge);
+        write(&mrs.with_extension("forge-lab-api"), &body);
+    };
+    let web = |merge: Option<&str>| {
+        let body = mr_json("forge-lab-web", 2, &branch, &web_tip, merge);
+        write(&mrs.with_extension("forge-lab-web"), &body);
+    };
+    api(None);
+    web(None);
+    wait_until(Duration::from_secs(20), "both legs ahead and both MRs read open", || {
+        wt_of(&mut c, w).is_some_and(|w| w.repos.iter().all(|r| r.ahead == 1))
+            && prs_of(&mut c).iter().filter(|p| p.ticket == w && p.state == "open").count() == 2
+    });
+    let seen = c.agent_read(sa, &kw).unwrap().seen;
+    let watch = Command::AgentWatchTicket { key: kw.clone(), unwatch: false, seen };
+    let r = c.send(Principal::Agent { session: sa }, watch);
+    assert!(!matches!(r, Response::Err { .. }), "watch: {r:?}");
+    let feed = h.paths.state_dir.join("activity.jsonl");
+    let ended = || {
+        lines_in(&feed, "\"cmd\":\"watch_ended\"")
+            .iter()
+            .filter(|l| l.contains(&w.to_string()))
+            .count()
+    };
+
+    web(Some("2222222222222222222222222222222222222222"));
+    wait_until(Duration::from_secs(20), "the crown to hear merged !2", || {
+        lines_in(&got, &named).iter().any(|l| l.contains("merged !2"))
+    });
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(ended(), 0, "!8 is open");
+    assert!(c.agent_read(sa, &kw).unwrap().watched);
+    h.one_turn(&mut c, sa);
+
+    let before = lines_in(&got, &named).len();
+    api(Some("8888888888888888888888888888888888888888"));
+    wait_until(Duration::from_secs(20), "the last merge's wake", || {
+        lines_in(&got, &named).len() > before
+    });
+    let said = lines_in(&got, &named);
+    assert!(said[before].contains("merged"), "{said:?}");
+    wait_until(Duration::from_secs(5), "the watch's end", || ended() == 1);
+    assert!(!c.agent_read(sa, &kw).unwrap().watched);
+    h.one_turn(&mut c, sa);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(lines_in(&got, &named).len(), before + 1, "said once");
+    let _ = c.request(Command::Shutdown);
+    let _ = std::fs::remove_dir_all(&stub_dir);
+}
+
+/// T-782, lab run 2: a ticket of two repositories, an MR on each. Its
+/// first delivery names each leg ahead. web's !2 merges while api's !8 is
+/// open: no leg flip reads the ticket merged, so the forge says `merged
+/// !2`, and its merge commit's wait (`waiting on deploy:production !2`)
+/// though the set's own pipeline is !8's. api's !8 then merges: the flags'
+/// `merged` wake, and no second `merged !2`.
+#[test]
+fn a_two_repo_tickets_first_merge_and_its_wait_are_said() {
+    let Some(TwoRepos { h, stub_dir, mrs, pipelines }) = two_repos("forge_two") else { return };
     let hook_sock = h.paths.hook_sock();
     let mut c = h.client("forge_two");
     through_prs(&mut c);
