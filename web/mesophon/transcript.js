@@ -253,11 +253,24 @@ export function lastSentence(text) {
   return line.slice(from).trim();
 }
 
+// The thought agy wrote with the call it is on (T-2009): one record holds
+// both, so the thought's row and its calls' share an offset, and the call
+// would hide the thought for as long as it runs. Only while the newest rows
+// are that record's and one of its calls is the step running: a step whose
+// rows are still on their way never borrows an older call's thought.
+function stepThought(rows, doing) {
+  let i = (rows?.length || 0) - 1;
+  const at = rows?.[i]?.at;
+  let named = false;
+  for (; rows?.[i]?.kind === "tool" && rows[i].at === at; i--) named ||= rows[i].text === doing;
+  return named && rows[i]?.kind === "thought" && rows[i].at === at ? rows[i] : null;
+}
+
 // What a running turn is on, in words (T-1996), for the bar above the
 // field and the live line when the field hides. The newest of: words being
 // written now (`live`, newer than anything the file holds: on the mod road a
-// note reaches the file only once the call after it ends), the call running,
-// and the words the turn wrote last (a reply, a
+// note reaches the file only once the call after it ends), the call running
+// (for agy, the thought it wrote with that call), and the words the turn wrote last (a reply, a
 // progress note, a thought), each as its last sentence. `null` is a turn
 // with none of them: Thinking…. A raised hand's reason is the hand's, not
 // words of the turn; an earlier turn's words, or any while the person's
@@ -269,7 +282,16 @@ export function nowWords(agent, rows, ghosts, floor) {
   const { doing, live, since, provider } = agent || {};
   const writing = live ? lastSentence(live) : "";
   if (writing) return { words: writing };
-  if (doing && doing !== "thinking") return { step: doing };
+  // agy alone dates a step by its start in whole seconds (T-1549): a
+  // Claude or Codex row dated before the turn began is an earlier turn's.
+  const slack = provider === "agy" ? STALE_SLACK_MS : 0;
+  const earlier = (row) => (row.ms != null && since != null && row.ms + slack < since) ||
+    (floor != null && row.at <= floor && !(row.ms != null && since != null && row.ms >= since));
+  if (doing && doing !== "thinking") {
+    const why = !ghosts && provider === "agy" && stepThought(rows, doing);
+    const words = why && !earlier(why) ? lastSentence(why.text) : "";
+    return words ? { words } : { step: doing };
+  }
   if (ghosts || !rows?.length) return null;
   // After a call the transcript still ends in its tool row. Without a
   // running label, look back across calls for dated prose from this turn.
@@ -279,13 +301,28 @@ export function nowWords(agent, rows, ghosts, floor) {
   const row = rows[i];
   if (i < rows.length - 1 && (row?.kind !== "reply" || since == null || row.ms == null || row.ms < since)) return null;
   if (!row || (row.kind !== "reply" && row.kind !== "thought") || isHandReason(rows, i)) return null;
-  // agy alone dates a step by its start in whole seconds (T-1549): a
-  // Claude or Codex row dated before the turn began is an earlier turn's.
-  const slack = provider === "agy" ? STALE_SLACK_MS : 0;
-  if (row.ms != null && since != null && row.ms + slack < since) return null;
-  if (floor != null && row.at <= floor && !(row.ms != null && since != null && row.ms >= since)) return null;
+  if (earlier(row)) return null;
   const words = lastSentence(row.text);
   return words ? { words } : null;
+}
+
+// The words being written now, as the conversation draws them under its
+// rows (T-1476), or none once the newest reply drawn is the same words
+// (T-2009): the transcript's page and the board's snapshot are two reads, so
+// for a moment the board still says what the file already holds, and the
+// reply stood there twice. The host's own rule for the handover
+// (`AgentPreview::with_said`), over the rows this page draws: a reader held
+// above a burst has only the live copy. Words of `LIVE_MAX_BYTES` were cut
+// (a character less, at most), so they are the reply's beginning.
+export const LIVE_MAX_BYTES = 1200;
+export function liveWords(live, rows) {
+  if (!live) return undefined;
+  let i = (rows?.length || 0) - 1;
+  while (rows?.[i]?.kind === "tool" || rows?.[i]?.kind === "thought") i--;
+  if (rows?.[i]?.kind !== "reply" || isHandReason(rows, i)) return live;
+  const now = words(live), held = words(rows[i].text);
+  const cut = new TextEncoder().encode(live).length > LIVE_MAX_BYTES - 4;
+  return now === held || (cut && held.startsWith(now)) ? undefined : live;
 }
 
 // The rows that say what a turn is on (T-1996): the newest tail, which a
@@ -1246,6 +1283,7 @@ function Decision({ store, ticket, hand, questionShown, phone = false, lowers = 
         : current && mode !== "clarify" && detail.why && (report
           ? html`<p class="hand-status">The optional note will go to ${hand.asker} with your report.</p>`
           : html`<div class="hand-status hand-why"><${Markdown} text=${detail.why} /></div>`)}
+      ${!phone && current && detailText && html`<${HandBody} detail=${detailText} />`}
       ${urls.map(url => html`<div class="hand-link" key=${url.href}><a href=${url.href} target="_blank" rel="noopener noreferrer">${url.host + url.pathname}</a>
         ${button("Copy link", () => copyText(url.href))}</div>`)}
       ${current && detail.target && html`<div class="hand-status hand-forge-target">${detail.target.project} · ${capital(detail.target.action)} · Head
@@ -1842,7 +1880,7 @@ export class ChatViewport {
 }
 
 export function Chat({ store, entry, agent, tail, agentRow }) {
-  const { doing, hand, provider, live } = agent || {};
+  const { doing, hand, provider } = agent || {};
   // A turn under way says so from its first moment (T-1476): before the
   // transcript holds a step, the agent is thinking.
   const busy = ["starting", "working"].includes(agent?.state);
@@ -1863,6 +1901,7 @@ export function Chat({ store, entry, agent, tail, agentRow }) {
   const [open, setOpen] = useState(() => new Set());
   const toggled = useRef(false);
   const chat = entry?.chat;
+  const live = liveWords(agent?.live, chat?.rows);
   const ghosts = ghostsOf(entry);
   const key = `${entry?.key}|${chat?.conversation}`;
   const viewport = useRef();

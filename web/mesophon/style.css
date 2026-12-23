@@ -8037,6 +8037,16 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
 .hand-more:active, .hand-code button:active { opacity: 0.55; }
 .hand-wait { display: flex; gap: 10px; align-items: center; min-height: 44px; margin: 6px 0 0; color: var(--ink2); font-size: 0.9375rem; line-height: 1.3125rem; }
 .hand-spin { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--calm); border-inline-end-color: transparent; animation: spin 1s linear infinite; flex: none; }
+/* a wide page's open hand reads its detail as it reads its why (T-2009) */
+@media (min-width: 701px) {
+  /* A long one scrolls in the card: the page keeps the answer's controls in
+     view, which would carry its first lines out of it. 690px is the page
+     and the card around it (measured on the tablet). */
+  .chat-hand-det { min-width: 0; max-height: clamp(88px, 100vh - 690px, 320px); overflow-y: auto; overscroll-behavior: contain; color: var(--ink2); font-size: 0.875rem; line-height: 1.5; overflow-wrap: anywhere; }
+  .chat-hand-det .markdown { color: inherit; font-size: inherit; line-height: inherit; }
+  .chat-hand-det .markdown :is(.md-url, .md-mark, .md-task, del) { color: inherit; }
+  .hand-more { font-size: 0.875rem; color: var(--ink2); }
+}
 @media (max-width: 700px) {
   #latest { box-shadow: 0 8px 8px -2px rgba(0, 0, 0, 0.25); }
   .chat-hand { max-width: none; gap: 0; padding: 13px 14px 12px; border-inline-start: 0; border-radius: var(--r-group); background: var(--s1); scroll-margin: 12px; }

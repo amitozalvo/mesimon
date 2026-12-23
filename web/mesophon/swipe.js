@@ -86,6 +86,8 @@ export function swipeAway(el, dismiss, { up = false } = {}) {
 // finger, and past FAR of the width, or a flick, `step` is told which way;
 // an upright drag is the pane's own scroll. The track is `el`'s first
 // child, placed by `--pane` and nudged by `--drag` while the finger is down.
+// A mouse never swipes: its drag marks the pane's words to copy (T-2009),
+// and a computer steps the panes by the tabs and the bar.
 export function swipePanes(el, step) {
   let press, axis, offset;
   const track = () => el.firstElementChild;
@@ -94,7 +96,7 @@ export function swipePanes(el, step) {
     el.classList.remove("swiping");
   };
   const down = (event) => {
-    if (!event.isPrimary || event.button > 0) return;
+    if (!event.isPrimary || event.button > 0 || event.pointerType === "mouse") return;
     press = { x: event.clientX, y: event.clientY, at: event.timeStamp, id: event.pointerId };
     axis = undefined;
     offset = 0;

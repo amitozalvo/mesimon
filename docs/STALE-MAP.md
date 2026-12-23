@@ -70548,3 +70548,39 @@ the train and an assistant's start read that; the crown's roads did not.
   tools, 438 passed, then `crown_e2e::the_crown_merges_where_the_train_will_not` (who merges, read as
   `person` where `forge` was due) passed alone. Rig case `OO1` (new key `imported`) live on Opus 5.6:
   the crown called `start_agent` once, filed no copy, started nothing, and told the person why.
+## Remote Control on a computer: a mouse marks words, a hand's details, one finished reply (T-2009, 2026-12-23, the person: "attempting to mark text of transcript or notes, taken as a swipe. it should only happen in phone not computer")
+
+Web only (`web/mesophon`). The crown folded in T-2008 for wide pages and T-2002's items 1 and 6.
+
+- **A mouse never swipes the ticket's panes.** `swipePanes` took any primary pointer, so a drag over
+  the transcript or a note slid the panes and captured the pointer, and nothing was marked. It now
+  returns on `pointerType === "mouse"`. A finger and a pen swipe as before, on a wide touchscreen
+  too; a computer has the tabs and the note bar. **Refuted: gating on the page's width.** A tablet
+  is wide and swipes; a narrow window on a computer is not a phone. A notice (`swipeAway`) still
+  goes under a mouse: its words were never markable (`user-select: none`).
+- **A wide page's open hand has its detail**, behind the phone card's More, under its why. The page
+  already read it (`hand_text`) and dropped it. A long one scrolls in the card: at full height the
+  editor's hold on its controls carried the detail's first lines out of the chat. The cap follows
+  the window's height, since a fixed 320 px did not fit the 900 px tablet.
+- **A finished reply stands once.** The board's `live` words and the transcript's row are two reads.
+  When the row came first both were drawn until the next snapshot. `liveWords` drops the live copy
+  once the newest reply **drawn** is the same words, the host's own handover rule
+  (`with_said`). It compares with the rows on screen, not the held tail: a reader above a burst has
+  only the live copy. Short words that begin a longer reply are kept; only words cut at the wire's
+  1,200 bytes match as a beginning.
+- **agy's thought is said while its call runs.** agy writes both in one record, so the call hid the
+  thought for its whole length. The bar says the thought when the newest rows are that record's and
+  the running step is one of its calls; the call has its own row. A step whose row has not come yet
+  says itself, so an older call's thought is never borrowed. **Not covered:** a file write, whose row
+  agy's history emits only once it is done, still shows the step.
+- **Tests.** `state.test.js`: `liveWords`, and the thought with its call. `ux.test.js`: `mouseMarks`
+  in the notes and chat flows, `fingerSwipe` for the swipes a mouse used to stand in for, the
+  activity flow's frame-by-frame count of the reply, `wideHandDetailWalk`. Each fails on the code
+  before this change.
+- **Checks.** `node --test state.test.js assets.test.js` 513. The full `ux.test.js` matrix (222 cases):
+  four of six cells green; Chromium tablet and desktop stopped in `notes` at the new mouse check,
+  whose drag ran right to left. Headless Chromium marks nothing on such a drag, on a bare paragraph
+  too, so the check drags left to right. Reruns: notes and chat in all six cells, then both stopped
+  cells whole (67 cases), green. The phone `decision` flow timed out once in `markdownWhyWalk` under
+  three other cells, and passed on its rerun and in the matrix; the cause was not found. No cargo:
+  no Rust changed.

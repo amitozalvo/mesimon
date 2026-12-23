@@ -9,7 +9,7 @@ import { THEMES, barColours, paintBar, wornTheme } from "./themes.js";
 import { crownTouch, worktreeWords } from "./lists.js";
 import { crownSentence } from "./detail.js";
 import { answerable, cardAnswers, dialogForm, formAnswers, measured, requestFields } from "./dialogs.js";
-import { arrivalPlan, land, foldWords, LINE_MS, MAX_STEPS, splitThoughts, nowWords, lastSentence, turnRows, turnWords, groupRows, mergePage, stepParts, tailAsk, withActs, withAnswers, withHand, withLines, wordsKey, ANSWER_AFTER_MS } from "./transcript.js";
+import { arrivalPlan, land, foldWords, LINE_MS, MAX_STEPS, splitThoughts, nowWords, lastSentence, turnRows, turnWords, liveWords, LIVE_MAX_BYTES, groupRows, mergePage, stepParts, tailAsk, withActs, withAnswers, withHand, withLines, wordsKey, ANSWER_AFTER_MS } from "./transcript.js";
 import { animOf } from "./shin.js";
 import { Peeks, shelfItem } from "./shelf.js";
 import { Store } from "./store.js";
@@ -2703,7 +2703,7 @@ test("a running turn is on the words it writes, its call, or the words it wrote 
   // An agy thought, newest: said where the turn's words are, never twice.
   const thought = { at: 4, kind: "thought", text: "Checking Tip prefix bytes.", ms: 5000 };
   assert.deepEqual(nowWords(working, [prompt, thought], false), { words: "Checking Tip prefix bytes." });
-  // agy writes the thought and its call in one step: the call is the step.
+  // An older thought, not written with the call: the call is the step.
   assert.deepEqual(nowWords({ ...working, doing: "run_command cargo test" }, [prompt, thought, tool], false), { step: "run_command cargo test" });
   // Words that are only a code fence say nothing.
   assert.equal(nowWords(working, [prompt, { ...note, text: "```" }], false), null);
@@ -2717,6 +2717,47 @@ test("a running turn is on the words it writes, its call, or the words it wrote 
   assert.equal(nowWords(agy, [prompt, old, { ...old, at: 5, text: "New lead.", ms: 1400 }], false, 4)?.words, "New lead.", "past the floor");
   assert.equal(nowWords(agy, [prompt, { ...old, ms: 2400 }], false, 4)?.words, "Looking at previous work.", "dated after the start");
   assert.equal(nowWords(agy, [prompt, { ...old, ms: undefined }], false, 4), null, "undated, at the floor");
+});
+test("agy's thought is said while the call it was written with runs (T-2009)", () => {
+  const agy = { state: "working", provider: "agy", since: 1000, doing: "Read b.rs" };
+  const prompt = { at: 0, kind: "prompt", text: "why?", ms: 1000 };
+  const thought = { at: 5, kind: "thought", text: "Two files. Initial assessment: a race.", ms: 2000 };
+  const call = (text, at = 5) => ({ at, kind: "tool", text, ms: 2000 });
+  const said = { words: "Initial assessment: a race." }, step = { step: "Read b.rs" };
+  assert.deepEqual(nowWords(agy, [prompt, thought, call("Read b.rs")], false), said);
+  assert.deepEqual(nowWords(agy, [prompt, thought, call("Read b.rs"), call("Read c.rs")], false), said, "one of its calls");
+  // The step's own rows are still on their way: never an older call's thought.
+  assert.deepEqual(nowWords(agy, [prompt, thought, call("Read a.rs")], false), step);
+  assert.deepEqual(nowWords(agy, [prompt, thought], false), step);
+  // A call of a later record, which wrote no thought.
+  assert.deepEqual(nowWords(agy, [prompt, thought, call("Read b.rs", 9)], false), step);
+  assert.deepEqual(nowWords(agy, [prompt, thought, call("Read a.rs"), call("Read b.rs", 9)], false), step);
+  // An earlier turn's, by its date or by the turn's floor; words on their way.
+  assert.deepEqual(nowWords({ ...agy, since: 9000 }, [prompt, thought, call("Read b.rs")], false), step);
+  assert.deepEqual(nowWords({ ...agy, since: 2500 }, [prompt, thought, call("Read b.rs")], false, 5), step);
+  assert.deepEqual(nowWords(agy, [prompt, thought, call("Read b.rs")], true), step);
+  assert.deepEqual(nowWords(agy, undefined, false), step);
+  assert.deepEqual(nowWords({ ...agy, provider: "claude" }, [prompt, thought, call("Read b.rs")], false), step, "agy's record alone");
+});
+test("words being written give way to the row that holds them (T-2009)", () => {
+  const reply = (text, at = 1) => ({ at, kind: "reply", text });
+  const prompt = { at: 0, kind: "prompt", text: "Done." }, tool = { at: 2, kind: "tool", text: "Read a.rs" };
+  assert.equal(liveWords("Done.", [prompt]), "Done.", "not in the file yet");
+  assert.equal(liveWords("Done.", [prompt, reply("Done.")]), undefined);
+  assert.equal(liveWords("One.\n\n\tTwo.", [prompt, reply("One.\n\n  Two.")]), undefined, "a tab is two spaces in a row");
+  assert.equal(liveWords("Done.", [prompt, reply("Done."), tool]), undefined, "and a call after it");
+  assert.equal(liveWords("Done.", [reply("Done."), prompt]), "Done.", "an earlier turn's same words");
+  assert.equal(liveWords("Done.", [reply("Done."), reply("Then more.", 3)]), "Done.", "the newest reply alone");
+  // Short words that begin a longer reply are another message.
+  assert.equal(liveWords("Done", [reply("Done with it all.")]), "Done");
+  // Cut at the wire's cap, mid-character too, they are the reply's beginning.
+  const long = "שלום ".repeat(400).trim(), bytes = new TextEncoder().encode(long).slice(0, LIVE_MAX_BYTES);
+  const cut = new TextDecoder().decode(bytes).replace(/\ufffd$/, "");
+  assert.equal(liveWords(cut, [reply(long)]), undefined);
+  // A raised hand's reason is the hand's row.
+  assert.equal(liveWords("Which?", [{ at: 4, kind: "tool", text: "raise_hand" }, reply("Which?", 4)]), "Which?");
+  assert.equal(liveWords(undefined, [reply("Done.")]), undefined);
+  assert.equal(liveWords("Done.", undefined), "Done.");
 });
 test("the bar and the live line read one turn, marked where it began (T-1996)", () => {
   // The review's input: an agy thought dated 2000, idle at 2200, working at

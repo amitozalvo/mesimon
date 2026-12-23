@@ -998,6 +998,51 @@ async function swipe(page, locator, dx, dy = 0) {
   await page.mouse.up();
 }
 
+// A finger's swipe in either engine (T-2009): the page's own pointer events,
+// for what a mouse no longer does.
+async function fingerSwipe(locator, dx) {
+  await locator.evaluate((el, dx) => {
+    el.setPointerCapture = () => {}; // No real pointer stands behind these.
+    const box = el.getBoundingClientRect();
+    const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    const fire = (type, clientX) => el.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true,
+      pointerId: 7, pointerType: "touch", isPrimary: true, button: type === "pointermove" ? -1 : 0, clientX, clientY: y }));
+    fire("pointerdown", x);
+    for (let i = 1; i <= 8; i++) fire("pointermove", x + (dx * i) / 8);
+    fire("pointerup", x + dx);
+    delete el.setPointerCapture;
+  }, dx);
+}
+
+// A mouse's drag along a line of words marks them (T-2009): says what is
+// marked, and whether the panes moved under it at any time.
+async function mouseMarks(page, locator) {
+  const line = await locator.evaluate((el) => {
+    el.scrollIntoView({ block: "center" });
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const box = range.getClientRects()[0];
+    getSelection().removeAllRanges();
+    return { x: box.x, y: box.y + box.height / 2, width: box.width };
+  });
+  const place = () => page.evaluate(() => {
+    const track = document.querySelector(".pane-track");
+    return [track.style.getPropertyValue("--pane"), track.style.getPropertyValue("--drag"), document.querySelector(".panes").className].join("|");
+  });
+  const before = await place();
+  // Left to right: headless Chromium marks nothing on a drag the other way,
+  // on a bare paragraph too.
+  await page.mouse.move(line.x + 1, line.y);
+  await page.mouse.down();
+  await page.mouse.move(line.x + line.width - 2, line.y, { steps: 8 });
+  const during = await place();
+  await page.mouse.up();
+  const marked = await page.evaluate(() => getSelection().toString());
+  const after = await place();
+  await page.evaluate(() => getSelection().removeAllRanges());
+  return { marked, still: before === during && before === after };
+}
+
 // The same swipe as a touchscreen sends it (T-708), in Chromium alone: the
 // mouse's never meets `touch-action`, which decides whether the browser
 // takes the drag for a pan and cancels the page's pointer. Says whether it
@@ -1810,13 +1855,18 @@ async function notesFlow(browser, engineName, size, viewport) {
     await page.locator("#summary-card").waitFor({ state: "detached" });
     await page.locator("#tab-chat, #tab-terminal").first().click();
     await at(0);
-    await swipe(page, page.locator(".panes"), -200);
+    await fingerSwipe(page.locator(".panes"), -200);
     await at(1);
     assert.match(await named(), /Description/);
     await until(page, () => /read well on a phone/.test(document.querySelector('.pane-note[aria-hidden="false"]').textContent));
     assert.equal(await pane.locator("script").count(), 0);
     assert.match(await page.locator("#pane-next").textContent(), /1\/2/);
     assert.match(await pane.locator(".note-pane-meta").textContent(), /you · 2h/);
+    // A mouse marks a note's words where a finger would swipe (T-2009).
+    await page.waitForTimeout(350);
+    const words = await mouseMarks(page, pane.getByText("The page should read well on a phone."));
+    assert(words.marked.length > 10 && "The page should read well on a phone.".includes(words.marked.trim()), `marked: ${words.marked}`);
+    assert(words.still, "the panes stand still under a mouse");
     if (size === "phone") {
       const short = await page.locator("#detail").evaluate((node) =>
         [...node.querySelectorAll("button")]
@@ -1840,7 +1890,7 @@ async function notesFlow(browser, engineName, size, viewport) {
     assert(await page.locator("#pane-next").isDisabled(), "the last note");
     await back();
     await at(1);
-    await swipe(page, page.locator(".panes"), 200);
+    await fingerSwipe(page.locator(".panes"), 200);
     await at(0);
     assert.equal(await named(), "Transcript");
     await goTo("Plan: retry the train");
@@ -5042,6 +5092,12 @@ async function chatFlow(browser, engineName, size, viewport) {
         (scroll.scrollWidth > scroll.clientWidth ? 1 : 0);
     }), 0, "nothing past the pane's edges");
     if (engineName === "chromium") assert.equal(await touchSwipe(page, chat, -160), false, "the swipe is the page's");
+    // A mouse's sideways drag marks the words instead (T-2009).
+    const line = chat.locator(".chat-reply p").last();
+    const whole = await line.textContent();
+    const words = await mouseMarks(page, line);
+    assert(words.marked.trim().length > 3 && whole.includes(words.marked.trim()), `marked "${words.marked}" of "${whole}"`);
+    assert(words.still, "the panes stand still under a mouse");
     // A bare address is a link, in a reply and in a prompt (T-704), and a
     // fenced block carries its Copy: copied where the clipboard allows,
     // else selected for the phone's own Copy.
@@ -6535,6 +6591,47 @@ async function activityFlow(browser, engineName, size, viewport) {
     await page.evaluate(() => { fixture.transcriptHold = false; fixture.releaseTranscript(); });
     await saying("Already finished.");
     assert.equal(await shown("Checking stale files."), 0);
+
+    // agy writes a thought and its call as one record (T-2009): while that
+    // call runs the bar says the thought, and the call its own row. A call
+    // whose row has not come says itself.
+    const record = (thought, tool) => page.evaluate(([thought, tool]) => {
+      const at = fixture.transcript.at(-1).at + 10, ms = Date.now();
+      fixture.transcript.push({ at, ms, kind: "thought", text: thought }, { at, ms, kind: "tool", text: tool });
+    }, [thought, tool]);
+    await record("Initial assessment: the bar drops it.", "Read bar.rs");
+    await agent({ doing: "Read bar.rs" });
+    await saying("Initial assessment: the bar drops it.");
+    await crested();
+    await agent({ doing: "Read next.rs" });
+    await saying("Read next.rs");
+    await agent({ doing: "thinking" });
+
+    // The finished reply's row lands while the board still says it is being
+    // written (T-2009): the words stand once in every frame, and the chat
+    // is no taller for a moment.
+    const reply = "The reply is finished. It stands here once.";
+    await agent({ provider: "claude", doing: undefined, live: reply });
+    await chat.locator(".chat-live").waitFor();
+    await page.waitForTimeout(350);
+    await chat.evaluate((n) => {
+      const rec = (window.once = { most: 0, tall: new Set(), stop: false });
+      const look = () => {
+        rec.most = Math.max(rec.most, [...n.querySelectorAll(".chat-reply")].filter((r) => r.textContent.includes("It stands here once.")).length);
+        rec.tall.add(n.scrollHeight);
+        if (!rec.stop) requestAnimationFrame(look);
+      };
+      look();
+    });
+    await push([{ kind: "reply", text: reply }]);
+    await until(page, () => [...document.querySelectorAll("#chat .chat-reply[data-row-key]")].some((r) => r.textContent.includes("It stands here once.")));
+    await page.waitForTimeout(300);
+    await agent({ live: undefined, state: "idle" });
+    await saying("Idle");
+    await page.waitForTimeout(300);
+    assert.deepEqual(await page.evaluate(() => { window.once.stop = true; return [window.once.most, window.once.tall.size]; }), [1, 1],
+      "a finished reply stands once, and moves nothing");
+    await agent({ provider: "agy", state: "working", doing: "thinking", since: Date.now() });
 
     // Words typed: the field's round button is Send, which steers. Once the
     // words go, the field is empty and Stop takes Send's place (T-1996): a
@@ -20337,6 +20434,58 @@ async function slice5CardWalk(context, engine, size) {
   }
 }
 
+// A wide page's open hand reads its detail under its why (T-2009): folded
+// until asked for, and a hand without one is as it was.
+async function wideHandDetailWalk(context, engine, size) {
+  if (size === "phone") return;
+  const page = await context.newPage();
+  page.setDefaultTimeout(8000);
+  try {
+    await page.addInitScript(() => {
+      const f = window.fixture, t = f.tickets[0], ms = Date.UTC(2026, 11, 23, 9, 0);
+      f.features.push("hand_answers_v2", "hand_text_v1");
+      const hand = (id, i, more) => ({ id, session: t.agent.session, asker: "codex", kind: "decision", ms: ms + i * 1000, revision: 1,
+        status: "open", waits: true, action: "answer_decision", actions: ["answer", "clarify"], reason: `Which one, ${id}?`, ...more });
+      t.person_hands = [hand("with", 0, { has_detail: true }), hand("without", 1, { has_detail: false })];
+      t.hand = { reason: t.person_hands[0].reason, more: 1 };
+      f.handDetails = Object.fromEntries(["with", "without"].map((id) => [id, { options: ["QA", "Review"], recommend: "QA", why: "The why." }]));
+      f.handTexts = { with: { why: "The why.", detail: `The **plan**, whole.\n\n${"- One more line of it.\n".repeat(30)}\n\`\`\`\ncargo ut --run\n\`\`\`` } };
+    });
+    await page.goto(origin);
+    await openReviewTicket(page);
+    const row = page.locator('#chat [data-hand="with"]'), bare = page.locator('#chat [data-hand="without"]');
+    await bare.getByRole("button", { name: "Answer", exact: true }).click();
+    await bare.getByRole("radio", { name: "QA", exact: true }).waitFor();
+    assert.equal(await bare.locator(".hand-more, .chat-hand-det").count(), 0, "no detail, no fold");
+    await bare.getByRole("button", { name: "Close", exact: true }).click();
+    await row.getByRole("button", { name: "Answer", exact: true }).click();
+    const more = row.locator(".hand-more");
+    await more.waitFor();
+    assert.equal(await row.locator(".hand-why").textContent(), "The why.");
+    assert.equal(await row.locator(".chat-hand-det").count(), 0, "folded at first");
+    await page.screenshot({ path: path.join(output, `${engine}-${size}-hand-detail-folded.png`) });
+    await more.click();
+    const detail = row.locator(".chat-hand-det");
+    await detail.waitFor();
+    assert.equal(await detail.locator("strong").textContent(), "plan");
+    assert.equal(await detail.locator(".code-copy").count(), 1, "a code block has its Copy");
+    assert.equal(await detail.locator("li").count(), 30);
+    assert.equal((await row.textContent()).split("The why.").length, 2, "the why stands once");
+    assert(await detail.evaluate((n) => n.scrollHeight > n.clientHeight && n.scrollTop === 0), "a long one scrolls in the card");
+    await page.waitForTimeout(100);
+    await page.screenshot({ path: path.join(output, `${engine}-${size}-hand-detail-open.png`) });
+    assert(await inView(detail.locator("strong"), "#chat"), "and opens at its first words");
+    assert(await inView(row.locator(".decision-radio").first(), "#chat"), "with the choices still in view");
+    assert.deepEqual(await row.evaluate((n) => [...n.querySelectorAll("*")]
+      .filter((el) => el.getBoundingClientRect().right > n.getBoundingClientRect().right + 0.5).map((el) => el.className || el.tagName)), [], "nothing past the card");
+    await page.screenshot({ path: path.join(output, `${engine}-${size}-hand-detail-open.png`) });
+    await row.locator('.hand-more[aria-expanded="true"]').click();
+    await detail.waitFor({ state: "detached" });
+    await row.getByRole("radio", { name: "QA", exact: true }).check();
+    await row.getByRole("button", { name: "Send", exact: true }).waitFor();
+  } finally { await page.close(); }
+}
+
 async function delayedReceiptSendWalk(context, size) {
   if (size !== "desktop") return;
   const page = await context.newPage();
@@ -20681,6 +20830,7 @@ async function decisionFlow(browser, engine, size, viewport) {
     await revisedHandDraftWalk(context, size);
     await reviewedHandWalk(context, size);
     await slowAndFailedReadWalk(context, size);
+    await wideHandDetailWalk(context, engine, size);
     await delayedReceiptSendWalk(context, size);
     await slice5CardWalk(context, engine, size);
     await page.locator('button[data-mode="board"]:visible').first().click();
