@@ -1324,7 +1324,20 @@ impl App {
         if s.closed.is_some() {
             return;
         }
-        match find(s.ticket, &s.id) {
+        let open = find(s.ticket, &s.id);
+        // A note still in its field goes with the hand's other words, to copy
+        // (T-2060): nothing sends from a closed hand. Emptied, it takes
+        // nothing: the attached note stays.
+        if open.is_none() {
+            if let Some(field) = s.note_edit.take() {
+                let words = crate::text::one_line(field.as_str());
+                if !words.is_empty() {
+                    s.note = words;
+                    s.note_on = None;
+                }
+            }
+        }
+        match open {
             Some(h) => s.seen = h.clone(),
             None if s.words().is_empty() => self.answers.sheet = None,
             None => {
@@ -1342,7 +1355,6 @@ impl App {
                     _ if answered => "answered".into(),
                     _ => "lowered".into(),
                 });
-                s.note_edit = None;
                 s.step = Step::Choose;
                 s.cursor = 0;
                 s.change = None;

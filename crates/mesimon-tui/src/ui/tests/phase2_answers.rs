@@ -1248,6 +1248,54 @@ fn words_outlive_a_changed_or_closed_ask_and_copy() {
     assert!(p.app.answers.sheet.is_none(), "Close lets the words go");
 }
 
+/// A note still being written when its hand closes is kept to copy, as a
+/// written answer is, whether typed or back from `^g` (T-2060): over an
+/// attached note the newer words, and an emptied field never the loss of it.
+#[test]
+fn a_note_being_written_outlives_its_closed_ask() {
+    use crate::external::{Editors, Outcome};
+    for (attached, written, kept) in [
+        (None, "Saved in nvim\n", "Saved in nvim"),
+        (Some("The first note"), "The second note\n", "The second note"),
+        (Some("The first note"), "", "The first note"),
+    ] {
+        for withdrawn in [false, true] {
+            let mut p = Page::new(snapshot(vec![paper(), run()]), (120, 30));
+            p.app.editors = Editors::of("nvim");
+            p.enter();
+            if let Some(words) = attached {
+                p.press(KeyCode::Char('n'));
+                p.typed(words);
+                p.enter();
+            }
+            p.press(KeyCode::Char('n'));
+            p.key(KeyCode::Char('g'), KeyModifiers::CONTROL);
+            let out = p.app.pending_external_edit.take().unwrap();
+            assert_eq!(out.text, attached.unwrap_or_default());
+            p.app.external_edit_done(Ok(Outcome::Changed(written.into()))).unwrap();
+            let mut b = snapshot(vec![run()]);
+            let mut closed = paper();
+            closed["closed_by"] =
+                json!(if withdrawn { format!("agent:{}", uuid_n(51)) } else { "person".into() });
+            closed["closed_ms"] = json!(1730973900000u64);
+            b.ticket_mut(ulid_n(5)).unwrap().closed_hands =
+                serde_json::from_value(json!([closed])).unwrap();
+            p.refresh(b);
+            let text = p.text();
+            assert!(text.contains("Nothing was sent. Your words:"), "{text}");
+            assert!(text.contains(&format!("Note: {kept}")), "{text}");
+            crate::clipboard::COPIED.with(|c| c.borrow_mut().clear());
+            p.press(KeyCode::Char('c'));
+            let copied = crate::clipboard::COPIED.with(|c| c.borrow().clone());
+            assert_eq!(copied, vec![kept.to_string()]);
+            p.untouched();
+            p.enter();
+            p.untouched();
+            assert!(p.app.answers.sheet.is_none(), "Close lets the words go");
+        }
+    }
+}
+
 #[test]
 fn a_refused_send_keeps_the_hand_open_and_says_why() {
     let mut p = Page::new(snapshot(vec![paper(), run()]), (120, 30));

@@ -70746,5 +70746,7 @@ crown. T-2012's "live idle deaths remain quiet" is reversed here, by the person'
   agent at once and cannot be taken back.
 - **Words past the limit are kept and said so** (`EditBuffer::rewrite`), not cut as a paste is: the
   person's file is gone by then. The note's Enter and the daemon refuse them until shortened.
+- **A note being written outlives its hand** (`follow_hands`): a hand that closes before Enter
+  attaches the note keeps the field's words to copy, in place of the attached note's. It dropped them.
 - **A note stays one line**: line breaks written in the editor become spaces, as in a paste.
 - **Left out.** The one-line ask field, which already grows into the ask room, where `^g` is.
