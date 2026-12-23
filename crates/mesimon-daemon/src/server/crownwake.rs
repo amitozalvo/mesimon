@@ -108,7 +108,7 @@
 //! `Daemon::crown_held`) is heard as a watched one, with no switch: the
 //! hold's receipt promises its delivery. A watched ticket is heard delivered, finished, raised, limited and merged,
 //! and the watch ends at the merge that leaves no pull request of the
-//! ticket's own open (T-2054); its question and its plan stay the
+//! ticket open (T-2054); its question and its plan stay the
 //! person's (the crown cannot answer a person's agent), and so does its
 //! lingering: the crown's words do reach a watched agent (T-734), but a
 //! person's agent's background tasks are the person's to end. Behind the
@@ -3421,13 +3421,14 @@ impl Daemon {
         for worker in landed {
             // The restart's first look at the worker says a merge made while
             // no daemon was looking (T-602); this reading waits for it.
-            let looking = self.crown_recheck.contains_key(worker)
-                || self.crown_heard.get(worker).is_some_and(|h| h.restored && h.looks > 0);
-            if looking {
+            if self.restart_looks(worker) {
                 self.crown_landed.push(worker);
                 continue;
             }
             if !self.wt_agg.get(&worker).is_some_and(|a| a.merged) {
+                if self.crown_watch_merged.get(&worker) == Some(&false) {
+                    self.crown_watch_merged.remove(&worker);
+                }
                 continue;
             }
             let Some(column) = self.board.ticket(worker).map(|t| t.column.clone()) else {
@@ -3465,13 +3466,35 @@ impl Daemon {
                     self.owe_wake(crown, worker.into(), cause, from, Some(now), owed);
                     woke = true;
                 }
-                Due::Hold(_) | Due::Silent => {}
+                // Told already at this tip, by a turn's look: a watch that
+                // waited for this landing has it.
+                Due::Hold(_) | Due::Silent => {
+                    if self.crown_watch_merged.get(&worker) == Some(&false) {
+                        self.end_merge_watch(worker);
+                    }
+                }
             }
             if let Some(h) = self.crown_heard.get_mut(worker) {
                 h.restored = false;
             }
         }
         woke
+    }
+
+    /// The restart's look at `worker` is still to come, or out.
+    fn restart_looks(&self, worker: ulid::Ulid) -> bool {
+        self.crown_recheck.contains_key(worker)
+            || self.crown_heard.get(worker).is_some_and(|h| h.restored && h.looks > 0)
+    }
+
+    /// The crown was told `worker`'s branch merged where it reads now.
+    pub(super) fn merge_told(&self, worker: ulid::Ulid) -> bool {
+        self.wt_agg.get(&worker).is_some_and(|a| self.merge_told_at(worker, &a.tip))
+    }
+
+    pub(super) fn merge_told_at(&self, worker: ulid::Ulid, tip: &str) -> bool {
+        let told = self.crown_heard.get(worker).and_then(|h| h.told.as_ref());
+        told.is_some_and(|t| t.merged_at(tip))
     }
 
     /// A first look after handover can show a plan left in a completed ticket's pane.
@@ -3853,8 +3876,8 @@ impl Daemon {
             self.crown_wakes.push(CrownWake::new(worker, cause, from, to, owed));
         }
         // A watch ends at the merge (T-712): the wait it was for is over,
-        // and the line that says so is its last, unless a PR of the ticket's
-        // own is still open (T-2054).
+        // and the line that says so is its last, unless a PR of the ticket
+        // is still open (T-2054).
         if landed {
             self.end_merge_watch(worker.ticket);
         }
@@ -4191,7 +4214,7 @@ impl Daemon {
     /// says `after a restart`, held for a step or not; the look-based
     /// `restored` of T-602 still adds the same words in `enter_wake`.
     /// `merged`: the words say a PR's merge (T-1071), which ends a watch
-    /// where no PR of the ticket's own is still open.
+    /// where no PR of the ticket is still open.
     pub(super) fn hear_forge(&mut self, news: Vec<ForgeNews>) -> bool {
         let Some(crown) = self.board.crown_holder().map(|t| t.id) else { return false };
         let mut woke = false;
@@ -4568,47 +4591,60 @@ impl Daemon {
         moved
     }
 
-    /// A merge was said under the watch on `worker`, which ends it unless a
-    /// PR of the ticket's own is still open (T-2054): the crown waits for
-    /// that one's merge too. The forge's last read says which are open, so a
-    /// merge git saw first leaves the watch to the read that finds the PR
-    /// merged (`forge::last_settled`). A watch that read already found over
-    /// ends in `end_settled_watches`, after the line it still owes.
+    /// The crown was told of a merge under the watch on `worker`, or read it:
+    /// that ends the watch unless a PR of the ticket is still open (T-2054),
+    /// one it reviewed too, since the crown hears that one's merge as well.
+    /// The forge's last read says which are open, so a merge git saw first
+    /// leaves the watch to the read that finds the PR merged. A landing still
+    /// queued, and a forge pass still being heard, have more to tell first
+    /// (`end_settled_watches`).
     fn end_merge_watch(&mut self, worker: ulid::Ulid) {
-        if !self.crown_watch_over.contains(&worker) && !self.forge.own_open(worker) {
+        if !self.crown_watched.contains(&worker) {
+            return;
+        }
+        if self.crown_watch_merged.get(&worker) != Some(&true) {
+            self.crown_watch_merged.insert(worker, true);
+        }
+        if !self.forge_hearing && self.watch_settled(worker) {
             self.end_watch(worker);
         }
     }
 
-    fn end_watch(&mut self, worker: ulid::Ulid) -> bool {
-        self.crown_watch_over.remove(&worker);
-        let watched = self.crown_watched.remove(&worker);
-        if watched {
+    /// No PR of `worker` is open and no landing of it is queued.
+    fn watch_settled(&self, worker: ulid::Ulid) -> bool {
+        !self.forge.open_pr(worker) && !self.crown_landed.contains(&worker)
+    }
+
+    fn end_watch(&mut self, worker: ulid::Ulid) {
+        if self.crown_watched.remove(&worker) {
+            self.crown_watch_merged.remove(&worker);
             self.hold_unwatched_sends(worker);
             self.feed.board("automation", "watch_ended", Some(worker));
         }
-        watched
     }
 
-    /// The watches a forge read found over (T-2054), after its lines were
-    /// heard. One whose landing the tick has yet to hear waits for it
-    /// (`crown_landed`): unwatched, that merge would wake nobody. One with a
-    /// PR opened since goes on.
+    /// The watches that are over (T-2054): the crown was told of a merge
+    /// under each, and no PR of its ticket is open any more. Judged on what
+    /// stands, not on the read that made it so, and so after a restart as
+    /// before it: there a landing the last daemon had queued is known only
+    /// once the restart looked at the worker and its branch was read. Ended
+    /// before that merge is told, the watch would leave it told to nobody.
     pub(super) fn end_settled_watches(&mut self) -> bool {
+        let unread = |w: &ulid::Ulid| {
+            self.worktrees.get(w).is_some_and(|b| !b.branch.is_empty())
+                && !self.wt_answered.contains_key(w)
+        };
         let over: Vec<ulid::Ulid> = self
-            .crown_watch_over
+            .crown_watch_merged
             .iter()
-            .copied()
-            .filter(|w| !self.crown_landed.contains(w))
+            .filter(|(w, told)| **told && self.crown_watched.contains(w))
+            .map(|(w, _)| *w)
+            .filter(|w| self.watch_settled(*w) && !self.restart_looks(*w) && !unread(w))
             .collect();
-        let mut ended = false;
-        for worker in over {
-            self.crown_watch_over.remove(&worker);
-            if !self.forge.own_open(worker) {
-                ended |= self.end_watch(worker);
-            }
+        for worker in &over {
+            self.end_watch(*worker);
         }
-        ended
+        !over.is_empty()
     }
 
     /// Consume only news already present on the writer thread. Later
@@ -4790,7 +4826,7 @@ impl Daemon {
         self.crown_landed.clear();
         self.crown_recheck.clear();
         self.crown_watched.clear();
-        self.crown_watch_over.clear();
+        self.crown_watch_merged.clear();
         self.crown_hands.clear();
         self.set_aside_missing_raises();
         self.open_crown_hands.clear();
@@ -8358,7 +8394,7 @@ pub(in crate::server) mod tests {
     }
 
     /// T-2054: the roads that end a watch at a merge they consume rather than
-    /// say leave it standing while a PR of the ticket's own is open. The
+    /// say leave it standing while a PR of the ticket is open. The
     /// crown's own merge ends it whatever is open.
     #[test]
     fn a_consumed_merge_ends_a_watch_only_with_no_pr_open() {

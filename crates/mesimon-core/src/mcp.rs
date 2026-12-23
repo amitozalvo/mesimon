@@ -1450,9 +1450,9 @@ pub fn tools() -> Vec<Value> {
                             it: Crown watches tickets, on unless a person turned it off), \
                             one a person started: the board then wakes this session when \
                             it delivers, finishes a turn, raises its hand or is merged, as \
-                            for an agent the crown started; the watch ends when no pull \
-                            request of the ticket is still open after a merge, or with \
-                            unwatch. Its agent gets ask_agent's words and \
+                            for an agent the crown started; the watch ends when, \
+                            after a merge under it, none of get_ticket's prs is still \
+                            open, or with unwatch. Its agent gets ask_agent's words and \
                             sleep_agent's park as one the crown started does, nothing \
                             more; its question or plan stays the person's. A loop that polls holds the merge train \
                             and the wake.",
@@ -4845,7 +4845,7 @@ mod tests {
             "on unless a person turned it off",
             "gets ask_agent's words and sleep_agent's park as one the crown started does",
             "delivers, finishes a turn, raises its hand or is merged",
-            "ends when no pull request of the ticket is still open after a merge, or with unwatch",
+            "ends when, after a merge under it, none of get_ticket's prs is still open, or with unwatch",
             "A loop that polls holds the merge train and the wake",
         ] {
             assert!(description.contains(words), "watch_ticket says {words:?}");

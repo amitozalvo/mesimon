@@ -623,35 +623,59 @@ pub fn lacks_words(repo: &str, env: &str) -> String {
     format!("{} has no {}", mesimon_core::text::scrub_text(repo), forge::job_word(env))
 }
 
-/// Whether a PR of the ticket's own is open: what keeps a crown's watch past
-/// a merge (T-2054). One it reviewed is another ticket's (T-859).
-fn own_open(set: &[Pr]) -> bool {
-    forge::own(set).any(|p| p.state.is_open())
+/// One PR in two readings (T-2054): its repository, that one's host and its
+/// number. Never its label: `#1` names a PR in every repository of a ticket.
+pub fn same_pr(a: &Pr, b: &Pr) -> bool {
+    let host = |p: &Pr| forge::repo_of_url(&p.url).map(|r| r.host);
+    a.number == b.number && a.repo == b.repo && host(a) == host(b)
 }
 
-/// The ticket's last open PRs of its own merged or closed between two reads
-/// (T-2054), after a merge: one of its own, or its branch's (`landed`). Where
-/// one of them closed unmerged, no merge's line says it, so its words do:
-/// `closed !6, the rest merged`, every closed PR of the ticket's named, or the
-/// rest did not merge. `None` while one is open, where none merged, and where
-/// the open one only left the set, which is neither.
-pub fn last_settled(old: &[Pr], new: &[Pr], landed: bool) -> Option<Option<String>> {
-    let merged = forge::own(new).any(|p| p.state == PrState::Merged);
-    if !own_open(old) || own_open(new) || !(merged || landed) {
+/// The PRs of `new` read merged that `old` held open.
+pub fn landings<'a>(old: &'a [Pr], new: &'a [Pr]) -> impl Iterator<Item = &'a Pr> {
+    new.iter().filter(|p| {
+        p.state == PrState::Merged && old.iter().any(|o| o.state.is_open() && same_pr(o, p))
+    })
+}
+
+/// The environments a merged PR's merge commit reached since `old`.
+pub fn newly_reached<'a>(old: &[Pr], p: &'a Pr) -> impl Iterator<Item = &'a String> {
+    let had: Vec<String> = old
+        .iter()
+        .find(|o| o.state == PrState::Merged && same_pr(o, p))
+        .map(|o| o.deployed.clone())
+        .unwrap_or_default();
+    let merged = p.state == PrState::Merged;
+    p.deployed.iter().filter(move |e| merged && !had.contains(e))
+}
+
+/// What a read says where the ticket's last open PR closed unmerged, or left
+/// its set, rather than merged (T-2054): `closed !6, the rest merged`. No
+/// merge's line says it, and it ends a crown's watch. Every PR of the ticket
+/// counts, a reviewed one too, since the crown hears its merge as well. Every
+/// closed one is named, or the rest did not all merge.
+pub fn closing(old: &[Pr], new: &[Pr]) -> Option<String> {
+    if new.iter().any(|p| p.state.is_open()) {
         return None;
     }
-    let settled: Vec<&Pr> = forge::own(new)
-        .filter(|p| forge::own(old).any(|o| o.state.is_open() && forge::same_url(&o.url, &p.url)))
-        .collect();
-    if settled.is_empty() {
+    let now = |o: &Pr| new.iter().find(|p| same_pr(o, p));
+    let open: Vec<&Pr> = old.iter().filter(|o| o.state.is_open()).collect();
+    if open.iter().all(|o| now(o).is_some_and(|p| p.state == PrState::Merged)) {
         return None;
     }
-    Some(settled.iter().any(|p| p.state == PrState::Closed).then(|| {
-        let closed: Vec<String> =
-            forge::own(new).filter(|p| p.state == PrState::Closed).map(Pr::label).collect();
-        let rest = if merged { ", the rest merged" } else { "" };
-        format!("closed {}{rest}", closed.join(" "))
-    }))
+    let of = |state: PrState| new.iter().filter(move |p| p.state == state);
+    let closed: Vec<String> = of(PrState::Closed).map(Pr::label).collect();
+    let gone: Vec<String> = open.iter().filter(|o| now(o).is_none()).map(|o| o.label()).collect();
+    let mut out = Vec::new();
+    if !closed.is_empty() {
+        out.push(format!("closed {}", closed.join(" ")));
+    }
+    if !gone.is_empty() {
+        out.push(format!("{} off the ticket", gone.join(" ")));
+    }
+    if of(PrState::Merged).next().is_some() {
+        out.push("the rest merged".into());
+    }
+    Some(out.join(", "))
 }
 
 /// Every PR of the set merged, and one at least (T-768): a closed PR is no
@@ -709,7 +733,7 @@ impl Deferred {
 /// settled state in as its first edge (T-769). `reads_envs` is this pass's
 /// query: merged passes are news only where it reads no environment (T-1043).
 pub fn edge(old: &[Pr], new: &[Pr], held: &[(String, u64)], reads_envs: bool) -> Edge {
-    let was = |p: &Pr| old.iter().find(|o| o.repo == p.repo && o.number == p.number);
+    let was = |p: &Pr| old.iter().find(|o| same_pr(o, p));
     // A reviewed PR newly bound is no opening (T-859): the worker reviewed
     // it, and the feed's line says so; its settled state is still news.
     let fresh: Vec<&Pr> = new
@@ -769,24 +793,12 @@ pub fn edge(old: &[Pr], new: &[Pr], held: &[(String, u64)], reads_envs: bool) ->
             .map(Pr::label)
             .collect(),
         merged: all_merged(new) && !all_merged(old),
-        landed: new
-            .iter()
-            .filter(|p| p.state == PrState::Merged)
-            .filter(|p| was(p).is_some_and(|o| o.state.is_open()))
-            .map(Pr::label)
-            .collect(),
+        landed: landings(old, new).map(Pr::label).collect(),
         lacking: lacking(new, &arrived),
         deployed: arrived,
         reached: new
             .iter()
-            .filter(|p| p.state == PrState::Merged)
-            .flat_map(|p| {
-                let had = was(p).filter(|o| o.state == PrState::Merged);
-                p.deployed
-                    .iter()
-                    .filter(move |e| !had.is_some_and(|o| o.deployed.contains(e)))
-                    .map(move |e| (p.label(), e.clone()))
-            })
+            .flat_map(|p| newly_reached(old, p).map(|e| (p.label(), e.clone())))
             .collect(),
         failed: match &now {
             Pipeline::Failed(job) if !matches!(then, Pipeline::Failed(_)) => Some(job.clone()),
@@ -2857,9 +2869,10 @@ impl State {
         found
     }
 
-    /// Whether the ticket's last read held an open PR of its own (T-2054).
-    pub fn own_open(&self, ticket: ulid::Ulid) -> bool {
-        self.sets.get(&ticket).is_some_and(|s| own_open(s))
+    /// Whether the ticket's last read held an open PR (T-2054), a reviewed
+    /// one too: the crown is told of either's merge.
+    pub fn open_pr(&self, ticket: ulid::Ulid) -> bool {
+        self.sets.get(&ticket).is_some_and(|s| s.iter().any(|p| p.state.is_open()))
     }
 
     /// Whether an open PR of the ticket's set has the forge's conflict.

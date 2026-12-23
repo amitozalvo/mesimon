@@ -1708,7 +1708,8 @@ pub enum Command {
     /// Watch another ticket, by key (T-712), or with `unwatch` stop: the
     /// board then wakes the crown for it as for a worker the crown started —
     /// delivered, finished its turn, raised its hand, merged — and the watch
-    /// ends when no PR of the ticket is still open after a merge (T-2054).
+    /// ends when no PR of the ticket, a reviewed one included, is still open
+    /// after a merge under it (T-2054).
     /// Crown only, behind `Board::crown_watches`; refused
     /// on the crown's own ticket and on one whose agent the crown started,
     /// which already wakes it. A question or a plan a watched agent stops

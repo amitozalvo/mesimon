@@ -93,6 +93,11 @@ pub(super) struct Ledger {
     /// ends the watches, and narrows nothing else.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     watched: BTreeSet<ulid::Ulid>,
+    /// `Daemon::crown_watch_merged` (T-2054): the watches a merge came to, so
+    /// one whose last PR has closed ends after a restart too. Same schema: a
+    /// build that drops the field ends such a watch at the next merge.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    watch_merged: BTreeMap<ulid::Ulid, bool>,
     /// `Daemon::crown_held` (T-919): the train holds the crown made, so a
     /// restart keeps them the crown's to return. Same schema: a build that
     /// drops the field leaves each flag on its ticket, held as a person's,
@@ -375,6 +380,7 @@ impl Daemon {
         asks: turn_asks => (*self.turn_asks).clone(),
         lingered: lingered => self.lingered.iter().copied().collect(),
         watched: crown_watched => self.crown_watched.iter().copied().collect(),
+        watch_merged: crown_watch_merged => self.crown_watch_merged.iter().filter(|(w, _)| self.crown_watched.contains(w)).map(|(w, told)| (*w, *told)).collect(),
         held: crown_held => self.crown_held.iter().copied().collect(),
         hands: crown_hands => self.crown_hands.iter().filter(|(w, _)| helper_stands(&self.board, w)).map(|(w, h)| (*w, h.clone())).collect(),
         open_hands: open_crown_hands => (*self.open_crown_hands).clone(),
@@ -644,6 +650,11 @@ impl Daemon {
                     && self.board.ticket(*w).is_some()
                     && !self.board.agent_or_corpse(*w).is_some_and(|s| s.started_by.is_some())
             })
+            .collect();
+        self.crown_watch_merged = ledger
+            .watch_merged
+            .into_iter()
+            .filter(|(w, _)| self.crown_watched.contains(w))
             .collect();
         // A hold the flag no longer stands behind is no hold to return.
         let flagged = |w: &ulid::Ulid| self.board.ticket(*w).is_some_and(|t| t.manual_merge);
@@ -949,6 +960,7 @@ mod tests {
             turn_asks,
             lingered,
             crown_watched,
+            crown_watch_merged,
             crown_held,
             crown_hands,
             open_crown_hands,

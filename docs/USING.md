@@ -824,9 +824,10 @@ merged worktree is reclaimed. Turned off, it holds from the crown's next call.
 started yourself. The board then wakes the crown for that ticket as it does for the agents the
 crown started: when it delivers, finishes a turn, raises its hand or is merged, one sentence
 saying so is sent into the crown's session (a raised hand's with the agent's reason in quotes),
-and the watch ends when no pull request of the ticket is still open after a merge. So on a
-ticket with several pull requests, each merge wakes the crown, and so does closing the last open
-one once another has merged. While it watches,
+and the watch ends when, after a merge under it, no pull request on the ticket is still open. So
+on a ticket with several pull requests, each merge wakes the crown, and so does closing the last
+open one once another has merged. One the agent reviewed or named under `Summary` counts too. A
+merge from before the watch does not. While it watches,
 words the crown leaves for that ticket's agent go to it as they go to an agent the crown
 started instead of waiting for your `^y`; when the watch ends, words
 still waiting go back to you. The agent otherwise stays yours: its questions and plans wait for
