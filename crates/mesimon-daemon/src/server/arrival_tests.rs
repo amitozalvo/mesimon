@@ -789,8 +789,8 @@ fn held(b: &Bed) -> Option<String> {
 }
 
 fn waiting_on(why: crate::forge::waits::Why) -> Vec<crate::forge::waits::Wait> {
-    let (repo, env) = ("acme/app".into(), "production".into());
-    vec![crate::forge::waits::Wait { repo, number: 2, env, why }]
+    let (host, repo) = ("github.com".into(), "acme/app".into());
+    vec![crate::forge::waits::Wait { host, repo, number: 2, env: "production".into(), why }]
 }
 
 /// Two merged PRs, the first in production, the second, of another
@@ -876,6 +876,36 @@ fn a_card_parked_in_staging_is_quiet() {
     assert_eq!(held(&b).as_deref(), Some(words));
 }
 
+/// A merge held for the ticket's own work is as quiet as a deployment on its
+/// way: it says why only once a PR of the ticket is in an environment ahead,
+/// or no repository has the next. A refused move is said whatever the set.
+#[test]
+fn a_held_merge_is_quiet_until_a_pr_is_in_an_environment_or_none_has_one() {
+    use mesimon_core::Principal;
+    let mut b = forge_bed("merge-stays", "h3");
+    let w = b.worker;
+    let open = vec![pr(1, PrState::Open, "h1", &[])];
+    assert!(!arrive(&mut b, &open, vec![pr(1, PrState::Merged, "h1", &[])]));
+    assert!(b.d.forge.deferred.contains_key(&w), "held all the same");
+    assert_eq!(held(&b), None, "the agent works, nothing deployed");
+    quiet(&mut b);
+    assert_eq!(b.d.arrival_stay(w), Some("branch ahead"));
+    assert_eq!(held(&b), None, "the branch is ahead, nothing deployed");
+    let auto = Principal::Automation { rule: "automove".into() };
+    b.d.held.refused(w, "REVIEW", "no", &auto, false, 1);
+    assert_eq!(held(&b).as_deref(), Some("no"));
+    b.d.held.moved(w);
+
+    let ahead = Some("branch ahead — before MERGED");
+    one_of_two(&mut b);
+    assert_eq!(held(&b).as_deref(), ahead, "one is in production");
+    for p in b.d.forge.sets.get_mut(&w).unwrap() {
+        p.deployed.clear();
+        p.lacks = vec!["production".into()];
+    }
+    assert_eq!(held(&b).as_deref(), ahead, "no repository has it");
+}
+
 /// An arrival held for the ticket's own work (T-1275) says which: its agent
 /// working, or the branch ahead, with the repository where there are
 /// several. A merged leg reports no `ahead`: its count is only a local base
@@ -886,12 +916,11 @@ fn a_held_arrival_names_the_agent_or_the_repository_ahead() {
     let mut b = forge_bed("stays", "h2");
     let w = b.worker;
     let open = vec![pr(1, PrState::Open, "h1", &[])];
-    assert!(!arrive(&mut b, &open, vec![pr(1, PrState::Merged, "h1", &[])]));
-    assert_eq!(held(&b).as_deref(), Some("agent working — before MERGED"));
-    quiet(&mut b);
-    assert_eq!(held(&b).as_deref(), Some("branch ahead — before MERGED"));
     let merged = vec![pr(1, PrState::Merged, "h1", &[])];
+    assert!(!arrive(&mut b, &open, merged.clone()));
     assert!(!arrive(&mut b, &merged, vec![pr(1, PrState::Merged, "h1", &["production"])]));
+    assert_eq!(held(&b).as_deref(), Some("agent working — before PRODUCTION"));
+    quiet(&mut b);
     assert_eq!(held(&b).as_deref(), Some("branch ahead — before PRODUCTION"));
 
     let root = b.d.paths.repo_root.clone();

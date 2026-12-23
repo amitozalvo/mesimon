@@ -967,6 +967,124 @@ mod tests {
         assert!(matches!(got, Some(Why::Deployments(_))), "{got:?}");
     }
 
+    /// What the board would say of `staging` after `bed`'s last pass, the
+    /// ticket holding `others` beside the set it read.
+    #[cfg(unix)]
+    fn said(bed: &Bed, others: &[Pr]) -> Option<String> {
+        let set: Vec<Pr> = bed.held.iter().chain(others).cloned().collect();
+        let waits: Vec<_> = bed.state.waits.values().flatten().cloned().collect();
+        super::super::waits::words(&set, &waits, &[], "staging", true, false)
+    }
+
+    /// Git cannot compare two commits where either is not here (T-2053):
+    /// the line names the one that is missing, never the deployed one for
+    /// the merge's absence.
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_merge_commit_is_not_told_as_the_deployed_one() {
+        let git = |dir: &std::path::Path, args: &[&str]| {
+            let who = ["-c", "user.name=t", "-c", "user.email=t@localhost"];
+            let out = crate::git::git(dir).args(who).args(args).output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        let site = mr("acme/site", 9, &["staging"]);
+        let (gone, lost) = ("ab".repeat(20), "cd".repeat(20));
+        // What is deployed, the merge commit, and the commit the line names.
+        for (deployed_here, merge_here) in [(true, false), (false, true), (false, false)] {
+            let mut bed = Bed::gitlab(&["staging"]);
+            let dir = bed.dir.path().to_path_buf();
+            git(&dir, &["init", "-q"]);
+            git(&dir, &["commit", "-q", "--allow-empty", "-m", "one"]);
+            let here = git(&dir, &["rev-parse", "HEAD"]);
+            let deployed = if deployed_here { &here } else { &gone };
+            let merge = if merge_here { &here } else { &lost };
+            let mrs = format!("[{}]", on("gitlab.com").replace("\"m1\"", &format!("{merge:?}")));
+            bed.held = forge::parse_glab("acme/app", &mrs);
+            let row = format!(r#"[{{"id":1,"status":"success","sha":"{deployed}"}}]"#);
+            let rules = [("/deployments?", Some(&*row)), ("merge_requests?", Some(&*mrs)), PASSED];
+            bed.pass(NOW, &rules);
+            let words = said(&bed, std::slice::from_ref(&site)).expect("a reason");
+            assert_eq!(words.contains(&deployed[..7]), !deployed_here, "{words}");
+            assert_eq!(words.contains(&merge[..7]), deployed_here, "{words}");
+            assert!(words.contains("not in the checkout"), "{words}");
+        }
+    }
+
+    /// An older merge's pipeline is not read again (T-800), so the `running`
+    /// it was last read at says nothing: the newest merge of a repository is
+    /// the one an arrival waits for (T-2053).
+    #[cfg(unix)]
+    #[test]
+    fn a_superseded_merge_is_never_told_as_running() {
+        let newer = on("gitlab.com")
+            .replace("\"iid\":1", "\"iid\":2")
+            .replace("\"h1\"", "\"h2\"")
+            .replace("\"m1\"", "\"m2\"")
+            .replace("merge_requests/1", "merge_requests/2")
+            .replace("2026-10-14", "2026-10-17");
+        let mrs = format!("[{},{newer}]", on("gitlab.com"));
+        let site = mr("acme/site", 9, &["staging"]);
+        let mut bed = Bed::gitlab(&["staging"]);
+        bed.held = forge::parse_glab("acme/app", &mrs);
+        for p in &mut bed.held {
+            p.pipeline =
+                if p.number == 1 { Pipeline::Running(String::new()) } else { Pipeline::Unknown };
+        }
+        let has = gitlab(&envs(&["staging"]));
+        let rules = |sha2: Rule<'static>| {
+            [
+                ("/environments?", Some(has.as_str())),
+                ("/deployments?", Some("[]")),
+                ("merge_requests?", Some(mrs.as_str())),
+                sha2,
+            ]
+        };
+        let (set, calls) = bed.pass(NOW, &rules(PASSED));
+        let old = set.iter().find(|p| p.number == 1).unwrap();
+        assert!(matches!(old.pipeline, Pipeline::Running(_)), "its cached word stands");
+        assert!(!calls.iter().any(|c| c.contains("sha=m1")), "never asked again: {calls:?}");
+        assert_eq!(said(&bed, std::slice::from_ref(&site)), None);
+        // The newest one's own is still said.
+        bed.held.iter_mut().find(|p| p.number == 2).unwrap().pipeline = Pipeline::Unknown;
+        let running = ("/pipelines?", Some(r#"[{"id":9,"status":"running","ref":"main"}]"#));
+        bed.pass(NOW, &rules(running));
+        assert_eq!(said(&bed, &[site]).as_deref(), Some("app !2 pipeline running"));
+    }
+
+    /// The latest deployment's statuses, answered by something that is no
+    /// list of them (`gh` exiting 0), end the walk: an older deployment's
+    /// success is not what runs there, and the ticket has not arrived
+    /// (T-2053).
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_latest_status_is_no_older_deployments_success() {
+        let mut site = mr("acme/site", 9, &["staging"]);
+        site.url = "https://github.com/acme/site/pull/9".into();
+        for body in [r#"{"message":"Server Error"}"#, "<html>", r#"[{"message":"x"}]"#] {
+            let mut bed = Bed::github(&["staging"]);
+            let rows = r#"[{"id":8,"environment":"staging","sha":"m2"},
+                {"id":7,"environment":"staging","sha":"m1"}]"#;
+            let (set, calls) = bed.pass(
+                NOW,
+                &[
+                    ("/deployments/8/statuses?", Some(body)),
+                    ("/deployments/7/statuses?", Some(r#"[{"state":"success"}]"#)),
+                    ("/deployments?", Some(rows)),
+                    ("pr list", Some(GH_APP)),
+                    GH_PASSED,
+                    GH_STATUS,
+                ],
+            );
+            assert!(set[0].deployed.is_empty(), "{body}: {:?}", set[0].deployed);
+            assert!(!calls.iter().any(|c| c.contains("/deployments/7/")), "{calls:?}");
+            assert_eq!(
+                said(&bed, std::slice::from_ref(&site)).as_deref(),
+                Some("app deployments could not be read (the answer is not a list)"),
+            );
+        }
+    }
+
     /// How many of `calls` asked for an environment list.
     fn lists(calls: &[String]) -> usize {
         calls.iter().filter(|c| c.contains("/environments?")).count()

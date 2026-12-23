@@ -26640,7 +26640,9 @@ impl Daemon {
             // a change is what tells an open page to ask.
             let had = self.forge.waits.remove(&t).unwrap_or_default();
             let found = waits.remove(&t).unwrap_or_default();
-            let now = crate::forge::waits::absorb(&had, found, &set, |r| answered.contains(r));
+            let now = crate::forge::waits::absorb(&had, found, &set, |key| {
+                sample.repos.iter().any(|r| r.error.is_none() && r.key == key)
+            });
             changed |= now != had;
             if !now.is_empty() {
                 self.forge.waits.insert(t, now);
@@ -26873,8 +26875,10 @@ impl Daemon {
     /// (`held_items`, which goes first): `app-v2 !45 pipeline running —
     /// before STAGING`. An arrival held for the ticket's own work
     /// (`forge.deferred`) says what it waits for; else the first deploy
-    /// column right of the card with a reason (`forge::waits::words`), and
-    /// none for a PR merely not deployed there yet. Read off memory on the
+    /// column right of the card with a reason (`forge::waits::words`).
+    /// Neither is said while the ticket's PRs are merely not deployed yet: a
+    /// held merge too waits until one is in an environment ahead of the
+    /// card, or no repository has the next (`forge::waits::speaks`). Read off memory on the
     /// writer: nothing here forks or calls.
     fn arrival_wait(&self, t: ulid::Ulid) -> Option<String> {
         use mesimon_core::board::{arrival_dest, Arrival};
@@ -26888,7 +26892,13 @@ impl Daemon {
         let env_of = |c: &mesimon_core::board::Column| {
             c.settings.arrives_env.clone().filter(|_| c.settings.arrives_on == Arrival::Deployed)
         };
-        if let Some(edge) = self.forge.deferred.get(&t).map(|held| held.still(set)) {
+        let ahead: Vec<_> =
+            columns[at + 1..].iter().filter_map(|c| Some((c, env_of(c)?))).collect();
+        let next = ahead.iter().find(|(_, env)| !crate::forge::arrived(set, env)).map(|(_, e)| e);
+        let speaks =
+            ahead.iter().any(|(_, env)| crate::forge::waits::speaks(set, env, Some(env) == next));
+        let held = self.forge.deferred.get(&t).filter(|_| speaks);
+        if let Some(edge) = held.map(|held| held.still(set)) {
             let dest = arrival_dest(&columns, &ticket.column, |c| {
                 env_of(c).is_some_and(|env| edge.deployed.contains(&env))
                     || (c.settings.arrives_on == Arrival::Merged && edge.merged)
@@ -26907,16 +26917,11 @@ impl Daemon {
         }
         let waits = self.forge.waits.get(&t).map(Vec::as_slice).unwrap_or_default();
         let fetches = !self.git_fetch_every.is_zero();
-        columns[at + 1..]
-            .iter()
-            .filter_map(|c| Some((c, env_of(c)?)))
-            .filter(|(_, env)| !crate::forge::arrived(set, env))
-            .enumerate()
-            .find_map(|(i, (c, env))| {
-                let errors = &self.forge.errors;
-                let why = crate::forge::waits::words(set, waits, errors, &env, i == 0, fetches)?;
-                Some(format!("{why} — before {}", c.name))
-            })
+        ahead.iter().find_map(|(c, env)| {
+            let (errors, next) = (&self.forge.errors, Some(env) == next);
+            let why = crate::forge::waits::words(set, waits, errors, env, next, fetches)?;
+            Some(format!("{why} — before {}", c.name))
+        })
     }
 
     /// The held arrivals whose stay ended (T-1275), each rechecked against

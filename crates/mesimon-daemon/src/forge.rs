@@ -1274,6 +1274,7 @@ pub fn sample(prepared: Prepared, now_ms: u64) -> Sample {
             &out.env_looks,
             |pr| readers.home(pr),
             |repo| env_reads.get(repo),
+            |pr, oid| commit_here(&readers.of(pr)?.dir, oid),
         );
         out.waits.insert(*t, found);
     }
@@ -1450,6 +1451,28 @@ pub fn carries_here(dir: &Path, head: &str, tip: &str) -> Option<bool> {
         Some(0) => Some(true),
         Some(1) => Some(false),
         // 128: a commit git does not have.
+        _ => None,
+    }
+}
+
+/// Whether git in `dir` has the commit (T-2053): what `carries_here` cannot
+/// say of a pair it did not compare. `None` where `dir` is no repository or
+/// git failed. Reads only, as `carries_here` does.
+fn commit_here(dir: &Path, oid: &str) -> Option<bool> {
+    if !forge::is_oid(oid) {
+        return None;
+    }
+    let status = crate::git::git(dir)
+        .args(["--no-optional-locks", "cat-file", "-e", oid])
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .ok()?;
+    match status.code() {
+        Some(0) => Some(true),
+        Some(1) => Some(false),
         _ => None,
     }
 }
@@ -1975,8 +1998,8 @@ fn parsed<T>(
 /// A GitHub environment's latest successful deployment: its deployments
 /// newest first, and the first whose statuses hold a success. Any success
 /// counts, not the newest status alone (T-800): GitHub marks a deployment
-/// `inactive` once a newer one succeeds. A status read that fails ends the
-/// walk with no latest, never an older deployment read as the latest, which
+/// `inactive` once a newer one succeeds. A status read that fails, or that
+/// answers no list of statuses, ends the walk with no latest, never an older deployment read as the latest, which
 /// would read a merge it lacks as a rollback: what the PRs held stands
 /// (`forge::deployed_after`), but the environment has a deployment, so it is
 /// not `empty` (T-2052), and the CLI's words come beside the read (T-2053).
@@ -1998,11 +2021,11 @@ fn gh_environment(r: &RepoQuery, env: &str) -> Result<(forge::EnvRead, Option<St
             continue;
         }
         let statuses = format!("repos/{}/deployments/{id}/statuses?per_page=100", r.remote.path);
-        let status = match r.api(&statuses) {
-            Ok(status) => status,
+        let success = match parsed(r.api(&statuses), forge::parse_gh_deployment_success) {
+            Ok(success) => success,
             Err(e) => return Ok((read, Some(e))),
         };
-        if let Some(at) = forge::parse_gh_deployment_success(&status) {
+        if let Some(at) = success {
             read.latest = sha.clone();
             read.at_ms = at;
             read.seen.push(sha);

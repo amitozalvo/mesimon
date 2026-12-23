@@ -70214,16 +70214,25 @@ The relay's own test runs this flow through the real `mesimon daemon`
 - **One vocabulary.** The page's `held:` line and `get_ticket`'s `automove.held`, no new field. A
   refused move (T-749) goes first, with its age; else `Daemon::arrival_wait`, with none: it is what
   stands now, not something that happened.
-- **When it speaks.** An arrival held by `arrival_stay` (T-1275) says so: `agent working`, `branch
-  ahead`, in a workspace `branch ahead in api`. Else, with no PR open, one merged PR is in the
-  environment and another is not, or no repository has it (said of the next environment alone). A PR
-  merely not deployed there yet is silent, so a card parked in STAGING says nothing of PRODUCTION. A
-  failed or manual pipeline is silent too: its PR row says it.
+- **When it speaks** (`waits::speaks`): a merged PR of the ticket is in an environment ahead of the
+  card, or no repository has the next one. A PR merely not deployed there yet is silent, so a card
+  parked in STAGING says nothing of PRODUCTION. The rule covers an arrival held by `arrival_stay`
+  (T-1275) too, a merge's included: `agent working`, `branch ahead`, in a workspace `branch ahead in
+  api`. A refused move is said whatever the set. A failed or manual pipeline is silent: its PR row
+  says it.
 - **The reasons** (`forge/waits.rs`, one per merged PR and environment, the first in the set's order
   is said): deployments, environments or the repository's own list could not be read, with the CLI's
   words; 500 environments or more; a near name (`app-v2 has Staging, not staging`); the merge
-  pipeline running or not read; the deployed commit not in the checkout (`fetch is off` only where
-  it is). An older superseded merge is never told its pipeline is unread: it goes unread on purpose.
+  pipeline running or not read; the deployed commit, or the merge commit, not in the checkout
+  (`fetch is off` only where it is), told apart on the worker by `git cat-file -e`, and `not compared
+  with deployed commit` where git says neither. The pipeline is the repository's newest merge's alone,
+  as in `merge_settled`: an older one's is not read again (T-800), so its cached `Running` never ends.
+- **A repository is its host and path.** A failed list call is matched by `Remote::key`: the host the
+  PR was last read from (`Wait::host`), else its URL's. **Left open:** a forge that prints its URLs
+  under another host than the remote's, down before any reason was kept, says nothing.
+- **A GitHub status answer that is no list of statuses** (`gh` exits 0) ends the walk as a failed call
+  does, its error kept. It read as "never succeeded", and an older deployment's success then moved
+  the ticket.
 - **Kept.** `State::waits`, memory only; a restart says it again at the first pass. A repository a
   pass did not reach keeps its last reason.
 - **Off the snapshot.** `Command::ArrivalWait{ticket}` answers from memory, forks nothing, and agents
@@ -70231,10 +70240,15 @@ The relay's own test runs this flow through the real `mesimon daemon`
   reason broadcasts even where no PR moved. The phone's board answer has a 48 KB cap and carries
   none of this; Mesophon does not ask it.
 - **A merged leg's `ahead`** is left out of `get_ticket`: it counted a local base not pulled since.
+- **Found by a cold audit of the first commit** (`d2a89c1c`), each with a test that failed on it: a
+  held merge said with nothing deployed; the deployed commit named for the merge commit's absence; a
+  superseded merge `running` for good; a 403 on another host's `acme/app` said of this one's; the
+  malformed status.
 - **Refuted:** a field on the snapshot beside `automation.held` (every card would pay for one open
   page); saying the wait for every merged ticket (a card in STAGING would always read as held).
 - **Tests:** `forge/waits.rs` (each wording, the silence), `lacks::a_pass_keeps_why_…`,
-  `arrival_tests::{a_waiting_deploy_arrival_…, a_card_parked_in_staging_is_quiet,
-  a_held_arrival_names_…}`, golden `ticket_arrival_wait_120x30`, and
+  `lacks::{a_missing_merge_commit_…,
+  a_superseded_merge_…, an_unreadable_latest_status_…}`, `arrival_tests::{a_waiting_deploy_arrival_…,
+  a_card_parked_in_staging_is_quiet, a_held_merge_is_quiet_…, a_held_arrival_names_…}`, golden `ticket_arrival_wait_120x30`, and
   `forge_e2e::a_{github,gitlab}_repository_without_the_environment_…`. Rig F16 asks the crown why,
   passed live on Opus 5.6 (mod road): `store-app's environments could not be read (HTTP 403 …)`.

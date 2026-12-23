@@ -42,11 +42,18 @@ pub enum Why {
     /// The commit deployed there is not in the checkout, so git cannot say
     /// whether it carries the merge.
     Missing(String),
+    /// The deployed commit is in the checkout and this merge commit is not.
+    MergeMissing(String),
+    /// Git did not say whether the commit deployed there carries the merge,
+    /// and neither is known to be missing.
+    Unsure(String),
 }
 
 /// One merged PR's reason for one environment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Wait {
+    /// The host the PR was read from: two can serve one path.
+    pub host: String,
     pub repo: String,
     pub number: u64,
     pub env: String,
@@ -55,7 +62,8 @@ pub struct Wait {
 
 /// What this pass found of `set`: a reason per merged PR and environment it
 /// has not reached, where there is one. A PR whose repository was not read
-/// has none here, and keeps what the last pass said (`absorb`).
+/// has none here, and keeps what the last pass said (`absorb`). `here` asks
+/// git whether a commit is in the PR's checkout, `None` where it cannot say.
 pub(super) fn read<'a>(
     set: &[Pr],
     envs: &[String],
@@ -63,6 +71,7 @@ pub(super) fn read<'a>(
     looks: &HashMap<Remote, EnvLook>,
     home: impl Fn(&Pr) -> Option<Remote>,
     reads: impl Fn(&Remote) -> Option<&'a EnvReads>,
+    here: impl Fn(&Pr, &str) -> Option<bool>,
 ) -> Vec<Wait> {
     let newest = forge::newest_merged(set);
     let mut out = Vec::new();
@@ -71,8 +80,9 @@ pub(super) fn read<'a>(
         let Some(reads) = reads(&repo) else { continue };
         let newest = newest.iter().any(|n| std::ptr::eq(*n, p));
         for env in envs.iter().filter(|e| !p.deployed.contains(e) && !p.lacks.contains(e)) {
-            let why = why(p, newest, env, reads, carried, looks.get(&repo));
+            let why = why(p, newest, env, reads, carried, looks.get(&repo), &here);
             out.extend(why.map(|why| Wait {
+                host: repo.host.clone(),
                 repo: p.repo.clone(),
                 number: p.number,
                 env: env.clone(),
@@ -90,15 +100,17 @@ fn why(
     reads: &EnvReads,
     carried: &HashMap<CarriedKey, bool>,
     look: Option<&EnvLook>,
+    here: &impl Fn(&Pr, &str) -> Option<bool>,
 ) -> Option<Why> {
     if let Some((_, error)) = reads.failed.iter().find(|(e, _)| e == env) {
         return Some(Why::Deployments(error.clone()));
     }
     let read = reads.reads.iter().find(|r| r.env == env)?;
+    // The newest merge's alone, as the proof's settlement (`merge_settled`):
+    // an older one's goes unread on purpose (`merged_reads`), so its word is
+    // whatever it was last read at.
     match p.pipeline {
-        Pipeline::Running(_) => return Some(Why::Running),
-        // An older merge's pipeline goes unread on purpose (`merged_reads`),
-        // and nothing waits for it.
+        Pipeline::Running(_) if newest => return Some(Why::Running),
         Pipeline::Unknown if newest => return Some(Why::Unread),
         _ => {}
     }
@@ -106,32 +118,52 @@ fn why(
         return look.and_then(|l| l.trouble(env));
     }
     let key = (p.repo.clone(), p.merge_oid.clone(), read.latest.clone());
-    (!read.latest.is_empty() && !carried.contains_key(&key))
-        .then(|| Why::Missing(read.latest.clone()))
+    if read.latest.is_empty() || carried.contains_key(&key) {
+        return None;
+    }
+    // Git could not compare the two: whichever is not here is why.
+    Some(if here(p, &read.latest) == Some(false) {
+        Why::Missing(read.latest.clone())
+    } else if here(p, &p.merge_oid) == Some(false) {
+        Why::MergeMissing(p.merge_oid.clone())
+    } else {
+        Why::Unsure(read.latest.clone())
+    })
 }
 
 /// A pass's findings laid over the last's: the ones it made, and the last's
-/// for a PR still in `set` whose repository did not answer it.
+/// for a PR still in `set` whose repository did not answer it. `answered`
+/// is asked by the repository's `host/path` (`Remote::key`).
 pub fn absorb(
     old: &[Wait],
     new: Vec<Wait>,
     set: &[Pr],
     answered: impl Fn(&str) -> bool,
 ) -> Vec<Wait> {
-    let mut out: Vec<Wait> = new.into_iter().filter(|w| answered(&w.repo)).collect();
-    let stands = |w: &&Wait| {
-        !answered(&w.repo) && set.iter().any(|p| p.repo == w.repo && p.number == w.number)
-    };
+    let answered = |w: &Wait| answered(&format!("{}/{}", w.host, w.repo));
+    let mut out: Vec<Wait> = new.into_iter().filter(|w| answered(w)).collect();
+    let stands =
+        |w: &&Wait| !answered(w) && set.iter().any(|p| p.repo == w.repo && p.number == w.number);
     out.extend(old.iter().filter(stands).cloned());
     out
 }
 
+/// Whether a wait on the way to `env` is said at all: a merged PR of the
+/// ticket is there already, or no repository has it. `next`: `env` is the
+/// first the ticket has yet to reach, the only one whose absence everywhere
+/// is said, or a ticket on its way to staging would read that nobody has
+/// production.
+pub fn speaks(set: &[Pr], env: &str, next: bool) -> bool {
+    let mut merged = set.iter().filter(|p| p.state == PrState::Merged).peekable();
+    let has = |of: &[String]| of.iter().any(|e| e == env);
+    merged.clone().any(|p| has(&p.deployed))
+        || next && merged.peek().is_some() && merged.all(|p| has(&p.lacks))
+}
+
 /// Why `set` has not arrived in `env`, in words with no column, or `None`
-/// where there is nothing to say. `next`: `env` is the first the ticket has
-/// yet to reach, the only one whose absence everywhere is said, or a ticket
-/// on its way to staging would read that nobody has production. `errors`
-/// are the repositories whose own list call failed, `fetches` whether the
-/// board fetches on its own.
+/// where there is nothing to say (`speaks`). `errors` are the repositories
+/// whose own list call failed, by `Remote::key`, `fetches` whether the board
+/// fetches on its own.
 pub fn words(
     set: &[Pr],
     waits: &[Wait],
@@ -140,31 +172,30 @@ pub fn words(
     next: bool,
     fetches: bool,
 ) -> Option<String> {
-    if set.iter().any(|p| p.state.is_open()) || arrived(set, env) {
+    if set.iter().any(|p| p.state.is_open()) || arrived(set, env) || !speaks(set, env, next) {
         return None;
     }
     let merged: Vec<&Pr> = set.iter().filter(|p| p.state == PrState::Merged).collect();
     let there = |p: &Pr| p.deployed.iter().any(|e| e == env);
     let lacks = |p: &Pr| p.lacks.iter().any(|e| e == env);
     let named = forge::job_word(env);
-    if !merged.is_empty() && merged.iter().all(|p| lacks(p)) {
-        return next.then(|| format!("no repository has {named}"));
-    }
-    if !merged.iter().any(|p| there(p)) {
-        return None;
+    if merged.iter().all(|p| lacks(p)) {
+        return Some(format!("no repository has {named}"));
     }
     merged.iter().filter(|p| !there(p) && !lacks(p)).find_map(|p| {
         let repo = repo_word(set, &p.repo);
+        let wait = waits.iter().find(|w| w.repo == p.repo && w.number == p.number && w.env == env);
         // A repository that did not answer at all: nothing newer is known.
-        let down = errors.iter().find(|(key, _)| {
-            key.split_once('/').is_some_and(|(_, path)| path.eq_ignore_ascii_case(&p.repo))
-        });
+        // Its host is the one it was read from, else its URL's; one nothing
+        // names is told no failure, which may be another host's.
+        let host = wait.map(|w| w.host.clone()).or_else(|| Some(forge::repo_of_url(&p.url)?.host));
+        let key = host.map(|host| format!("{host}/{}", p.repo));
+        let down = key.and_then(|key| errors.iter().find(|(k, _)| k.eq_ignore_ascii_case(&key)));
         if let Some((_, error)) = down {
             return Some(format!("{repo} could not be read{}", because(error)));
         }
-        let wait =
-            waits.iter().find(|w| w.repo == p.repo && w.number == p.number && w.env == env)?;
-        Some(match &wait.why {
+        let off = if fetches { "" } else { " (fetch is off)" };
+        Some(match &wait?.why {
             Why::Deployments(e) => {
                 format!("{repo} deployments could not be read{}", because(e))
             }
@@ -176,12 +207,21 @@ pub fn words(
             Why::Running => format!("{repo} {} pipeline running", p.label()),
             Why::Unread => format!("{repo} {} pipeline not read", p.label()),
             Why::Missing(oid) => {
-                let short: String = oid.chars().filter(char::is_ascii_hexdigit).take(7).collect();
-                let off = if fetches { "" } else { " (fetch is off)" };
-                format!("{repo} deployed commit {short} is not in the checkout{off}")
+                format!("{repo} deployed commit {} is not in the checkout{off}", short(oid))
+            }
+            Why::MergeMissing(oid) => {
+                let (pr, oid) = (p.label(), short(oid));
+                format!("{repo} {pr} merge commit {oid} is not in the checkout{off}")
+            }
+            Why::Unsure(oid) => {
+                format!("{repo} {} not compared with deployed commit {}", p.label(), short(oid))
             }
         })
     })
+}
+
+fn short(oid: &str) -> String {
+    oid.chars().filter(char::is_ascii_hexdigit).take(7).collect()
 }
 
 /// ` (HTTP 403)`, on one line and capped as a forge's name is, or nothing
@@ -221,7 +261,8 @@ mod tests {
     }
 
     fn wait(why: Why) -> Vec<Wait> {
-        vec![Wait { repo: "lab/app-v2".into(), number: 45, env: "staging".into(), why }]
+        let (host, repo) = ("gitlab.example.com".into(), "lab/app-v2".into());
+        vec![Wait { host, repo, number: 45, env: "staging".into(), why }]
     }
 
     fn set() -> Vec<Pr> {
@@ -248,6 +289,14 @@ mod tests {
             (
                 Why::Missing("1a2b3c4d5e".into()),
                 "app-v2 deployed commit 1a2b3c4 is not in the checkout (fetch is off)",
+            ),
+            (
+                Why::MergeMissing("1a2b3c4d5e".into()),
+                "app-v2 !45 merge commit 1a2b3c4 is not in the checkout (fetch is off)",
+            ),
+            (
+                Why::Unsure("1a2b3c4d5e".into()),
+                "app-v2 !45 not compared with deployed commit 1a2b3c4",
             ),
         ] {
             assert_eq!(said(why).as_deref(), Some(want));
@@ -321,7 +370,8 @@ mod tests {
             let home = |p: &Pr| forge::repo_of_url(&p.url);
             let envs = ["staging".to_string()];
             let set = [p.clone()];
-            let mut w = read(&set, &envs, carried, &HashMap::new(), home, |_| Some(&reads));
+            let here = |_: &Pr, oid: &str| (oid != "d2").then_some(false);
+            let mut w = read(&set, &envs, carried, &HashMap::new(), home, |_| Some(&reads), here);
             w.pop().map(|w| w.why)
         };
         let none = HashMap::new();
@@ -352,8 +402,33 @@ mod tests {
         };
         let home = |p: &Pr| forge::repo_of_url(&p.url);
         let envs = ["staging".to_string()];
-        let w = read(&set, &envs, &HashMap::new(), &HashMap::new(), home, |_| Some(&reads));
+        let w = read(
+            &set,
+            &envs,
+            &HashMap::new(),
+            &HashMap::new(),
+            home,
+            |_| Some(&reads),
+            |_, _| None,
+        );
         assert_eq!(w.iter().map(|w| w.number).collect::<Vec<_>>(), [46], "{w:?}");
+    }
+
+    /// Two hosts can serve one path: a call that failed on one says nothing
+    /// of the other's repository, read clean on this same pass.
+    #[test]
+    fn a_failure_on_another_host_is_not_this_repositorys() {
+        let other = [("other.example.com/lab/app-v2".to_string(), "HTTP 403".to_string())];
+        let say = |waits: &[Wait], errors: &[(String, String)]| {
+            words(&set(), waits, errors, "staging", true, false)
+        };
+        assert_eq!(say(&[], &other), None);
+        assert_eq!(
+            say(&wait(Why::Running), &other).as_deref(),
+            Some("app-v2 !45 pipeline running")
+        );
+        let ours = [("gitlab.example.com/lab/app-v2".to_string(), "HTTP 403".to_string())];
+        assert_eq!(say(&[], &ours).as_deref(), Some("app-v2 could not be read (HTTP 403)"));
     }
 
     #[test]
@@ -363,5 +438,8 @@ mod tests {
         assert!(absorb(&old, Vec::new(), &set(), |_| true).is_empty(), "read again, no reason");
         assert!(absorb(&old, Vec::new(), &set()[1..], |_| false).is_empty(), "no longer its PR");
         assert_eq!(absorb(&old, wait(Why::Unread), &set(), |_| true), wait(Why::Unread));
+        // Another host of the same path answering is not this one answering.
+        let other = |key: &str| key == "other.example.com/lab/app-v2";
+        assert_eq!(absorb(&old, Vec::new(), &set(), other), old);
     }
 }

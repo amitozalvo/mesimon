@@ -812,14 +812,17 @@ pub fn near_env(name: &str, env: &str) -> bool {
 
 /// GitHub's `deployments/{id}/statuses` answer, newest first: when the
 /// deployment turned success, unix ms (zero where it names no time), or
-/// `None` where it never did. Any success counts, not only the newest
+/// `Some(None)` where it never did. `None` for an answer that is not a list
+/// of statuses (T-2053), which says neither. Any success counts, not only the newest
 /// status (T-800): GitHub's `auto_inactive` marks a successful deployment
 /// `inactive` once a newer one succeeds, and it was deployed all the same.
-pub fn parse_gh_deployment_success(json: &str) -> Option<u64> {
+pub fn parse_gh_deployment_success(json: &str) -> Option<Option<u64>> {
     let Ok(Value::Array(items)) = serde_json::from_str::<Value>(json) else { return None };
-    let success =
-        items.iter().find(|s| s.get("state").and_then(Value::as_str) == Some("success"))?;
-    Some(iso_ms(success.get("created_at")))
+    let state = |s: &Value| s.get("state").and_then(Value::as_str).map(str::to_string);
+    match items.iter().find(|s| state(s).as_deref() == Some("success")) {
+        Some(success) => Some(Some(iso_ms(success.get("created_at")))),
+        None => items.iter().all(|s| state(s).is_some()).then_some(None),
+    }
 }
 
 /// One environment as one read found it (T-801): the commit its latest
@@ -3115,29 +3118,32 @@ mod tests {
         );
         assert_eq!(
             parse_gh_deployment_success(r#"[{"state":"success"},{"state":"pending"}]"#),
-            Some(0)
+            Some(Some(0))
         );
         assert_eq!(
             parse_gh_deployment_success(
                 r#"[{"state":"success","created_at":"2026-10-15T00:00:05Z"}]"#
             ),
-            Some(iso_ms(Some(&Value::from("2026-10-15T00:00:05Z"))))
+            Some(Some(iso_ms(Some(&Value::from("2026-10-15T00:00:05Z")))))
         );
-        assert_eq!(parse_gh_deployment_success(r#"[{"state":"in_progress"}]"#), None);
+        assert_eq!(parse_gh_deployment_success(r#"[{"state":"in_progress"}]"#), Some(None));
         assert_eq!(
             parse_gh_deployment_success(
                 r#"[{"state":"inactive","created_at":"2026-10-15T00:09:00Z"},
                     {"state":"success","created_at":"2026-10-15T00:00:05Z"},{"state":"in_progress"}]"#
             ),
-            Some(iso_ms(Some(&Value::from("2026-10-15T00:00:05Z")))),
+            Some(Some(iso_ms(Some(&Value::from("2026-10-15T00:00:05Z"))))),
             "a deployment a newer one superseded was deployed, when it succeeded (T-800)"
         );
         assert_eq!(
             parse_gh_deployment_success(r#"[{"state":"inactive"},{"state":"failure"}]"#),
-            None,
+            Some(None),
             "inactive alone is no deployment"
         );
-        assert_eq!(parse_gh_deployment_success("[]"), None);
+        assert_eq!(parse_gh_deployment_success("[]"), Some(None));
+        for unread in [r#"{"message":"Server Error"}"#, "<html>", "", r#"[{"message":"x"}]"#] {
+            assert_eq!(parse_gh_deployment_success(unread), None, "{unread} (T-2053)");
+        }
         let long = "x".repeat(200);
         assert_eq!(job_word(&format!("  a\nb\t{long}")).len(), NAME_MAX_BYTES);
         assert_eq!(job_word("test\nlinux"), "test linux");
