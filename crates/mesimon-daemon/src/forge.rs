@@ -1023,7 +1023,7 @@ pub fn sample(prepared: Prepared, now_ms: u64) -> Sample {
     let account =
         |r: &RepoQuery| -> Account { (r.remote.host.clone(), r.cli.bin.clone(), r.viewer.clone()) };
     let mut gitlab: HashMap<Account, Result<(Vec<Pr>, bool), String>> = HashMap::new();
-    out.env_looks = std::mem::take(&mut q.env_looks);
+    out.env_looks = q.env_looks.clone();
     let mut readers = Readers { repos: &q.repos, homes: HashMap::new() };
     for r in &q.repos {
         let listed = match r.cli.forge {
@@ -1253,6 +1253,7 @@ pub fn sample(prepared: Prepared, now_ms: u64) -> Sample {
         out.landed.insert(t.ticket, landed);
         out.sets.insert(t.ticket, set);
     }
+    lacks::take_back(out.sets.values_mut(), &q.env_looks, &env_lists, |pr| readers.home(pr));
     out.carried = carried;
     out.took = began.elapsed();
     out.calls = CALLS.with(std::cell::Cell::get).wrapping_sub(calls_before);

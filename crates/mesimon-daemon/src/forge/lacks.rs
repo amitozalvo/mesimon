@@ -185,6 +185,27 @@ pub(super) fn prove<'a>(
     }
 }
 
+/// Takes back from every set of a pass what the repository's list refutes,
+/// once all are proven: `read` holds the lists this pass read, `before` the
+/// looks it began with, which stand where it read none that can say. A
+/// ticket proven before another had the list read again, or after another's
+/// deployment put it out of date, has not seen it.
+pub(super) fn take_back<'a>(
+    sets: impl Iterator<Item = &'a mut Vec<Pr>>,
+    before: &HashMap<Remote, EnvLook>,
+    read: &HashMap<Remote, EnvList>,
+    home: impl Fn(&Pr) -> Option<Remote>,
+) {
+    for p in sets.flatten().filter(|p| !p.lacks.is_empty()) {
+        let Some(repo) = home(p) else { continue };
+        let (now, then) = (read.get(&repo), before.get(&repo).map(|look| &look.list));
+        p.lacks.retain(|env| {
+            let says = |list: Option<&EnvList>| list.and_then(|l| l.lacks(env));
+            says(now).or_else(|| says(then)) != Some(false)
+        });
+    }
+}
+
 /// The newest of one repository's merged PRs, where its merge has settled:
 /// every one of them with the forge's own merge time (never `updated_ms`,
 /// which a comment moves) and its commit, the newest `SETTLE_MS` old and its
@@ -256,7 +277,9 @@ pub(super) fn list(
             return out;
         }
     }
-    out.cut = !moved;
+    // Five full pages. GitLab gives no count, so its list may go on past
+    // them, a name read twice or not; GitHub's own count is within the cap.
+    out.cut = forge == Forge::GitLab || !moved;
     out
 }
 
@@ -540,6 +563,14 @@ mod tests {
         let pages: Vec<String> = (0..9).map(page).collect();
         let (got, asked) = listed(Forge::GitLab, "staging", &pages);
         assert_eq!((got, asked.len()), (Some(false), PAGES));
+        // Nor where the list moved between two of the five full pages.
+        let drifted: Vec<String> = (0..5).map(|n| gitlab(&names(n * 99..n * 99 + 100))).collect();
+        let (got, asked) = listed(Forge::GitLab, "staging", &drifted);
+        assert_eq!((got, asked.len()), (Some(false), PAGES), "a name read twice");
+        // GitHub's own count says this one is within the cap.
+        let drifted: Vec<String> =
+            (0..5).map(|n| github(500, &names(n * 99..n * 99 + 100))).collect();
+        assert_eq!(listed(Forge::GitHub, "staging", &drifted).0, None);
     }
 
     #[test]
@@ -745,12 +776,10 @@ mod tests {
         APP.replace("HOST", host)
     }
 
-    /// One ticket's whole passes over a stand-in CLI, each pass told what
-    /// the last one held.
+    /// Whole passes over a stand-in CLI, each told what the last one held.
     #[cfg(unix)]
     struct Bed {
         dir: tempfile::TempDir,
-        ticket: ulid::Ulid,
         repos: Vec<RepoQuery>,
         envs: Vec<String>,
         held: Vec<Pr>,
@@ -769,7 +798,6 @@ mod tests {
             };
             Bed {
                 repos: hosts.iter().map(repo).collect(),
-                ticket: ulid::Ulid::new(),
                 envs: envs.iter().map(|e| e.to_string()).collect(),
                 state: State::default(),
                 held,
@@ -789,6 +817,18 @@ mod tests {
 
         /// The ticket's set after a pass at `now`, and the calls it made.
         fn pass(&mut self, now: u64, rules: &[Rule]) -> (Vec<Pr>, Vec<String>) {
+            let (mut sets, calls) = self.pass_of(now, &[self.held.clone()], rules);
+            self.held = sets.remove(0);
+            (self.held.clone(), calls)
+        }
+
+        /// The same over a ticket for each of `held`, read in that order.
+        fn pass_of(
+            &mut self,
+            now: u64,
+            held: &[Vec<Pr>],
+            rules: &[Rule],
+        ) -> (Vec<Vec<Pr>>, Vec<String>) {
             use std::os::unix::fs::PermissionsExt;
             let at = |f: String| self.dir.path().join(f).display().to_string();
             let log = at("log".into());
@@ -806,34 +846,36 @@ mod tests {
             std::fs::write(&log, "").unwrap();
             let merged = |p: &&Pr| p.pipeline != Pipeline::Unknown;
             let key = |p: &Pr| (p.repo.clone(), p.merge_oid.clone());
+            let ticket = |held: &Vec<Pr>| TicketQuery {
+                ticket: ulid::Ulid::new(),
+                branch: String::new(),
+                multi_repo: false,
+                legs: Vec::new(),
+                created: Vec::new(),
+                theirs: Vec::new(),
+                repos: self.repos.iter().map(|r| r.remote.clone()).collect(),
+                held: held.clone(),
+            };
+            let tickets: Vec<TicketQuery> = held.iter().map(ticket).collect();
+            let order: Vec<ulid::Ulid> = tickets.iter().map(|t| t.ticket).collect();
+            let prs = || held.iter().flatten();
             let q = Query {
                 repos: self.repos.clone(),
                 envs: self.envs.clone(),
-                tickets: vec![TicketQuery {
-                    ticket: self.ticket,
-                    branch: String::new(),
-                    multi_repo: false,
-                    legs: Vec::new(),
-                    created: Vec::new(),
-                    theirs: Vec::new(),
-                    repos: self.repos.iter().map(|r| r.remote.clone()).collect(),
-                    held: self.held.clone(),
-                }],
-                commit_pipelines: self
-                    .held
-                    .iter()
+                tickets,
+                commit_pipelines: prs()
                     .filter(merged)
                     .map(|p| (key(p), (p.pipeline.clone(), p.pipeline_run)))
                     .collect(),
-                deployed: self.held.iter().map(|p| (key(p), p.deployed.clone())).collect(),
+                deployed: prs().map(|p| (key(p), p.deployed.clone())).collect(),
                 env_looks: self.state.env_looks.clone(),
                 ..Default::default()
             };
             let mut out = sample(prepare(q, now), now);
-            self.held = out.sets.remove(&self.ticket).unwrap();
             self.state.take_looks(std::mem::take(&mut out.env_looks));
+            let sets = order.iter().map(|t| out.sets.remove(t).unwrap()).collect();
             let calls = std::fs::read_to_string(&log).unwrap();
-            (self.held.clone(), calls.lines().map(str::to_string).collect())
+            (sets, calls.lines().map(str::to_string).collect())
         }
     }
 
@@ -1043,5 +1085,65 @@ mod tests {
         let both = envs(&["staging", "production"]);
         assert_eq!(pass(NOW + MIN, Some("[]")), (both.clone(), 0));
         assert_eq!(pass(NOW + 5 * MIN, Some("[]")), (both, 1));
+    }
+
+    /// Two tickets over one repository: the later merge has the list read
+    /// again, and what it says is the older ticket's too, whichever of the
+    /// two the pass reads first.
+    #[cfg(unix)]
+    #[test]
+    fn a_list_one_ticket_read_takes_back_every_tickets_proof() {
+        let older = on("gitlab.com");
+        let newer = older.replace("/1\"", "/2\"").replace(":1,", ":2,").replace("m1", "m2");
+        let newer = newer.replace("T17", "T18");
+        let mrs = format!("[{older},{newer}]");
+        let set = |mr: &str| forge::parse_glab("acme/app", &format!("[{mr}]"));
+        let rest = [("/deployments?", Some("[]")), ("merge_requests?", Some(mrs.as_str())), PASSED];
+        let proven = || {
+            let mut bed = Bed::gitlab(&["staging", "qa"]);
+            let rules = [&[("/environments?", Some("[]"))][..], &rest].concat();
+            let (sets, _) = bed.pass_of(NOW, &[set(&older)], &rules);
+            assert_eq!(sets[0][0].lacks, ["staging", "qa"]);
+            (bed, sets[0].clone())
+        };
+        let staging = gitlab(&envs(&["staging"]));
+        let named = [("/environments?", Some(staging.as_str()))];
+        let full: Vec<(String, String)> = (0..PAGES)
+            .map(|n| (format!("&page={}", n + 1), gitlab(&names(n * 100..n * 100 + 100))))
+            .collect();
+        let full: Vec<Rule> = full.iter().map(|(u, b)| (u.as_str(), Some(b.as_str()))).collect();
+        for older_first in [true, false] {
+            let order = |held: &[Pr]| {
+                let mut sets = vec![held.to_vec(), set(&newer)];
+                if !older_first {
+                    sets.reverse();
+                }
+                sets
+            };
+            let lacks = |sets: &[Vec<Pr>]| {
+                sets.iter().flatten().find(|p| p.number == 1).unwrap().lacks.clone()
+            };
+            for (why, list, asked, left) in
+                [("named", &named[..], 1, &["qa"][..]), ("past the cap", &full, PAGES, &[])]
+            {
+                let (mut bed, held) = proven();
+                let rules = [list, &rest].concat();
+                let (sets, calls) = bed.pass_of(NOW + MIN, &order(&held), &rules);
+                assert_eq!(lists(&calls), asked, "{why}: {calls:?}");
+                assert_eq!(lacks(&sets), left, "{why}, older first: {older_first}");
+            }
+
+            // The newer ticket's own pass read the list, and a deployment
+            // to an environment it did not name puts it out of date on the
+            // pass both are in, where staging's deployments read fails.
+            let (mut bed, held) = proven();
+            bed.pass_of(NOW + MIN, &[set(&newer)], &[&named[..], &rest].concat());
+            let row = r#"[{"status":"success","sha":"x"}]"#;
+            let reads = [("environment=staging", None), ("environment=qa", Some(row))];
+            let (sets, calls) =
+                bed.pass_of(NOW + 2 * MIN, &order(&held), &[&reads[..], &rest].concat());
+            assert_eq!(lists(&calls), 0, "{calls:?}");
+            assert!(lacks(&sets).is_empty(), "since dropped, older first: {older_first}");
+        }
     }
 }

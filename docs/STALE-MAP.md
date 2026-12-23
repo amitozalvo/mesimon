@@ -70171,6 +70171,9 @@ The relay's own test runs this flow through the real `mesimon daemon`
   (such a read has no `latest`, so `deployed` stands and `empty` is false), as does a name in the
   list or a list past the cap, whichever environment's turn read that list: staging's own
   deployments call may have failed on the pass where production's look finds `staging` made.
+  Whichever ticket's turn, too: once every set of a pass is proven, `lacks::take_back` holds each
+  to the list the pass read, or to the one it began with, so the order of the tickets decides
+  nothing. Five full GitLab pages are past the cap even where a name is read twice.
 - **One list per repository** (`EnvLook`, memory only), whichever environment asked: read at most
   every five minutes (`MESIMON_FORGE_ENVS_MS`, a test seam), a failed look included, and at once
   for a merge commit no look has seen. A deployment to an environment the list does not name, or an
