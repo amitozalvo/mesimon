@@ -1,0 +1,30 @@
+ TICKET (T-5) - Grapheme truncation  mesimon › kanban-tui
+
+ REVIEW for >1y ∙ created >1y ago
+ ⎇ msmn/T-5-grapheme-truncation ∙ merged ∙ m tell the agent it merged
+   ◆ MR !7 merged ∙ pipeline passed ∙ in staging
+   ● PR #40 merged ∙ o/r
+   held: app-v2 !45 pipeline running — before STAGING
+
+  PREVIEW                                                               tab full screen    SESSIONS                  1
+
+    done                                                                                  ✓ ✻ claude               >1y
+    it left no transcript                                                                  x sleep
+
+
+
+
+
+
+
+
+
+
+
+                                                                                            ▀█ ▄▀▀   █▀
+                                                                                            ▄▀▀▀▄▄▄▄▄▀▀▄
+                                                                                            ████████████
+                                                                                            █▀▀▀█▀▀█▀▀▀█
+                                                                                            ▀▀▀▀▀▀▀▀▀▀▀▀
+
+ enter focus ∙ alt+enter ask agent ∙ v diff ∙ t merge by hand ∙ r rename ∙ n describe                esc board ∙ ? keys

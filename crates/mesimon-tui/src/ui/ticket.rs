@@ -278,7 +278,9 @@ fn pr_rows(
 /// in the refusal's own words: `held: pipeline running — before REVIEW ∙
 /// 2m ago`. Grey: nothing here needs the person, it says why the card sat
 /// still. The words can carry a forge's job name, so they cross
-/// `scrub_cells`.
+/// `scrub_cells`. With no move refused, why the next forge arrival waits
+/// (T-2053): `held: app-v2 !45 pipeline running — before STAGING`, which
+/// stands now, so it has no age.
 fn held_row(
     app: &App,
     ticket: ulid::Ulid,
@@ -286,9 +288,11 @@ fn held_row(
     room: usize,
     now: u64,
 ) -> Option<Line<'static>> {
-    let h = app.automation.held.iter().find(|h| h.ticket == ticket)?;
-    let words = mesimon_core::text::scrub_cells(&crate::text::one_line(&h.words), false);
-    let text = format!("held: {words} ∙ {}", crate::text::age_ago(now, h.at_ms));
+    let refused = app.automation.held.iter().find(|h| h.ticket == ticket);
+    let words = refused.map(|h| h.words.as_str()).or_else(|| app.arrival_words(ticket))?;
+    let words = mesimon_core::text::scrub_cells(&crate::text::one_line(words), false);
+    let age = refused.map(|h| format!(" ∙ {}", crate::text::age_ago(now, h.at_ms)));
+    let text = format!("held: {words}{}", age.unwrap_or_default());
     let text = truncate(&text, room.saturating_sub(3));
     Some(Line::from(Span::styled(format!("   {text}"), Style::default().fg(ink.dim2))))
 }

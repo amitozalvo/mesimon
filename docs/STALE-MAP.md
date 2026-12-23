@@ -70206,3 +70206,35 @@ The relay's own test runs this flow through the real `mesimon daemon`
   (list fails, answers, restart after the card is taken back). Rig F15 is the crown's wake, passed
   live on Opus 5.5 (mod road): it named the repository and said why the move did not wait. The rig's
   stub `gh` lists its one PR for every repository asked of, so F15 gives the second its own answers.
+
+## A waiting arrival says why (T-2053, 2026-12-23, T-2048 slice S2)
+
+- **Seen.** A merged ticket stayed out of STAGING and nothing said why: a read that failed was
+  dropped with `.ok()?`, and an arrival held for a working agent or a branch ahead showed nowhere.
+- **One vocabulary.** The page's `held:` line and `get_ticket`'s `automove.held`, no new field. A
+  refused move (T-749) goes first, with its age; else `Daemon::arrival_wait`, with none: it is what
+  stands now, not something that happened.
+- **When it speaks.** An arrival held by `arrival_stay` (T-1275) says so: `agent working`, `branch
+  ahead`, in a workspace `branch ahead in api`. Else, with no PR open, one merged PR is in the
+  environment and another is not, or no repository has it (said of the next environment alone). A PR
+  merely not deployed there yet is silent, so a card parked in STAGING says nothing of PRODUCTION. A
+  failed or manual pipeline is silent too: its PR row says it.
+- **The reasons** (`forge/waits.rs`, one per merged PR and environment, the first in the set's order
+  is said): deployments, environments or the repository's own list could not be read, with the CLI's
+  words; 500 environments or more; a near name (`app-v2 has Staging, not staging`); the merge
+  pipeline running or not read; the deployed commit not in the checkout (`fetch is off` only where
+  it is). An older superseded merge is never told its pipeline is unread: it goes unread on purpose.
+- **Kept.** `State::waits`, memory only; a restart says it again at the first pass. A repository a
+  pass did not reach keeps its last reason.
+- **Off the snapshot.** `Command::ArrivalWait{ticket}` answers from memory, forks nothing, and agents
+  may not send it. The page asks on open and once per snapshot (`ReadKey::Arrival`), so a changed
+  reason broadcasts even where no PR moved. The phone's board answer has a 48 KB cap and carries
+  none of this; Mesophon does not ask it.
+- **A merged leg's `ahead`** is left out of `get_ticket`: it counted a local base not pulled since.
+- **Refuted:** a field on the snapshot beside `automation.held` (every card would pay for one open
+  page); saying the wait for every merged ticket (a card in STAGING would always read as held).
+- **Tests:** `forge/waits.rs` (each wording, the silence), `lacks::a_pass_keeps_why_…`,
+  `arrival_tests::{a_waiting_deploy_arrival_…, a_card_parked_in_staging_is_quiet,
+  a_held_arrival_names_…}`, golden `ticket_arrival_wait_120x30`, and
+  `forge_e2e::a_{github,gitlab}_repository_without_the_environment_…`. Rig F16 asks the crown why,
+  passed live on Opus 5.6 (mod road): `store-app's environments could not be read (HTTP 403 …)`.

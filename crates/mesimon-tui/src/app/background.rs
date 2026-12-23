@@ -27,6 +27,8 @@ pub(super) enum ReadKey {
     /// The chosen cost period's read (T-1894): a hash of what it asked,
     /// so an answer for bounds since left behind is dropped.
     Windows(u64),
+    /// Why the open page's ticket has not arrived (T-2053), as of a snapshot.
+    Arrival(ulid::Ulid, u64),
 }
 impl ReadKey {
     fn slot(&self) -> usize {
@@ -42,6 +44,7 @@ impl ReadKey {
             Self::Cost(..) => 8,
             Self::HandText(..) => 9,
             Self::Windows(..) => 10,
+            Self::Arrival(..) => 11,
         }
     }
 }
@@ -51,7 +54,7 @@ pub(super) const SUBMISSION_PENDING: &str = "previous submission is still pendin
 
 #[derive(Default)]
 pub(super) struct Reads(
-    pub(super) [Option<(ReadKey, Receiver<Result<Response>>)>; 11],
+    pub(super) [Option<(ReadKey, Receiver<Result<Response>>)>; 12],
     /// When the page's shown note was last asked (`ReadKey::Shown`).
     pub(super) Option<Instant>,
 );

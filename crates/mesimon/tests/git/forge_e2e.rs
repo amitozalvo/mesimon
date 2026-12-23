@@ -2164,6 +2164,19 @@ fn a_repository_without_the_environment(gitlab: bool) {
     wait_until(Duration::from_secs(20), "the failing list to be asked again", || asked() >= 3);
     assert!(prs_of(&mut c).iter().any(|p| p.number == 2 && p.deployed == ["staging"]));
     assert_ne!(column(&mut c), "REVIEW", "a list that failed proves nothing");
+    // The page's one-ticket read says why (T-2053), and the snapshot does
+    // not.
+    let waiting = |c: &mut TestClient| match c.request(Command::ArrivalWait { ticket: id }) {
+        Response::ArrivalWait { words, .. } => words,
+        other => panic!("arrival wait: {other:?}"),
+    };
+    wait_until(Duration::from_secs(10), "the reason", || waiting(&mut c).is_some());
+    let words = waiting(&mut c).unwrap();
+    assert!(words.starts_with("app environments could not be read"), "{words}");
+    assert!(words.ends_with(" — before REVIEW"), "{words}");
+    assert_eq!(held_of(&mut c), []);
+    let board = serde_json::to_string(&c.request(Command::Snapshot)).unwrap();
+    assert!(!board.contains("could not be read"));
 
     // ---- the list answers, with another environment alone: it arrives ------
     let other = r#"[{"name":"internal"}]"#;
@@ -2176,6 +2189,7 @@ fn a_repository_without_the_environment(gitlab: bool) {
         },
     );
     wait_until(Duration::from_secs(20), "the ticket to arrive", || column(&mut c) == "REVIEW");
+    assert_eq!(waiting(&mut c), None);
     let words = format!("moved, {group}/app has no staging");
     wait_until(Duration::from_secs(5), "the feed to name the app", || said(&words) == 1);
     assert!(prs_of(&mut c).iter().any(|p| p.number == 1 && p.lacks == ["staging"]));

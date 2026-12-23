@@ -5203,6 +5203,9 @@ impl Daemon {
                 }
             }
             Command::TicketSessions { ticket } => self.ticket_sessions(ticket),
+            Command::ArrivalWait { ticket } => {
+                Response::ArrivalWait { ticket, words: self.arrival_wait(ticket) }
+            }
             Command::ArchivedTickets => self.archived_tickets(),
             Command::ReadPrPreview { identity, start } => {
                 Response::PrPreview { preview: self.read_pr_preview(identity, start) }
@@ -15918,7 +15921,8 @@ impl Daemon {
                             .held_items()
                             .into_iter()
                             .find(|h| h.ticket == id)
-                            .map(|h| h.words),
+                            .map(|h| h.words)
+                            .or_else(|| self.arrival_wait(id)),
                     })
                     .unwrap_or_default()
             }),
@@ -18734,7 +18738,9 @@ impl Daemon {
                 name: worktree::leg_word(&l.name).into(),
                 base: l.base.clone(),
                 merge_state: worktree::merge_word(l.merged, l.needs_rebase, l.ahead).into(),
-                ahead: l.ahead,
+                // A merged leg's count is only a local base not pulled since
+                // (T-2053).
+                ahead: if l.merged { 0 } else { l.ahead },
                 merged_in: (l.merged && !l.merged_in.is_empty())
                     .then(|| mesimon_core::text::scrub_text(&l.merged_in)),
             })
@@ -26373,17 +26379,24 @@ impl Daemon {
         if self.forge.last_discovery.is_none() || !sample.discovery.is_empty() {
             self.forge.last_discovery = Some(now);
         }
-        self.forge_errors("minute", &sample);
+        let moved = self.forge_errors("minute", &sample);
         // The whole board's answers: what a deploy no longer runs goes.
         self.forge.carried = std::mem::take(&mut sample.carried);
         self.absorb_forge(sample);
+        // A repository that fails, or answers again, can be why an arrival
+        // waits (T-2053), which an open page asks again on a snapshot.
+        if moved {
+            self.broadcast();
+        }
     }
 
     /// A read's repositories' errors replace theirs; one the read left out
     /// (backing off, T-800, or not on a turn's end's read) keeps its own.
     /// `daemon.log` says each failure and its retry, each recovery, and a
-    /// read slow enough to hold the busy cadence back (T-1317).
-    fn forge_errors(&mut self, road: &str, sample: &crate::forge::Sample) {
+    /// read slow enough to hold the busy cadence back (T-1317). True where
+    /// the failures are not the ones held before.
+    fn forge_errors(&mut self, road: &str, sample: &crate::forge::Sample) -> bool {
+        let before = self.forge.errors.clone();
         for line in crate::forge::read_lines(&self.forge.errors, &sample.repos)
             .into_iter()
             .chain(crate::forge::slow_read(road, sample))
@@ -26402,6 +26415,8 @@ impl Daemon {
                 self.forge.errors.push((r.key.clone(), e.clone()));
             }
         }
+        before.len() != self.forge.errors.len()
+            || before.iter().any(|e| !self.forge.errors.contains(e))
     }
 
     /// A turn's end's read landed (T-761): taken as a pass is, its
@@ -26416,9 +26431,12 @@ impl Daemon {
         if !self.through_prs() {
             return;
         }
-        self.forge_errors("burst", &sample);
+        let moved = self.forge_errors("burst", &sample);
         self.forge.carried.extend(std::mem::take(&mut sample.carried));
         self.absorb_forge(sample);
+        if moved {
+            self.broadcast();
+        }
         // Owed while this one was out: asked now, or on the tick.
         self.queue_forge_burst();
     }
@@ -26473,6 +26491,7 @@ impl Daemon {
         let mut edged = false;
         let mut basis = sample.basis;
         let mut landed = sample.landed;
+        let mut waits = sample.waits;
         for (t, set) in sample.sets {
             // A ticket a later read already answered (a turn's end's, while
             // the minute's was out) keeps that one.
@@ -26616,6 +26635,15 @@ impl Daemon {
                     edged = true;
                     arrivals.push((t, edge));
                 }
+            }
+            // Why each merged PR has not arrived (T-2053): on no snapshot, so
+            // a change is what tells an open page to ask.
+            let had = self.forge.waits.remove(&t).unwrap_or_default();
+            let found = waits.remove(&t).unwrap_or_default();
+            let now = crate::forge::waits::absorb(&had, found, &set, |r| answered.contains(r));
+            changed |= now != had;
+            if !now.is_empty() {
+                self.forge.waits.insert(t, now);
             }
             let confirmed =
                 old.is_some() || !set.is_empty() || !sample.unconfirmed_idle.contains(&t);
@@ -26817,14 +26845,19 @@ impl Daemon {
         if self.board.sessions.iter().any(|s| s.ticket == t && mesimon_core::quiet::is_working(s)) {
             return Some("agent working");
         }
+        self.leg_ahead(t).map(|_| "branch ahead")
+    }
+
+    /// The leg whose branch is past the set, by name (`arrival_stay`).
+    fn leg_ahead(&self, t: ulid::Ulid) -> Option<String> {
         let set = self.forge.sets.get(&t)?;
         let mut legs = self.wt_repos.get(&t)?.clone();
         self.fold_set(set, &mut legs);
         // A tip an open PR carries is the set's work, which the open PR
         // already holds back.
         let opened = |tip: &str| set.iter().any(|p| p.state.is_open() && p.lands(tip));
-        legs.iter()
-            .any(|l| {
+        legs.into_iter()
+            .find(|l| {
                 l.touched()
                     && !l.merged
                     && !l.unchecked
@@ -26832,7 +26865,58 @@ impl Daemon {
                     && !opened(&l.tip)
                     && self.forge.closed_at(t, &self.leg_dir(&l.name), &l.tip).is_none()
             })
-            .then_some("branch ahead")
+            .map(|l| l.name)
+    }
+
+    /// Why the ticket's next forge arrival waits (T-2053), in the words the
+    /// page's `held:` line and `get_ticket` share with a refused move
+    /// (`held_items`, which goes first): `app-v2 !45 pipeline running —
+    /// before STAGING`. An arrival held for the ticket's own work
+    /// (`forge.deferred`) says what it waits for; else the first deploy
+    /// column right of the card with a reason (`forge::waits::words`), and
+    /// none for a PR merely not deployed there yet. Read off memory on the
+    /// writer: nothing here forks or calls.
+    fn arrival_wait(&self, t: ulid::Ulid) -> Option<String> {
+        use mesimon_core::board::{arrival_dest, Arrival};
+        let ticket = self.board.ticket(t).filter(|x| !x.is_archived())?;
+        if self.board.is_crowned(t) {
+            return None;
+        }
+        let set = self.forge.sets.get(&t)?;
+        let columns = self.board.sorted_columns();
+        let at = columns.iter().position(|c| c.name == ticket.column)?;
+        let env_of = |c: &mesimon_core::board::Column| {
+            c.settings.arrives_env.clone().filter(|_| c.settings.arrives_on == Arrival::Deployed)
+        };
+        if let Some(edge) = self.forge.deferred.get(&t).map(|held| held.still(set)) {
+            let dest = arrival_dest(&columns, &ticket.column, |c| {
+                env_of(c).is_some_and(|env| edge.deployed.contains(&env))
+                    || (c.settings.arrives_on == Arrival::Merged && edge.merged)
+            })
+            // A held arrival only ever takes the card right (`forge_arrival`).
+            .filter(|dest| columns[at..].iter().any(|c| c.name == *dest));
+            if let (Some(why), Some(dest)) = (self.arrival_stay(t), dest) {
+                let leg = self
+                    .leg_ahead(t)
+                    .filter(|_| why == "branch ahead")
+                    .filter(|_| self.worktrees.get(&t).is_some_and(|b| b.is_workspace()))
+                    .map(|name| format!(" in {}", worktree::leg_word(&name)))
+                    .unwrap_or_default();
+                return Some(format!("{why}{leg} — before {dest}"));
+            }
+        }
+        let waits = self.forge.waits.get(&t).map(Vec::as_slice).unwrap_or_default();
+        let fetches = !self.git_fetch_every.is_zero();
+        columns[at + 1..]
+            .iter()
+            .filter_map(|c| Some((c, env_of(c)?)))
+            .filter(|(_, env)| !crate::forge::arrived(set, env))
+            .enumerate()
+            .find_map(|(i, (c, env))| {
+                let errors = &self.forge.errors;
+                let why = crate::forge::waits::words(set, waits, errors, &env, i == 0, fetches)?;
+                Some(format!("{why} — before {}", c.name))
+            })
     }
 
     /// The held arrivals whose stay ended (T-1275), each rechecked against

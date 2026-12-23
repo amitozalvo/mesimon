@@ -6357,6 +6357,43 @@ fn golden_ticket_held_move_120() {
     assert!(!render(&app, 120, 30).iter().any(|l| l.contains("held:")));
 }
 
+/// Why a merged ticket has not arrived (T-2053, Frame B): the row a refused
+/// move uses, under the pull requests, with no age, read for the open page
+/// alone. It is asked when the page opens and after a snapshot, the last
+/// words up meanwhile, never for a ticket with no pull request, and it goes
+/// with the page.
+#[test]
+fn golden_ticket_arrival_wait_120() {
+    let mut app = app_prs();
+    app.prs.drain(..2);
+    app.worktrees[0].merged = true;
+    app.worktrees[0].ahead = 0;
+    app.screen = crate::app::Screen::Ticket { ticket: ulid_n(5), rail_idx: 0 };
+    assert!(!render(&app, 120, 30).iter().any(|l| l.contains("held:")));
+    let words = "app-v2 !45 pipeline running — before STAGING";
+    app.arrival = Some((ulid_n(5), app.landing, Some(words.into())));
+    assert!(!app.poll_arrival(), "asked once a snapshot");
+    let lines = render(&app, 120, 30);
+    let text = lines.join("\n");
+    let row = lines.iter().position(|l| l.contains("held:")).expect(&text);
+    assert_eq!(lines[row].trim(), format!("held: {words}"), "no age:\n{text}");
+    assert!(lines[row - 1].contains("PR #40"), "under the pull requests:\n{text}");
+    golden("ticket_arrival_wait_120x30", &lines);
+    // A refused move's line goes first.
+    app.automation.held = vec![mesimon_core::command::HeldMove {
+        ticket: ulid_n(5),
+        words: "pipeline running — before REVIEW".into(),
+        at_ms: mesimon_core::clock::now_ms(),
+    }];
+    let text = render(&app, 120, 30).join("\n");
+    assert!(text.contains("before REVIEW") && !text.contains("before STAGING"), "{text}");
+    app.automation.held.clear();
+    // Another ticket's page is not this one's, and leaving drops the words.
+    app.screen = crate::app::Screen::Ticket { ticket: ulid_n(6), rail_idx: 0 };
+    assert!(!render(&app, 120, 30).iter().any(|l| l.contains("held:")));
+    assert!(app.poll_arrival() && app.arrival.is_none());
+}
+
 /// `^h` on the ticket page (T-759): every pull request, the one the page
 /// folds into `+1 more` included; Enter hands the cursor row's URL to the
 /// opener and leaves the dialog up, `^h` closes it.

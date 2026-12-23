@@ -706,6 +706,13 @@ pub enum Command {
     TicketSessions {
         ticket: ulid::Ulid,
     },
+    /// Why one ticket's next forge arrival waits (T-2053), for its open
+    /// page: asked when it opens and after each snapshot, answered from the
+    /// daemon's memory. Never on the snapshot, whose size a phone's board
+    /// pays for every card.
+    ArrivalWait {
+        ticket: ulid::Ulid,
+    },
     /// All archived tickets, newest archive first, and their searchable PRs.
     /// A routine snapshot includes an archived ticket only while it has a pane.
     ArchivedTickets,
@@ -2170,6 +2177,7 @@ impl Command {
             | TicketCostHistory { .. }
             | TicketCostWindows { .. }
             | TicketSessions { .. }
+            | ArrivalWait { .. }
             | ArchivedTickets
             | ReadPrPreview { .. }
             | ResolveTicketKeys { .. }
@@ -2984,6 +2992,12 @@ pub enum Response {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pr_repository: Option<PrRepository>,
     },
+    /// `ArrivalWait`'s answer: the `held:` line's words, or nothing to say.
+    ArrivalWait {
+        ticket: ulid::Ulid,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        words: Option<String>,
+    },
     /// ArchivedTickets' answer: every archived ticket, newest archive first.
     Tickets {
         tickets: Vec<crate::board::Ticket>,
@@ -3771,6 +3785,8 @@ pub struct AgentAutomoveView {
     pub on_merged: Option<String>,
     /// The board's last automatic move of this ticket that a column or the
     /// move gate refused (T-749), in the refusal's words, while it stands.
+    /// Otherwise why the ticket's next forge arrival waits, where it has a
+    /// reason (T-2053): `app-v2 !45 pipeline running — before STAGING`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held: Option<String>,
 }
@@ -4127,7 +4143,8 @@ pub struct AgentRepoView {
     pub merge_state: String,
     /// Commits this leg holds that its base lacks (T-791), counted against
     /// the same ref the crown's wake counts: `origin/main` on a forge leg,
-    /// the local base otherwise. Omitted at zero.
+    /// the local base otherwise. Omitted at zero, and on a
+    /// merged leg, whose count is only a base not pulled since (T-2053).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub ahead: u32,
     /// `merged_in`, for this repository alone.

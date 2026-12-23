@@ -1,0 +1,367 @@
+//! Why a deploy arrival waits (T-2053): what a pass found of each merged PR
+//! that has not reached an environment a column waits for, and the words the
+//! ticket page and `get_ticket` say of it, on the line a refused move uses.
+//!
+//! A pass keeps its findings per ticket (`State::waits`), so the words are
+//! read off memory and never fork or call. They are said only where they
+//! answer a question: one PR of the ticket is already in the environment and
+//! another is not, or no repository of the ticket has it. A PR merely not
+//! deployed there yet is no reason, so a card parked in STAGING says nothing
+//! of PRODUCTION.
+
+use std::collections::HashMap;
+
+use mesimon_core::forge::{self, EnvRead, Pipeline, Pr, PrState, Remote};
+
+use super::lacks::EnvLook;
+use super::{arrived, CarriedKey};
+
+/// What a repository's wanted environments run, as one pass read them, and
+/// the ones that could not be read, each with the CLI's words.
+#[derive(Debug, Clone, Default)]
+pub(super) struct EnvReads {
+    pub reads: Vec<EnvRead>,
+    pub failed: Vec<(String, String)>,
+}
+
+/// Why a merged PR is not known to be in an environment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Why {
+    /// The environment's deployments could not be read.
+    Deployments(String),
+    /// The repository's own list of environments could not be read.
+    Environments(String),
+    /// That list goes on past what a look reads.
+    TooMany,
+    /// The repository calls an environment nearly the same.
+    Near(String),
+    /// The merge commit's pipeline runs.
+    Running,
+    /// The merge commit's pipeline has not been read.
+    Unread,
+    /// The commit deployed there is not in the checkout, so git cannot say
+    /// whether it carries the merge.
+    Missing(String),
+}
+
+/// One merged PR's reason for one environment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Wait {
+    pub repo: String,
+    pub number: u64,
+    pub env: String,
+    pub why: Why,
+}
+
+/// What this pass found of `set`: a reason per merged PR and environment it
+/// has not reached, where there is one. A PR whose repository was not read
+/// has none here, and keeps what the last pass said (`absorb`).
+pub(super) fn read<'a>(
+    set: &[Pr],
+    envs: &[String],
+    carried: &HashMap<CarriedKey, bool>,
+    looks: &HashMap<Remote, EnvLook>,
+    home: impl Fn(&Pr) -> Option<Remote>,
+    reads: impl Fn(&Remote) -> Option<&'a EnvReads>,
+) -> Vec<Wait> {
+    let newest = forge::newest_merged(set);
+    let mut out = Vec::new();
+    for p in set.iter().filter(|p| p.state == PrState::Merged && !p.merge_oid.is_empty()) {
+        let Some(repo) = home(p) else { continue };
+        let Some(reads) = reads(&repo) else { continue };
+        let newest = newest.iter().any(|n| std::ptr::eq(*n, p));
+        for env in envs.iter().filter(|e| !p.deployed.contains(e) && !p.lacks.contains(e)) {
+            let why = why(p, newest, env, reads, carried, looks.get(&repo));
+            out.extend(why.map(|why| Wait {
+                repo: p.repo.clone(),
+                number: p.number,
+                env: env.clone(),
+                why,
+            }));
+        }
+    }
+    out
+}
+
+fn why(
+    p: &Pr,
+    newest: bool,
+    env: &str,
+    reads: &EnvReads,
+    carried: &HashMap<CarriedKey, bool>,
+    look: Option<&EnvLook>,
+) -> Option<Why> {
+    if let Some((_, error)) = reads.failed.iter().find(|(e, _)| e == env) {
+        return Some(Why::Deployments(error.clone()));
+    }
+    let read = reads.reads.iter().find(|r| r.env == env)?;
+    match p.pipeline {
+        Pipeline::Running(_) => return Some(Why::Running),
+        // An older merge's pipeline goes unread on purpose (`merged_reads`),
+        // and nothing waits for it.
+        Pipeline::Unknown if newest => return Some(Why::Unread),
+        _ => {}
+    }
+    if read.empty {
+        return look.and_then(|l| l.trouble(env));
+    }
+    let key = (p.repo.clone(), p.merge_oid.clone(), read.latest.clone());
+    (!read.latest.is_empty() && !carried.contains_key(&key))
+        .then(|| Why::Missing(read.latest.clone()))
+}
+
+/// A pass's findings laid over the last's: the ones it made, and the last's
+/// for a PR still in `set` whose repository did not answer it.
+pub fn absorb(
+    old: &[Wait],
+    new: Vec<Wait>,
+    set: &[Pr],
+    answered: impl Fn(&str) -> bool,
+) -> Vec<Wait> {
+    let mut out: Vec<Wait> = new.into_iter().filter(|w| answered(&w.repo)).collect();
+    let stands = |w: &&Wait| {
+        !answered(&w.repo) && set.iter().any(|p| p.repo == w.repo && p.number == w.number)
+    };
+    out.extend(old.iter().filter(stands).cloned());
+    out
+}
+
+/// Why `set` has not arrived in `env`, in words with no column, or `None`
+/// where there is nothing to say. `next`: `env` is the first the ticket has
+/// yet to reach, the only one whose absence everywhere is said, or a ticket
+/// on its way to staging would read that nobody has production. `errors`
+/// are the repositories whose own list call failed, `fetches` whether the
+/// board fetches on its own.
+pub fn words(
+    set: &[Pr],
+    waits: &[Wait],
+    errors: &[(String, String)],
+    env: &str,
+    next: bool,
+    fetches: bool,
+) -> Option<String> {
+    if set.iter().any(|p| p.state.is_open()) || arrived(set, env) {
+        return None;
+    }
+    let merged: Vec<&Pr> = set.iter().filter(|p| p.state == PrState::Merged).collect();
+    let there = |p: &Pr| p.deployed.iter().any(|e| e == env);
+    let lacks = |p: &Pr| p.lacks.iter().any(|e| e == env);
+    let named = forge::job_word(env);
+    if !merged.is_empty() && merged.iter().all(|p| lacks(p)) {
+        return next.then(|| format!("no repository has {named}"));
+    }
+    if !merged.iter().any(|p| there(p)) {
+        return None;
+    }
+    merged.iter().filter(|p| !there(p) && !lacks(p)).find_map(|p| {
+        let repo = repo_word(set, &p.repo);
+        // A repository that did not answer at all: nothing newer is known.
+        let down = errors.iter().find(|(key, _)| {
+            key.split_once('/').is_some_and(|(_, path)| path.eq_ignore_ascii_case(&p.repo))
+        });
+        if let Some((_, error)) = down {
+            return Some(format!("{repo} could not be read{}", because(error)));
+        }
+        let wait =
+            waits.iter().find(|w| w.repo == p.repo && w.number == p.number && w.env == env)?;
+        Some(match &wait.why {
+            Why::Deployments(e) => {
+                format!("{repo} deployments could not be read{}", because(e))
+            }
+            Why::Environments(e) => {
+                format!("{repo} environments could not be read{}", because(e))
+            }
+            Why::TooMany => format!("{repo} has too many environments to check (500 or more)"),
+            Why::Near(name) => format!("{repo} has {}, not {named}", forge::job_word(name)),
+            Why::Running => format!("{repo} {} pipeline running", p.label()),
+            Why::Unread => format!("{repo} {} pipeline not read", p.label()),
+            Why::Missing(oid) => {
+                let short: String = oid.chars().filter(char::is_ascii_hexdigit).take(7).collect();
+                let off = if fetches { "" } else { " (fetch is off)" };
+                format!("{repo} deployed commit {short} is not in the checkout{off}")
+            }
+        })
+    })
+}
+
+/// ` (HTTP 403)`, on one line and capped as a forge's name is, or nothing
+/// where the CLI said nothing.
+fn because(error: &str) -> String {
+    if super::rate_limited(error) {
+        return " (rate limited by the forge)".into();
+    }
+    match forge::job_word(error) {
+        e if e.is_empty() => String::new(),
+        e => format!(" ({e})"),
+    }
+}
+
+/// A repository by its own name, `app-v2`, or by its whole path where
+/// another of the set has the same one.
+fn repo_word(set: &[Pr], repo: &str) -> String {
+    let leaf = |r: &str| r.rsplit('/').next().unwrap_or(r).to_ascii_lowercase();
+    let shared = set.iter().any(|p| p.repo != repo && leaf(&p.repo) == leaf(repo));
+    let word = if shared { repo } else { repo.rsplit('/').next().unwrap_or(repo) };
+    forge::job_word(word)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mr(repo: &str, number: u64, deployed: &[&str]) -> Pr {
+        let json = format!(
+            r#"[{{"iid":{number},"state":"merged","sha":"h{number}","merge_commit_sha":"m{number}",
+                "web_url":"https://gitlab.example.com/{repo}/-/merge_requests/{number}"}}]"#
+        );
+        let mut p = forge::parse_glab(repo, &json).remove(0);
+        p.pipeline = Pipeline::Passed;
+        p.deployed = deployed.iter().map(|e| e.to_string()).collect();
+        p
+    }
+
+    fn wait(why: Why) -> Vec<Wait> {
+        vec![Wait { repo: "lab/app-v2".into(), number: 45, env: "staging".into(), why }]
+    }
+
+    fn set() -> Vec<Pr> {
+        vec![mr("lab/app-v2", 45, &[]), mr("lab/backend", 93, &["staging"])]
+    }
+
+    #[test]
+    fn every_reason_has_its_words() {
+        let said = |why| words(&set(), &wait(why), &[], "staging", true, false);
+        for (why, want) in [
+            (Why::Running, "app-v2 !45 pipeline running"),
+            (Why::Unread, "app-v2 !45 pipeline not read"),
+            (
+                Why::Deployments("HTTP 403".into()),
+                "app-v2 deployments could not be read (HTTP 403)",
+            ),
+            (Why::Deployments(String::new()), "app-v2 deployments could not be read"),
+            (
+                Why::Environments("glab: 429 Too Many Requests".into()),
+                "app-v2 environments could not be read (rate limited by the forge)",
+            ),
+            (Why::TooMany, "app-v2 has too many environments to check (500 or more)"),
+            (Why::Near("Staging".into()), "app-v2 has Staging, not staging"),
+            (
+                Why::Missing("1a2b3c4d5e".into()),
+                "app-v2 deployed commit 1a2b3c4 is not in the checkout (fetch is off)",
+            ),
+        ] {
+            assert_eq!(said(why).as_deref(), Some(want));
+        }
+        assert_eq!(
+            words(&set(), &wait(Why::Missing("1a2b3c4d5e".into())), &[], "staging", true, true)
+                .as_deref(),
+            Some("app-v2 deployed commit 1a2b3c4 is not in the checkout"),
+            "a board that fetches"
+        );
+        // The forge's words leave the process scrubbed, on one line.
+        let raw = said(Why::Deployments("a\u{1b}[31m\nb".into())).unwrap();
+        assert!(!raw.contains(['\u{1b}', '\n']), "{raw:?}");
+        // The repository's own call failed: its last reasons are old.
+        let down = [("gitlab.example.com/lab/app-v2".to_string(), "timeout".to_string())];
+        assert_eq!(
+            words(&set(), &wait(Why::Running), &down, "staging", true, false).as_deref(),
+            Some("app-v2 could not be read (timeout)")
+        );
+        // Two repositories of one name are told apart.
+        let mut two = set();
+        two.push(mr("other/app-v2", 3, &["staging"]));
+        assert_eq!(
+            words(&two, &wait(Why::Running), &[], "staging", true, false).as_deref(),
+            Some("lab/app-v2 !45 pipeline running")
+        );
+    }
+
+    #[test]
+    fn nothing_is_said_where_nothing_is_there_yet() {
+        let say = |set: &[Pr], next| words(set, &wait(Why::Running), &[], "staging", next, false);
+        let none = [mr("lab/app-v2", 45, &[]), mr("lab/backend", 93, &["dev"])];
+        assert_eq!(say(&none, true), None, "no PR is on staging");
+        assert_eq!(words(&set(), &[], &[], "staging", true, false), None, "not deployed yet");
+        let mut open = set();
+        open.push(mr("lab/site", 7, &[]));
+        open[2].state = PrState::Open;
+        assert_eq!(say(&open, true), None, "the open PR says it itself");
+        let all = [mr("lab/app-v2", 45, &["staging"]), mr("lab/backend", 93, &["staging"])];
+        assert_eq!(say(&all, true), None, "arrived");
+        assert_eq!(say(&[], true), None);
+
+        // No repository has it: said of the next environment alone.
+        let mut nowhere = none.to_vec();
+        for p in &mut nowhere {
+            p.lacks = vec!["staging".into()];
+        }
+        assert_eq!(say(&nowhere, true).as_deref(), Some("no repository has staging"));
+        assert_eq!(say(&nowhere, false), None);
+        nowhere.pop();
+        nowhere.push(mr("lab/backend", 93, &[]));
+        assert_eq!(say(&nowhere, true), None, "one may yet deploy there");
+    }
+
+    /// Which reason a pass finds, the nearest first.
+    #[test]
+    fn a_pass_finds_the_reason_nearest_the_merge() {
+        let app = mr("lab/app-v2", 45, &[]);
+        let row = r#"[{"id":1,"status":"success","sha":"d1"}]"#;
+        let found = |p: &Pr, body: Option<&str>, carried: &HashMap<CarriedKey, bool>| {
+            let reads = match body {
+                Some(b) => EnvReads {
+                    reads: vec![forge::parse_gitlab_env("staging", b).unwrap()],
+                    failed: Vec::new(),
+                },
+                None => EnvReads {
+                    reads: Vec::new(),
+                    failed: vec![("staging".into(), "HTTP 500".into())],
+                },
+            };
+            let home = |p: &Pr| forge::repo_of_url(&p.url);
+            let envs = ["staging".to_string()];
+            let set = [p.clone()];
+            let mut w = read(&set, &envs, carried, &HashMap::new(), home, |_| Some(&reads));
+            w.pop().map(|w| w.why)
+        };
+        let none = HashMap::new();
+        let mut running = app.clone();
+        running.pipeline = Pipeline::Running(String::new());
+        assert_eq!(found(&running, None, &none), Some(Why::Deployments("HTTP 500".into())));
+        assert_eq!(found(&running, Some("[]"), &none), Some(Why::Running));
+        let mut unread = app.clone();
+        unread.pipeline = Pipeline::Unknown;
+        assert_eq!(found(&unread, Some(row), &none), Some(Why::Unread));
+        assert_eq!(found(&app, Some(row), &none), Some(Why::Missing("d1".into())));
+        let known = HashMap::from([(("lab/app-v2".into(), "m45".into(), "d1".into()), false)]);
+        assert_eq!(found(&app, Some(row), &known), None, "git says it is not there yet");
+        assert_eq!(found(&app, Some("[]"), &none), None, "no look yet");
+    }
+
+    /// An older merge of one repository has no pipeline read, on purpose.
+    #[test]
+    fn an_older_merge_is_not_told_its_pipeline_is_unread() {
+        let mut set = [mr("lab/app-v2", 46, &[]), mr("lab/app-v2", 45, &[])];
+        for p in &mut set {
+            p.pipeline = Pipeline::Unknown;
+            p.merged_ms = p.number;
+        }
+        let reads = EnvReads {
+            reads: vec![forge::parse_gitlab_env("staging", "[]").unwrap()],
+            failed: Vec::new(),
+        };
+        let home = |p: &Pr| forge::repo_of_url(&p.url);
+        let envs = ["staging".to_string()];
+        let w = read(&set, &envs, &HashMap::new(), &HashMap::new(), home, |_| Some(&reads));
+        assert_eq!(w.iter().map(|w| w.number).collect::<Vec<_>>(), [46], "{w:?}");
+    }
+
+    #[test]
+    fn a_repository_that_did_not_answer_keeps_its_last_reason() {
+        let old = wait(Why::Running);
+        assert_eq!(absorb(&old, Vec::new(), &set(), |_| false), old);
+        assert!(absorb(&old, Vec::new(), &set(), |_| true).is_empty(), "read again, no reason");
+        assert!(absorb(&old, Vec::new(), &set()[1..], |_| false).is_empty(), "no longer its PR");
+        assert_eq!(absorb(&old, wait(Why::Unread), &set(), |_| true), wait(Why::Unread));
+    }
+}

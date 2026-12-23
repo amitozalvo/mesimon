@@ -782,3 +782,150 @@ fn the_crown_is_pinned_to_its_column_ignoring_automove_and_on_merged() {
     b.d.move_on_merged(w);
     assert_eq!(column(&b), "DONE");
 }
+
+/// `get_ticket`'s `automove.held` for the bed's worker.
+fn held(b: &Bed) -> Option<String> {
+    b.d.agent_ticket_view(b.worker).unwrap().automove.and_then(|a| a.held)
+}
+
+fn waiting_on(why: crate::forge::waits::Why) -> Vec<crate::forge::waits::Wait> {
+    let (repo, env) = ("acme/app".into(), "production".into());
+    vec![crate::forge::waits::Wait { repo, number: 2, env, why }]
+}
+
+/// Two merged PRs, the first in production, the second, of another
+/// repository, not.
+fn one_of_two(b: &mut Bed) -> Vec<Pr> {
+    let mut app = pr(2, PrState::Merged, "h2", &[]);
+    app.repo = "acme/app".into();
+    let set = vec![pr(1, PrState::Merged, "h1", &["production"]), app];
+    b.d.forge.sets.insert(b.worker, set.clone());
+    set
+}
+
+/// T-2053: `held` says why the next deploy arrival waits, only once a PR of
+/// the ticket is there; a refused move's own words go first; and the
+/// snapshot, which every card pays for, is the same to the byte.
+#[test]
+fn a_waiting_deploy_arrival_says_why_on_held_and_never_on_the_snapshot() {
+    use crate::forge::waits::Why;
+    use mesimon_core::Principal;
+
+    let mut b = forge_bed("waits", "h1");
+    quiet(&mut b);
+    let w = b.worker;
+    let bytes = |b: &Bed| serde_json::to_string(&b.d.snapshot()).unwrap();
+    one_of_two(&mut b);
+    assert_eq!(held(&b), None, "merely not deployed there yet");
+    let before = bytes(&b);
+    b.d.forge.waits.insert(w, waiting_on(Why::Running));
+    let words = "app #2 pipeline running — before PRODUCTION";
+    assert_eq!(held(&b).as_deref(), Some(words));
+    assert!(b.d.held_items().is_empty());
+    assert_eq!(bytes(&b), before, "not a byte on the snapshot");
+
+    // A refused move's line goes first.
+    let auto = Principal::Automation { rule: "automove".into() };
+    b.d.held.refused(w, "REVIEW", "no", &auto, false, 1);
+    assert_eq!(held(&b).as_deref(), Some("no"));
+    b.d.held.moved(w);
+
+    // Neither PR there: the card is parked, and quiet.
+    b.d.forge.sets.get_mut(&w).unwrap()[0].deployed.clear();
+    assert_eq!(held(&b), None);
+    // Nobody has it.
+    for p in b.d.forge.sets.get_mut(&w).unwrap() {
+        p.lacks = vec!["production".into()];
+    }
+    assert_eq!(held(&b).as_deref(), Some("no repository has production — before PRODUCTION"));
+
+    // In the column already, or past it, there is no next arrival.
+    one_of_two(&mut b);
+    for (column, says) in [("MERGED", true), ("PRODUCTION", false), ("DONE", false)] {
+        b.d.board.ticket_mut(w).unwrap().column = column.into();
+        assert_eq!(held(&b).is_some(), says, "{column}");
+    }
+    b.d.board.ticket_mut(w).unwrap().column = "MERGED".into();
+    b.d.board.crown = Some(w);
+    assert_eq!(b.d.arrival_wait(w), None, "nothing pulls the crown");
+}
+
+/// A card in STAGING whose PRs are all there says nothing of PRODUCTION
+/// until one of them reaches it.
+#[test]
+fn a_card_parked_in_staging_is_quiet() {
+    use crate::forge::waits::Why;
+    let mut b = forge_bed("parked", "h1");
+    quiet(&mut b);
+    let w = b.worker;
+    let settings = &mut b.d.board.column_mut("MERGED").unwrap().settings;
+    (settings.arrives_on, settings.arrives_env) = (Arrival::Deployed, Some("staging".into()));
+    b.d.board.ticket_mut(w).unwrap().column = "MERGED".into();
+    let mut set = one_of_two(&mut b);
+    for p in &mut set {
+        p.deployed = vec!["staging".into()];
+    }
+    b.d.forge.waits.insert(w, waiting_on(Why::Missing("abcdef0123".into())));
+    b.d.forge.sets.insert(w, set.clone());
+    assert_eq!(held(&b), None);
+    set[0].deployed.push("production".into());
+    b.d.forge.sets.insert(w, set);
+    let words =
+        "app deployed commit abcdef0 is not in the checkout (fetch is off) — before PRODUCTION";
+    b.d.git_fetch_every = std::time::Duration::ZERO;
+    assert_eq!(held(&b).as_deref(), Some(words));
+}
+
+/// An arrival held for the ticket's own work (T-1275) says which: its agent
+/// working, or the branch ahead, with the repository where there are
+/// several. A merged leg reports no `ahead`: its count is only a local base
+/// nobody pulled.
+#[test]
+fn a_held_arrival_names_the_agent_or_the_repository_ahead() {
+    use crate::worktree::{Binding, BindingStatus, RepoBinding};
+    let mut b = forge_bed("stays", "h2");
+    let w = b.worker;
+    let open = vec![pr(1, PrState::Open, "h1", &[])];
+    assert!(!arrive(&mut b, &open, vec![pr(1, PrState::Merged, "h1", &[])]));
+    assert_eq!(held(&b).as_deref(), Some("agent working — before MERGED"));
+    quiet(&mut b);
+    assert_eq!(held(&b).as_deref(), Some("branch ahead — before MERGED"));
+    let merged = vec![pr(1, PrState::Merged, "h1", &[])];
+    assert!(!arrive(&mut b, &merged, vec![pr(1, PrState::Merged, "h1", &["production"])]));
+    assert_eq!(held(&b).as_deref(), Some("branch ahead — before PRODUCTION"));
+
+    let root = b.d.paths.repo_root.clone();
+    let mut binding = Binding::new(
+        root.join("worker"),
+        "msmn/worker".into(),
+        "base".into(),
+        "base".into(),
+        BindingStatus::Attached,
+    );
+    for name in ["", "api"] {
+        binding.repos.push(RepoBinding {
+            recut: None,
+            name: name.into(),
+            base: "main".into(),
+            default_base: "main".into(),
+            base_oid: "base".into(),
+            branch_oid: "base".into(),
+        });
+    }
+    b.d.worktrees.insert(w, binding);
+    let legs = b.d.wt_repos.get_mut(&w).unwrap();
+    legs[0].tip = "h1".into();
+    legs[0].merged = true;
+    legs[0].ahead = 3;
+    let mut api = legs[0].clone();
+    (api.name, api.tip, api.merged, api.ahead) = ("api".into(), "a1".into(), false, 2);
+    legs.push(api);
+    assert_eq!(held(&b).as_deref(), Some("branch ahead in api — before PRODUCTION"));
+
+    let repos = b.d.agent_ticket_view(w).unwrap().repos;
+    let row =
+        |name: &str| serde_json::to_value(repos.iter().find(|r| r.name == name).unwrap()).unwrap();
+    assert_eq!(row("root")["merge_state"], "merged");
+    assert!(row("root").get("ahead").is_none(), "{}", row("root"));
+    assert_eq!(row("api")["ahead"], 2);
+}

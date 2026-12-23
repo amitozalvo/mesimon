@@ -34,7 +34,9 @@ use serde::{Deserialize, Serialize};
 use crate::paths::{FileStamp, Paths};
 
 mod lacks;
+pub mod waits;
 pub use lacks::EnvLook;
+use waits::{EnvReads, Wait};
 
 /// How long one CLI call may take before its group is killed.
 const CALL_TIMEOUT: Duration = Duration::from_secs(20);
@@ -596,6 +598,11 @@ fn arrived_envs(set: &[Pr]) -> Vec<String> {
     out
 }
 
+/// Whether the ticket has reached `env` as a whole.
+pub fn arrived(set: &[Pr], env: &str) -> bool {
+    arrived_envs(set).iter().any(|e| e == env)
+}
+
 /// The repositories of `set` an arrival in `envs` did not wait for, each
 /// once per environment it lacks (T-2052).
 fn lacking(set: &[Pr], envs: &[String]) -> Vec<(String, String)> {
@@ -832,6 +839,9 @@ pub struct Sample {
     /// The looks at repositories' own lists of environments this pass stood
     /// on (T-2052), kept or new.
     pub env_looks: HashMap<Remote, EnvLook>,
+    /// Why each ticket's merged PRs have not reached an environment, where
+    /// this pass found a reason (T-2053).
+    pub waits: HashMap<ulid::Ulid, Vec<Wait>>,
     /// The addresses read by themselves this pass that the forge answered
     /// nothing for (T-859), per ticket: a `pr create`'s URL whose PR is
     /// gone, a number that names no PR. Owed no further read.
@@ -1062,7 +1072,7 @@ pub fn sample(prepared: Prepared, now_ms: u64) -> Sample {
     // What each repository's wanted environments run, read once a pass and
     // only where a set holds a merged PR there (T-801), and git's answers
     // on what a deployed commit carries.
-    let mut env_reads: HashMap<Remote, Vec<forge::EnvRead>> = HashMap::new();
+    let mut env_reads: HashMap<Remote, EnvReads> = HashMap::new();
     let mut carried: HashMap<CarriedKey, bool> = HashMap::new();
     let mut env_lists: HashMap<Remote, lacks::EnvList> = HashMap::new();
     let heard: HashSet<&str> =
@@ -1218,6 +1228,7 @@ pub fn sample(prepared: Prepared, now_ms: u64) -> Sample {
                 env_reads
                     .entry(r.remote.clone())
                     .or_insert_with(|| environments(r, &q.envs))
+                    .reads
                     .clone()
             },
             |pr, latest| {
@@ -1238,7 +1249,7 @@ pub fn sample(prepared: Prepared, now_ms: u64) -> Sample {
             now_ms,
             &mut out.env_looks,
             |pr| readers.home(pr),
-            |repo| env_reads.get(repo).map(Vec::as_slice).unwrap_or_default(),
+            |repo| env_reads.get(repo).map(|r| r.reads.as_slice()).unwrap_or_default(),
             |repo| {
                 let Some(r) = readers.at(repo) else { return lacks::EnvList::default() };
                 env_lists
@@ -1254,6 +1265,18 @@ pub fn sample(prepared: Prepared, now_ms: u64) -> Sample {
         out.sets.insert(t.ticket, set);
     }
     lacks::take_back(out.sets.values_mut(), &q.env_looks, &env_lists, |pr| readers.home(pr));
+    // Last, once what each repository lacks is settled (T-2053).
+    for (t, set) in &out.sets {
+        let found = waits::read(
+            set,
+            &q.envs,
+            &carried,
+            &out.env_looks,
+            |pr| readers.home(pr),
+            |repo| env_reads.get(repo),
+        );
+        out.waits.insert(*t, found);
+    }
     out.carried = carried;
     out.took = began.elapsed();
     out.calls = CALLS.with(std::cell::Cell::get).wrapping_sub(calls_before);
@@ -1909,11 +1932,13 @@ const GH_DEPLOYS_WALK: usize = 10;
 
 /// What each wanted environment of a repository runs (T-801), one read per
 /// environment for the whole pass rather than one per merge commit. An
-/// environment whose list of deployments failed is left out: this pass
-/// knows nothing of it, and what its PRs held stands.
-fn environments(r: &RepoQuery, envs: &[String]) -> Vec<forge::EnvRead> {
-    envs.iter()
-        .filter_map(|env| match r.cli.forge {
+/// environment whose list of deployments failed has no read, only the CLI's
+/// words (T-2053): this pass knows nothing of it, and what its PRs held
+/// stands.
+fn environments(r: &RepoQuery, envs: &[String]) -> EnvReads {
+    let mut out = EnvReads::default();
+    for env in envs {
+        let read = match r.cli.forge {
             Forge::GitHub => gh_environment(r, env),
             Forge::GitLab => {
                 // A name may hold a space, a `+` or a `#` (T-795).
@@ -1923,10 +1948,28 @@ fn environments(r: &RepoQuery, envs: &[String]) -> Vec<forge::EnvRead> {
                     r.project(),
                     query_word(env)
                 );
-                forge::parse_gitlab_env(env, &r.api(&path).ok()?)
+                parsed(r.api(&path), |body| forge::parse_gitlab_env(env, body)).map(|r| (r, None))
             }
-        })
-        .collect()
+        };
+        let failed = match read {
+            Ok((read, partly)) => {
+                out.reads.push(read);
+                partly
+            }
+            Err(e) => Some(e),
+        };
+        out.failed.extend(failed.map(|e| (env.clone(), e)));
+    }
+    out
+}
+
+/// A CLI's answer as `parse` reads it, or why there is none: the CLI's own
+/// words, or that it answered something else (T-2053).
+fn parsed<T>(
+    answer: Result<String, String>,
+    parse: impl FnOnce(&str) -> Option<T>,
+) -> Result<T, String> {
+    parse(&answer?).ok_or_else(|| "the answer is not a list".to_string())
 }
 
 /// A GitHub environment's latest successful deployment: its deployments
@@ -1936,25 +1979,29 @@ fn environments(r: &RepoQuery, envs: &[String]) -> Vec<forge::EnvRead> {
 /// walk with no latest, never an older deployment read as the latest, which
 /// would read a merge it lacks as a rollback: what the PRs held stands
 /// (`forge::deployed_after`), but the environment has a deployment, so it is
-/// not `empty` (T-2052).
-fn gh_environment(r: &RepoQuery, env: &str) -> Option<forge::EnvRead> {
+/// not `empty` (T-2052), and the CLI's words come beside the read (T-2053).
+fn gh_environment(r: &RepoQuery, env: &str) -> Result<(forge::EnvRead, Option<String>), String> {
     let path = format!(
         "repos/{}/deployments?environment={}&per_page={GH_DEPLOYS_WALK}",
         r.remote.path,
         query_word(env)
     );
-    let list = r.api(&path).ok()?;
+    let list = r.api(&path)?;
     let mut read = forge::EnvRead {
         env: env.to_string(),
         empty: forge::is_empty_list(&list),
         ..forge::EnvRead::default()
     };
-    for (id, named, sha) in forge::parse_gh_deployments(&list)? {
+    let rows = parsed(Ok(list), forge::parse_gh_deployments)?;
+    for (id, named, sha) in rows {
         if named != env || sha.is_empty() {
             continue;
         }
         let statuses = format!("repos/{}/deployments/{id}/statuses?per_page=100", r.remote.path);
-        let Ok(status) = r.api(&statuses) else { return Some(read) };
+        let status = match r.api(&statuses) {
+            Ok(status) => status,
+            Err(e) => return Ok((read, Some(e))),
+        };
         if let Some(at) = forge::parse_gh_deployment_success(&status) {
             read.latest = sha.clone();
             read.at_ms = at;
@@ -1962,7 +2009,7 @@ fn gh_environment(r: &RepoQuery, env: &str) -> Option<forge::EnvRead> {
             break;
         }
     }
-    Some(read)
+    Ok((read, None))
 }
 
 /// One move of a worktree's HEAD, as its reflog records it.
@@ -2329,6 +2376,9 @@ pub struct State {
     /// (T-2052). Memory only: what a look proved is on its PRs in
     /// `forge.json`, and a restart looks once more.
     pub env_looks: HashMap<Remote, EnvLook>,
+    /// Why each ticket's merged PRs have not reached an environment, as its
+    /// last read found (T-2053). Memory only: the next pass finds it again.
+    pub waits: HashMap<ulid::Ulid, Vec<Wait>>,
     pub last: Option<Instant>,
     pub last_discovery: Option<Instant>,
     /// Unix ms of the last pass that answered, for the snapshot.
@@ -2696,6 +2746,7 @@ impl State {
         self.unfound.retain(|t, _| live.contains(t));
         self.warm.retain(|t, _| live.contains(t));
         self.deferred.retain(|t, _| live.contains(t));
+        self.waits.retain(|t, _| live.contains(t));
         // And the merge commits no kept set names (T-838): the two maps
         // grew by every PR ever merged, were written whole to `forge.json`
         // and copied into every pass's and burst's query.

@@ -23,6 +23,8 @@ use std::time::Duration;
 
 use mesimon_core::forge::{self, EnvRead, Forge, Pipeline, Pr, PrState, Remote};
 
+use super::waits::Why;
+
 /// How long after a merge its pipeline may still be about to start.
 const SETTLE_MS: u64 = 10 * 60 * 1000;
 /// How often one repository's environments are listed.
@@ -45,6 +47,9 @@ pub struct EnvList {
     whole: bool,
     /// The list goes on past `PAGES`: no look will ever read it whole.
     cut: bool,
+    /// Why the look could not say, where it could not: the CLI's words
+    /// (T-2053).
+    error: Option<String>,
 }
 
 impl EnvList {
@@ -74,6 +79,23 @@ pub struct EnvLook {
 }
 
 impl EnvLook {
+    /// Why the last look proves nothing for `env`, which has no deployment
+    /// here (T-2053). `None` where it does, where the repository has the
+    /// environment, and before any look.
+    pub(super) fn trouble(&self, env: &str) -> Option<Why> {
+        let list = &self.list;
+        if list.names.iter().any(|n| n == env) {
+            return None;
+        }
+        if let Some(near) = list.names.iter().find(|n| forge::near_env(n, env)) {
+            return Some(Why::Near(near.clone()));
+        }
+        if list.cut {
+            return Some(Why::TooMany);
+        }
+        list.error.clone().map(Why::Environments)
+    }
+
     /// An answer for `env`, holding a deployment or not. A deployment where
     /// the list has no such environment, and an emptied answer after a
     /// deployment, each say the list is out of date: the next proof here
@@ -245,17 +267,17 @@ pub(super) fn list(
         let (total, names) = match forge {
             Forge::GitHub => {
                 let url = format!("repos/{path}/environments?per_page={PAGE}&page={page}");
-                match api(&url).ok().and_then(|body| forge::parse_gh_environments(&body)) {
-                    Some((total, names)) => (Some(total), names),
-                    None => return out,
+                match super::parsed(api(&url), forge::parse_gh_environments) {
+                    Ok((total, names)) => (Some(total), names),
+                    Err(e) => return EnvList { error: Some(e), ..out },
                 }
             }
             Forge::GitLab => {
                 let project = super::query_word(path);
                 let url = format!("projects/{project}/environments?per_page={PAGE}&page={page}");
-                match api(&url).ok().and_then(|body| forge::parse_gitlab_environments(&body)) {
-                    Some(names) => (None, names),
-                    None => return out,
+                match super::parsed(api(&url), forge::parse_gitlab_environments) {
+                    Ok(names) => (None, names),
+                    Err(e) => return EnvList { error: Some(e), ..out },
                 }
             }
         };
@@ -274,14 +296,19 @@ pub(super) fn list(
         let whole = total.map_or(last, |t| out.names.len() as u64 == t);
         if whole || last {
             out.whole = whole && !moved;
+            out.error = (!out.whole).then(|| MOVED.to_string());
             return out;
         }
     }
     // Five full pages. GitLab gives no count, so its list may go on past
     // them, a name read twice or not; GitHub's own count is within the cap.
     out.cut = forge == Forge::GitLab || !moved;
+    out.error = (!out.cut).then(|| MOVED.to_string());
     out
 }
+
+/// What a look says of a list whose pages do not add up.
+const MOVED: &str = "the list changed while it was read";
 
 #[cfg(test)]
 mod tests {
@@ -321,7 +348,7 @@ mod tests {
     /// A look that found no `staging`, found it, or could not say.
     fn answer(absent: Option<bool>) -> EnvList {
         let names = if absent == Some(false) { envs(&["staging"]) } else { Vec::new() };
-        EnvList { names, whole: absent.is_some(), cut: false }
+        EnvList { names, whole: absent.is_some(), ..EnvList::default() }
     }
 
     /// One pass for `staging` over a set whose repositories all read `read`,
@@ -478,7 +505,7 @@ mod tests {
             );
             std::fs::write(&bin, script).unwrap();
             std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-            gh_environment(&q, "staging").map(|r| r.empty)
+            gh_environment(&q, "staging").ok().map(|(r, _)| r.empty)
         };
         assert_eq!(read("echo '[]'"), Some(true));
         assert_eq!(read(r#"echo '{"message":"Not Found"}'"#), None, "not a list");
@@ -651,7 +678,8 @@ mod tests {
             prove(&mut set, held, &all, now, looks, at, reads, |_| list.clone());
             set
         };
-        let whole = |names: &[&str]| EnvList { names: envs(names), whole: true, cut: false };
+        let whole =
+            |names: &[&str]| EnvList { names: envs(names), whole: true, ..EnvList::default() };
         let mut looks = HashMap::new();
         let read = [empty("staging"), empty("production")];
         let held = one_pass(&[], &[], NOW, &mut looks, &read, &whole(&[]));
@@ -873,10 +901,70 @@ mod tests {
             };
             let mut out = sample(prepare(q, now), now);
             self.state.take_looks(std::mem::take(&mut out.env_looks));
+            self.state.waits = std::mem::take(&mut out.waits);
             let sets = order.iter().map(|t| out.sets.remove(t).unwrap()).collect();
             let calls = std::fs::read_to_string(&log).unwrap();
             (sets, calls.lines().map(str::to_string).collect())
         }
+    }
+
+    /// A read that failed keeps the CLI's words, and a look that proves
+    /// nothing says why (T-2053): each by a whole pass, GitLab's and
+    /// GitHub's.
+    #[cfg(unix)]
+    #[test]
+    fn a_pass_keeps_why_an_environment_is_unread() {
+        let mrs = format!("[{}]", on("gitlab.com"));
+        let full = gitlab(&names(0..100));
+        let near = gitlab(&envs(&["Staging"]));
+        let has = gitlab(&envs(&["staging"]));
+        let why = |bed: Bed| bed.state.waits.into_values().flatten().next().map(|w| w.why);
+        for (deployments, list, want) in [
+            (None, None, "deployments"),
+            (Some("[]"), None, "environments"),
+            (Some("[]"), Some(full.as_str()), "too many"),
+            (Some("[]"), Some(near.as_str()), "near"),
+            (Some("[]"), Some(has.as_str()), "nothing"),
+            (Some("[]"), Some("[]"), "nothing"),
+            (Some(r#"{"message":"404"}"#), None, "not a list"),
+        ] {
+            let mut bed = Bed::gitlab(&["staging"]);
+            bed.pass(
+                NOW,
+                &[
+                    ("/environments?", list),
+                    ("/deployments?", deployments),
+                    ("merge_requests?", Some(&mrs)),
+                    PASSED,
+                ],
+            );
+            let got = why(bed);
+            let ok = match want {
+                "deployments" => matches!(&got, Some(Why::Deployments(e)) if !e.is_empty()),
+                "environments" => matches!(&got, Some(Why::Environments(e)) if !e.is_empty()),
+                "too many" => got == Some(Why::TooMany),
+                "near" => got == Some(Why::Near("Staging".into())),
+                "not a list" => {
+                    matches!(&got, Some(Why::Deployments(e)) if e.contains("not a list"))
+                }
+                _ => got.is_none(),
+            };
+            assert!(ok, "{want}: {got:?}");
+        }
+        // GitHub's deployment whose status fails is a read with a failure.
+        let mut bed = Bed::github(&["staging"]);
+        bed.pass(
+            NOW,
+            &[
+                ("/statuses?", None),
+                ("/deployments?", Some(r#"[{"id":7,"environment":"staging","sha":"x"}]"#)),
+                ("pr list", Some(GH_APP)),
+                GH_PASSED,
+                GH_STATUS,
+            ],
+        );
+        let got = why(bed);
+        assert!(matches!(got, Some(Why::Deployments(_))), "{got:?}");
     }
 
     /// How many of `calls` asked for an environment list.

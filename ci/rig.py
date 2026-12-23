@@ -156,7 +156,8 @@ case "$1 $2" in
       *deployments/*/statuses*) echo '[{"state":"success"}]' ;;
       *deployments*) cat "$(dirname "$MSMN_GH_PRS")/deploys.$(echo "$4" | cut -d/ -f3).json" 2>/dev/null ||
         cat "$(dirname "$MSMN_GH_PRS")/deploys.json" 2>/dev/null || echo '[]' ;;
-      */environments*) cat "$(dirname "$MSMN_GH_PRS")/envs.$(echo "$4" | cut -d/ -f3).json" 2>/dev/null || exit 1 ;;
+      */environments*) cat "$(dirname "$MSMN_GH_PRS")/envs.$(echo "$4" | cut -d/ -f3).json" 2>/dev/null ||
+        { echo "HTTP 403: Resource not accessible by integration" >&2; exit 1; } ;;
       *) echo '{}' ;;
     esac ;;
   *) echo "stub gh: $*" >&2; exit 1 ;;
@@ -172,7 +173,8 @@ SWEEP_WAIT = 1.0  # the last frames' feed lines, after the worker's end
 # manual mode, so a Bash command asks.
 MANUAL_COLUMN = "RIG MANUAL"
 # The column a deployment to staging takes a ticket to (T-2052), in
-# `forge_lacks` alone: a board that waits for no environment reads none.
+# `forge_lacks` and `forge_waits` alone: a board that waits for no environment
+# reads none.
 STAGING_COLUMN = "RIG STAGING"
 # The rig stands in for the phone (T-581) at a socket the phone mod's
 # `mesimon approve` dials, in each board's runtime dir (`Rig.phone_sock`, T-831).
@@ -4920,13 +4922,15 @@ responses = [{{kind = "answer", text = "{choice}", note = "{extra}", revision = 
                 if not self.crown_turn_on(wake, record):
                     return False
             return True
-        if what == "forge_lacks":
+        if what in ("forge_lacks", "forge_waits"):
             # The merged ticket's second repository has no staging (T-2052):
             # PR 43 of example/store-app, merged and named under `Summary`.
             # PR 42 reaches staging while store-app's environments cannot be
             # read, which moves nothing; the list then answers empty, and
             # that proof alone is the arrival and the crown's wake.
-            record.setdefault("step_ms", {})["forge_lacks"] = int(time.time() * 1000)
+            # `forge_waits` (T-2053) stops before the answer: the ticket
+            # waits, and its `held` says for what.
+            record.setdefault("step_ms", {})[what] = int(time.time() * 1000)
             d = self.forge_stub()
 
             def put(name, body):
@@ -4969,6 +4973,14 @@ responses = [{{kind = "answer", text = "{choice}", note = "{extra}", revision = 
                     return False
                 if not self.crown_turn_on(wake, record):
                     return False
+                if what == "forge_waits":
+                    waits = lambda: self.wire.request(  # noqa: E731
+                        {"cmd": "arrival_wait", "ticket": test["ticket"]}).get("words") or ""
+                    if not self.wait_for("the reason it waits", lambda: "store-app environments" in waits(),
+                                         STEP_TIMEOUT, self.watch):
+                        record["failures"].append(f"the board never said why the ticket waits: {waits()!r}")
+                        return False
+                    return True
                 if column() != STAGING_COLUMN:
                     mark = len(self.feed_lines)
                     put("envs.store-app.json", '{"total_count":0,"environments":[]}')

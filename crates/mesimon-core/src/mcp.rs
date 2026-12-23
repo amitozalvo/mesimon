@@ -2584,6 +2584,7 @@ pub fn agent_allows(cmd: &Command) -> bool {
         | Command::TicketCostHistory { .. }
         | Command::TicketCostWindows { .. }
         | Command::TicketSessions { .. }
+        | Command::ArrivalWait { .. }
         | Command::ArchivedTickets
         | Command::ResolveTicketKeys { .. }
         | Command::ReadPrPreview { .. }
@@ -5809,6 +5810,7 @@ mod tests {
                 tickets: vec![t],
             },
             Command::TicketSessions { ticket: t },
+            Command::ArrivalWait { ticket: t },
             Command::ArchivedTickets,
             Command::ResolveTicketKeys { keys: vec!["T-1".into()] },
             Command::ReadPrPreview {

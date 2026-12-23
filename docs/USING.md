@@ -395,7 +395,10 @@ cannot be archived from it until the box is ticked or taken out. When a rule lik
 the move the board makes on its own at a turn's start or end, the card stays where it is and the
 ticket page says why in grey under the branch, in the rule's words (`held: pipeline running —
 before REVIEW ∙ 2m ago`), until the ticket moves or the rule passes; the ticket's agent reads the
-same line when it asks for its ticket. **Closing the board
+same line when it asks for its ticket. The line also says why a merged ticket has not arrived in a
+column that waits for a deployment, once one of its pull requests is there and another is not
+(`held: app-v2 !45 pipeline running — before STAGING`), or when no repository has that environment.
+A ticket simply not deployed there yet says nothing. **Closing the board
 does not stop your agents** — that is the point of the daemon.
 
 The footer names the main keys for whatever you are looking at; `?` opens the complete key

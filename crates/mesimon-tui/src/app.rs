@@ -3366,6 +3366,9 @@ pub struct App {
     /// and the picker's preview ask `TicketSessions` for the one they show
     /// (`poll_held`), and `absorb` lays them back into every board after.
     pub(crate) held: Option<Held>,
+    /// Why the open page's ticket has not arrived (T-2053), and the landing
+    /// it was read at: asked by `poll_arrival`, since no snapshot has it.
+    pub(crate) arrival: Option<(ulid::Ulid, u64, Option<String>)>,
     /// Hands that came down while this board watched (T-888), by ticket:
     /// the words and when the snapshot that lowered them landed. The hand
     /// row keeps them, quiet, for [`LOWERED_HAND_MS`]: a hand comes down the
@@ -3821,7 +3824,7 @@ pub struct App {
     /// `catch_up`, and an intent armed before an ask — a parked focus, a
     /// cursor kept home — ignores an answer asked before the key.
     snapshot_sent: u64,
-    landing: u64,
+    pub(crate) landing: u64,
     need_seq: u64,
     /// A card this board filed away by `>>` or `.` (T-812 review), and the
     /// count of the first board that shows the move: at that landing the
@@ -4052,6 +4055,7 @@ impl App {
             summary_jump: Cell::new(None),
             summary_pulses: std::collections::HashMap::new(),
             held: None,
+            arrival: None,
             lowered: std::collections::HashMap::new(),
             visit: std::cell::RefCell::new(None),
             visit_dropped: std::cell::RefCell::new(std::collections::HashSet::new()),
@@ -7204,6 +7208,7 @@ impl App {
             dirty |= self.poll_archive();
             dirty |= self.poll_key_resolve();
             dirty |= self.poll_held();
+            dirty |= self.poll_arrival();
             self.poll_pickup();
             dirty |= self.poll_pr_preview();
         }
@@ -12504,6 +12509,38 @@ impl App {
         self.held = Some(Held { ticket, sessions, cost, worktree, pr_repository, stale: false });
         self.refresh_pr_links();
         true
+    }
+
+    /// Ask why the open page's ticket has not arrived (T-2053): once when
+    /// the page opens and again after every snapshot. Only a ticket with a
+    /// pull request can wait on one. The last words stay up while the next
+    /// are on the wire.
+    pub(crate) fn poll_arrival(&mut self) -> bool {
+        let Some(ticket) = self.ticket_page().filter(|t| self.prs.iter().any(|p| p.ticket == *t))
+        else {
+            return self.arrival.take().is_some_and(|(_, _, words)| words.is_some());
+        };
+        let landing = self.landing;
+        if self.arrival.as_ref().is_some_and(|(t, at, _)| (*t, *at) == (ticket, landing)) {
+            return false;
+        }
+        let key = ReadKey::Arrival(ticket, landing);
+        let Some(response) = self.background_read(key, Command::ArrivalWait { ticket }) else {
+            return false;
+        };
+        // An older daemon knows no such command: nothing to say.
+        let words = match response {
+            Response::ArrivalWait { ticket: t, words } if t == ticket => words,
+            _ => None,
+        };
+        let moved = self.arrival_words(ticket) != words.as_deref();
+        self.arrival = Some((ticket, landing, words));
+        moved
+    }
+
+    /// What `poll_arrival` last read for `ticket`.
+    pub(crate) fn arrival_words(&self, ticket: ulid::Ulid) -> Option<&str> {
+        self.arrival.as_ref().filter(|(t, _, _)| *t == ticket)?.2.as_deref()
     }
 
     /// Lay the held records into a snapshot's board while their ticket is
@@ -42766,6 +42803,57 @@ mod tests {
         app.cursor_row = Some(0);
         archive(&mut app);
         assert_eq!(app.archived_count(), 1);
+    }
+
+    /// T-2053: the open page asks why its ticket waits once, and again
+    /// after each snapshot; the board, and a ticket with no pull request,
+    /// ask nothing; an older daemon's refusal says nothing.
+    #[test]
+    fn the_open_page_asks_why_its_arrival_waits_once_a_snapshot() {
+        struct Waits {
+            inner: Box<dyn Transport>,
+            words: std::rc::Rc<std::cell::RefCell<Option<Option<String>>>>,
+            asks: std::rc::Rc<std::cell::Cell<usize>>,
+        }
+        impl Transport for Waits {
+            fn request(&mut self, command: Command) -> Result<Response> {
+                let Command::ArrivalWait { ticket } = command else {
+                    return self.inner.request(command);
+                };
+                self.asks.set(self.asks.get() + 1);
+                Ok(match self.words.borrow().clone() {
+                    Some(words) => Response::ArrivalWait { ticket, words },
+                    None => Response::Err { message: "unknown command".into() },
+                })
+            }
+            fn poll_event(&mut self) -> bool {
+                self.inner.poll_event()
+            }
+        }
+        let mut app = app_three_columns();
+        let words = std::rc::Rc::new(std::cell::RefCell::new(Some(Some("why".to_string()))));
+        let asks = std::rc::Rc::new(std::cell::Cell::new(0));
+        let inner = std::mem::replace(&mut app.client, Box::new(Dead));
+        app.client = Box::new(Waits { inner, words: words.clone(), asks: asks.clone() });
+        let id = ulid::Ulid(1);
+        assert!(!app.poll_arrival(), "the board asks nothing");
+        app.screen = Screen::Ticket { ticket: id, rail_idx: 0 };
+        assert!(!app.poll_arrival(), "no pull request, nothing to wait on");
+        assert_eq!(asks.get(), 0);
+        app.prs =
+            vec![mesimon_core::command::PrItem { ticket: id, number: 1, ..Default::default() }];
+        assert!(app.poll_arrival());
+        assert_eq!(app.arrival_words(id), Some("why"));
+        assert!(!app.poll_arrival(), "asked once");
+        assert_eq!(asks.get(), 1);
+        app.landing += 1;
+        *words.borrow_mut() = Some(None);
+        assert!(app.poll_arrival(), "and again after a snapshot");
+        assert_eq!((app.arrival_words(id), asks.get()), (None, 2));
+        app.landing += 1;
+        *words.borrow_mut() = None;
+        assert!(!app.poll_arrival());
+        assert_eq!(app.arrival_words(id), None, "an older daemon");
     }
 
     /// `u` undoes an archive, and says so before you press it.
