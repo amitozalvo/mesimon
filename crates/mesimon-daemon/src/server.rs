@@ -5174,9 +5174,9 @@ impl Daemon {
             Command::ReadAttachment { ticket, attachment } => {
                 self.read_attachment(ticket, attachment, None, None)
             }
-            Command::SaveNoteWithAttachments { ticket, note, text, uploads } => {
+            Command::SaveNoteWithAttachments { ticket, note, text, uploads, rev } => {
                 let owner = crate::attachments::Owner::stream(stream);
-                self.save_note_with_attachments(&owner, ticket, note, text, uploads, &Principal::Local)
+                self.save_note_with_attachments(&owner, ticket, note, text, uploads, rev, &Principal::Local)
             }
             Command::CreateTicketWithNote {
                 column,

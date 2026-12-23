@@ -1155,9 +1155,9 @@ pub struct Editor {
     /// eye is carried from the one-line composer to the bigger room instead
     /// of being dropped into it. `None` on a note, and once settled.
     pub grow: Option<(ratatui::layout::Rect, Instant)>,
-    /// The note's `rev` when the editor opened on it (T-335): a snapshot
-    /// that moves it on means someone else wrote the note, and the row
-    /// says so while the draft stays.
+    /// The note's `rev` when the editor opened on it (T-335), or the one a
+    /// refused save told the person of (T-1892): a snapshot that moves it on
+    /// means someone else wrote the note, and a save is held to it.
     pub opened_rev: Option<u64>,
     /// The note reader (T-1139): `tab` on a card with a description opens
     /// the note drawn as markdown, read-only, in this same dialog. `Some`
@@ -20407,7 +20407,8 @@ impl App {
     /// the daemon minted and marked clean, the cache learns the text, and
     /// the status says `saved` (or `saved as the description` for a first
     /// note that landed as `notes[0]`). `None` on a refusal, with the
-    /// daemon's message in the status.
+    /// daemon's message in the status, or what became of the note since the
+    /// editor opened (`note_moved`).
     fn write_note(
         &mut self,
         ed: &mut Editor,
@@ -20424,14 +20425,16 @@ impl App {
                     return Ok(None);
                 }
             };
+        let rev = self.held_rev(ed);
         let command = if uploads.is_empty() {
-            Command::WriteNote { ticket, note, text: body.clone(), rev: None }
+            Command::WriteNote { ticket, note, text: body.clone(), rev }
         } else {
             Command::SaveNoteWithAttachments {
                 ticket,
                 note,
                 text: body.clone(),
                 uploads: uploads.clone(),
+                rev,
             }
         };
         let response = self.req(command);
@@ -20446,25 +20449,67 @@ impl App {
                 self.refresh()?;
                 // A fresh note that landed first IS the description now,
                 // and the status says so once.
-                let (rev, first) = self
-                    .board
-                    .ticket(ticket)
-                    .and_then(|t| {
-                        t.note(id).map(|n| {
-                            (n.rev, created && t.description().is_some_and(|d| d.id == id))
-                        })
-                    })
-                    .unwrap_or((0, false));
+                let first = created
+                    && self
+                        .board
+                        .ticket(ticket)
+                        .and_then(|t| t.description())
+                        .is_some_and(|d| d.id == id);
+                // The revision this write made, never the board's: another
+                // write may have landed before the refresh.
+                let rev = rev.map_or(1, |r| r + 1);
                 ed.opened_rev = Some(rev);
                 self.remember_note(id, rev, Some(crate::peek::sanitize(&body)));
                 self.status = if first { "saved as the description" } else { "saved" }.into();
                 Ok(Some(id))
             }
             Response::Err { message } => {
-                self.status = message;
+                self.status = match self.note_moved(ed) {
+                    Some(true) => "changed elsewhere ∙ nothing was saved ∙ ^s again saves over it",
+                    Some(false) => {
+                        "deleted elsewhere ∙ nothing was saved ∙ ^s again brings it back"
+                    }
+                    None => &message,
+                }
+                .into();
                 Ok(None)
             }
             _ => Ok(None),
+        }
+    }
+
+    /// The revision a save of `ed`'s note is held to (T-1892): the one it
+    /// opened on, so the daemon refuses to write over words the person was
+    /// not told of. A teammate's edit the context row already names
+    /// (`saving overwrites`, T-335) is one they were.
+    fn held_rev(&self, ed: &Editor) -> Option<u64> {
+        let EditorPurpose::Note { ticket, note: Some(note) } = ed.purpose else { return None };
+        if self.note_changed_elsewhere(ed).is_some() {
+            return self.board.ticket(ticket)?.note(note).map(|n| n.rev);
+        }
+        ed.opened_rev
+    }
+
+    /// After a refused save: whether the note was changed (`true`) or
+    /// deleted (`false`) since the editor opened on it, `None` when neither.
+    /// The editor is then held to the note as it is now, as a helper's room
+    /// is (`write_helper_prompt`), so a second press, that said, is the
+    /// person's choice and the draft is never stranded.
+    fn note_moved(&mut self, ed: &mut Editor) -> Option<bool> {
+        let EditorPurpose::Note { ticket, note: Some(note) } = ed.purpose else { return None };
+        // Out of reach is no reason to drop the draft.
+        self.refresh().ok()?;
+        match self.board.ticket(ticket)?.note(note).map(|n| n.rev) {
+            Some(rev) if ed.opened_rev != Some(rev) => {
+                ed.opened_rev = Some(rev);
+                Some(true)
+            }
+            Some(_) => None,
+            None => {
+                ed.purpose = EditorPurpose::Note { ticket, note: None };
+                ed.opened_rev = None;
+                Some(false)
+            }
         }
     }
 
@@ -20593,11 +20638,12 @@ impl App {
                         self.mode = Mode::Editor(ed);
                         return Ok(());
                     }
+                    let rev = self.held_rev(&ed);
                     match self.req(Command::WriteNote {
                         ticket,
                         note: Some(note),
                         text: String::new(),
-                        rev: None,
+                        rev,
                     }) {
                         Response::NoteWritten { .. } => {
                             self.notes.remove(&note);
@@ -20605,7 +20651,14 @@ impl App {
                             self.mode = Mode::Normal;
                         }
                         Response::Err { message } => {
-                            self.status = message;
+                            self.status = match self.note_moved(&mut ed) {
+                                Some(true) => {
+                                    "changed elsewhere ∙ nothing was deleted ∙ ^s again deletes it"
+                                }
+                                Some(false) => "deleted elsewhere",
+                                None => &message,
+                            }
+                            .into();
                             self.mode = Mode::Editor(ed);
                         }
                         _ => self.mode = Mode::Editor(ed),
@@ -20665,8 +20718,9 @@ impl App {
         let body = match note {
             Some(id) => match self.req(Command::ReadNote { ticket, note: id }) {
                 Response::Note { text, meta } => {
+                    // The words' own revision: the board's may be behind it.
+                    opened_rev = Some(meta.rev);
                     if self.subtasks == mesimon_core::summary::Subtasks::On {
-                        opened_rev = Some(meta.rev);
                         self.remember_note(id, meta.rev, Some(crate::peek::sanitize(&text)));
                     }
                     TextArea::from_text(&text, mesimon_core::board::NOTE_MAX_BYTES)
@@ -25147,11 +25201,13 @@ pub(crate) mod test_support {
                 // A write that carries a revision the note moved past is
                 // refused, as the daemon refuses it (T-696).
                 Command::WriteNote { ticket, note: Some(id), rev: Some(rev), .. }
-                    if self
-                        .board
-                        .ticket(ticket)
-                        .and_then(|t| t.note(id))
-                        .is_some_and(|n| n.rev != rev) =>
+                | Command::SaveNoteWithAttachments {
+                    ticket, note: Some(id), rev: Some(rev), ..
+                } if self
+                    .board
+                    .ticket(ticket)
+                    .and_then(|t| t.note(id))
+                    .is_some_and(|n| n.rev != rev) =>
                 {
                     return Ok(Response::Err { message: "the note moved on ∙ reopen".into() });
                 }
@@ -30062,6 +30118,139 @@ mod tests {
         app.git.repos = vec!["one".into(), "two".into()];
         back(&mut app);
         assert!(sent_contains(&sent, "SetWorkspace"), "{:?}", sent.borrow());
+    }
+
+    const MOVED: &str = "changed elsewhere ∙ nothing was saved ∙ ^s again saves over it";
+
+    /// Ticket 1's description open with `!` typed at its end, and the agent's
+    /// own write of it since.
+    fn app_with_note_moved_on() -> (App, std::rc::Rc<std::cell::RefCell<Vec<String>>>) {
+        let (mut app, sent) = app_with_note();
+        press(&mut app, 'n');
+        app.handle_key(KeyCode::End, KeyModifiers::NONE).unwrap();
+        press(&mut app, '!');
+        agent_writes(&mut app, "the agent's");
+        (app, sent)
+    }
+
+    fn agent_writes(app: &mut App, text: &str) {
+        let (ticket, note) = (ulid::Ulid(1), Some(ulid::Ulid(90)));
+        app.req(Command::WriteNote { ticket, note, text: text.into(), rev: None });
+        app.refresh().unwrap();
+    }
+
+    fn kept(app: &mut App) -> Option<String> {
+        match app.req(Command::ReadNote { ticket: ulid::Ulid(1), note: ulid::Ulid(90) }) {
+            Response::Note { text, .. } => Some(text),
+            _ => None,
+        }
+    }
+
+    /// T-1892: a save over words written since the editor opened is refused,
+    /// the draft and the note both stand, and only a second press, that
+    /// said, saves over them. One more write in between is refused again.
+    #[test]
+    fn a_note_save_never_overwrites_a_newer_edit_unasked() {
+        let (mut app, _) = app_with_note_moved_on();
+        let draft = editor(&app).body.as_str().to_string();
+        ctrl(&mut app, 's');
+        assert_eq!(app.status, MOVED);
+        assert_eq!(editor(&app).body.as_str(), draft);
+        assert!(editor(&app).dirty());
+        assert_eq!(kept(&mut app).as_deref(), Some("the agent's"));
+        agent_writes(&mut app, "the agent's second");
+        ctrl(&mut app, 's');
+        assert_eq!(app.status, MOVED);
+        assert_eq!(kept(&mut app).as_deref(), Some("the agent's second"));
+        ctrl(&mut app, 's');
+        assert_eq!((app.status.as_str(), &app.mode), ("saved", &Mode::Normal));
+        assert_eq!(kept(&mut app), Some(draft));
+    }
+
+    /// T-1892: the save-and-tell key and the external editor's write are the
+    /// same save.
+    #[test]
+    fn a_newer_edit_holds_the_other_saves_too() {
+        let (mut app, sent) = app_with_note_moved_on();
+        app.editor_save_start(editor(&app).clone()).unwrap();
+        assert_eq!(app.status, MOVED);
+        assert!(editor(&app).dirty());
+        assert!(!sent_contains(&sent, "SpawnSession"), "{:?}", sent.borrow());
+        let (mut app, _) = app_with_note_moved_on();
+        let vim = crate::external::Outcome::Changed("from vim".into());
+        app.external_edit_done(Ok(vim)).unwrap();
+        assert_eq!(app.status, MOVED);
+        assert_eq!(editor(&app).body.as_str(), "from vim");
+        assert_eq!(kept(&mut app).as_deref(), Some("the agent's"));
+    }
+
+    /// T-1892: a picture pasted into the refused draft is still in it, and
+    /// lands with the second press.
+    #[test]
+    fn a_refused_note_save_keeps_its_pictures() {
+        let (mut app, sent) = app_with_note();
+        press(&mut app, 'n');
+        queued_picture(&mut app, Ok(crate::image_paste::Pasted::Image(vec![1])));
+        app.poll_image_paste();
+        agent_writes(&mut app, "the agent's");
+        ctrl(&mut app, 's');
+        assert_eq!(app.status, MOVED);
+        assert!(editor(&app).images[0].bytes.is_some());
+        assert!(editor(&app).body.as_str().contains("[Image #1]"));
+        assert_eq!(kept(&mut app).as_deref(), Some("the agent's"));
+        ctrl(&mut app, 's');
+        assert_eq!(app.mode, Mode::Normal);
+        assert!(kept(&mut app).unwrap().contains("mesimon-attachment:"));
+        assert!(sent_contains(&sent, "SaveNoteWithAttachments"));
+    }
+
+    /// T-1892: an emptied note is a delete, held to the same revision.
+    #[test]
+    fn an_emptied_note_never_deletes_a_newer_edit_unasked() {
+        let (mut app, _) = app_with_note_moved_on();
+        if let Mode::Editor(ed) = &mut app.mode {
+            ed.body = TextArea::new(mesimon_core::board::NOTE_MAX_BYTES);
+        }
+        ctrl(&mut app, 's');
+        ctrl(&mut app, 's');
+        assert_eq!(app.status, "changed elsewhere ∙ nothing was deleted ∙ ^s again deletes it");
+        assert_eq!(kept(&mut app).as_deref(), Some("the agent's"));
+        ctrl(&mut app, 's');
+        assert_eq!(app.status, "note deleted");
+        assert_eq!(kept(&mut app), None);
+    }
+
+    /// T-1892: a note deleted under its editor leaves the draft a way back.
+    #[test]
+    fn a_draft_outlives_the_note_it_was_opened_on() {
+        let (mut app, _) = app_with_note_moved_on();
+        let draft = editor(&app).body.as_str().to_string();
+        agent_writes(&mut app, "");
+        ctrl(&mut app, 's');
+        assert_eq!(app.status, "deleted elsewhere ∙ nothing was saved ∙ ^s again brings it back");
+        assert_eq!(editor(&app).body.as_str(), draft);
+        ctrl(&mut app, 's');
+        assert_eq!(app.mode, Mode::Normal);
+        assert!(app.notes.values().any(|n| n.text.as_deref() == Some(draft.as_str())));
+    }
+
+    /// T-1892: with the daemon out of reach the refusal still leaves the
+    /// draft on screen.
+    #[test]
+    fn a_note_save_with_no_daemon_keeps_the_draft() {
+        struct Gone;
+        impl Transport for Gone {
+            fn request(&mut self, _: Command) -> Result<Response> {
+                anyhow::bail!("connection reset")
+            }
+            fn poll_event(&mut self) -> bool {
+                false
+            }
+        }
+        let (mut app, _) = app_with_note_moved_on();
+        app.client = Box::new(Gone);
+        let _ = app.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL);
+        assert!(editor(&app).dirty());
     }
 
     /// `^s` on a note saves and leaves, either way; a clean one just leaves
@@ -44051,6 +44240,10 @@ mod tests {
         let body = ed.body.as_str();
         assert!(body.contains("the first draft") && body.contains(" and more"), "{body}");
         assert_eq!(app.note_changed_elsewhere(ed).as_deref(), Some("Amit Ozalvo"));
+        // The row has said that saving overwrites, so one press does: the
+        // save is held to the revision the row names (T-1892).
+        ctrl(&mut app, 's');
+        assert!(sent_contains(&sent, "rev: Some(2)"), "{:?}", sent.borrow());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

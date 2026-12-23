@@ -70466,3 +70466,30 @@ Live Duet case for the companion relay build. Pair two differently named boards 
 with offline copies enabled. Ask Duet to list both waiting boards and match each set of
 confirmation words to its board. Confirm one, then read it live and with the Mac offline.
 Duet should report the same name in both reads.
+## A person's note save is held to the words it opened on (T-1892, 2026-12-23, "Saving a note overwrites an agent's newer edit")
+
+- **Why the refusal never fired.** The daemon's check (T-696) runs only on a save that names a
+  revision. The board's editor sent `rev: None` on every save and on the emptied note's delete, and
+  `SaveNoteWithAttachments` had no such field. `Editor::opened_rev` only fed the teammate warning.
+- **Now** `App::held_rev` goes with every save of an existing note: `^s`, `^S`, the external editor's
+  write, a pictured save (new optional `rev`, absent from an older client) and the delete. The rule
+  after a refusal is the helper prompt's (`write_helper_prompt`), not a new one: `changed elsewhere ∙
+  nothing was saved ∙ ^s again saves over it`, the draft and its pictures stay, and the editor is held
+  to the note as it is now, so a third write in between is refused again. A note deleted meanwhile
+  says `^s again brings it back` and saves as a new note.
+- **Two ways the revision itself was wrong.** With subtasks off the editor took the snapshot's
+  revision over a body read later, and after a save it took the refreshed board's, which another
+  write may already have moved. It is now the read's own, and the save's own plus one.
+- **Kept: a teammate's edit still goes in one press** (T-333, T-335). The context row has already said
+  `saving overwrites`, so that save is held to the revision the row names.
+- **The phone** already sent its revision and offers Keep theirs / Save mine. One hole: Edit on a
+  save that was refused for another reason, or whose fate is unknown, put the old words on the row's
+  newest revision. It keeps the one they were written on.
+- **Not built:** a merge or a side-by-side. Refuse, keep, and let the person choose is what the desk
+  and the phone both do already.
+- **Checks.** New tests failed before and pass after: five in `app.rs`, one in `attachments_e2e`, one
+  in `state.test.js`. `cargo ut`; `notes_e2e`, `attachments_e2e`, `crown_rules_e2e`; the phone's notes
+  flow in Chromium at phone size; the reported steps on a testboard at 80x24 and 120x30. Two unit
+  tests were red under the parallel run and passed alone, neither in this diff:
+  `staged_attach_hook_detaches_only_the_staged_session` (red twice) and
+  `codex_retry_r2_handover_and_ambiguous_start_never_replay`.

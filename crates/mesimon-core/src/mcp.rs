@@ -5571,6 +5571,7 @@ mod tests {
                 note: None,
                 text: "x".into(),
                 uploads: vec![],
+                rev: None,
             },
             Command::CreateTicketWithNote {
                 column: "TODO".into(),

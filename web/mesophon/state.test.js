@@ -10860,6 +10860,27 @@ test("write operations on a summary, Save mine and the saved note's Tell toast",
   assert.ok(last("tell_agent").operation);
 });
 
+test("a save that did not land is edited on the revision it was written on (T-1892)", t => {
+  const { store, last } = phoneWrites(t);
+  const row = { id: "n", name: "summary", rev: 1 };
+  store.noteBook().listed("x", { notes: [row], description: "opened" }, "one");
+  store.editNote("x", "n");
+  store.setNoteText("mine");
+  store.saveNote();
+  last("write_note").reply({ result: "rejected", message: "could not save" });
+  store.noteBook().listed("x", { notes: [{ ...row, rev: 2 }], description: "theirs" }, "two");
+  store.editNote("x", "n");
+  assert.equal(store.noteDraft.text, "mine");
+  store.saveNote();
+  const again = last("write_note");
+  assert.equal(again.body.rev, 1, "theirs was never shown, so the host must refuse it");
+  again.reply({ result: "note_stale", note: { ...row, rev: 2 } });
+  // The strip has said it now: an edit from here saves over theirs.
+  store.editNote("x", "n");
+  store.saveNote();
+  assert.equal(last("write_note").body.rev, 2);
+});
+
 test("write operations for Archive, Restore and crown Undo belong to their actions", t => {
   const { store, last, ticket } = phoneWrites(t, null);
   const actions = [];

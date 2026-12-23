@@ -799,6 +799,7 @@ fn crown_rules_and_note_index_ride_content_zero_json() {
             note: None,
             text: format!("[Image #1]({})", mesimon_core::attachment::target(pic_id)),
             uploads: vec![pic_id],
+            rev: None,
         }),
         Response::NoteWritten { .. }
     ));

@@ -4885,6 +4885,7 @@ fn a_rename_left_aside_before_a_restart_is_stranded_and_lands_onto_the_board() {
         None,
         "words".into(),
         vec![ulid::Ulid::new()],
+        None,
         &Principal::Local,
     );
     assert!(matches!(with, Response::Err { ref message } if message == STRANDED), "{with:?}");

@@ -633,6 +633,10 @@ pub enum Command {
         note: Option<ulid::Ulid>,
         text: String,
         uploads: Vec<ulid::Ulid>,
+        /// `WriteNote`'s `rev` (T-1892): the revision the writer read, a
+        /// note past it refused. `None` skips the check.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<u64>,
     },
     /// The composer's mint (T-243): title, workspace, tags, description and
     /// its pictures in one command, so the ticket exists with all of it or

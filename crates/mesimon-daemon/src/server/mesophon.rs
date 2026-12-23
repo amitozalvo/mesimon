@@ -7457,7 +7457,7 @@ impl Daemon {
             Err(gate) => return gate.reply(ticket, |meta| self.control_author(meta)),
         };
         let text = mesimon_core::board::sanitize_note(&text);
-        let written = self.save_note_with_attachments(owner, id, note, text, ids.to_vec(), by);
+        let written = self.save_note_with_attachments(owner, id, note, text, ids.to_vec(), rev, by);
         self.control_note_written(by, id, ticket, written)
     }
 

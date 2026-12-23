@@ -270,6 +270,7 @@ fn images_are_read_only_mcp_content_bound_to_the_agents_own_ticket() {
             note: None,
             text: format!("[Image #2]({})", mesimon_core::attachment::target(staged)),
             uploads: vec![staged],
+            rev: None,
         }),
         "another connection",
     );
@@ -299,12 +300,57 @@ fn failed_note_save_rolls_back_new_files_and_can_be_retried() {
         note: None,
         text: format!("[Image #1]({})", mesimon_core::attachment::target(attachment)),
         uploads: vec![attachment],
+        rev: None,
     };
     err_containing(c.request(save.clone()), "could not write the note");
     assert!(c.board().ticket(ticket).unwrap().notes.is_empty());
     assert!(mesimon_daemon::attachments::read(&h.paths, key, attachment).is_err());
     std::fs::remove_file(notes).unwrap();
     assert!(matches!(c.request(save), Response::NoteWritten { note: Some(_) }));
+    picture(&mut c, ticket, attachment);
+}
+
+/// T-1892: a pictured save is held to the revision its writer read, as a
+/// plain one is. Refused, the newer words stand and the picture is still
+/// the writer's to send again.
+#[test]
+fn a_stale_pictured_note_save_is_refused_and_can_be_sent_again() {
+    let Some(h) = Harness::boot("attachments-stale", None) else { return };
+    let mut c = h.client("stale picture");
+    let Response::Created { id: ticket } = c.request(Command::CreateTicket {
+        column: "TODO".into(),
+        title: "stale".into(),
+        workspace: None,
+        tier: None,
+    }) else {
+        panic!("a ticket")
+    };
+    let mut write = |note, text: &str| match c.request(Command::WriteNote {
+        ticket,
+        note,
+        text: text.into(),
+        rev: None,
+    }) {
+        Response::NoteWritten { note: Some(note) } => note,
+        other => panic!("{other:?}"),
+    };
+    let note = write(None, "opened");
+    write(Some(note), "newer");
+    let attachment = upload(&mut c);
+    let pictured = format!("[Image #1]({})", mesimon_core::attachment::target(attachment));
+    let save = |rev| Command::SaveNoteWithAttachments {
+        ticket,
+        note: Some(note),
+        text: pictured.clone(),
+        uploads: vec![attachment],
+        rev: Some(rev),
+    };
+    err_containing(c.request(save(1)), "the note changed since you read it");
+    assert!(matches!(
+        c.request(Command::ReadNote { ticket, note }),
+        Response::Note { text, .. } if text == "newer"
+    ));
+    assert!(matches!(c.request(save(2)), Response::NoteWritten { .. }));
     picture(&mut c, ticket, attachment);
 }
 

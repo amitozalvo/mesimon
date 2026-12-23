@@ -3835,7 +3835,9 @@ export class Store {
       ticket,
       key: t.key,
       note,
-      rev: pending?.stale?.rev ?? row?.rev ?? pending?.rev,
+      // An edit that did not land keeps the revision it was written on
+      // (T-1892): the row's may be one its writer was never shown.
+      rev: pending?.stale?.rev ?? pending?.rev ?? row?.rev,
       text,
       error: "",
       confirmDelete: false,

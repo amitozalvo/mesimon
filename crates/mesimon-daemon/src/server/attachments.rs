@@ -128,6 +128,7 @@ impl Daemon {
         note: Option<ulid::Ulid>,
         text: String,
         uploads: Vec<ulid::Ulid>,
+        rev: Option<u64>,
         by: &Principal,
     ) -> Response {
         if self.ticket_stranded(ticket) {
@@ -150,7 +151,7 @@ impl Daemon {
             Ok(records) => records,
             Err(e) => return Response::Err { message: format!("could not save picture: {e:#}") },
         };
-        let mut response = self.write_note(ticket, note, text, None, by);
+        let mut response = self.write_note(ticket, note, text, rev, by);
         if matches!(response, Response::NoteWritten { .. }) {
             self.uploads.committed(&uploads);
         } else if let Err(cleanup) = attachments::discard_files(&self.paths, &key, &records) {
