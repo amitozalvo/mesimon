@@ -10,6 +10,85 @@ A heading whose version ends `unstable.N` is an unstable build's. A stable
 release's notes cover every unstable build before it, and a stable build's
 `Release notes` list stable releases alone.
 
+## v0.1.0-beta.30.unstable.2 — 2026-12-23
+
+### Upgrade
+
+- **Existing boards open as they are.** No state-file format changed
+  its version since `v0.1.0-beta.30.unstable.1`.
+
+### Added
+
+- **Connect an AI assistant you already chat with to your board.** Open
+  **Remote Control › Connect an assistant** and make a pairing code. Add
+  `https://remote.mesimon.dev/mcp` as a connector in your assistant,
+  sign in with the code, then type the three words it shows you on the
+  board. It can read cards and file tickets, and each ticket it files
+  carries its name. Four switches start off: reading notes, keeping an
+  offline copy, starting agents and sending words to the crown.
+  **Disconnect** revokes access.
+- **An assistant’s connection is not end-to-end encrypted.** The Remote
+  Control service can read its requests and replies while it handles
+  them, and the assistant’s maker receives them. Your phone’s connection
+  is separate and stays end-to-end encrypted.
+- **Set a pull request aside when a ticket shouldn’t wait for it.** Press
+  `Ctrl+H` on the ticket, select the pull request and press `x` twice.
+  The card moves on if the other pull requests have already merged or
+  deployed. Press `x` again to take it back.
+- **`Ctrl+G` opens your own editor in more places.** Use it on a selected
+  note, in the note reader, and while writing an answer, a question back
+  or a note on a raised hand. Notes save when you leave the editor.
+  Answers wait for `Enter`.
+- **See why an agent crashed.** The ticket page shows its exit status or
+  signal and how many agents exited with it. The crown now also hears
+  when one of its idle workers crashes.
+- **See what a merged ticket is waiting for.** If it hasn’t moved to a
+  deployment column, the ticket page names the cause, such as a pipeline
+  still running or an environment no repository has.
+
+### Changed
+
+- **Merging no longer freezes the board.** You can keep working on other
+  tickets while a branch merges. If mesimon is killed partway, it
+  finishes recording the merge the next time it starts.
+- **Saving a note warns you if it changed while you were editing.** Your
+  draft stays open. Press `Ctrl+S` again to save over the newer version.
+- **Long prompts wrap on the ticket page.** The message field grows to
+  six rows. Written answers and questions back wrap to five.
+- **Raised hands show tables, links and emphasis** instead of their
+  Markdown marks.
+- **Deployment columns skip repositories without that environment.** A
+  ticket with pull requests in several repositories no longer gets stuck
+  because one of them never deploys there.
+- **The crown keeps watching until a ticket’s last pull request closes.**
+  It hears about each merge, then about later deployments and failed
+  pipelines, including a retried job that fails again.
+- **The crown can’t start or wake agents on imported tickets.** Start
+  the agent yourself.
+
+### Fixed
+
+- **Approve long agy commands from your phone.** Wrapped, shortened and
+  multi-line commands no longer need the terminal. The card says when a
+  command runs outside agy’s sandbox.
+- **Hebrew text stays on its own card in iTerm2.** It could swap places
+  with text on the next card.
+- **Select text with a mouse in Remote Control.** Dragging over the
+  conversation or a note no longer switches panes. On wide screens, an
+  open hand now shows its details too.
+- **Your phone’s chat stays still while you answer a raised hand.** New
+  messages no longer scroll the choices away.
+- **The crown stays in your phone’s Inbox** after an hour without activity.
+- **Pictures survive a note that didn’t save on your phone.** Tap **Edit**
+  to get them back with the text.
+- **Messages waiting to be sent wrap inside their bubble** in Remote Control.
+- **Long Codex plans are kept whole up to 32 KB.** A longer plan from
+  Codex or Claude Code now says it was cut.
+- **Board setup proposals show long values in full** before you approve them.
+- **The ticket page scrolls to the selected row** when it’s the terminal
+  or the offer to start an agent.
+- **A shell command typed with a space before `!` shows the red `!`.**
+
 ## v0.1.0-beta.30.unstable.1 — 2026-12-22
 
 ### Upgrade
