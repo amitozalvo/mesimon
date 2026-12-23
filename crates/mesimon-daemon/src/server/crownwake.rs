@@ -127,6 +127,7 @@
 
 use super::crownexpect::{overrun_clause, Overrun};
 use super::*;
+use mesimon_core::forge::{Pr, PrState};
 
 mod notice;
 pub(super) use notice::WakeWatch;
@@ -602,12 +603,49 @@ pub(super) struct FailedTurn {
 
 /// One ticket's line from a forge pass (`hear_forge`): its words, whether
 /// they were read inside its recovery window (T-937), and whether they say
-/// a PR's merge (T-1071).
+/// a PR's merge (T-1071). `followed` is news of a watch's merges after its
+/// end (T-1995), the crown's on that ground alone.
 pub(super) struct ForgeNews {
     pub(super) worker: ulid::Ulid,
     pub(super) words: String,
     pub(super) late: bool,
     pub(super) merged: bool,
+    pub(super) followed: bool,
+}
+
+/// A leg's tip on the branch it landed on.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+struct Landing {
+    /// The leg's name (`Daemon::leg_dir`), empty for the root.
+    leg: String,
+    into: String,
+    tip: String,
+}
+
+impl Landing {
+    /// Whether `p`, of a repository named by one of `repos`, is this tip's
+    /// into that branch. A PR that names no target is judged by the rest.
+    fn is_of(&self, p: &Pr, repos: &[String]) -> bool {
+        repos.contains(&p.repo)
+            && p.lands(&self.tip)
+            && (p.target_ref.is_empty() || p.target_ref == self.into)
+    }
+}
+
+/// What a crown goes on hearing of a ticket after its watch ended (T-1995).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct Followed {
+    /// The addresses of the pull requests that merged by the watch's end.
+    #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    prs: std::collections::BTreeSet<String>,
+    /// The landings none of the ticket's merged pull requests accounts for:
+    /// git saw the merge before any read found its pull request. The first
+    /// one read merged there is the watch's too, and takes the landing with
+    /// it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    unread: Vec<Landing>,
 }
 
 /// A landing a watched ticket's crown is still to be told of (T-2054).
@@ -3603,7 +3641,13 @@ impl Daemon {
                 self.crown_watch_merged.remove(&worker);
             }
             if !before {
-                news.push(ForgeNews { worker, words: queued.words(), late: false, merged: true });
+                news.push(ForgeNews {
+                    worker,
+                    words: queued.words(),
+                    late: false,
+                    merged: true,
+                    followed: false,
+                });
             }
         }
         !news.is_empty() && self.hear_forge(news)
@@ -4356,8 +4400,8 @@ impl Daemon {
     pub(super) fn hear_forge(&mut self, news: Vec<ForgeNews>) -> bool {
         let Some(crown) = self.board.crown_holder().map(|t| t.id) else { return false };
         let mut woke = false;
-        for ForgeNews { worker, words, late, merged } in news {
-            if worker == crown || !self.crown_hears(worker, crown) {
+        for ForgeNews { worker, words, late, merged, followed } in news {
+            if worker == crown || !(followed || self.crown_hears(worker, crown)) {
                 continue;
             }
             let Some(column) = self.board.ticket(worker).map(|t| t.column.clone()) else {
@@ -4367,8 +4411,16 @@ impl Daemon {
             if merged && self.landed_before_watch(worker) {
                 self.crown_watch_queued.remove(&worker);
             }
-            let now = self.sampled_told(worker, column, Some(words));
-            let landing = self.crown_landed.contains(&worker)
+            // News of a watch's merges after its end (T-1995) says nothing of
+            // the branch, which is the person's: it stands as last told, and
+            // a landing it queued since is no news here.
+            let last = self.crown_heard.get(worker).and_then(|h| h.told.clone());
+            let now = match last.filter(|_| followed) {
+                Some(told) => Told { column, forge: Some(words), ..told },
+                None => self.sampled_told(worker, column, Some(words)),
+            };
+            let landing = !followed
+                && self.crown_landed.contains(&worker)
                 && now.merged()
                 && !self
                     .crown_heard
@@ -4765,7 +4817,106 @@ impl Daemon {
             self.crown_watch_queued.remove(&worker);
             self.hold_unwatched_sends(worker);
             self.feed.board("automation", "watch_ended", Some(worker));
+            self.follow_watch(worker);
         }
+    }
+
+    /// The watch on `worker` ended at a merge: the forge's news of what it
+    /// saw merge goes on being the crown's (T-1995), the deployment the merge
+    /// was for most of all. The agent, its turns and any later pull request
+    /// are the person's again. A PR last read open where a leg landed is one
+    /// whose merge the forge has yet to be read for. A landing is `unread`
+    /// only where no merged PR of its repository has that tip, whatever its
+    /// target: a leg folds as merged on any of them (`merged_at`), so the
+    /// branch it names is no proof that another PR is to come.
+    fn follow_watch(&mut self, worker: ulid::Ulid) {
+        let legs = self.wt_repos.get(&worker).map(Vec::as_slice).unwrap_or_default();
+        let landings: Vec<(Landing, Vec<String>)> = legs
+            .iter()
+            .filter(|l| l.merged && !l.tip.is_empty())
+            .map(|l| {
+                let into = l.base.strip_prefix("origin/").unwrap_or(&l.base).to_string();
+                let landing = Landing { leg: l.name.clone(), into, tip: l.tip.clone() };
+                (landing, self.forge.repo_paths(&self.leg_dir(&l.name)))
+            })
+            .collect();
+        let set = self.forge.sets.get(&worker).map(Vec::as_slice).unwrap_or_default();
+        let landing = |p: &Pr| p.state.is_open() && landings.iter().any(|(l, r)| l.is_of(p, r));
+        let prs = mesimon_core::forge::counted(set)
+            .filter(|p| match p.state {
+                PrState::Merged => true,
+                PrState::Closed => false,
+                PrState::Open | PrState::Draft => landing(p),
+            })
+            .map(|p| p.url.clone())
+            .collect();
+        let unread = landings
+            .iter()
+            .filter(|(l, repos)| {
+                !set.iter().any(|p| {
+                    let merged = p.state == PrState::Merged;
+                    (merged && repos.contains(&p.repo) && p.lands(&l.tip))
+                        || (p.state.is_open() && l.is_of(p, repos))
+                })
+            })
+            .map(|(l, _)| l.clone())
+            .collect();
+        let followed = Followed { prs, unread };
+        if followed != Followed::default() {
+            self.crown_followed.insert(worker, followed);
+        }
+    }
+
+    /// The crown hears of `worker` only what its ended watch saw merge.
+    pub(super) fn crown_follows(&self, worker: ulid::Ulid) -> bool {
+        self.crown_followed.contains_key(&worker)
+            && self
+                .board
+                .crown_holder()
+                .map(|t| t.id)
+                .is_some_and(|crown| !self.crown_hears(worker, crown))
+            && self.board.ticket(worker).is_some_and(|t| !t.is_archived())
+    }
+
+    /// The forge's words for `worker`'s followed merges between two reads:
+    /// the edge of those alone, never their merge, which the watch's end
+    /// said. A repository without an environment is said where `whole`, the
+    /// ticket's own edge, says it.
+    pub(super) fn followed_news(
+        &mut self,
+        worker: ulid::Ulid,
+        old: &[Pr],
+        new: &[Pr],
+        whole: &crate::forge::Edge,
+        reads_envs: bool,
+    ) -> Vec<String> {
+        let merged = || new.iter().filter(|p| p.state == PrState::Merged);
+        let Some(mut followed) = self.crown_followed.get(&worker).cloned() else {
+            return Vec::new();
+        };
+        let had = followed.prs.len();
+        let known = |p: &Pr| old.iter().any(|o| crate::forge::same_pr(o, p));
+        // One landing is one PR's: the first to merge there, never a later.
+        followed.unread.retain(|l| {
+            let repos = self.forge.repo_paths(&self.leg_dir(&l.leg));
+            let found = merged().filter(|p| !known(p) && l.is_of(p, &repos));
+            let Some(first) = found.min_by_key(|p| p.merged_ms) else { return true };
+            followed.prs.insert(first.url.clone());
+            false
+        });
+        let now: Vec<Pr> = merged().filter(|p| followed.prs.contains(&p.url)).cloned().collect();
+        let then: Vec<Pr> = old
+            .iter()
+            .filter(|o| now.iter().any(|p| crate::forge::same_pr(o, p)))
+            .cloned()
+            .collect();
+        if followed.prs.len() != had {
+            self.crown_followed.insert(worker, followed);
+        }
+        let mut edge = crate::forge::edge(&then, &now, &[], reads_envs);
+        edge.landed.clear();
+        edge.lacking.retain(|l| whole.lacking.contains(l));
+        edge.news(&now)
     }
 
     /// The watches that are over (T-2054): the crown was told of a merge
@@ -4973,6 +5124,7 @@ impl Daemon {
         self.crown_landed.clear();
         self.crown_recheck.clear();
         self.crown_watched.clear();
+        self.crown_followed.clear();
         self.crown_watch_merged.clear();
         self.crown_watch_queued.clear();
         self.crown_hands.clear();
@@ -7798,6 +7950,7 @@ pub(in crate::server) mod tests {
             review: Default::default(),
             pipeline: Pipeline::Passed,
             pipeline_run: 0,
+            failed_runs: Vec::new(),
             updated_ms: 2,
             merged_ms: 2,
             deployed: Vec::new(),
@@ -8632,7 +8785,7 @@ pub(in crate::server) mod tests {
 
     /// The forge's news on the bed's worker, as a pass hands it on.
     fn forge_news(worker: ulid::Ulid, words: &str, late: bool) -> ForgeNews {
-        ForgeNews { worker, words: words.into(), late, merged: false }
+        ForgeNews { worker, words: words.into(), late, merged: false, followed: false }
     }
 
     /// The bed's worker off the board: archived, or snoozed until later.
@@ -8665,6 +8818,7 @@ pub(in crate::server) mod tests {
             review: Default::default(),
             pipeline: Pipeline::Passed,
             pipeline_run: 0,
+            failed_runs: Vec::new(),
             updated_ms: 1,
             merged_ms: 0,
             deployed: Vec::new(),

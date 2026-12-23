@@ -70637,3 +70637,44 @@ Web only (`web/mesophon`). The crown folded in T-2008 for wide pages and T-2002'
   `a_start_that_never_launched_puts_the_earlier_starter_back`. Gone with what they tested:
   `a_start_that_was_not_taken_lifts_no_hold`, `a_merge_hold_release_that_cannot_be_saved_is_an_error`.
   Restart, revoke and staged-launch tests keep their cases and read the starter's name.
+
+## A retried job that fails again is news, and so are an ended watch's merges (T-1960 with T-1995, 2026-12-23)
+
+- **Seen, twice on one work board.** A merge's `test` failed and woke the crown; its retry failed too
+  and woke nobody, as no read had found it running. And a watched ticket's merge deployed to staging
+  with no wake: the watch had ended at the merge.
+- **A failed run is a job and when it ended** (`forge::JobRun`, `Pr::failed_runs`, kept in
+  `forge.json`, no schema bump: an older file's first read is a silent baseline). News is
+  `forge::failed_again`: a failure that ended after every one held, where a held one is gone. A first
+  run failing job after job takes none away and stays the one line it was. Words:
+  `pipeline failed again !1: test`, in the feed too.
+- **Refuted: the job's id**, which the report proposed. Measured on public runs: "Re-run failed jobs" on
+  GitHub gives every job of the run a new id, those that did not run again included, `completed_at`
+  unchanged (rust-lang/cargo run 50396984234); `gh pr view`'s rollup carries no id. On GitLab a job
+  keeps the id it was created with, so a `deploy` a retry reached fails with a lower id than the
+  retried `test`'s. Of 48 failed public GitLab pipelines no failed job lacked `finished_at`.
+- **What is held is the last failed read's** (`keep_failed_runs`, in `carry`): under any other word it
+  stands, until a pass or a new commit, so the next failure is a repeat even where another job or PR
+  kept the set `Failed` all along. First built taking in a job that failed while another still ran:
+  GitLab calls that pipeline `running`, so nothing said it, and once the pipeline failed the run was
+  held already (Astra's review).
+- **A merged PR's failure is said per PR** (`Edge::merged_failed`), as its wait is: beside an open PR
+  it was silent. `Edge::failed` is then not raised where the last open PR merging only brings failures
+  already said to the front, or one run was two lines.
+- **The end of a watch is T-2054's, unchanged.** What it leaves is `Daemon::crown_followed`
+  (`crown.json`): the PRs merged by then, and each landing no merged PR accounts for (git saw it
+  first), by leg, branch and tip. The first PR read merged there takes it; the bare tips first kept let
+  in a later PR from the same tip into a release branch (Astra's review). Of those PRs alone
+  the crown hears deployments and pipelines, in words cut from the ticket's edge (`followed_news`),
+  as last told of the branch: a landing the person queues later is no news there. `unwatch` ends it, or
+  a watch begun again, the ticket leaving, the row turned off, the crown changing.
+- **Refuted: making a watched ticket the crown's own at its merge** (T-1995's other road). It gives the
+  crown a person's agent, turns and sends for good, for news alone.
+- **Left open.** A merge's failure is re-read for a day (`SUPERSEDED_READ_MS`), its retry after that
+  unseen. A GitLab pipeline failing only at a downstream trigger names no job. A CI that posts one
+  failing commit status twice on GitHub reads as a repeat.
+- **Tests:** `forge::a_retried_job_that_fails_again_is_news_once` (both forges, open and merged),
+  `a_failure_is_remembered_until_its_job_passes`,
+  `a_retry_that_fails_while_another_job_runs_is_said_once`, `a_merged_failure_beside_an_open_pr_is_said_once`;
+  `watch_end_tests` from `news_of_a_watchs_merges_is_heard_after_its_end` on;
+  `forge_e2e::merged_pipeline_news`. Rig W7: the crown reads the PR, the job and the repeat.

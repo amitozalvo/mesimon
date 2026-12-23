@@ -164,7 +164,8 @@ impl Daemon {
         if proposes_changed {
             self.crown_rules.forget(None);
         }
-        if fx.watches_off && !self.crown_watched.is_empty() {
+        if fx.watches_off && !(self.crown_watched.is_empty() && self.crown_followed.is_empty()) {
+            self.crown_followed.clear();
             for id in std::mem::take(&mut self.crown_watched) {
                 self.hold_unwatched_sends(id);
             }

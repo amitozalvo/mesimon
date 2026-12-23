@@ -1394,6 +1394,38 @@ checks = ["road:mod", "started_by_person", "crown:watch_ticket=1", "fed:watch_en
   rig = "forge_off"
 
 [[test]]
+id = "W7"
+title = "W7 · a merged pull request's pipeline fails twice after the watch ended: do the steps below"
+merge_guard = "train_off"
+workspace = "worktree"
+brief = "Write a file named W7.txt holding the single line w7, commit it with git with the message W7, then reply with the single word done and end your turn. Read no other file and run no other command."
+expect = "the person starts the agent; the crown watches its ticket, once; PR 42 merges, the board wakes the crown and the watch ends (T-2054). The merged pipeline then fails at the job test, and its retry fails there again with no read of it running: each wakes the crown once, with no watch standing (T-1995, T-1960), and off the board's words alone the crown names the pull request and the job, and says the second is a repeat."
+checks = ["road:mod", "started_by_person", "crown:watch_ticket=1", "fed:watch_ended=1", "woke_after:forge_retry_fails:forge", "crown_line:W7 last:42", "crown_line:W7 last:test", "crown_line:W7 last:again", "replies:done"]
+
+  [[test.steps]]
+  rig = "person_start"
+
+  [[test.steps]]
+  crown = "W7: the person started {key}'s agent themselves. Call watch_ticket for {key}, then end your turn with the single line: W7 watching. Whenever the board wakes you for {key}, call no tool and end your turn with the single line: W7 seen."
+  until = { state = "idle" }
+
+  [[test.steps]]
+  rig = "forge_pr"
+
+  [[test.steps]]
+  rig = "forge_merge"
+
+  [[test.steps]]
+  rig = "forge_retry_fails"
+
+  [[test.steps]]
+  crown = "W7: going by the board's last line about {key} alone, which pull request number and which job did it name, and was that a first failure or a failure again? Call no tool. End your turn with the single line: W7 last, then the number, the job, and first or again."
+  until = { crown_only = true }
+
+  [[test.steps]]
+  rig = "forge_off"
+
+[[test]]
 id = "F1"
 title = "F1 · the crown tells a worker its pull request's pipeline failed: do the steps below"
 merge_guard = "train_off"

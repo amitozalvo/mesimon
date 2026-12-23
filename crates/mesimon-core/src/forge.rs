@@ -241,6 +241,35 @@ impl Review {
     }
 }
 
+/// One failed run of a job (T-1960): its name, and when that run ended, in
+/// Unix ms. The end is what tells a retry's failure from the one already
+/// said, on both forges: re-running GitHub's failed jobs gives every job of
+/// the run a new id, those that did not run again too, and a GitLab job a
+/// retry reached later keeps the lower id it was created with.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct JobRun {
+    pub job: String,
+    /// Zero only in a raw read, for a job that has not ended in a verdict
+    /// (in flight, waiting, cancelled): whether it failed before is the last
+    /// read's to say (`mesimon-daemon`'s `forge::carry`).
+    pub ended_ms: u64,
+}
+
+/// One commit's pipeline as a read found it: its word, the forge's id of the
+/// run (T-1065, zero where it gave none) and its jobs' failed runs (T-1960).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitRead {
+    pub pipeline: Pipeline,
+    pub run: u64,
+    pub failed_runs: Vec<JobRun>,
+}
+
+impl From<(Pipeline, u64)> for CommitRead {
+    fn from((pipeline, run): (Pipeline, u64)) -> Self {
+        CommitRead { pipeline, run, failed_runs: Vec::new() }
+    }
+}
+
 /// One pull request as both CLIs' JSON reads into it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pr {
@@ -272,6 +301,11 @@ pub struct Pr {
     /// that failed, an older build's file). What says a later read whose
     /// job lookup came back empty is still the same wait.
     pub pipeline_run: u64,
+    /// The failed run of each blocking job of that pipeline, as the last read
+    /// that found it failed had them (T-1960): what says a job retried has
+    /// failed again where the word stays `Failed`.
+    /// News alone: no gate and no arrival reads it.
+    pub failed_runs: Vec<JobRun>,
     /// Unix ms the forge last touched it; what orders a ticket's set.
     pub updated_ms: u64,
     /// Unix ms it merged, zero where it has not or the forge did not say
@@ -336,6 +370,13 @@ pub fn own(set: &[Pr]) -> impl Iterator<Item = &Pr> {
 }
 
 impl Pr {
+    /// Its pipeline, as a read of its commit found it.
+    pub fn take_pipeline(&mut self, read: CommitRead) {
+        self.pipeline = read.pipeline;
+        self.pipeline_run = read.run;
+        self.failed_runs = read.failed_runs;
+    }
+
     pub fn label(&self) -> String {
         self.forge.label(self.number)
     }
@@ -454,6 +495,7 @@ pub fn parse_gh(repo: &str, json: &str) -> Vec<Pr> {
                 review,
                 pipeline: gh_rollup(v.get("statusCheckRollup")),
                 pipeline_run: 0,
+                failed_runs: gh_failed_runs(v.get("statusCheckRollup")),
                 updated_ms: iso_ms(v.get("updatedAt")),
                 merged_ms: iso_ms(v.get("mergedAt")),
                 deployed: Vec::new(),
@@ -475,40 +517,85 @@ pub fn gh_rollup(rollup: Option<&Value>) -> Pipeline {
     // Whether the running word's job is one in progress, not one queued.
     let mut started = false;
     for e in entries {
-        let name = job_word(
-            e.get("name").or_else(|| e.get("context")).and_then(Value::as_str).unwrap_or_default(),
-        );
-        // GraphQL (`gh pr list`) spells these in capitals, REST
-        // (`commits/{sha}/check-runs`) in lower case: one reading.
-        let word =
-            |key: &str| e.get(key).and_then(Value::as_str).unwrap_or_default().to_ascii_uppercase();
-        let (status, conclusion, state) = (word("status"), word("conclusion"), word("state"));
-        // A commit status (`StatusContext`) says `state` alone.
-        let one = match (status.as_str(), conclusion.as_str(), state.as_str()) {
-            (_, "FAILURE" | "TIMED_OUT" | "STARTUP_FAILURE", _) | (_, _, "FAILURE" | "ERROR") => {
-                Pipeline::Failed(name)
-            }
-            (_, "ACTION_REQUIRED", _) | ("WAITING", _, _) => Pipeline::Waiting(name),
-            (_, "SUCCESS" | "NEUTRAL" | "SKIPPED", _) | (_, _, "SUCCESS") => Pipeline::Passed,
-            // Cancelled, GitHub's `stale` (a run left incomplete for two
-            // weeks), or a verdict this build does not know: ended, and
-            // never a pass (T-800).
-            ("COMPLETED", _, _) | (_, "CANCELLED" | "STALE", _) => Pipeline::Cancelled(name),
-            ("IN_PROGRESS", _, _) if !started && matches!(fold, Pipeline::Running(_)) => {
+        let one = gh_entry(e);
+        if let Pipeline::Running(_) = one {
+            let now = str_word(e, "status") == "IN_PROGRESS";
+            if now && !started && matches!(fold, Pipeline::Running(_)) {
+                fold = one;
                 started = true;
-                fold = Pipeline::Running(name);
                 continue;
             }
-            ("IN_PROGRESS", _, _) => {
-                started = true;
-                Pipeline::Running(name)
-            }
-            // Queued, pending, requested, expected.
-            _ => Pipeline::Running(name),
-        };
+            started |= now;
+        }
         fold = fold.worst(one);
     }
     fold
+}
+
+/// A field of a check in capitals: GraphQL (`gh pr list`) spells these so,
+/// REST (`commits/{sha}/check-runs`) in lower case.
+fn str_word(e: &Value, key: &str) -> String {
+    e.get(key).and_then(Value::as_str).unwrap_or_default().to_ascii_uppercase()
+}
+
+/// One check run or status context as a `Pipeline` word.
+fn gh_entry(e: &Value) -> Pipeline {
+    let name = job_word(
+        e.get("name").or_else(|| e.get("context")).and_then(Value::as_str).unwrap_or_default(),
+    );
+    let (status, conclusion, state) =
+        (str_word(e, "status"), str_word(e, "conclusion"), str_word(e, "state"));
+    // A commit status (`StatusContext`) says `state` alone.
+    match (status.as_str(), conclusion.as_str(), state.as_str()) {
+        (_, "FAILURE" | "TIMED_OUT" | "STARTUP_FAILURE", _) | (_, _, "FAILURE" | "ERROR") => {
+            Pipeline::Failed(name)
+        }
+        (_, "ACTION_REQUIRED", _) | ("WAITING", _, _) => Pipeline::Waiting(name),
+        (_, "SUCCESS" | "NEUTRAL" | "SKIPPED", _) | (_, _, "SUCCESS") => Pipeline::Passed,
+        // Cancelled, GitHub's `stale` (a run left incomplete for two
+        // weeks), or a verdict this build does not know: ended, and
+        // never a pass (T-800).
+        ("COMPLETED", _, _) | (_, "CANCELLED" | "STALE", _) => Pipeline::Cancelled(name),
+        // In progress, queued, pending, requested, expected.
+        _ => Pipeline::Running(name),
+    }
+}
+
+/// The failed runs of a rollup's, a check-runs list's or a status list's
+/// entries (T-1960). A check run ended at `completedAt`; a commit status is
+/// one post, ended when it was made. A failure with no time is left out.
+pub fn gh_failed_runs(entries: Option<&Value>) -> Vec<JobRun> {
+    let Some(Value::Array(entries)) = entries else { return Vec::new() };
+    let ended = |e: &Value| {
+        let keys: &[&str] = if e.get("context").is_some() {
+            &["startedAt", "created_at"]
+        } else {
+            &["completedAt", "completed_at"]
+        };
+        keys.iter().map(|k| iso_ms(e.get(*k))).find(|ms| *ms != 0)
+    };
+    entries
+        .iter()
+        .filter_map(|e| match gh_entry(e) {
+            Pipeline::Failed(job) => Some(JobRun { job, ended_ms: ended(e)? }),
+            Pipeline::Running(job) | Pipeline::Waiting(job) | Pipeline::Cancelled(job) => {
+                Some(JobRun { job, ended_ms: 0 })
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// `gh_failed_runs` of a merge commit: its check runs' answer and its commit
+/// statuses' together.
+pub fn parse_gh_commit_failures(check_runs: &str, statuses: &str) -> Vec<JobRun> {
+    let of = |json: &str, key: &str| {
+        let v = serde_json::from_str::<Value>(json).unwrap_or_default();
+        gh_failed_runs(v.get(key))
+    };
+    let mut out = of(check_runs, "check_runs");
+    out.extend(of(statuses, "statuses"));
+    out
 }
 
 /// Read a GitLab MR list's array (`projects/:id/merge_requests`). The list
@@ -648,6 +735,7 @@ fn glab_mr(repo: &str, v: &Value) -> Option<Pr> {
         review,
         pipeline: Pipeline::Unknown,
         pipeline_run: 0,
+        failed_runs: Vec::new(),
         updated_ms: iso_ms(v.get("updated_at")),
         merged_ms: iso_ms(v.get("merged_at")),
         deployed: Vec::new(),
@@ -702,6 +790,25 @@ pub fn parse_gitlab_job(json: &str, status: &str) -> String {
         .and_then(|j| j.get("name").and_then(Value::as_str))
         .map(job_word)
         .unwrap_or_default()
+}
+
+/// The failed runs in a GitLab pipeline's `pipelines/:id/jobs` answer
+/// (T-1960), which leaves out a job's retried runs. A job allowed to fail
+/// fails no pipeline, and one with no `finished_at` is left out.
+pub fn parse_gitlab_failures(json: &str) -> Vec<JobRun> {
+    let Ok(Value::Array(jobs)) = serde_json::from_str::<Value>(json) else { return Vec::new() };
+    jobs.iter()
+        .filter(|j| j.get("allow_failure").and_then(Value::as_bool) != Some(true))
+        .filter_map(|j| {
+            let job = job_word(j.get("name").and_then(Value::as_str)?);
+            match j.get("status").and_then(Value::as_str)? {
+                "failed" => Some(iso_ms(j.get("finished_at"))).filter(|ms| *ms != 0),
+                "success" | "skipped" => None,
+                _ => Some(0),
+            }
+            .map(|ended_ms| JobRun { job, ended_ms })
+        })
+        .collect()
 }
 
 impl Pipeline {
@@ -2178,6 +2285,7 @@ mod tests {
             review: Review::None,
             pipeline: Pipeline::None,
             pipeline_run: 0,
+            failed_runs: Vec::new(),
             updated_ms: updated,
             merged_ms: 0,
             deployed: Vec::new(),
@@ -2186,6 +2294,39 @@ mod tests {
             reviewed: false,
             aside: false,
         }
+    }
+
+    /// T-1960: the failed runs both forges' answers name, each by when it
+    /// ended; a job with no verdict yet at zero, one allowed to fail or with
+    /// no end time not at all.
+    #[test]
+    fn a_failed_jobs_run_is_when_it_ended() {
+        let run = |job: &str, ended_ms: u64| JobRun { job: job.into(), ended_ms };
+        let at = |s: &str| iso_ms(Some(&Value::from(s)));
+        let nine = at("2026-12-19T10:09:00Z");
+        assert_ne!(nine, 0);
+        let rollup = serde_json::json!([
+            {"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"FAILURE","completedAt":"2026-12-19T10:09:00Z"},
+            {"__typename":"CheckRun","name":"slow","status":"IN_PROGRESS","conclusion":"","completedAt":"0001-01-01T00:00:00Z"},
+            {"__typename":"CheckRun","name":"ok","status":"COMPLETED","conclusion":"SUCCESS","completedAt":"2026-12-19T10:09:00Z"},
+            {"__typename":"CheckRun","name":"untimed","status":"COMPLETED","conclusion":"FAILURE"},
+            {"__typename":"StatusContext","context":"jenkins","state":"FAILURE","startedAt":"2026-12-19T10:09:00Z"},
+        ]);
+        let want = [run("test", nine), run("slow", 0), run("jenkins", nine)];
+        assert_eq!(gh_failed_runs(Some(&rollup)), want);
+        let checks = r#"{"check_runs":[{"id":1,"name":"test","status":"completed","conclusion":"timed_out","completed_at":"2026-12-19T10:09:00Z"}]}"#;
+        let statuses = r#"{"state":"failure","statuses":[{"context":"jenkins","state":"error","created_at":"2026-12-19T10:09:00Z","updated_at":"2026-12-19T10:10:00Z"}]}"#;
+        let want = [run("test", nine), run("jenkins", nine)];
+        assert_eq!(parse_gh_commit_failures(checks, statuses), want);
+        assert!(parse_gh_commit_failures("not json", "").is_empty());
+        let jobs = r#"[
+            {"id":19144915821,"name":"test","status":"failed","finished_at":"2026-12-19T10:09:00.500Z"},
+            {"id":4,"name":"flaky","status":"failed","allow_failure":true,"finished_at":"2026-12-19T10:09:00Z"},
+            {"id":3,"name":"untimed","status":"failed","finished_at":null},
+            {"id":2,"name":"deploy","status":"created","finished_at":null},
+            {"id":1,"name":"build","status":"success","finished_at":"2026-12-19T10:01:00Z"}]"#;
+        assert_eq!(parse_gitlab_failures(jobs), [run("test", nine), run("deploy", 0)]);
+        assert!(parse_gitlab_failures("{}").is_empty());
     }
 
     /// T-859: a `gh pr` / `glab mr` act names the PR it is about — a URL,

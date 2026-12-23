@@ -1516,6 +1516,12 @@ pub struct Daemon {
     /// forge pass left to the flags' line (`crownwake::QueuedLanding`). Kept
     /// in `crown.json`, as the queue is not.
     crown_watch_queued: Tracked<std::collections::BTreeMap<ulid::Ulid, crownwake::QueuedLanding>>,
+    /// The merged pull requests of each ticket whose watch ended (T-1995):
+    /// their forge news alone, a deployment or their merged pipeline's, is
+    /// still the crown's (`crownwake::follow_watch`). An entry goes with a
+    /// new watch, `unwatch`, the ticket leaving the board, the row turned off
+    /// and the crown. Kept in `crown.json`.
+    crown_followed: Tracked<std::collections::BTreeMap<ulid::Ulid, crownwake::Followed>>,
     /// A forge pass's lines are being heard: no watch ends before the last.
     forge_hearing: bool,
     /// Tickets the crown holds out of the merge train (T-919,
@@ -3044,6 +3050,7 @@ impl Daemon {
             crown_expects: Default::default(),
             held: crate::movegate::HeldMoves::default(),
             crown_watched: Default::default(),
+            crown_followed: Default::default(),
             crown_watch_merged: Default::default(),
             crown_watch_queued: Default::default(),
             forge_hearing: false,
@@ -12897,7 +12904,11 @@ impl Daemon {
                     return Response::Err { message: format!("denied: {reason}") };
                 }
                 let word = if unwatch {
-                    if !self.crown_watched.remove(&target) {
+                    let followed = self.crown_followed.contains_key(&target);
+                    if followed {
+                        self.crown_followed.remove(&target);
+                    }
+                    if !self.crown_watched.remove(&target) && !followed {
                         return Response::Err { message: format!("{key} is not watched") };
                     }
                     self.hold_unwatched_sends(target);
@@ -12916,6 +12927,7 @@ impl Daemon {
                     // before any, is none of this one's, a landing the
                     // tick has yet to say included: it is said all the same.
                     if self.crown_watched.insert(target) {
+                        self.crown_followed.remove(&target);
                         self.crown_watch_merged.remove(&target);
                         self.crown_watch_queued.remove(&target);
                         if self.crown_landed.contains(&target) {
@@ -14075,6 +14087,9 @@ impl Daemon {
         for seat in self.hand_seats(id) {
             self.retire_open_hand(seat);
             self.forget_told_hand(seat);
+        }
+        if self.crown_followed.contains_key(&id) {
+            self.crown_followed.remove(&id);
         }
         if self.crown_watched.remove(&id) {
             self.hold_unwatched_sends(id);
@@ -24173,7 +24188,8 @@ impl Daemon {
             |b| &mut b.crown_watches,
             on,
             |d| {
-                if !on && !d.crown_watched.is_empty() {
+                if !on && !(d.crown_watched.is_empty() && d.crown_followed.is_empty()) {
+                    d.crown_followed.clear();
                     for id in std::mem::take(&mut d.crown_watched) {
                         d.hold_unwatched_sends(id);
                     }
@@ -26796,13 +26812,20 @@ impl Daemon {
                         words.push(closed);
                     }
                 }
+                // A watch that ended still hears the merges it had (T-1995),
+                // and of the ticket nothing else.
+                let followed = self.crown_follows(t);
+                if followed {
+                    words = self.followed_news(t, before, &set, &edge, sample.reads_envs);
+                }
                 if !words.is_empty() {
-                    let merged = !heard.landed.is_empty();
+                    let merged = !followed && !heard.landed.is_empty();
                     news.push(crownwake::ForgeNews {
                         worker: t,
                         words: words.join(", "),
                         late,
                         merged,
+                        followed,
                     });
                 }
                 // An opening is said on the wake of the turn that opened
@@ -33488,6 +33511,7 @@ mod done_gate_leg_tests {
             review: Default::default(),
             pipeline: Pipeline::None,
             pipeline_run: 0,
+            failed_runs: Vec::new(),
             updated_ms: 1,
             merged_ms: 0,
             deployed: Vec::new(),

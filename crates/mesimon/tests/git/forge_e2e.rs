@@ -5395,8 +5395,8 @@ fn a_pr_create_is_read_mid_turn_and_at_a_gated_turn_end() {
 }
 
 /// T-1043: a merged pipeline's pass is news on a board reading no
-/// environment, on both forges. Failure still wakes; a young failed run's
-/// retry passes, once. An environment's deployment replaces that pass news.
+/// environment, on both forges. Failure still wakes, and once more where its
+/// retry fails too (T-1960); a young failed run's retry passes, once. An environment's deployment replaces that pass news.
 fn merged_pipeline_news(gitlab: bool, environment: bool, outage: bool) {
     let name = format!("forge_merged_pass_{gitlab}_{environment}_{outage}");
     let (stub_dir, path_var) = gh_stub(&name);
@@ -5463,7 +5463,8 @@ fn merged_pipeline_news(gitlab: bool, environment: bool, outage: bool) {
     let k = crowned(&h, &mut c);
     let label = if gitlab { "!1" } else { "#42" };
     let said = || std::fs::read_to_string(h.dir.join("got.txt")).unwrap_or_default();
-    let pipeline = |status: &str| {
+    // `ended` is when the job's run did: what a retry's differs by.
+    let pipeline_at = |status: &str, ended: &str| {
         if gitlab {
             write(
                 &pipelines.with_extension(&k.tip),
@@ -5471,7 +5472,7 @@ fn merged_pipeline_news(gitlab: bool, environment: bool, outage: bool) {
             );
             write(
                 &pipelines.with_extension("jobs"),
-                &format!(r#"[{{"name":"test","status":"{status}"}}]"#),
+                &format!(r#"[{{"name":"test","status":"{status}","finished_at":"{ended}"}}]"#),
             );
         } else {
             let (state, conclusion) = match status {
@@ -5483,11 +5484,12 @@ fn merged_pipeline_news(gitlab: bool, environment: bool, outage: bool) {
             write(
                 &pipelines,
                 &format!(
-                    r#"{{"check_runs":[{{"name":"test","status":"{state}","conclusion":{conclusion}}}]}}"#
+                    r#"{{"check_runs":[{{"name":"test","status":"{state}","conclusion":{conclusion},"completed_at":"{ended}"}}]}}"#
                 ),
             );
         }
     };
+    let pipeline = |status: &str| pipeline_at(status, "2026-12-19T10:01:00Z");
     std::thread::sleep(Duration::from_millis(1500));
     pipeline("running");
     let merged = if gitlab {
@@ -5508,6 +5510,12 @@ fn merged_pipeline_news(gitlab: bool, environment: bool, outage: bool) {
         pipeline("failed");
         wait_until(Duration::from_secs(20), "the merged pipeline failure wake", || {
             said().contains(&format!("pipeline failed {label}: test"))
+        });
+        h.one_turn(&mut c, k.crown);
+        // Retried, and failed again between two reads (T-1960).
+        pipeline_at("failed", "2026-12-19T10:09:00Z");
+        wait_until(Duration::from_secs(20), "the retry's failure wake", || {
+            said().contains(&format!("pipeline failed again {label}: test"))
         });
         h.one_turn(&mut c, k.crown);
     } else {
@@ -5554,6 +5562,12 @@ fn merged_pipeline_news(gitlab: bool, environment: bool, outage: bool) {
     assert_eq!(said().matches(&format!("{news} {label}")).count(), 1, "{}", said());
     assert_eq!(
         said().matches(&format!("pipeline failed {label}: test")).count(),
+        usize::from(!outage),
+        "{}",
+        said()
+    );
+    assert_eq!(
+        said().matches(&format!("pipeline failed again {label}: test")).count(),
         usize::from(!outage),
         "{}",
         said()

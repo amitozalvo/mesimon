@@ -4653,6 +4653,9 @@ responses = [{{kind = "answer", text = "{choice}", note = "{extra}", revision = 
                 record["failures"].append("the worker has no worktree branch to open a PR from")
                 return False
             d = self.forge_stub()
+            # A case that failed before its `forge_off` left its checks.
+            with open(os.path.join(d, "checks.json"), "w") as f:
+                f.write('{"check_runs":[]}')
             self.forge_branch = branch
             self.write_pr(d, branch, "OPEN", "running")
             env = self.forge_env(d)
@@ -4932,6 +4935,31 @@ responses = [{{kind = "answer", text = "{choice}", note = "{extra}", revision = 
                 record["failures"].append(f"the board never woke the crown for {what}")
                 return False
             return self.crown_turn_on(wake, record)
+        if what == "forge_retry_fails":
+            # The merged PR's own pipeline fails at `test`, is retried and
+            # fails there again with no read of it running (T-1960), after
+            # the merge ended the crown's watch (T-1995). Each is one wake.
+            record.setdefault("step_ms", {})[what] = int(time.time() * 1000)
+            # Merged today: a failure a day past its merge is not read again.
+            d = self.forge_stub()
+            write_prs_file(d, [pr_json(
+                42, self.forge_branch, self.tip(self.forge_branch), "MERGED", ROLLUPS["passed"],
+                at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))])
+            checks = os.path.join(d, "checks.json")
+            for run, ended in ((101, "2026-10-13T06:05:00Z"), (109, "2026-10-13T06:15:00Z")):
+                mark = len(self.feed_lines)
+                with open(checks + ".tmp", "w") as f:
+                    json.dump({"check_runs": [{"id": run, "name": "test", "status": "completed",
+                                               "conclusion": "failure", "completed_at": ended}]}, f)
+                os.replace(checks + ".tmp", checks)
+                wake = self.forge_wake(test, mark)
+                record["wakes"].append(wake.get("cause") if wake else "none came")
+                if not wake:
+                    record["failures"].append(f"the board never woke the crown for the failure at {ended}")
+                    return False
+                if not self.crown_turn_on(wake, record):
+                    return False
+            return True
         if what == "forge_later_news":
             # A second PR on the merged ticket (T-1071): it opens running,
             # which is no news; its pipeline passes, which is the forge's

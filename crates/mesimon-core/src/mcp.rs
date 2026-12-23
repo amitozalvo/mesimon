@@ -314,8 +314,9 @@ pub const CROWN_WAKES: &str = concat!(
      ask of its own, asked then reading it and earlier the one still out. A steer leaves an \
      earlier submitted prompt in place; the board has no recall for it. \
      Other news from a ticket a person started wakes this session once watch_ticket watches it or \
-     hold_ticket holds it; while watched, sleep_agent parks its agent as one this session \
-     started. A ticket with no agent that carries a pull request (one \
+     hold_ticket holds it, and a watch a merge ended leaves the forge's news of what merged; \
+     while watched, sleep_agent parks its agent as one this session started. \
+     A ticket with no agent that carries a pull request (one \
      this session opened and named under its Summary) wakes this session for the forge's news \
      and the merge the same way, with no watch asked. \
      A ticket, this one included, can hold helpers beside its agent: start_agent with helper \
@@ -1452,15 +1453,16 @@ pub fn tools() -> Vec<Value> {
                             it delivers, finishes a turn, raises its hand or is merged, as \
                             for an agent the crown started; the watch ends when, \
                             after a merge under it, none of get_ticket's prs is still \
-                            open, or with unwatch. Its agent gets ask_agent's words and \
-                            sleep_agent's park as one the crown started does, nothing \
-                            more; its question or plan stays the person's. A loop that polls holds the merge train \
+                            open, or with unwatch. Its merged prs' deploys and failed \
+                            pipelines wake it after. Its agent gets ask_agent's words and \
+                            sleep_agent's park as one the crown started does; its question \
+                            or plan stays the person's. A loop that polls holds the merge train \
                             and the wake.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "key": { "type": "string" },
-                    "unwatch": { "type": "boolean", "description": "Optional. True stops watching." },
+                    "unwatch": { "type": "boolean", "description": "True stops watching." },
                     "seen": { "type": "string" },
                 },
                 "required": ["key", "seen"],
@@ -4849,6 +4851,8 @@ mod tests {
             "delivers, finishes a turn, raises its hand or is merged",
             "ends when, after a merge under it, none of get_ticket's prs is still open, or with unwatch",
             "A loop that polls holds the merge train and the wake",
+            // T-1995: what the end of a watch leaves the crown.
+            "Its merged prs' deploys and failed pipelines wake it after",
         ] {
             assert!(description.contains(words), "watch_ticket says {words:?}");
         }

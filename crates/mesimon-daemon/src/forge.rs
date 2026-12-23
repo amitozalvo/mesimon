@@ -28,7 +28,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use mesimon_core::command::Notice;
-use mesimon_core::forge::{self, Facts, Forge, Pipeline, Pr, PrState, Remote, Review};
+use mesimon_core::forge::{
+    self, CommitRead, Facts, Forge, JobRun, Pipeline, Pr, PrState, Remote, Review,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::paths::{FileStamp, Paths};
@@ -478,6 +480,14 @@ pub struct Edge {
     /// The set's pipeline turned failed: the job's word, empty where the
     /// forge named none.
     pub failed: Option<String>,
+    /// Merged PRs, by label, whose merge commit's pipeline turned failed
+    /// where `failed` does not say it (T-1960), with the job: said per PR, as
+    /// a wait is (`stopped`), beside an open PR or another repository's
+    /// merge that failed before.
+    pub merged_failed: Vec<(String, String)>,
+    /// PRs, by label, a new run of a job failed on where the last read had
+    /// failed too (T-1960, `failed_again`), with the job.
+    pub failed_again: Vec<(String, String)>,
     /// The open PRs' pipeline stopped on a person at a job it was not
     /// stopped on before: the job's word, empty where the forge named none.
     /// A merged PR's wait is its own (`stopped`).
@@ -522,7 +532,8 @@ impl Edge {
     /// deploy:production !1`, `deployed to staging !1`, `acme/app has no
     /// staging` (with the arrival it was not waited for, T-2052), `conflict !1`,
     /// `conflict cleared !1`, `review approved !1`, `changes requested !1`,
-    /// `pipeline failed !1: test-linux`, in the forge's order: merged, then
+    /// `pipeline failed !1: test-linux`, `pipeline failed again !1:
+    /// test-linux` (a retry's, T-1960), in the forge's order: merged, then
     /// the pipelines, then deployed, then waiting (T-769, T-782) — a merge
     /// commit's deployment ran before the job its pipeline now waits on.
     /// Never an opening, which wakes no one by itself: the worker's turn
@@ -547,6 +558,8 @@ impl Edge {
                 |p: &Pr| matches!(p.pipeline, Pipeline::Failed(_)) && (!open || p.state.is_open());
             out.push(failed_words(&labels(&failing), job));
         }
+        out.extend(self.merged_failed.iter().map(|(label, job)| failed_words(label, job)));
+        out.extend(self.failed_again.iter().map(|(label, job)| failed_again_words(label, job)));
         if self.passed {
             out.push(format!("pipeline passed{}", tail(labels(&|p| p.state.is_open()))));
         }
@@ -840,6 +853,57 @@ impl Deferred {
     }
 }
 
+/// Whether two readings of one PR are of one commit's pipeline: both open at
+/// one head, or both merged as one commit, the commit known.
+fn same_commit(o: &Pr, p: &Pr) -> bool {
+    let commit = |p: &Pr| match p.state {
+        PrState::Open | PrState::Draft => p.head_oid.clone(),
+        PrState::Merged => p.merge_oid.clone(),
+        PrState::Closed => String::new(),
+    };
+    let at = commit(p);
+    !at.is_empty() && o.state.is_open() == p.state.is_open() && commit(o) == at
+}
+
+/// The failed runs of `p`'s pipeline as they stand after the last read, `o`
+/// (T-1960): those of the last read that found it failed, until it passes.
+/// Under any other word they stand as they were. A job that failed anew while
+/// another still runs is no news yet, and taken in there it would be none
+/// when the pipeline fails. In a failed pipeline, a job with no verdict yet,
+/// or at an older run than the last read had (an answer begun earlier and
+/// landing later), keeps its last run. Two jobs of one name are two runs. A
+/// failed read that names none (its jobs call failed) forgets none.
+fn keep_failed_runs(o: Option<&Pr>, p: &mut Pr) {
+    let last =
+        o.filter(|o| same_commit(o, p)).map(|o| o.failed_runs.as_slice()).unwrap_or_default();
+    match p.pipeline {
+        Pipeline::Failed(_) if !p.failed_runs.is_empty() => {}
+        Pipeline::Passed | Pipeline::None => return p.failed_runs.clear(),
+        _ => return p.failed_runs = last.to_vec(),
+    }
+    let mut left: Vec<&JobRun> = last.iter().filter(|r| !p.failed_runs.contains(r)).collect();
+    for run in &mut p.failed_runs {
+        if let Some(i) = left.iter().position(|l| l.job == run.job && l.ended_ms > run.ended_ms) {
+            *run = left.remove(i).clone();
+        }
+    }
+    p.failed_runs.retain(|r| r.ended_ms != 0);
+}
+
+/// The job a retry failed at since the last read, `o` (T-1960): a run that
+/// ended after every failed one `o` had, where one of those is gone, its job
+/// run anew or passed. A pipeline's first run failing one job after another
+/// takes none away, and is the one failure already said.
+fn failed_again(o: &Pr, p: &Pr) -> Option<String> {
+    if !matches!(p.pipeline, Pipeline::Failed(_)) || !same_commit(o, p) {
+        return None;
+    }
+    let newest = o.failed_runs.iter().map(|r| r.ended_ms).max()?;
+    let gone = o.failed_runs.iter().any(|r| !p.failed_runs.contains(r));
+    let run = p.failed_runs.iter().find(|r| r.ended_ms > newest)?;
+    gone.then(|| run.job.clone())
+}
+
 /// The edge between two reads of one ticket's set. `held` is every PR, by
 /// repository and number, the ticket's reads held before this one
 /// (`State::held`): an open PR outside it is newly bound, and brings its
@@ -879,7 +943,55 @@ pub fn edge(old: &[Pr], new: &[Pr], held: &[(String, u64)], reads_envs: bool) ->
         .filter_map(|p| was(p).filter(|o| o.state.is_open()).map(|o| (o, p)))
         .collect();
     let verdict = |r: Review| matches!(r, Review::Approved | Review::ChangesRequested);
+    // The PRs a failure of the set is about, as `news` names them. Not one of
+    // them failed since where each stood merged and failed in the same runs:
+    // the last open PR merging brought theirs to the front, said when it
+    // happened (T-1960).
+    let open = new.iter().any(|p| p.state.is_open());
+    let failing =
+        |p: &Pr| matches!(p.pipeline, Pipeline::Failed(_)) && (!open || p.state.is_open());
+    let stood = |p: &Pr| {
+        was(p).is_some_and(|o| {
+            p.state == PrState::Merged
+                && same_commit(o, p)
+                && matches!(o.pipeline, Pipeline::Failed(_))
+                && !p.failed_runs.is_empty()
+                && o.failed_runs == p.failed_runs
+        })
+    };
+    let failed = match &now {
+        Pipeline::Failed(job)
+            if !matches!(then, Pipeline::Failed(_))
+                && !new.iter().filter(|p| failing(p)).all(stood) =>
+        {
+            Some(job.clone())
+        }
+        _ => None,
+    };
+    // What the set's own line does not say, per PR.
+    let apart = |p: &&Pr| failed.is_none() || !failing(p);
+    let again = |p: &Pr| was(p).and_then(|o| failed_again(o, p));
     Edge {
+        merged_failed: new
+            .iter()
+            .filter(|p| p.state == PrState::Merged && !p.merge_oid.is_empty())
+            .filter(|p| again(p).is_none())
+            .filter(apart)
+            .filter(|p| {
+                was(p).is_some_and(|o| {
+                    !(same_commit(o, p) && matches!(o.pipeline, Pipeline::Failed(_)))
+                })
+            })
+            .filter_map(|p| match &p.pipeline {
+                Pipeline::Failed(job) => Some((p.label(), job.clone())),
+                _ => None,
+            })
+            .collect(),
+        failed_again: new
+            .iter()
+            .filter(apart)
+            .filter_map(|p| Some((p.label(), again(p)?)))
+            .collect(),
         opened: fresh.iter().filter(|p| !p.reviewed).map(|p| p.label()).collect(),
         bound: fresh
             .iter()
@@ -916,10 +1028,7 @@ pub fn edge(old: &[Pr], new: &[Pr], held: &[(String, u64)], reads_envs: bool) ->
             .iter()
             .flat_map(|p| newly_reached(old, p).map(|e| (p.label(), e.clone())))
             .collect(),
-        failed: match &now {
-            Pipeline::Failed(job) if !matches!(then, Pipeline::Failed(_)) => Some(job.clone()),
-            _ => None,
-        },
+        failed,
         waiting: match &now_open {
             Pipeline::Waiting(job) if then_open != now_open => Some(job.clone()),
             _ => None,
@@ -1354,10 +1463,10 @@ pub fn sample(prepared: Prepared, now_ms: u64) -> Sample {
             if !pr.state.is_open() {
                 // Merged or closed after all: `merged_reads` reads the
                 // merge commit's pipeline, never the head's.
-                pr.pipeline = Pipeline::Unknown;
+                pr.take_pipeline((Pipeline::Unknown, 0).into());
                 continue;
             }
-            (pr.pipeline, pr.pipeline_run) = one.head(r, pr.number, &pr.head_oid, head);
+            pr.take_pipeline(one.head(r, pr.number, &pr.head_oid, head));
         }
         if read {
             // A read's state and time reorder the set, and a closed one
@@ -1371,7 +1480,7 @@ pub fn sample(prepared: Prepared, now_ms: u64) -> Sample {
             now_ms,
             |pr| match readers.of(pr) {
                 Some(r) => commit_pipeline(r, &pr.merge_oid, &pr.target_ref),
-                None => (Pipeline::Unknown, 0),
+                None => (Pipeline::Unknown, 0).into(),
             },
             |pr| {
                 let Some(r) = readers.of(pr) else { return Vec::new() };
@@ -1489,11 +1598,11 @@ pub fn keep_waiting_jobs(held: &[Pr], set: &mut [Pr]) {
 /// whether a deployed commit carries the PR's merge commit, asked of git
 /// here (`forge::deployed_after`). A batched deploy can come days after an
 /// old PR merged, and a rollback can take one back, so no PR settles.
-pub fn merged_reads(
+pub fn merged_reads<R: Into<CommitRead>>(
     set: &mut [Pr],
     q: &Query,
     now_ms: u64,
-    mut pipeline: impl FnMut(&Pr) -> (Pipeline, u64),
+    mut pipeline: impl FnMut(&Pr) -> R,
     mut environments: impl FnMut(&Pr) -> Vec<forge::EnvRead>,
     mut carries: impl FnMut(&Pr, &str) -> Option<bool>,
 ) {
@@ -1501,7 +1610,7 @@ pub fn merged_reads(
         forge::read_merges(set).iter().map(|p| (p.url.clone(), p.repo.clone(), p.number)).collect();
     for pr in set.iter_mut().filter(|p| p.state == PrState::Merged) {
         if pr.merge_oid.is_empty() {
-            (pr.pipeline, pr.pipeline_run) = (Pipeline::Unknown, 0);
+            pr.take_pipeline((Pipeline::Unknown, 0).into());
             continue;
         }
         let superseded =
@@ -1515,21 +1624,23 @@ pub fn merged_reads(
             Some((p, run)) => (Some(p), *run),
             None => (None, 0),
         };
-        (pr.pipeline, pr.pipeline_run) = match last {
-            Some(p @ Pipeline::Passed) => (p.clone(), last_run),
-            Some(p @ (Pipeline::Failed(_) | Pipeline::Cancelled(_))) if !young => {
-                (p.clone(), last_run)
+        // Its failed runs too, by the set's last read (`keep_failed_runs`).
+        let kept = |p: &Pipeline| CommitRead::from((p.clone(), last_run));
+        let read = match last {
+            Some(p @ Pipeline::Passed) => kept(p),
+            Some(p @ (Pipeline::Failed(_) | Pipeline::Cancelled(_))) if !young => kept(p),
+            _ if live => {
+                let read: CommitRead = pipeline(pr).into();
+                match last {
+                    _ if read.pipeline != Pipeline::Unknown => read,
+                    Some(p) => kept(p),
+                    None => (Pipeline::Unknown, 0).into(),
+                }
             }
-            _ if live => match pipeline(pr) {
-                (Pipeline::Unknown, _) => match last {
-                    Some(p) => (p.clone(), last_run),
-                    None => (Pipeline::Unknown, 0),
-                },
-                read => read,
-            },
-            Some(p) => (p.clone(), last_run),
-            None => (Pipeline::Unknown, 0),
+            Some(p) => kept(p),
+            None => (Pipeline::Unknown, 0).into(),
         };
+        pr.take_pipeline(read);
         let was = q.deployed.get(&key).cloned().unwrap_or_default();
         if q.envs.is_empty() {
             pr.deployed = was;
@@ -1863,7 +1974,7 @@ struct OneReads {
     gitlab: HashMap<(Remote, u64), Result<forge::MrRead, Missing>>,
     github: HashMap<(Remote, u64), Result<Pr, Missing>>,
     /// An open MR's head pipeline, by repository, number and head.
-    heads: HashMap<(Remote, u64, String), (Pipeline, u64)>,
+    heads: HashMap<(Remote, u64, String), CommitRead>,
 }
 
 impl OneReads {
@@ -1879,11 +1990,11 @@ impl OneReads {
         iid: u64,
         head: &str,
         read: Option<(Pipeline, u64)>,
-    ) -> (Pipeline, u64) {
+    ) -> CommitRead {
         self.heads
             .entry((r.remote.clone(), iid, head.to_string()))
             .or_insert_with(|| match read {
-                Some((pipeline, id)) => (named_job(r, pipeline, id), id),
+                Some((pipeline, id)) => named_job(r, pipeline, id),
                 None => gitlab_pipeline(r, head, ""),
             })
             .clone()
@@ -2056,30 +2167,35 @@ const GITLAB_PIPELINES_PAGE: usize = 20;
 /// an open head, whose merge request pipelines run on a ref of their own),
 /// with its run's id (zero where none is). `Unknown` when the call fails:
 /// never read as green.
-fn gitlab_pipeline(r: &RepoQuery, sha: &str, target: &str) -> (Pipeline, u64) {
+fn gitlab_pipeline(r: &RepoQuery, sha: &str, target: &str) -> CommitRead {
     let on = if target.is_empty() { String::new() } else { format!("&ref={}", query_word(target)) };
     let path = format!(
         "projects/{}/pipelines?sha={sha}{on}&per_page={GITLAB_PIPELINES_PAGE}",
         r.project()
     );
     let Ok(out) = r.api(&path) else {
-        return (Pipeline::Unknown, 0);
+        return (Pipeline::Unknown, 0).into();
     };
     match forge::parse_gitlab_pipelines(&out, target) {
-        (pipeline, Some(id)) => (named_job(r, pipeline, id), id),
-        (pipeline, None) => (pipeline, 0),
+        (pipeline, Some(id)) => named_job(r, pipeline, id),
+        (pipeline, None) => (pipeline, 0).into(),
     }
 }
 
-/// A GitLab pipeline's run, wait or failure named by one more read, of its
-/// jobs (T-772, T-794); a failed read, or any other word, leaves it as it is.
-/// A wait left bare that the last read named is that read's again where it
-/// is the same run (`keep_waiting_jobs`, T-1065).
-fn named_job(r: &RepoQuery, pipeline: Pipeline, id: u64) -> Pipeline {
-    let Some(status) = pipeline.gitlab_job_status() else { return pipeline };
+/// GitLab pipeline `id`, its run, wait or failure named by one more read, of
+/// its jobs (T-772, T-794), which gives their failed runs too (T-1960); a
+/// failed read, or any other word, leaves it as it is. A wait left bare that
+/// the last read named is that read's again where it is the same run
+/// (`keep_waiting_jobs`, T-1065).
+fn named_job(r: &RepoQuery, pipeline: Pipeline, id: u64) -> CommitRead {
+    let Some(status) = pipeline.gitlab_job_status() else { return (pipeline, id).into() };
     match r.api(&format!("projects/{}/pipelines/{id}/jobs?per_page=100", r.project())) {
-        Ok(jobs) => pipeline.with_job(forge::parse_gitlab_job(&jobs, status)),
-        Err(_) => pipeline,
+        Ok(jobs) => CommitRead {
+            pipeline: pipeline.with_job(forge::parse_gitlab_job(&jobs, status)),
+            run: id,
+            failed_runs: forge::parse_gitlab_failures(&jobs),
+        },
+        Err(_) => (pipeline, id).into(),
     }
 }
 
@@ -2087,19 +2203,21 @@ fn named_job(r: &RepoQuery, pipeline: Pipeline, id: u64) -> Pipeline {
 /// forge has one: GitHub's check runs for the commit and its commit
 /// statuses, the worse of the two (T-800); GitLab's newest own pipeline by
 /// sha on the target branch (T-1130). `Unknown` when a call fails.
-fn commit_pipeline(r: &RepoQuery, oid: &str, target: &str) -> (Pipeline, u64) {
+fn commit_pipeline(r: &RepoQuery, oid: &str, target: &str) -> CommitRead {
     match r.cli.forge {
         Forge::GitHub => {
             let path = &r.remote.path;
-            let runs = match r.api(&format!("repos/{path}/commits/{oid}/check-runs?per_page=100")) {
-                Ok(out) => forge::parse_gh_check_runs(&out),
-                Err(_) => return (Pipeline::Unknown, 0),
-            };
-            let statuses = match r.api(&format!("repos/{path}/commits/{oid}/status")) {
-                Ok(out) => forge::parse_gh_commit_status(&out),
-                Err(_) => Pipeline::Unknown,
-            };
-            (forge::gh_commit_pipeline(runs, statuses), 0)
+            let checks = r.api(&format!("repos/{path}/commits/{oid}/check-runs?per_page=100"));
+            let Ok(checks) = checks else { return (Pipeline::Unknown, 0).into() };
+            let statuses = r.api(&format!("repos/{path}/commits/{oid}/status")).unwrap_or_default();
+            CommitRead {
+                pipeline: forge::gh_commit_pipeline(
+                    forge::parse_gh_check_runs(&checks),
+                    forge::parse_gh_commit_status(&statuses),
+                ),
+                run: 0,
+                failed_runs: forge::parse_gh_commit_failures(&checks, &statuses),
+            }
         }
         Forge::GitLab => gitlab_pipeline(r, oid, target),
     }
@@ -3189,6 +3307,10 @@ pub struct PrRecord {
     /// where the forge gave none.
     #[serde(skip_serializing_if = "is_zero")]
     pub pipeline_run: u64,
+    /// The pipeline's failed runs (T-1960), so a restart says none again.
+    /// Absent in an older file: the first read is the baseline.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub failed_runs: Vec<JobRun>,
     pub updated_ms: u64,
     /// When it merged (T-800); zero, and absent, in an older build's file.
     #[serde(skip_serializing_if = "is_zero")]
@@ -3232,6 +3354,7 @@ impl PrRecord {
             pipeline: p.pipeline.word().into(),
             job: p.pipeline.job().unwrap_or_default().into(),
             pipeline_run: p.pipeline_run,
+            failed_runs: p.failed_runs.clone(),
             updated_ms: p.updated_ms,
             merged_ms: p.merged_ms,
             deployed: p.deployed.clone(),
@@ -3247,6 +3370,7 @@ impl PrRecord {
             state: PrState::from_word(&self.state)?,
             pipeline: Pipeline::from_words(&self.pipeline, &self.job),
             pipeline_run: self.pipeline_run,
+            failed_runs: self.failed_runs,
             review: Review::from_word(&self.review),
             repo: self.repo,
             number: self.number,
@@ -3470,11 +3594,17 @@ pub fn load_or_recover(paths: &Paths) -> (ForgeFile, Vec<Notice>, bool) {
 /// the pass did not list. A forge that did not answer said nothing, and a
 /// card does not lose its PRs to a timeout, nor a loaded set to the first
 /// pass after a restart. An open PR whose pipeline read failed keeps the
-/// pipeline last read at the same head: unknown is no news. A repository
+/// pipeline last read at the same head: unknown is no news. A pipeline's
+/// failed runs are settled against the last read's here (`keep_failed_runs`,
+/// T-1960), a first read's too. A repository
 /// answers for its path in any case (T-2055), or one spelled another way
 /// since would stand beside itself.
 pub fn carry(old: Option<&[Pr]>, new: Vec<Pr>, answered: &HashSet<&str>) -> Vec<Pr> {
-    let Some(old) = old else { return new };
+    let Some(old) = old else {
+        let mut new = new;
+        new.iter_mut().for_each(|p| keep_failed_runs(None, p));
+        return new;
+    };
     let heard = |p: &Pr| answered.iter().any(|path| path.eq_ignore_ascii_case(&p.repo));
     let kept = old.iter().filter(|p| !heard(p)).cloned();
     let mut set: Vec<Pr> = new.into_iter().filter(heard).collect();
@@ -3489,6 +3619,9 @@ pub fn carry(old: Option<&[Pr]>, new: Vec<Pr>, answered: &HashSet<&str>) -> Vec<
             p.pipeline = o.pipeline.clone();
             p.pipeline_run = o.pipeline_run;
         }
+    }
+    for p in &mut set {
+        keep_failed_runs(old.iter().find(|o| same_pr(o, p)), p);
     }
     set.extend(kept);
     forge::ticket_set(set)
@@ -3534,6 +3667,11 @@ fn failed_words(label: &str, job: &str) -> String {
     }
 }
 
+/// `pipeline failed again !1: test-linux`: a retry's failure (T-1960).
+fn failed_again_words(label: &str, job: &str) -> String {
+    failed_words(&format!("again {label}"), job)
+}
+
 /// The feed's words for what changed in a ticket's set between two reads:
 /// a PR newly bound, one merged or closed, a pipeline that failed or
 /// passed. Nothing on the first read, which would say every old PR over.
@@ -3553,7 +3691,9 @@ pub fn delta(old: Option<&[Pr]>, new: &[Pr]) -> Vec<String> {
                 if was.state != pr.state && matches!(pr.state, PrState::Merged | PrState::Closed) {
                     out.push(format!("{} {label}", pr.state.word()));
                 }
-                if was.pipeline != pr.pipeline {
+                if let Some(job) = failed_again(was, pr) {
+                    out.push(failed_again_words(&label, &job));
+                } else if was.pipeline != pr.pipeline {
                     match &pr.pipeline {
                         Pipeline::Failed(job) => out.push(failed_words(&label, job)),
                         Pipeline::Passed if was.pipeline != Pipeline::None => {
@@ -3604,6 +3744,7 @@ mod tests {
             review: Default::default(),
             pipeline,
             pipeline_run: 0,
+            failed_runs: Vec::new(),
             updated_ms: number,
             merged_ms: 0,
             deployed: Vec::new(),
@@ -4436,6 +4577,298 @@ mod tests {
         assert_eq!(s.sets[&t][0].pipeline_run, 0);
         assert_eq!(pass(&mut s, (bare.clone(), 45)), ["waiting on a manual job !1"]);
         assert_eq!(s.sets[&t][0].pipeline, bare);
+    }
+
+    /// One job of a pipeline as the tests below spell it: its name, its
+    /// GitLab status, its id and the minute it ended.
+    type Job = (&'static str, &'static str, u64, u64);
+
+    /// PR 1's pipeline as `jobs` leave it, read by the parsers of the road
+    /// `forge` and `state` take.
+    fn piped(forge: Forge, state: PrState, jobs: &[Job]) -> Pr {
+        let at = |m: u64| format!("2026-12-19T10:{m:02}:00Z");
+        let read = if forge == Forge::GitLab {
+            let row = |&(name, status, id, m): &Job| {
+                let ended = if m == 0 { "null".into() } else { format!("\"{}\"", at(m)) };
+                format!(
+                    r#"{{"id":{id},"name":"{name}","status":"{status}","finished_at":{ended}}}"#
+                )
+            };
+            let rows = format!("[{}]", jobs.iter().map(row).collect::<Vec<_>>().join(","));
+            let has = |s: &str| jobs.iter().any(|j| j.1 == s);
+            let word = ["running", "failed", "canceled"].into_iter().find(|s| has(s));
+            let word = forge::gitlab_status(word.unwrap_or("success"));
+            match word.gitlab_job_status() {
+                Some(status) => CommitRead {
+                    pipeline: word.with_job(forge::parse_gitlab_job(&rows, status)),
+                    run: 44,
+                    failed_runs: forge::parse_gitlab_failures(&rows),
+                },
+                None => (word, 44).into(),
+            }
+        } else {
+            let open = state.is_open();
+            let row = |&(name, status, id, m): &Job| {
+                let (status, conclusion) = match status {
+                    "running" => ("in_progress", "null"),
+                    "failed" => ("completed", "\"failure\""),
+                    "canceled" => ("completed", "\"cancelled\""),
+                    _ => ("completed", "\"success\""),
+                };
+                let ended = if m == 0 { "null".into() } else { format!("\"{}\"", at(m)) };
+                if open {
+                    let conclusion = conclusion.replace("null", "\"\"").to_uppercase();
+                    let status = status.to_uppercase();
+                    format!(
+                        r#"{{"__typename":"CheckRun","name":"{name}","workflowName":"CI","status":"{status}","conclusion":{conclusion},"completedAt":{ended},"detailsUrl":"https://github.com/o/r/actions/runs/7/job/{id}"}}"#
+                    )
+                } else {
+                    format!(
+                        r#"{{"id":{id},"name":"{name}","status":"{status}","conclusion":{conclusion},"completed_at":{ended}}}"#
+                    )
+                }
+            };
+            let rows = jobs.iter().map(row).collect::<Vec<_>>().join(",");
+            if open {
+                let found = forge::parse_gh(
+                    "o/r",
+                    &format!(r#"[{{"number":1,"state":"OPEN","statusCheckRollup":[{rows}]}}]"#),
+                );
+                let failed_runs = found[0].failed_runs.clone();
+                CommitRead { pipeline: found[0].pipeline.clone(), run: 0, failed_runs }
+            } else {
+                let checks = format!(r#"{{"check_runs":[{rows}]}}"#);
+                let statuses = r#"{"statuses":[]}"#;
+                CommitRead {
+                    pipeline: forge::gh_commit_pipeline(
+                        forge::parse_gh_check_runs(&checks),
+                        forge::parse_gh_commit_status(statuses),
+                    ),
+                    run: 0,
+                    failed_runs: forge::parse_gh_commit_failures(&checks, statuses),
+                }
+            }
+        };
+        let mut p = pr(1, state, Pipeline::Unknown);
+        p.forge = forge;
+        if state == PrState::Merged {
+            p.merge_oid = "m".into();
+        }
+        p.take_pipeline(read);
+        p
+    }
+
+    /// One pass over the last read, kept in `held`: the feed's lines and the
+    /// crown's words.
+    fn retry_pass(held: &mut Vec<Pr>, read: Vec<Pr>) -> (Vec<String>, Vec<String>) {
+        let set = carry(Some(held), read, &HashSet::from(["o/r"]));
+        let said = (delta(Some(held), &set), edge(held, &set).news(&set));
+        *held = set;
+        said
+    }
+
+    const ROADS: [(Forge, PrState); 4] = [
+        (Forge::GitLab, PrState::Merged),
+        (Forge::GitLab, PrState::Open),
+        (Forge::GitHub, PrState::Merged),
+        (Forge::GitHub, PrState::Open),
+    ];
+
+    /// T-1960: a retried job that failed again is news once, naming the PR
+    /// and the job, though no read saw it run; the same run read again is
+    /// none. On both forges, open and merged, each held read against the
+    /// next.
+    #[test]
+    fn a_retried_job_that_fails_again_is_news_once() {
+        const TEST: Job = ("test", "failed", 101, 1);
+        const LINT: Job = ("lint", "failed", 103, 3);
+        let cases: &[(&str, &[Job], &[Job], Option<&str>)] = &[
+            ("the same run", &[TEST], &[TEST], None),
+            ("a retry failed", &[TEST], &[("test", "failed", 109, 9)], Some("test")),
+            ("the first run goes on", &[TEST], &[TEST, LINT], None),
+            (
+                "the retry passed and a job created before it failed",
+                &[("test", "failed", 109, 5)],
+                &[("test", "success", 110, 8), ("deploy", "failed", 102, 9)],
+                Some("deploy"),
+            ),
+            ("one retry of two passed", &[TEST, LINT], &[("test", "success", 109, 9), LINT], None),
+            (
+                "one retry of two failed",
+                &[TEST, LINT],
+                &[LINT, ("test", "failed", 109, 9)],
+                Some("test"),
+            ),
+            ("an older answer landing late", &[("test", "failed", 109, 9)], &[TEST], None),
+            // GitHub's rerun gives a job that did not run again a new id.
+            ("a new id at the old end", &[TEST], &[("test", "failed", 901, 1)], None),
+            (
+                "two workflows' jobs of one name",
+                &[TEST, ("test", "failed", 102, 2)],
+                &[TEST, ("test", "failed", 109, 9)],
+                Some("test"),
+            ),
+        ];
+        for (forge, state) in ROADS {
+            for (what, then, now, news) in cases {
+                let what = format!("{what}, {forge:?} {state:?}");
+                let mut held = Vec::new();
+                retry_pass(&mut held, vec![piped(forge, state, then)]);
+                let label = held[0].label();
+                let (feed, words) = retry_pass(&mut held, vec![piped(forge, state, now)]);
+                let want: Vec<String> = news
+                    .iter()
+                    .map(|job| format!("pipeline failed again {label}: {job}"))
+                    .collect();
+                assert_eq!(words, want, "{what}");
+                if news.is_some() {
+                    assert_eq!(feed, want, "{what}: the feed");
+                }
+                // Read again, after a restart too: nothing.
+                let t = ulid::Ulid::new();
+                let mut s = State::default();
+                s.sets.insert(t, held);
+                let mut held = restarted(&s).sets.remove(&t).unwrap();
+                let again = retry_pass(&mut held, vec![piped(forge, state, now)]);
+                assert_eq!(again, (vec![], vec![]), "{what}: read again");
+            }
+        }
+    }
+
+    /// T-1960: what comes between two failures loses neither the first nor a
+    /// second line. A retry read running, or cancelled, or whose jobs were
+    /// not read; and the first failure read as it was.
+    #[test]
+    fn a_failure_is_remembered_until_its_job_passes() {
+        const LINT: Job = ("lint", "failed", 103, 3);
+        let first: Job = ("test", "failed", 101, 1);
+        let second: Job = ("test", "failed", 109, 9);
+        for (forge, state) in ROADS {
+            let what = format!("{forge:?} {state:?}");
+            let read = |jobs: &[Job]| vec![piped(forge, state, jobs)];
+            // Alone: the pipeline runs, and its failure is one line.
+            let mut held = read(&[first]);
+            let label = held[0].label();
+            assert!(retry_pass(&mut held, read(&[("test", "running", 109, 0)])).1.is_empty());
+            let (_, words) = retry_pass(&mut held, read(&[second]));
+            assert_eq!(words, [format!("pipeline failed {label}: test")], "{what}");
+            assert!(retry_pass(&mut held, read(&[second])).1.is_empty(), "{what}");
+            // Beside another PR's failure the set stays failed throughout.
+            for between in ["running", "canceled"] {
+                let mut beside = pr(2, state, Pipeline::Failed("unit".into()));
+                beside.repo = "o/two".into();
+                beside.url = "https://github.com/o/two/pull/2".into();
+                beside.merge_oid = "m2".into();
+                beside.failed_runs = vec![JobRun { job: "unit".into(), ended_ms: 5 }];
+                let mut held = vec![read(&[first]).remove(0), beside.clone()];
+                let pass = |held: &mut Vec<Pr>, jobs: &[Job]| {
+                    let set = carry(
+                        Some(held),
+                        vec![piped(forge, state, jobs), beside.clone()],
+                        &HashSet::from(["o/r", "o/two"]),
+                    );
+                    let words = edge(held, &set).news(&set);
+                    *held = set;
+                    words
+                };
+                let quiet = pass(&mut held, &[("test", between, 109, 0)]);
+                assert!(quiet.is_empty(), "{what} {between}: {quiet:?}");
+                let words = pass(&mut held, &[second]);
+                assert_eq!(words, [format!("pipeline failed again {label}: test")], "{what}");
+                assert!(pass(&mut held, &[second]).is_empty(), "{what}");
+            }
+            // Beside its own other failure, on GitHub, which reads failed.
+            let mut held = read(&[first, LINT]);
+            retry_pass(&mut held, read(&[("test", "running", 109, 0), LINT]));
+            let (_, words) = retry_pass(&mut held, read(&[second, LINT]));
+            let again = if forge == Forge::GitHub { " again" } else { "" };
+            assert_eq!(words, [format!("pipeline failed{again} {label}: test")], "{what}");
+            // The jobs call failed between: the word alone, then the retry.
+            let mut held = read(&[first]);
+            let mut bare = read(&[]).remove(0);
+            bare.take_pipeline((Pipeline::Failed(String::new()), 44).into());
+            assert!(retry_pass(&mut held, vec![bare]).1.is_empty(), "{what}");
+            assert!(retry_pass(&mut held, read(&[first])).1.is_empty(), "{what}");
+            let (_, words) = retry_pass(&mut held, read(&[second]));
+            assert_eq!(words, [format!("pipeline failed again {label}: test")], "{what}");
+            // A new commit's failure is no retry of the last one's.
+            let mut held = read(&[first]);
+            let mut moved = read(&[second]);
+            (moved[0].head_oid, moved[0].merge_oid) = ("h2".into(), "m3".into());
+            let (_, words) = retry_pass(&mut held, moved);
+            assert!(!words.iter().any(|w| w.contains("again")), "{what}: {words:?}");
+            // An older build's file names no run: the first read is quiet.
+            let mut held = read(&[first]);
+            held[0].failed_runs.clear();
+            assert!(retry_pass(&mut held, read(&[first])).1.is_empty(), "{what}");
+            let (_, words) = retry_pass(&mut held, read(&[second]));
+            assert_eq!(words, [format!("pipeline failed again {label}: test")], "{what}");
+        }
+    }
+
+    /// T-1960: a job that failed again while another of its pipeline still
+    /// ran is said once, whichever read the forge first calls failed, though
+    /// another PR kept the set failed throughout.
+    #[test]
+    fn a_retry_that_fails_while_another_job_runs_is_said_once() {
+        let (mut all, mut wants) = (Vec::new(), Vec::new());
+        for (forge, state) in ROADS {
+            let mut beside = pr(2, state, Pipeline::Failed("unit".into()));
+            beside.repo = "o/two".into();
+            beside.url = "https://github.com/o/two/pull/2".into();
+            beside.merge_oid = "m2".into();
+            beside.failed_runs = vec![JobRun { job: "unit".into(), ended_ms: 5 }];
+            let failed: [Job; 2] = [("test", "failed", 101, 1), ("slow", "failed", 102, 2)];
+            let mut held = vec![piped(forge, state, &failed), beside.clone()];
+            let label = held[0].label();
+            let again: Job = ("test", "failed", 109, 9);
+            let reads: [&[Job]; 4] = [
+                &[("test", "running", 109, 0), ("slow", "running", 110, 0)],
+                &[again, ("slow", "running", 110, 0)],
+                &[again, ("slow", "success", 110, 12)],
+                &[again, ("slow", "success", 110, 12)],
+            ];
+            let mut said = Vec::new();
+            for jobs in reads {
+                let read = vec![piped(forge, state, jobs), beside.clone()];
+                let set = carry(Some(&held), read, &HashSet::from(["o/r", "o/two"]));
+                said.extend(edge(&held, &set).news(&set));
+                held = set;
+            }
+            all.push((forge, state, said));
+            wants.push((forge, state, vec![format!("pipeline failed again {label}: test")]));
+        }
+        assert_eq!(all, wants);
+    }
+
+    /// T-1960: a merged PR's failure beside an open PR is said when it
+    /// happens, its retry's too, and not once more as the open one merges
+    /// and leaves the merged ones the set's word.
+    #[test]
+    fn a_merged_failure_beside_an_open_pr_is_said_once() {
+        let two = |state: PrState| {
+            let mut p = pr(2, state, Pipeline::Passed);
+            p.repo = "o/two".into();
+            p.url = "https://github.com/o/two/pull/2".into();
+            p.merge_oid = "m2".into();
+            p
+        };
+        let pass = |held: &mut Vec<Pr>, jobs: &[Job], other: PrState| {
+            let read = vec![piped(Forge::GitHub, PrState::Merged, jobs), two(other)];
+            let set = carry(Some(held), read, &HashSet::from(["o/r", "o/two"]));
+            let words = edge(held, &set).news(&set);
+            *held = set;
+            words
+        };
+        let mut held = vec![two(PrState::Open)];
+        pass(&mut held, &[("test", "running", 101, 0)], PrState::Open);
+        let first: Job = ("test", "failed", 101, 1);
+        let second: Job = ("test", "failed", 109, 9);
+        assert_eq!(pass(&mut held, &[first], PrState::Open), ["pipeline failed #1: test"]);
+        assert!(pass(&mut held, &[first], PrState::Open).is_empty());
+        assert_eq!(pass(&mut held, &[second], PrState::Open), ["pipeline failed again #1: test"]);
+        assert_eq!(pass(&mut held, &[second], PrState::Merged), ["merged #2"]);
+        assert!(pass(&mut held, &[second], PrState::Merged).is_empty());
     }
 
     #[test]

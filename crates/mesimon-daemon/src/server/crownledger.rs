@@ -103,6 +103,11 @@ pub(super) struct Ledger {
     /// schema: a build that drops the field says it by the branch alone.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     watch_queued: BTreeMap<ulid::Ulid, crownwake::QueuedLanding>,
+    /// `Daemon::crown_followed` (T-1995): the merges an ended watch still
+    /// hears of, across a restart. Same schema: a build that drops the field
+    /// hears nothing after a watch, as before.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    followed: BTreeMap<ulid::Ulid, crownwake::Followed>,
     /// `Daemon::crown_held` (T-919): the train holds the crown made, so a
     /// restart keeps them the crown's to return. Same schema: a build that
     /// drops the field leaves each flag on its ticket, held as a person's,
@@ -387,6 +392,7 @@ impl Daemon {
         watched: crown_watched => self.crown_watched.iter().copied().collect(),
         watch_merged: crown_watch_merged => self.crown_watch_merged.iter().filter(|(w, _)| self.crown_watched.contains(w)).map(|(w, told)| (*w, *told)).collect(),
         watch_queued: crown_watch_queued => self.crown_watch_queued.iter().filter(|(w, _)| self.crown_watched.contains(w)).map(|(w, q)| (*w, q.clone())).collect(),
+        followed: crown_followed => (*self.crown_followed).clone(),
         held: crown_held => self.crown_held.iter().copied().collect(),
         hands: crown_hands => self.crown_hands.iter().filter(|(w, _)| helper_stands(&self.board, w)).map(|(w, h)| (*w, h.clone())).collect(),
         open_hands: open_crown_hands => (*self.open_crown_hands).clone(),
@@ -647,16 +653,16 @@ impl Daemon {
         // round 2): the switch is on disk with the board, the ledger only at
         // the tick after it.
         let watching = self.board.crown_watches;
-        self.crown_watched = ledger
-            .watched
-            .into_iter()
-            .filter(|w| {
-                watching
-                    && *w != crown
-                    && self.board.ticket(*w).is_some()
-                    && !self.board.agent_or_corpse(*w).is_some_and(|s| s.started_by.is_some())
-            })
-            .collect();
+        let watchable = |w: &ulid::Ulid| {
+            watching
+                && *w != crown
+                && self.board.ticket(*w).is_some()
+                && !self.board.agent_or_corpse(*w).is_some_and(|s| s.started_by.is_some())
+        };
+        let watched = ledger.watched.into_iter().filter(&watchable).collect();
+        let followed = ledger.followed.into_iter().filter(|(w, _)| watchable(w)).collect();
+        self.crown_watched = watched;
+        self.crown_followed = followed;
         self.crown_watch_merged = ledger
             .watch_merged
             .into_iter()
@@ -973,6 +979,7 @@ mod tests {
             crown_watched,
             crown_watch_merged,
             crown_watch_queued,
+            crown_followed,
             crown_held,
             crown_hands,
             open_crown_hands,

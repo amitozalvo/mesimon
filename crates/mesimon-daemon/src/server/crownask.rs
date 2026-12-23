@@ -2997,6 +2997,7 @@ pub(in crate::server) mod ledger_tests {
             words: words.into(),
             late: false,
             merged,
+            followed: false,
         };
         // Watched afresh: nothing heard of the worker yet, its branch merged.
         let first = news(&b, "pipeline passed !2", false);

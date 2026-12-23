@@ -26,6 +26,7 @@ pub(super) fn pr(number: u64, state: PrState, head: &str, deployed: &[&str]) -> 
         review: Default::default(),
         pipeline: Pipeline::Passed,
         pipeline_run: 0,
+        failed_runs: Vec::new(),
         updated_ms: number,
         merged_ms: number,
         deployed: deployed.iter().map(|e| e.to_string()).collect(),

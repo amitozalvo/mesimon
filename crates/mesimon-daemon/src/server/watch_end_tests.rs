@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use mesimon_core::board::MergeInto;
 use mesimon_core::command::{Command, Response};
-use mesimon_core::forge::{Pr, PrState, Remote};
+use mesimon_core::forge::{JobRun, Pipeline, Pr, PrState, Remote};
 
 use super::arrival_tests::{forge_bed, pr, quiet};
 use super::crownask::ledger_tests::Bed;
@@ -96,12 +96,21 @@ fn sampled(b: &mut Bed, tip: &str, merged: bool) {
 
 /// The crown's own `watch_ticket`.
 fn watch(b: &mut Bed) {
+    watches(b, false);
+}
+
+/// Its `unwatch`.
+fn unwatch(b: &mut Bed) {
+    watches(b, true);
+}
+
+fn watches(b: &mut Bed, unwatch: bool) {
     let mut crown = b.d.board.sessions[0].clone();
     (crown.ticket, crown.id) = (b.crown, uuid::Uuid::from_u128(2054));
     let sid = crown.id;
     b.d.board.sessions.push(crown);
     let seen = Some(b.d.seen_token(b.worker));
-    let cmd = Command::AgentWatchTicket { key: "T-2".into(), unwatch: false, seen };
+    let cmd = Command::AgentWatchTicket { key: "T-2".into(), unwatch, seen };
     let reply = b.d.handle_agent(sid, cmd);
     assert!(matches!(reply, Response::AgentTicketUpdated { .. }), "{reply:?}");
 }
@@ -761,4 +770,186 @@ fn a_landing_said_in_another_line_is_not_said_again() {
     let said = pass(&mut b, &[api(Merged), Pr { state: Closed, ..approved }]);
     assert!(said.contains("closed #2, the rest merged"), "{said}");
     assert!(!stands(&b));
+}
+
+/// `api` or `web`, deployed to `staging`.
+fn deployed(mut p: Pr) -> Pr {
+    p.deployed = vec!["staging".into()];
+    p
+}
+
+/// `api` merged, its pipeline's `test` failed at `ended_ms`.
+fn broken(ended_ms: u64) -> Pr {
+    let mut p = api(Merged);
+    p.pipeline = Pipeline::Failed("test".into());
+    p.failed_runs = vec![JobRun { job: "test".into(), ended_ms }];
+    p
+}
+
+/// A watch over at its last merge, both said.
+fn over(name: &str) -> Bed {
+    let mut b = first_merged(name);
+    pass(&mut b, &[api(Merged), web(Merged)]);
+    tick(&mut b);
+    assert!(!stands(&b));
+    b
+}
+
+/// T-1995: the watch ends at the last merge, and what the forge says of its
+/// merges after that still wakes the crown, once each and across a restart:
+/// a deployment, a failed pipeline, and its retry's (T-1960).
+#[test]
+fn news_of_a_watchs_merges_is_heard_after_its_end() {
+    let mut b = over("after");
+    let said = pass(&mut b, &[api(Merged), deployed(web(Merged))]);
+    assert!(said.contains("deployed to staging #2") && !said.contains("merged #"), "{said}");
+    assert_eq!(pass(&mut b, &[api(Merged), deployed(web(Merged))]), "");
+    let said = pass(&mut b, &[broken(1_000), deployed(web(Merged))]);
+    assert!(said.contains("pipeline failed #1: test"), "{said}");
+    assert_eq!(pass(&mut b, &[broken(1_000), deployed(web(Merged))]), "");
+    let (crown, forge) = saved(&b);
+    let mut b = restarted(&b, &crown, &forge);
+    assert!(!stands(&b));
+    assert_eq!(pass(&mut b, &[broken(1_000), deployed(web(Merged))]), "");
+    let said = pass(&mut b, &[broken(2_000), deployed(web(Merged))]);
+    assert!(said.contains("pipeline failed again #1: test"), "{said}");
+    assert_eq!(pass(&mut b, &[broken(2_000), deployed(web(Merged))]), "");
+}
+
+/// The rest of the ticket is the person's after the end: a later PR's news
+/// and its merge, on the same branch and in the read that finds the watch's
+/// own merge deployed, are none of the crown's.
+#[test]
+fn a_later_pr_is_none_of_an_ended_watchs_news() {
+    let mut b = over("later-news");
+    let later = |state, tip| of("api", pr(3, state, tip, &[]));
+    sampled(&mut b, "h3", false);
+    let mut conflicted = later(Open, "h3");
+    conflicted.conflict = true;
+    assert_eq!(pass(&mut b, &[api(Merged), web(Merged), conflicted]), "");
+    let said = pass(&mut b, &[api(Merged), deployed(web(Merged)), deployed(later(Merged, "h3"))]);
+    assert!(said.contains("deployed to staging #2"), "{said}");
+    assert!(!said.contains("#3") && !said.contains("merged"), "{said}");
+    assert_eq!(tick(&mut b), "");
+}
+
+/// `unwatch` is the crown's own end: before the merge nothing follows it,
+/// after it the merges' news stops. A watch begun again takes the place of
+/// what the last one left, and each of the person's stops ends both.
+#[test]
+fn unwatch_and_the_persons_stops_end_the_news_too() {
+    let news = |b: &mut Bed| pass(b, &[api(Merged), deployed(web(Merged))]);
+    let mut b = first_merged("unwatched-before");
+    unwatch(&mut b);
+    pass(&mut b, &[api(Merged), web(Merged)]);
+    tick(&mut b);
+    assert_eq!(news(&mut b), "");
+
+    let mut b = over("unwatched-after");
+    unwatch(&mut b);
+    assert_eq!(news(&mut b), "");
+
+    let mut b = over("watched-again");
+    watch(&mut b);
+    assert!(b.d.crown_followed.is_empty() && stands(&b));
+    assert!(news(&mut b).contains("deployed to staging #2"));
+
+    let mut b = over("switched-off");
+    b.d.set_crown_watches(false);
+    assert_eq!(news(&mut b), "");
+
+    let mut b = over("uncrowned");
+    b.d.drop_crown_wakes();
+    assert!(b.d.crown_followed.is_empty());
+
+    let mut b = over("archived");
+    let worker = b.worker;
+    b.d.drop_crown_if(worker);
+    assert_eq!(news(&mut b), "");
+}
+
+/// Git saw the merge before any read found the PR, so the watch ended with
+/// none in the set: the PR first read merged at that tip is the watch's.
+#[test]
+fn a_pr_first_read_after_the_end_is_the_watchs_where_its_tip_landed() {
+    let mut b = watched("unread");
+    legs(&mut b, &[("api", "h1")]);
+    pass(&mut b, &[]);
+    let mut landed = b.d.wt_repos[&b.worker].clone();
+    landed[0].merged = true;
+    b.d.set_ticket_agg(b.worker, &landed);
+    b.d.wt_repos.insert(b.worker, landed);
+    assert!(tick(&mut b).contains("merged"));
+    assert!(!stands(&b));
+    assert_eq!(pass(&mut b, &[api(Merged)]), "", "its merge was told");
+    let said = pass(&mut b, &[deployed(api(Merged))]);
+    assert!(said.contains("deployed to staging #1"), "{said}");
+}
+
+/// `o/api`'s PR 3 from the tip that landed, into `target`, its pipeline
+/// failed and itself deployed: the person's, after the watch.
+fn same_tip(target: &str) -> Pr {
+    let mut p = Pr { target_ref: target.into(), ..deployed(broken(9_000)) };
+    (p.number, p.merged_ms) = (3, 30);
+    (p.url, p.merge_oid) = ("https://github.com/o/api/pull/3".into(), "m3".into());
+    p
+}
+
+/// The tip a watch saw land is its PR's. Another one the person merges from
+/// that tip later, into a release branch or the same one, is not the
+/// watch's, in one read with that PR's own news or alone.
+#[test]
+fn a_later_pr_from_the_landed_tip_is_none_of_the_watchs_news() {
+    for target in ["release", "main"] {
+        let mut b = over("same-tip");
+        assert_eq!(pass(&mut b, &[api(Merged), web(Merged), same_tip(target)]), "", "{target}");
+        let said = pass(&mut b, &[deployed(api(Merged)), web(Merged), same_tip(target)]);
+        assert!(said.contains("deployed to staging #1") && !said.contains("#3"), "{said}");
+    }
+}
+
+/// A landing no read had found a PR for waits for one of its repository into
+/// its branch, across a restart, and for one alone.
+#[test]
+fn an_unread_landing_takes_one_pr_of_its_repository_and_branch() {
+    let mut b = watched("one-landing");
+    legs(&mut b, &[("api", "h1")]);
+    pass(&mut b, &[]);
+    let mut landed = b.d.wt_repos[&b.worker].clone();
+    landed[0].merged = true;
+    b.d.set_ticket_agg(b.worker, &landed);
+    b.d.wt_repos.insert(b.worker, landed);
+    tick(&mut b);
+    assert!(!stands(&b));
+    let (crown, forge) = saved(&b);
+    let mut b = restarted(&b, &crown, &forge);
+    legs(&mut b, &[("api", "h1")]);
+
+    let release = same_tip("release");
+    let mut elsewhere = of("web", pr(4, Merged, "h1", &[]));
+    assert_eq!(pass(&mut b, &[release.clone(), elsewhere.clone()]), "");
+    elsewhere = deployed(elsewhere);
+    assert_eq!(pass(&mut b, &[release.clone(), elsewhere.clone()]), "");
+
+    pass(&mut b, &[release.clone(), elsewhere.clone(), api(Merged)]);
+    let said = pass(&mut b, &[release.clone(), elsewhere.clone(), deployed(api(Merged))]);
+    assert!(said.contains("deployed to staging #1"), "{said}");
+    assert!(!said.contains("#3") && !said.contains("#4"), "{said}");
+    let mut later = same_tip("main");
+    (later.number, later.url) = (5, "https://github.com/o/api/pull/5".into());
+    assert_eq!(pass(&mut b, &[release, elsewhere, deployed(api(Merged)), later]), "");
+}
+
+/// A ticket the crown started hears all of it as before, no watch about.
+#[test]
+fn a_crown_started_tickets_deploy_wakes_as_before() {
+    let mut b = watched("started");
+    b.d.crown_watched.clear();
+    b.d.board.sessions[0].started_by = Some(b.crown);
+    pass(&mut b, &[api(Open), web(Open)]);
+    pass(&mut b, &[api(Merged), web(Merged)]);
+    tick(&mut b);
+    let said = pass(&mut b, &[api(Merged), deployed(web(Merged))]);
+    assert!(said.contains("deployed to staging #2"), "{said}");
+    assert!(b.d.crown_followed.is_empty());
 }
