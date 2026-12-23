@@ -70066,3 +70066,29 @@ answer again after the restart.
   `agy_published` on a record laid by hand; no agy e2e was added.
 - **Walk.** Four rows on `ci/demo/testboard ticket-page`, in the ticket's `Walk` note: the
   page's line before and after a restart, the owner's `enter start agent`, and `t`.
+
+## A failed startup listing frees no assistant seat, and an applied agy launch keeps its hold (T-2050, 2026-12-23, second audit on 0261d5f2)
+
+- **A startup that read no pane proves none gone.** Where the restart's pane inspection failed
+  (`absence_proven` false), `pane_pids` was seeded empty and `assistant_slots_settle` read that
+  as every pane gone: the seat of a launch with no session on disk came back, stayed back after
+  a good sample, and a fourth start launched past the cap of three. `Daemon::panes_unproven` now
+  says so from startup until `absorb_pane_pids` takes a sample that answered; while it stands no
+  reservation that asked for a pane is returned. A session the failed inspection wrote off as
+  exited keeps its seat while a pane is alive under its name. Refuted: seeding a reaper-style
+  reservation per slot, which the reaper would then kill the pane for.
+- **A staged agy launch found ended is "never launched" only while this daemon watched it
+  fail.** Publish, ledger `applied`, a stop before the session save, the pane gone at restart:
+  `agy_startup::recover` leaves an exited record with no pane key, which settle read as a
+  failed publication and took the merge hold and the starter off under a status still saying
+  `applied`. Such a record now ends `Unseen` where the ledger says `applied` or the slot was in
+  the file at this daemon's start (`Operations::carried`, memory only): the seat comes back, the
+  hold and the name stay, and a start the ledger had not heard of reads `unknown`. A publication
+  this daemon watched fail is still refused and unheld. Refuted: keying it on settle's
+  `restarted`, which a failed listing outlives, so the first tick after the sample unheld it.
+- **Tests** in `assistants/tests/operations.rs`:
+  `a_failed_startup_listing_frees_no_seat_until_a_sample_proves_the_pane_gone`,
+  `a_failed_startup_listing_gives_a_dead_launchs_seat_back_at_the_first_sample`,
+  `an_applied_staged_launch_keeps_its_merge_hold_through_a_stop_before_its_save`. The restart
+  is the bed's (`assistant_ops_start` over the files); `recover`'s ending is laid by hand, and
+  startup's one-line `panes_unproven = !inspected` has no test of its own.

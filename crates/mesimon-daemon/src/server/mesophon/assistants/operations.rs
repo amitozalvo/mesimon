@@ -182,6 +182,10 @@ pub(in crate::server) struct Operations {
     barred: bool,
     /// The file is behind memory: saved again on the tick.
     unsaved: bool,
+    /// The starts whose slots the file already held at this daemon's start:
+    /// what became of their launches, the last daemon saw and this one did
+    /// not.
+    carried: HashSet<Uuid>,
 }
 
 fn print_of(value: &impl Serialize) -> String {
@@ -196,8 +200,9 @@ enum Ended {
     /// never tried again.
     Cut,
     Refused(Refusal, String),
-    /// A pane was asked for, no session was recorded and none is alive: the
-    /// seat comes back, and the merge hold stays with whatever it ran.
+    /// A pane was asked for and none is alive, with no session recorded or
+    /// a staged one the restart found without its pane: the seat comes
+    /// back, and the merge hold stays with whatever it ran.
     Unseen,
 }
 
@@ -278,6 +283,8 @@ impl Daemon {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => ops.barred = true,
         }
+        let ops = &mut self.control.assistants.ops;
+        ops.carried = ops.stored.slots.iter().map(|s| s.op).collect();
         if self.assistant_ops_repair() {
             self.assistant_ops_save();
         }
@@ -1167,8 +1174,18 @@ impl Daemon {
     /// a reservation that never asked for a pane is ended as never
     /// launched: cut off by the stop where `restarted`, else failed once
     /// nothing waits to launch it.
+    ///
+    /// A startup whose pane inspection failed read no pane (`panes_unproven`):
+    /// until a pane sample answers, a reservation that asked for a pane is
+    /// kept, and a session that inspection wrote off as exited keeps its
+    /// seat while a pane is alive under its name. And a staged launch found
+    /// ended is "never launched" only where this daemon watched it fail:
+    /// one the ledger calls `applied`, or one whose slot the last daemon
+    /// left (`carried`), may have run, so its merge hold and its starter
+    /// stay.
     pub(in crate::server) fn assistant_slots_settle(&mut self, restarted: bool) {
         let slots = self.control.assistants.ops.stored.slots.clone();
+        let unproven = self.panes_unproven;
         let mut changed = false;
         for slot in slots {
             let found = self
@@ -1182,17 +1199,27 @@ impl Daemon {
                             || s.assistant.as_ref().is_some_and(|a| a.operation == Some(slot.op)))
                 })
                 .map(|s| {
-                    let holds = s.holds_agent_seat() && s.state != SessionState::Sleeping;
+                    let holds = (s.holds_agent_seat() && s.state != SessionState::Sleeping)
+                        || self.pane_pids.contains_key(&s.sid16());
                     (s.id, uncommitted(s), holds)
                 });
             match found {
                 Some((id, staged, holds)) => {
                     changed |= self.assistant_slot_seated(&slot, id, !staged);
-                    if !holds {
-                        // A staged launch that ended before its pane was
-                        // published launched nothing.
-                        let ended =
-                            staged.then(|| Ended::Refused(Refusal::Failed, NOT_LAUNCHED.into()));
+                    if !holds && !unproven {
+                        let applied = self
+                            .assistant_op(slot.grant, slot.op)
+                            .is_some_and(|o| o.stand == Stand::Applied);
+                        // A staged launch this daemon saw end before its
+                        // pane was published launched nothing.
+                        let carried = self.control.assistants.ops.carried.contains(&slot.op);
+                        let ended = staged.then(|| {
+                            if carried || applied {
+                                Ended::Unseen
+                            } else {
+                                Ended::Refused(Refusal::Failed, NOT_LAUNCHED.into())
+                            }
+                        });
                         self.assistant_slot_return(slot.ticket, slot.op, ended);
                     }
                 }
@@ -1200,7 +1227,7 @@ impl Daemon {
                     let id = slot.session.unwrap_or(slot.planned);
                     if self.pane_pids.contains_key(&pane_name(id)) {
                         changed |= self.assistant_slot_seated(&slot, id, true);
-                    } else {
+                    } else if !unproven {
                         self.assistant_slot_return(slot.ticket, slot.op, Some(Ended::Unseen));
                     }
                 }

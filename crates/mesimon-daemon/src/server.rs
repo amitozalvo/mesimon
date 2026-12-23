@@ -1010,6 +1010,10 @@ pub struct Daemon {
     /// `own_pane_pid` reads it so a wake's ownership guard forks no tmux on
     /// the writer (T-857). A failed read keeps the last answer.
     pane_pids: HashMap<String, i32>,
+    /// The startup's pane inspection failed and no pane sample has answered
+    /// since: `pane_pids` is empty for want of a read, and proves no pane
+    /// gone (T-2050).
+    panes_unproven: bool,
     /// The command each live shell record's pane is running (T-366), from
     /// the same fork as the titles. In memory ONLY: it is written into the
     /// snapshot's records (`SessionRecord::foreground`) and never into
@@ -2087,6 +2091,7 @@ pub fn run(paths: Paths) -> Result<()> {
         .filter(|p| !p.pane_dead && p.pane_pid > 0)
         .map(|p| (p.session_name.clone(), p.pane_pid))
         .collect();
+    d.panes_unproven = !inspected;
     d.seed_shell_env();
     d.crown_docs.refresh(&d.paths);
     // Before anything below moves a hand from where the last daemon left it.
@@ -2872,6 +2877,7 @@ impl Daemon {
             rss_cache: (0, 0),
             rss_by: HashMap::new(),
             pane_pids: HashMap::new(),
+            panes_unproven: false,
             foregrounds: HashMap::new(),
             bash_mode: Default::default(),
             agy_thoughts: HashMap::new(),
@@ -11297,6 +11303,7 @@ impl Daemon {
 
     /// `pane_facts`' answer for `own_pane_pid`: the live panes' processes.
     fn absorb_pane_pids(&mut self, facts: &[mesimon_backend_tmux::PaneFacts]) {
+        self.panes_unproven = false;
         self.pane_pids = facts
             .iter()
             .filter(|f| !f.pane_dead && f.pane_pid > 0)

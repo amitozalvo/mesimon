@@ -99,6 +99,25 @@ impl Bed {
             self.d.pane_pids.remove(&name);
         }
     }
+    /// A pane sample answered: exactly these sessions' panes are alive.
+    fn panes_sampled(&mut self, alive: &[uuid::Uuid]) {
+        let facts: Vec<mesimon_backend_tmux::PaneFacts> = alive
+            .iter()
+            .map(|id| mesimon_backend_tmux::PaneFacts {
+                session_name: id.simple().to_string()[..16].to_string(),
+                pane_pid: 4242,
+                pane_dead: false,
+                reaped: false,
+                server_pid: 1,
+                pane_id: "%1".into(),
+                current_command: "claude".into(),
+                attached: false,
+                activity: None,
+                title: String::new(),
+            })
+            .collect();
+        self.d.absorb_pane_pids(&facts);
+    }
     fn hold_stands(&self, id: ulid::Ulid) -> bool {
         store::load_ticket_by_key(&self.d.paths, &self.key(id)).unwrap().assistant.start_hold
             && self.mark(id).start_hold
@@ -1428,4 +1447,141 @@ fn a_ledger_with_fields_missing_reads_and_bars_nothing() {
     assert_eq!(b.d.assistant_slots_held(), 0, "a slot that names nothing holds no seat");
     let filed = b.file_op(&mut seat, uuid::Uuid::new_v4(), "Fix the parser");
     assert_eq!(filed.status, OpStatus::Applied, "{filed:?}");
+}
+
+// ---- the second cold audit, on 0261d5f2 -----------------------------------
+
+/// The restart's pane inspection failed: tmux is there and did not list its
+/// panes, so the daemon starts with no pane read at all. Three starts had
+/// launched: one session on disk that the failed inspection wrote off as
+/// exited, and one of which only the pane exists. Nothing is given back on
+/// a read that proved nothing, so no fourth launches; the first sample that
+/// answers finds both panes alive and both keep their seats; a seat comes
+/// back only once a sample that answered no longer lists its pane.
+#[test]
+fn a_failed_startup_listing_frees_no_seat_until_a_sample_proves_the_pane_gone() {
+    let mut b = bed();
+    let mut seat = b.connect_assistant("Claude", all_on());
+    let tickets: Vec<ulid::Ulid> = (0..4).map(|n| b.worktree_ticket(&format!("T{n}"))).collect();
+    let ids: Vec<uuid::Uuid> = (0..3).map(|_| uuid::Uuid::new_v4()).collect();
+    for n in 0..3 {
+        assert_eq!(b.start_op(&mut seat, ids[n], tickets[n]).status, OpStatus::Queued);
+    }
+    b.launched(tickets[0], ids[0]);
+    let second = b.launched(tickets[1], ids[1]);
+    let third = b.spawned(tickets[2], ids[2], SessionKind::Claude);
+    b.d.board.sessions.retain(|s| s.id != third);
+
+    // The startup as a failed listing leaves it: no pane known, every
+    // record without one read as exited, and the read marked as no proof.
+    b.d.pane_pids.clear();
+    b.d.panes_unproven = true;
+    b.session_mut(second).set_state(SessionState::Exited { reason: ExitReason::Crashed });
+    b.restart();
+    assert_eq!(b.d.assistant_slots_held(), 3, "a failed listing proves no pane gone");
+    b.d.assistant_ops_tick();
+    assert_eq!(b.d.assistant_slots_held(), 3, "nor does a tick before any sample");
+    let fourth = b.start_op(&mut seat, uuid::Uuid::new_v4(), tickets[3]);
+    assert!(refused(&fourth, Refusal::Limit), "a fourth launched: {fourth:?}");
+    assert!(b.d.pending_spawns.is_empty());
+    assert_eq!(b.status(&mut seat, ids[2]).status, OpStatus::Queued, "not yet known to run");
+
+    // A sample answers, and both panes are in it.
+    b.panes_sampled(&[second, third]);
+    assert!(!b.d.panes_unproven);
+    b.d.assistant_ops_tick();
+    assert_eq!(b.d.assistant_slots_held(), 3, "live panes keep their seats");
+    assert_eq!(b.status(&mut seat, ids[2]).status, OpStatus::Applied);
+    let fourth = b.start_op(&mut seat, uuid::Uuid::new_v4(), tickets[3]);
+    assert!(refused(&fourth, Refusal::Limit), "a fourth launched: {fourth:?}");
+
+    // A sample that answered without them is the proof: both seats come
+    // back, and the work stays the person's to merge.
+    b.panes_sampled(&[]);
+    b.d.assistant_ops_tick();
+    assert_eq!(b.d.assistant_slots_held(), 1);
+    for n in 0..3 {
+        assert!(b.mark(tickets[n]).merge_hold, "ticket {n} keeps the owner's merge hold");
+        assert_eq!(b.status(&mut seat, ids[n]).status, OpStatus::Applied, "start {n}");
+    }
+}
+
+/// With the failed listing and no pane behind it: the seat still waits for
+/// the first sample that answers, then comes back, the start reads
+/// `unknown` and the merge hold stays.
+#[test]
+fn a_failed_startup_listing_gives_a_dead_launchs_seat_back_at_the_first_sample() {
+    let mut b = bed();
+    let mut seat = b.connect_assistant("Claude", all_on());
+    let t = b.worktree_ticket("Asked");
+    let id = uuid::Uuid::new_v4();
+    assert_eq!(b.start_op(&mut seat, id, t).status, OpStatus::Queued);
+    let gone = b.spawned(t, id, SessionKind::Claude);
+    b.d.board.sessions.retain(|s| s.id != gone);
+
+    b.d.panes_unproven = true;
+    b.restart();
+    assert_eq!(b.d.assistant_slots_held(), 1);
+    b.panes_sampled(&[]);
+    b.d.assistant_ops_tick();
+    assert_eq!(b.d.assistant_slots_held(), 0);
+    assert_eq!(b.status(&mut seat, id).status, OpStatus::Unknown);
+    assert!(b.mark(t).merge_hold);
+}
+
+/// A staged launch (agy) published its pane and the ledger said `applied`;
+/// the Mac stopped before the session was saved, and the pane is gone at
+/// the restart, so the record on disk is the staged one and the restart
+/// ends it without a pane. It launched: the seat comes back, and the
+/// owner's merge hold and the starter's name stay, as `applied` says.
+/// Where the ledger had not heard either, the launch may have run: the same
+/// holds, and the start reads `unknown`, never "never launched". And the
+/// same again where the restart's listing failed and the seat waited for a
+/// sample: a later tick is no more this daemon's own sight of the launch.
+#[test]
+fn an_applied_staged_launch_keeps_its_merge_hold_through_a_stop_before_its_save() {
+    for (heard, unread) in [(true, false), (false, false), (true, true), (false, true)] {
+        let mut b = bed();
+        let mut seat = b.connect_assistant("Claude", all_on());
+        let t = b.worktree_ticket("On agy");
+        let id = uuid::Uuid::new_v4();
+        assert_eq!(b.start_op(&mut seat, id, t).status, OpStatus::Queued);
+        let session = b.spawned(t, id, SessionKind::Agy);
+        let token = uuid::Uuid::new_v4();
+        b.session_mut(session).agy_startup = Some(token);
+        b.session_mut(session).set_state(SessionState::Spawning);
+        b.d.assistant_spawned(t, id, &Response::Spawned { id: session, fresh: false });
+        let on_disk = b.d.board.session(session).unwrap().clone();
+        if heard {
+            b.d.agy_published(session, token, Ok(("0:%7".into(), Publication::Unsent)));
+            assert_eq!(b.ledger()["ops"][0]["stand"], "applied");
+        }
+
+        // The stop: the session file still holds the staged record. The
+        // restart finds no pane to publish and ends the record as
+        // `agy_startup::recover` does.
+        *b.session_mut(session) = on_disk;
+        let rec = b.session_mut(session);
+        rec.agy_startup = None;
+        rec.pane_key = None;
+        rec.set_state(SessionState::Exited { reason: ExitReason::Crashed });
+        b.d.panes_unproven = unread;
+        b.restart();
+        if unread {
+            assert_eq!(b.d.assistant_slots_held(), 1, "no listing, nothing given back");
+            b.panes_sampled(&[]);
+            b.d.assistant_ops_tick();
+        }
+
+        assert_eq!(b.d.assistant_slots_held(), 0, "no pane, no seat");
+        let said = b.status(&mut seat, id);
+        let stands = if heard { OpStatus::Applied } else { OpStatus::Unknown };
+        assert_eq!(said.status, stands, "{said:?}");
+        assert!(b.mark(t).merge_hold, "heard {heard}, unread {unread}: the merge is the person's");
+        assert_eq!(b.d.board.ticket(t).unwrap().merge_held_by(), Some("Claude"));
+        let kept = store::load_ticket_by_key(&b.d.paths, &b.key(t)).unwrap().assistant;
+        assert!(kept.merge_hold && !kept.started_by.is_empty(), "on disk too: {kept:?}");
+        assert_eq!(b.start_op(&mut seat, id, t), said, "the same request starts nothing");
+        assert!(b.d.pending_spawns.is_empty());
+    }
 }
