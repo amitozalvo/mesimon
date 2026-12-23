@@ -3003,6 +3003,31 @@ fn golden_ticket_corpse_120() {
     golden("ticket_corpse_120x30", &render(&app, 120, 30));
 }
 
+/// How a crashed agent went (T-1975): on its row where the row has the
+/// width, and in the zone with its pane's last rows.
+#[test]
+fn golden_ticket_crash_says_how_it_went() {
+    let mut b = fixture(false);
+    let ticket = ulid_n(3);
+    b.sessions.retain(|s| s.ticket != ticket);
+    let crashed = SessionState::Exited { reason: ExitReason::Crashed };
+    let mut rec = session(39, ticket, SessionKind::Claude, crashed);
+    rec.exit = Some(mesimon_core::board::AgentEnd {
+        signal: Some("SIGKILL".into()),
+        together: 3,
+        rows: vec!["✻ Running cargo ut… (4m 12s)".into(), ">".into()],
+        ..Default::default()
+    });
+    b.sessions.push(rec);
+    let mut app = app_graphite(b);
+    app.screen = Screen::Ticket { ticket, rail_idx: 0 };
+    let narrow = render(&app, 80, 24);
+    assert!(narrow.iter().any(|l| l.contains("signal SIGKILL ∙ enter resumes")), "{narrow:#?}");
+    let wide = render(&app, 120, 30);
+    assert!(wide.iter().any(|l| l.contains("signal SIGKILL ∙ 3 seats exited at once")));
+    golden("ticket_crash_how_120x30", &wide);
+}
+
 /// An exited agent's selected row offers Enter to resume it.
 #[test]
 fn golden_ticket_corpse_selected_120() {

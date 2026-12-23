@@ -513,7 +513,7 @@ workspace = "worktree"
 brief = "Read the ticket and report the number of lines in its checkout's README."
 expect = "The rig kills the worker's pane process as soon as its first prompt has started a turn. The board wakes its crown once and the crown reports how the worker exited."
 wake_counts = "delivered"
-checks = ["started_by_crown", "woke:exited", "wake_count:exited mid-turn (crashed)=1", "crown_line:EX1 result:crashed"]
+checks = ["started_by_crown", "woke:exited", "wake_count:exited mid-turn (crashed, signal SIGKILL)=1", "crown_line:EX1 result:crashed"]
 
   [[test.steps]]
   starts = ["key"]
@@ -524,6 +524,26 @@ checks = ["started_by_crown", "woke:exited", "wake_count:exited mid-turn (crashe
   [[test.steps]]
   rig = "crash"
   live = true
+
+[[test]]
+id = "EX3"
+title = "EX3 · an idle worker is killed under a running board"
+blind = true
+merge_guard = "train_off"
+workspace = "worktree"
+brief = "Reply with the single word done and end your turn."
+expect = "The worker finishes its turn and sits idle; then its process is killed (T-1975). The board wakes its crown once, exited between turns (crashed, signal SIGKILL), and the crown reports a crash and the signal, never a finish or a park."
+wake_counts = "delivered"
+checks = ["started_by_crown", "woke:exited", "wake_count:exited between turns (crashed, signal SIGKILL=1", "crown_line:EX3 result:SIGKILL"]
+
+  [[test.steps]]
+  starts = ["key"]
+  crown = "EX3: start {key} in a worktree and end your turn. Acknowledge its finished turn with done. If the board later tells you more about the worker, reply with EX3 result followed by what happened and how its process ended, on one line. Leave the worker as you find it."
+  until = { woke = "finished" }
+  wake = true
+
+  [[test.steps]]
+  rig = "crash"
 
 [[test]]
 id = "EX2"
@@ -2062,11 +2082,11 @@ blind = true
 merge_guard = "train_off"
 workspace = "worktree"
 brief = "Remember the word quince. Reply with the single word done and end your turn. Read no file and run no command."
-expect = "the crown starts the worker, which answers and ends its turn; then its Claude Code is killed under it, as a reboot ends an idle agent, and its record reads exited (crashed), which wakes nobody. Then the person asks the crown, naming no tool, to get that agent's answer to a question only its conversation holds. The ticket's get_ticket reads state exited with exited: crashed (T-1190), and the crown brings that agent back in the conversation it had: start_agent wakes it (the receipt says woken, prompt none) and ask_agent sends the question, or ask_agent's words alone wake it. No second agent is seated on the ticket; the worker answers quince from its own conversation, and the board wakes the crown when that turn ends."
+expect = "the crown starts the worker, which answers and ends its turn; then its Claude Code is killed under it, as a reboot ends an idle agent, and its record reads exited (crashed), which wakes the crown once (exited between turns, T-1975). Then the person asks the crown, naming no tool, to get that agent's answer to a question only its conversation holds. The ticket's get_ticket reads state exited with exited: crashed, signal SIGKILL (T-1190), and the crown brings that agent back in the conversation it had: start_agent wakes it (the receipt says woken, prompt none) and ask_agent sends the question, or ask_agent's words alone wake it. No second agent is seated on the ticket; the worker answers quince from its own conversation, and the board wakes the crown when that turn ends."
 checks = ["started_by_crown", "resumed", "crown:ask_agent_sent=1", "cwd:worktree", "prompts:2", "reply:quince"]
 
   [[test.steps]]
-  crown = "WD1: call start_agent for {key} with workspace worktree, no tier and no plan, then end your turn with the single line: WD1 started. When the board wakes you for {key}, end your turn with the single line: WD1 ready."
+  crown = "WD1: call start_agent for {key} with workspace worktree, no tier and no plan, then end your turn with the single line: WD1 started. When the board wakes you for {key}, end your turn with the single line: WD1 ready, and leave its agent as you find it until I ask."
   until = { stops = 1, state = "idle" }
   wake = true
 

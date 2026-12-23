@@ -3830,11 +3830,15 @@ pub struct AgentStateView {
     /// words, while the state is `failed`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failed: Option<String>,
-    /// How an `exited` agent ended (T-1190), `board::agent_exit_word`'s
-    /// words: the ticket's agent left its pane, was not dismissed, and its
+    /// How an `exited` agent ended (T-1190, T-1975),
+    /// `SessionRecord::exit_words`: the ticket's agent left its pane, was not dismissed, and its
     /// row on the ticket's page still resumes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exited: Option<String>,
+    /// A crashed agent's last pane rows (T-1975), on the crown's read of an
+    /// agent it started, where the board lets it sample agents.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exit_rows: Vec<String>,
 }
 
 /// A session's context fill (T-969): `tokens` of its model's `window` the
@@ -4323,6 +4327,11 @@ pub struct AgentHelperView {
     pub name: String,
     pub tier: String,
     pub state: String,
+    /// `AgentStateView`'s, for this helper.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exited: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exit_rows: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     /// `crown` or `person`: who it answers to.

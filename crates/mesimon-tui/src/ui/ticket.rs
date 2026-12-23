@@ -1123,9 +1123,14 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
         let ground = Rect { width: zone.width + u16::from(full), ..zone };
         preview_ground(f, ground, theme);
         let mut companion = None;
+        // How a crashed agent went (T-1975), on rows of its own under what
+        // the zone has to read; full screen is the conversation's.
+        let spoke = doc_view.is_some() || peek.as_deref().is_some_and(|p| p.text.is_some());
+        let exit = sel.filter(|_| !full).map_or_else(Vec::new, |s| exit_block(app, s, spoke, zone));
+        let words = Rect { height: zone.height - exit.len() as u16, ..zone };
         let (used, composer) = draw_preview(
             f,
-            zone,
+            words,
             app,
             sel,
             peek.as_deref(),
@@ -1141,6 +1146,14 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
             &mut surface,
             &mut companion,
         );
+        let used = if exit.is_empty() {
+            used
+        } else {
+            let height = exit.len() as u16;
+            let at = Rect { y: zone.y + (used as u16).min(words.height), height, ..zone };
+            f.render_widget(Paragraph::new(exit), at);
+            used + usize::from(height)
+        };
         if full && !app.hand_on_screen(ticket_id) {
             app.hand_shown.set(crate::app::HandShown::Drawn(None));
             app.ctx_dirty();
@@ -2892,6 +2905,52 @@ fn working_row(
     Line::from(spans)
 }
 
+/// How a crashed agent went (T-1975), under its words or its quiet zone:
+/// the status or signal, how many went with it, and its pane's last rows, in
+/// at most half of `zone`. Empty where the board kept none of it.
+fn exit_block(
+    app: &App,
+    rec: &mesimon_core::board::SessionRecord,
+    spoke: bool,
+    zone: Rect,
+) -> Vec<Line<'static>> {
+    let theme = &app.theme;
+    let Some(end) = rec.exit.as_ref().filter(|_| rec.resume_failure().is_none()) else {
+        return Vec::new();
+    };
+    let mut how = end.facts();
+    // A box's rules are nothing once their hazard cells go.
+    let rows: Vec<String> = (end.rows.iter())
+        .map(|r| mesimon_core::text::scrub_cells(r, false).trim_end().to_string())
+        .filter(|r| !r.trim().is_empty())
+        .collect();
+    if how.is_empty() && rows.is_empty() {
+        return Vec::new();
+    }
+    let mut lines = Vec::new();
+    if spoke {
+        // Nothing above says it: the quiet zone's headline does.
+        lines.push(Line::default());
+        how.insert(0, "crashed".into());
+    }
+    let row = |indent: &'static str, text: &str, style| {
+        let room = usize::from(zone.width).saturating_sub(indent.len() + 1);
+        Line::from(vec![Span::raw(indent), Span::styled(truncate(text, room), style)])
+    };
+    if !how.is_empty() {
+        lines.push(row("   ", &how.join(" ∙ "), theme.dim1()));
+    }
+    let most = usize::from(zone.height / 2);
+    let room = most.saturating_sub(lines.len() + 1);
+    if room > 0 && !rows.is_empty() {
+        lines.push(row("   ", "last on its screen", theme.dim2()));
+        let last = &rows[rows.len().saturating_sub(room)..];
+        lines.extend(last.iter().map(|r| row("     ", r, theme.dim2())));
+    }
+    lines.truncate(most);
+    lines
+}
+
 /// A selected session with nothing to read (T-308). The zone drew NOTHING
 /// for every one of these — a claude still coming up, one waiting for the
 /// first prompt, a turn in flight before its first words land, a corpse that
@@ -3088,7 +3147,9 @@ pub(super) fn quiet_words(rec: &mesimon_core::board::SessionRecord) -> (String, 
             } else {
                 "nothing to read in its transcript"
             };
-            let mut clauses = vec![why.to_string()];
+            // How it went is more than what it left (T-1975, `exit_block`).
+            let went = rec.exit.as_ref().is_some_and(|e| !e.facts().is_empty());
+            let mut clauses = Vec::from_iter((!went).then(|| why.to_string()));
             if let Some(d) = rec.detail.clone() {
                 clauses.push(d);
             }
@@ -6600,11 +6661,21 @@ fn draw_rail(
                 }
                 badges.push("enter resumes");
             }
+            let how = s.exit.as_ref().filter(|_| s.resume_failure().is_none());
+            let how = how.and_then(mesimon_core::board::AgentEnd::how);
             // The tier switch the seat owes, or the tier its next launch
             // takes (T-1589), last: an action word is never the one cut.
             let tier_badge = app.session_tier_badge(s);
             if let Some(b) = tier_badge.as_deref() {
                 badges.push(b);
+            }
+            // How it crashed (T-1975), only where it cuts none of the others:
+            // the page's zone says it whole.
+            if let Some(how) = how.as_deref() {
+                let rest = badges.join(" ∙ ").width();
+                if how.width() + " ∙ ".width() + rest <= w.saturating_sub(4) {
+                    badges.insert(0, how);
+                }
             }
             if !badges.is_empty() {
                 let text = format!("    {}", truncate(&badges.join(" ∙ "), w.saturating_sub(4)));

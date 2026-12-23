@@ -1,0 +1,30 @@
+ TICKET (T-3) - Fix OSC-11 detection  mesimon › kanban-tui
+
+ IN PROGRESS for >1y ∙ created >1y ago
+
+  PREVIEW                                                               tab full screen    SESSIONS                  1
+
+    FAILED                                                                                x ✻ claude               >1y
+    signal SIGKILL ∙ 3 seats exited at once                                                   enter resumes
+    last on its screen
+      ✻ Running cargo ut… (4m 12s)
+      >
+
+
+
+
+
+
+
+
+
+
+
+                                                                                              ✶
+                                                                                            ▀▄ █▀    ▄▀▀
+                                                                                            ▄▀▀▀▄▄▄▄▄▀▀▄
+                                                                                            ██▀█████▀███
+                                                                                            █▀█▀█▀▀██▀▀█
+                                                                                            ▀▀▀▀▀▀▀▀▀▀▀▀
+
+ enter resume ∙ alt+enter resume + ask agent ∙ shift+tab own worktree ∙ r rename ∙ n describe        esc board ∙ ? keys

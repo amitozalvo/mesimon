@@ -137,6 +137,25 @@ impl Daemon {
         Ok((target, rec))
     }
 
+    /// A crashed agent's last pane rows for the crown's `get_ticket`
+    /// (T-1975), under `sample_agent`'s rule: the board samples agents and
+    /// the crown started this one. A gate of its own, since `sample_gate`
+    /// refuses an agent with no pane. The caller has found the reader to be
+    /// the crown.
+    pub(super) fn exit_rows_for_crown(&self, rec: Option<&SessionRecord>) -> Vec<String> {
+        let Some((rec, end)) = rec.and_then(|r| Some((r, r.exit.as_ref()?))) else {
+            return Vec::new();
+        };
+        let crown = self.board.crown.filter(|_| self.board.crown_samples);
+        let Some(reader) = crown.and_then(|c| self.board.live_agent(c)) else { return Vec::new() };
+        let by = Principal::Agent { session: reader.id };
+        let action = Action::SampleAgent { crown: rec.started_by.is_some() };
+        if authorize(&by, &action, &Resource::Session { id: rec.id }).denied() {
+            return Vec::new();
+        }
+        end.rows.clone()
+    }
+
     /// `sample_agent` (T-973): the gate, then the read handed to a worker
     /// thread, the reply parked until it lands.
     pub(super) fn agent_sample(

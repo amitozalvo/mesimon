@@ -4198,7 +4198,8 @@ responses = [{{kind = "answer", text = "{choice}", note = "{extra}", revision = 
             # WD1 (T-1190): the worker's Claude Code killed under it, as a
             # reboot ends an idle agent: SIGKILL to its pane's process, so
             # tmux's pane-died files the record exited (crashed), a corpse
-            # whose conversation is still in Claude's store. EX1 does the
+            # whose conversation is still in Claude's store, and the crown is
+            # told (T-1975). EX3 is that wake alone. EX1 does the
             # same during a foreground turn and waits for the crown's reply.
             rec = self.agent_of(self.board(), test["ticket"])
             mark = len(self.feed_lines)
@@ -4239,8 +4240,6 @@ responses = [{{kind = "answer", text = "{choice}", note = "{extra}", revision = 
                 record["failures"].append("the worker's record never read exited after its process was killed")
                 return False
             self.log(f"crashed {test['key']}'s agent (pid {pid}): exited, {dead['state'].get('reason')}")
-            if not step.get("live") and not step.get("during_restart"):
-                return True
         if what in ("limit", "fail"):
             # L1 (T-802): the account's usage limit, as Claude Code reports
             # it — a `StopFailure` whose class is `rate_limit` — sent through

@@ -405,7 +405,7 @@ fn a_helper_beside_the_crown_answers_to_its_own_starter() {
         assert!(!b.d.hand_is_the_crowns(b.worker));
         for id in [REVIEW, AUDIT, SEAT] {
             set_state(&mut b, id, SessionState::Exited { reason: ExitReason::Crashed });
-            b.d.hear_turn_exit(id);
+            b.d.hear_turn_exit(id, false);
         }
         let died: Vec<_> =
             b.d.crown_wakes

@@ -583,6 +583,7 @@ fn starts_like_wake_clause(s: &str) -> bool {
         "has run its turn",
         "has been idle with",
         "exited mid-turn",
+        "exited between turns",
         "could not start",
         "did not confirm your ask",
         "merged",
@@ -765,6 +766,7 @@ fn parse_clause_and_tail(s: &str, titled: bool) -> Option<ParsedWake> {
         ("has news from the forge", ParsedCause::Forge, "forge news"),
         ("ended its turn on an error", ParsedCause::Failed, "turn failed"),
         ("exited mid-turn", ParsedCause::Exited, "exited mid-turn"),
+        ("exited between turns", ParsedCause::Exited, "exited between turns"),
         ("hit a usage limit", ParsedCause::Limited, "hit a usage limit"),
         ("stops on a plan", ParsedCause::Planned, "stops on a plan"),
         ("asks a question", ParsedCause::Asked, "asks a question"),
@@ -785,6 +787,18 @@ fn parse_clause_and_tail(s: &str, titled: bool) -> Option<ParsedWake> {
         }
     }
     None
+}
+
+/// What a crash's line says beside `crashed` (T-1975, `AgentEnd::facts`).
+fn is_crash_part(part: &str) -> bool {
+    let word = |w: &str| !w.is_empty() && w.bytes().all(|b| b.is_ascii_alphanumeric());
+    if let Some(status) = part.strip_prefix("status ") {
+        let (code, name) = status.split_once(' ').unwrap_or((status, "none"));
+        return code.parse::<i32>().is_ok() && word(name);
+    }
+    part.strip_prefix("signal ").is_some_and(word)
+        || part.strip_suffix(" seats exited at once").is_some_and(|n| n.parse::<u32>().is_ok())
+        || matches!(part, "had background tasks running" | "running again")
 }
 
 /// Match `""` or `" (<why>)"` up to the final byte, allowing nested or cut `(` inside `<why>`.
@@ -1058,6 +1072,10 @@ fn apply_changed(
                     | "dismissed"
             )
         {
+            qualifiers.push(part.to_string());
+            continue;
+        }
+        if cause == ParsedCause::Exited && is_crash_part(part) {
             qualifiers.push(part.to_string());
             continue;
         }
@@ -1451,6 +1469,24 @@ mod tests {
         let events = parse_wake(raw, None).unwrap();
         assert!(events[0].qualifiers.contains(&"3 rounds · 2 reopens".into()));
         assert!(events[1].qualifiers.contains(&"2 reopens".into()));
+    }
+
+    /// T-1975: how a crash went rides its brackets, and a line from before
+    /// it did still reads.
+    #[test]
+    fn a_crash_says_how_it_went() {
+        let line = "T-1 \"a\" exited between turns (crashed, signal SIGKILL, 3 seats exited at \
+                    once, had background tasks running, merge_state ahead, running \
+                    again); T-2 \"b\" exited mid-turn (crashed, status 143 SIGTERM) \
+                    ∙ get_ticket key=T-1, T-2 for state and notes";
+        let events = parse_wake(line, None).unwrap();
+        assert_eq!(events[0].summary, "exited between turns");
+        for said in ["crashed", "signal SIGKILL", "3 seats exited at once", "running again"] {
+            assert!(events[0].qualifiers.iter().any(|q| q == said), "{said}: {:?}", events[0]);
+        }
+        assert_eq!(events[1].qualifiers, ["crashed", "status 143 SIGTERM"]);
+        let odd = line.replace("signal SIGKILL", "signal of doom");
+        assert!(parse_wake(&odd, None).is_none_or(|e| e[0].summary != "exited between turns"));
     }
 
     #[test]

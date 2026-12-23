@@ -224,7 +224,11 @@ pub const CROWN_WAKES: &str = concat!(
      does an agent the crown started that dies before its first turn: could not \
      start, with how it exited (its status, and a Codex runtime's own reason); get_ticket \
      on it reads state exited, crashed. When a worker the crown started, watches or holds exits \
-     mid-turn, its wake names how it exited, as get_ticket does under exited. At restart the board \
+     mid-turn, or crashes between turns, its wake names how it exited, as get_ticket does under \
+     exited: the exit status or the signal, and how many seats exited at once when it was not \
+     alone. On an agent the crown started, exit_rows beside it carries its pane's last rows while \
+     the board samples agents. A parked agent, one a person quits or logs out of, and an idle one \
+     a person ends wake nobody. At restart the board \
      lists those workers it found exited between turns in one line, naming any that had background \
      tasks running. A worker that hit a usage limit (get_ticket on it \
      carries needs_you: quota) stopped mid-task on the account's limit, and its turn has \

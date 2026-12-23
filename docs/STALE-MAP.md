@@ -70678,3 +70678,47 @@ Web only (`web/mesophon`). The crown folded in T-2008 for wide pages and T-2002'
   `a_retry_that_fails_while_another_job_runs_is_said_once`, `a_merged_failure_beside_an_open_pr_is_said_once`;
   `watch_end_tests` from `news_of_a_watchs_merges_is_heard_after_its_end` on;
   `forge_e2e::merged_pipeline_news`. Rig W7: the crown reads the PR, the job and the repeat.
+
+## The board says how an agent crashed, and tells the crown of an idle one (T-1975, 2026-12-23)
+
+On 2026-12-20 several seats died within seconds. The board kept `exited: crashed` and nothing else,
+`daemon.log` had no line, and an idle worker sat dead for 13 hours: only a mid-turn exit woke the
+crown. T-2012's "live idle deaths remain quiet" is reversed here, by the person's decision.
+
+- **What is kept.** `SessionRecord::exit` (`AgentEnd`): the status or the signal, when, how many went
+  within 5 s, whether a turn was open, and the pane's last 12 rows (2 KiB, scrubbed). It goes with the
+  crashed state. `SessionRecord::exit_words` is the one spelling, `crashed, signal SIGKILL, 3 seats
+  exited at once`, for `get_ticket`, `daemon.log` and the wake.
+- **tmux had it all along.** A signalled process leaves `#{pane_dead_status}` empty and
+  `#{pane_dead_signal}` set, and nothing read the second. `TmuxBackend::harvest` captures, reads both
+  and kills the dead pane in one tmux call, where `kill_session` already was, so the writer forks no
+  more. tmux writes `Pane is dead (…)` on the last row: it scrolls one row away to do it (read back
+  with `-S -1`), and `-J` joins it onto a last row the pane left unfinished, so it is cut out of the
+  row, not dropped with it.
+- **The Codex supervisor left with 0 on SIGTERM and SIGHUP**, having caught them to clean up, so a seat
+  somebody killed was filed `user_quit` and parked. It leaves with 143 or 129 now; SIGINT stays a
+  quit. This fits the Codex seat of 12-20, whose feed had rotated away: likely, not proven. A machine
+  going down leaves Codex seats `crashed` now, as Claude's are.
+- **The wake.** `exited between turns (…)` for a worker the crown started, watches or holds. A park, a
+  clean quit, a `/logout` and a person's kill or dismissal of an idle seat are silent. Claude Code says
+  a crash (`SessionEnd`) before its pane's death says the status, so owed wakes wait 3 s after the
+  newest crash, 10 s at most, all of them, and go as one sentence. The ledger is saved in the step that
+  owes the wake; it waited for the next tick, and a daemon that died between told nobody.
+- **A seat resumed first is told as `running again`, not dropped** (refuted in the cold review): a
+  worker has one owed wake, and a delivery or a finish may be folded under the crash.
+- **The rows are not in `daemon.log`**, though the ticket asked: they can be the conversation, and
+  people paste logs into bug reports. `get_ticket` gives them (`exit_rows`) under `sample_agent`'s rule
+  alone: the crown, an agent it started, "Samples agents" on.
+- **Found at a restart**: status and signal where the dead pane is still there, dated when it was
+  found, never counted with others, and T-2012's one line keeps its bare `crashed`, so it stays one.
+- **Not closed.** agy 1.6.3 answers SIGTERM and SIGHUP with status 0 (measured), so an agy seat ended
+  from outside still reads as a quit. The whole tmux server dying reads `unavailable` and wakes nobody.
+  T-1973's lost finish, in the same report, was T-1977's and already fixed.
+- **Tests.** `agents/exit_reason_e2e.rs` ends real processes: a SIGKILL and an `exit 7` give their words,
+  rows, log lines and one sentence for both; the park beside them gives none; a SIGTERM to the real Codex
+  supervisor reads `crashed, status 143 SIGTERM`. In `crownwake.rs`, who is told, once, and what is silent.
+- **Checks.** Every unit test. 349 e2es (the crown binary and the exit, restart, hook and provider files):
+  345 passed; `ask_after_crash` pinned the bare `crashed` and was changed; `a_wake_s_receipt_names_what_waits`
+  and `the_crown_answers_a_batch` passed alone. `agy_crown_wakes_with_rules_only_when_history_is_missing`
+  is flaky before this change too: 4 of 18 with it, 2 of 18 without, the same `session has exited` after
+  a restart. Rig EX1, EX3 (new) and WD1 live on Opus 5.6, hooks road: all pass.

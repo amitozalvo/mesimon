@@ -16,6 +16,9 @@ pub struct PaneSnapshot {
     pub pane_dead: bool,
     /// Exit status when dead (tmux `#{pane_dead_status}`); None while alive.
     pub dead_status: Option<i32>,
+    /// The signal that ended it (tmux `#{pane_dead_signal}`), and then no
+    /// status; as tmux spells it.
+    pub dead_signal: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,7 +26,7 @@ pub enum Link {
     /// Record matched a live pane.
     Live { session_name: String, pane_pid: i32 },
     /// Record matched a dead pane held by `remain-on-exit` — harvest status, then kill pane.
-    DeadPane { session_name: String, status: i32 },
+    DeadPane { session_name: String, status: Option<i32>, signal: Option<String> },
     /// Record has no pane at all (server restarted, pane reaped, or never spawned).
     Missing,
 }
@@ -99,7 +102,7 @@ pub fn state_for(link: &Link, prior: &SessionState, hook_instrumented: bool) -> 
             // mid-reap): harvest the pane, the record stays asleep.
             SessionState::Sleeping => SessionState::Sleeping,
             _ => SessionState::Exited {
-                reason: if *status == 0 { ExitReason::UserQuit } else { ExitReason::Crashed },
+                reason: if *status == Some(0) { ExitReason::UserQuit } else { ExitReason::Crashed },
             },
         },
         Link::Missing => match prior {
@@ -127,7 +130,8 @@ pub fn reconcile(records: &[SessionRecord], snapshot: &[PaneSnapshot]) -> Reconc
                 if p.pane_dead {
                     Link::DeadPane {
                         session_name: p.session_name.clone(),
-                        status: p.dead_status.unwrap_or(-1),
+                        status: p.dead_status,
+                        signal: p.dead_signal.as_deref().and_then(crate::board::signal_name),
                     }
                 } else {
                     Link::Live { session_name: p.session_name.clone(), pane_pid: p.pane_pid }
@@ -170,6 +174,7 @@ mod tests {
             pane_pid: 42,
             pane_dead: dead,
             dead_status: status,
+            dead_signal: None,
         }
     }
 
@@ -252,7 +257,7 @@ mod tests {
         let r = rec(SessionState::Running);
         let out = reconcile(std::slice::from_ref(&r), &[pane(&r.sid16(), true, Some(7))]);
         let link = &out.links[0].1;
-        assert!(matches!(link, Link::DeadPane { status: 7, session_name: _ }));
+        assert!(matches!(link, Link::DeadPane { status: Some(7), .. }));
         assert_eq!(
             state_for(link, &r.state, true),
             SessionState::Exited { reason: ExitReason::Crashed }

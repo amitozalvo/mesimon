@@ -51,6 +51,11 @@
 //! reading (the resend's) says no prompt was taken while no daemon ran. A
 //! watched or held ticket's death is heard too. If a foreground turn was
 //! interrupted by the exit, its own wake names the exit reason (T-1378).
+//! A crash with no turn open is told as well (T-1975), `exited between
+//! turns (crashed, signal SIGKILL)`: how the process ended (`AgentEnd`) and,
+//! where several went within seconds, how many. The owed wakes wait
+//! `EXIT_GATHER_MS` for both. A park, a clean quit, a `/logout` and a
+//! person's kill or dismissal of an idle seat are told to nobody.
 //!
 //! And one that is no event at all (T-599): **lingering** — a worker it
 //! started has sat idle at its composer with background tasks running for
@@ -401,7 +406,7 @@ pub(super) enum WakeCause {
     Raised,
     Planned,
     Asked,
-    /// Its agent exited mid-turn or was found gone at startup.
+    /// Its agent exited mid-turn, crashed between turns or was found gone at startup.
     Exited,
     /// A start the crown asked for whose worktree could not be cut (T-777),
     /// or whose agent died before its first turn (T-1220). The
@@ -506,6 +511,9 @@ pub(super) struct CrownWake {
     /// remembers background work even when the task registry is gone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     restart_exit_on_tasks: Option<bool>,
+    /// A crash the board saw (T-1975), or a turn's found at a restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    crash: Option<Crash>,
     /// The failed turn this wake is about (T-936), as the board saw it fail:
     /// its reason said first in the line's brackets, never read off a later
     /// state, and its identity what a refined reason must match.
@@ -552,6 +560,35 @@ pub(super) struct CrownWake {
     /// name: where its answer is. A helper's alone, whose branch says nothing.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     notes: Vec<String>,
+}
+
+/// What a crash's line says beside `crashed` (T-1975), kept on the wake: a
+/// resume clears the record's.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Crash {
+    /// The record's `AgentEnd::at`; 0 for one found at a restart, which
+    /// nothing is gathered for.
+    at: u64,
+    /// No turn was open.
+    between: bool,
+    #[serde(default)]
+    on_tasks: bool,
+    /// `AgentEnd::facts`.
+    #[serde(default)]
+    facts: Vec<String>,
+}
+
+/// How long after the newest crash the owed wakes wait: Claude Code says a
+/// crash before its pane's death says the status, and seats that go down
+/// together go seconds apart.
+const EXIT_GATHER_MS: u64 = 3_000;
+/// And the longest they wait for one crash after another.
+const EXIT_GATHER_MAX_MS: u64 = 10_000;
+
+/// Whether crashes at `ats` still gather at `now`, having begun at `since`.
+fn gathering(ats: impl Iterator<Item = u64>, since: u64, now: u64) -> bool {
+    let fresh = |at: u64| now.checked_sub(at).is_some_and(|for_ms| for_ms < EXIT_GATHER_MS);
+    now.saturating_sub(since) < EXIT_GATHER_MAX_MS && ats.into_iter().any(fresh)
 }
 
 /// The crown ask an `Unconfirmed` wake is about (T-1609): its id, and why
@@ -1347,6 +1384,7 @@ impl CrownWake {
             helper: String::new(),
             exited: None,
             restart_exit_on_tasks: None,
+            crash: None,
             failed: None,
             ask,
             overrun,
@@ -1468,6 +1506,9 @@ impl CrownWake {
         if !left.is_empty() {
             return format!("{}{left}", self.cause.clause());
         }
+        if self.cause == WakeCause::Exited && self.crash.as_ref().is_some_and(|c| c.between) {
+            return "exited between turns".to_string();
+        }
         let clause = self.cause.clause();
         if self.finished && matches!(self.cause, WakeCause::Merged | WakeCause::Delivered) {
             format!("{clause} and finished its turn")
@@ -1507,13 +1548,19 @@ impl CrownWake {
         if let Some(reason) = failed {
             out.insert(0, mesimon_core::board::agent_fail_word(reason.reason).to_string());
         }
+        let mut exit_parts = 0;
         if let (WakeCause::Exited, Some(reason)) = (self.cause, self.exited) {
-            out.insert(0, mesimon_core::board::agent_exit_word(reason).to_owned());
+            let mut how = vec![mesimon_core::board::agent_exit_word(reason).to_owned()];
+            if let Some(crash) = &self.crash {
+                how.extend(crash.facts.iter().cloned());
+                how.extend(crash.on_tasks.then(|| "had background tasks running".to_string()));
+            }
+            exit_parts = how.len();
+            out.splice(0..0, how);
         }
         // After a failure's or an exit's word, which the reader takes first.
         if let Some(lost) = &self.unconfirmed {
-            let at = usize::from(failed.is_some())
-                + usize::from(self.cause == WakeCause::Exited && self.exited.is_some());
+            let at = usize::from(failed.is_some()) + exit_parts;
             out.insert(
                 at.min(out.len()),
                 format!("ask {}: {} — {}", lost.ask, lost.word(), lost.why),
@@ -4160,17 +4207,68 @@ impl Daemon {
             .then_some((crown, rec.seat_key()))
     }
 
-    /// Called after clean exits have had a chance to park. Only the final
+    /// An agent exited mid-turn, or crashed between turns (T-1975): called
+    /// after clean exits have had a chance to park. Only the final
     /// exited record is news, with the same reason the crown reads on it.
-    pub(super) fn hear_turn_exit(&mut self, seat: uuid::Uuid) {
+    /// `on_tasks`: it was parked on background tasks. The ledger is saved
+    /// here, before the exited record is: a daemon that died between the two
+    /// would find a corpse at its restart and tell nobody.
+    pub(super) fn hear_turn_exit(&mut self, seat: uuid::Uuid, on_tasks: bool) {
         let Some(rec) = self.board.session(seat) else { return };
         let SessionState::Exited { reason } = rec.state else { return };
         let Some((crown, worker)) = self.death_claim(rec) else { return };
+        // A failed Codex resume is `crashed` here; its own words are
+        // `get_ticket`'s.
+        let failed_resume = rec.resume_failure().is_some();
+        let crash = rec.exit.as_ref().map(|end| Crash {
+            at: if end.found { 0 } else { end.at },
+            between: !end.mid_turn,
+            on_tasks,
+            facts: if failed_resume { Vec::new() } else { end.facts() },
+        });
         self.hand_turns.remove(worker);
-        self.owe_said(crown, worker, WakeCause::Exited, |w| {
+        self.enter_said(crown, worker, WakeCause::Exited, Owed::default(), |w| {
             w.exited = Some(reason);
             w.restart_exit_on_tasks = None;
+            w.crash = crash;
         });
+        self.persist_crown();
+        self.drain_crown_wakes(None);
+        self.broadcast();
+    }
+
+    /// The record of `seat`'s crash learned more: the line still owed for
+    /// that crash says it too.
+    pub(super) fn refresh_exit_wake(&mut self, seat: uuid::Uuid) {
+        let Some(rec) = self.board.session(seat).filter(|r| r.resume_failure().is_none()) else {
+            return;
+        };
+        let Some(end) = rec.exit.as_ref().filter(|e| !e.found) else { return };
+        let (worker, at, facts) = (rec.seat_key(), end.at, end.facts());
+        let owed = |w: &CrownWake| {
+            w.worker == worker && w.crash.as_ref().is_some_and(|c| c.at == at && c.facts != facts)
+        };
+        if !self.crown_wakes.iter().any(owed) {
+            return;
+        }
+        for w in self.crown_wakes.iter_mut().filter(|w| owed(w)) {
+            if let Some(crash) = w.crash.as_mut() {
+                crash.facts.clone_from(&facts);
+            }
+        }
+    }
+
+    /// The owed wakes wait a moment after a crash (`EXIT_GATHER_MS`), all of
+    /// them: they go as one sentence. The tick's drain sends them after it.
+    pub(super) fn exits_gathering(&mut self) -> bool {
+        let now = now_ms();
+        let since = *self.exits_since.get_or_insert(now);
+        let ats = self.crown_wakes.iter().filter_map(|w| Some(w.crash.as_ref()?.at));
+        let gathering = gathering(ats, since, now);
+        if !gathering {
+            self.exits_since = None;
+        }
+        gathering
     }
 
     /// Enter the whole restart before the next drain (a mid-turn exit
@@ -4183,6 +4281,7 @@ impl Daemon {
             self.enter_said(crown, worker, WakeCause::Exited, Owed::default(), |w| {
                 w.exited = Some(reason);
                 w.restart_exit_on_tasks = Some(on_tasks);
+                w.crash = None;
             });
         }
     }
@@ -4200,12 +4299,12 @@ impl Daemon {
         &mut self,
         (crown, worker): (ulid::Ulid, SeatKey),
         seat: uuid::Uuid,
-        status: Option<i32>,
         found: bool,
     ) {
         let mut why = "its agent exited: crashed".to_string();
-        if let Some(status) = status {
-            why.push_str(&format!(", status {status}"));
+        let end = self.board.session(seat).and_then(|s| s.exit.as_ref());
+        if let Some(how) = end.and_then(mesimon_core::board::AgentEnd::how) {
+            why.push_str(&format!(", {how}"));
         }
         if found {
             why.push_str(", found at a restart");
@@ -4226,9 +4325,9 @@ impl Daemon {
     /// A seat the restart's reconcile found dead (T-1220), as
     /// `found_dead_at_launch` picked it: told as a launch death, once, as
     /// the death frame would have told it.
-    pub(super) fn hear_found_dead(&mut self, seat: uuid::Uuid, status: Option<i32>) {
+    pub(super) fn hear_found_dead(&mut self, seat: uuid::Uuid) {
         if let Some(heard) = self.board.session(seat).and_then(|r| self.death_claim(r)) {
-            self.hear_launch_death(heard, seat, status, true);
+            self.hear_launch_death(heard, seat, true);
         }
     }
 
@@ -5295,6 +5394,14 @@ impl Daemon {
                     changed.iter().position(|c| c.starts_with("merge_state")).map_or(0, |i| i + 1);
                 changed.insert(at, word);
             }
+            // Resumed before the crown heard (T-1975): the crash is still
+            // told, since other news may be folded under it.
+            if w.cause == WakeCause::Exited
+                && w.crash.is_some()
+                && self.board.seat(w.worker).is_some_and(|s| s.state.has_pane())
+            {
+                changed.push("running again".to_string());
+            }
             if let (WakeCause::Exited, Some(tasks)) = (w.cause, w.restart_exit_on_tasks) {
                 let (workers, background) = groups.entry(changed).or_default();
                 workers.push(format!("{}{helper}", t.short_key));
@@ -5350,6 +5457,7 @@ pub(super) fn restore_wakes(owed: &mut Vec<CrownWake>, wakes: Vec<CrownWake>) {
             if w.exited.is_some() {
                 first.exited = w.exited;
                 first.restart_exit_on_tasks = w.restart_exit_on_tasks;
+                first.crash = w.crash;
             }
             first.unstarted = w.unstarted.or(first.unstarted.take());
             if !w.helper.is_empty() {
@@ -7819,7 +7927,7 @@ pub(in crate::server) mod tests {
                 }
                 WakeCause::Exited => {
                     b.d.board.sessions[0].set_state(crashed());
-                    b.d.hear_turn_exit(seat);
+                    b.d.hear_turn_exit(seat, false);
                 }
                 _ => unreachable!(),
             }
@@ -10062,13 +10170,12 @@ pub(in crate::server) mod tests {
             }
             let wake = wake.expect("the death frame itself owes the wake");
             assert_eq!(wake.clause(), "exited mid-turn");
-            assert_eq!(wake.changed(), ["crashed"]);
+            assert_eq!(wake.changed(), ["crashed", "status 1"]);
             let mut folded = wake.clone();
             folded.fold(WakeCause::Merged, None, Some(branch("aaa", "merged", 0, "DONE")));
             assert!(folded.reports_merge());
             assert!(folded.changed().iter().any(|s| s.contains("merged")));
             assert_eq!(folded.changed()[0], "crashed");
-            b.d.persist_crown();
             let file = std::fs::read_to_string(b.d.paths.crown_file()).unwrap();
             assert_eq!(
                 serde_json::from_str::<serde_json::Value>(&file).unwrap()["schema_version"],
@@ -10131,25 +10238,166 @@ pub(in crate::server) mod tests {
     }
 
     #[test]
-    fn a_park_or_an_idle_seat_losing_observation_has_no_turn_exit_to_report() {
-        for state in
-            [SessionState::Sleeping, SessionState::Idle { stop_reason: StopReason::EndTurn }]
-        {
-            let mut b = watched_bed("quiet-exit", None);
+    fn a_park_a_quit_a_logout_or_an_idle_kill_has_no_exit_to_report() {
+        let idle = SessionState::Idle { stop_reason: StopReason::EndTurn };
+        let mut b = watched_bed("quiet-park", None);
+        let seat = b.d.board.sessions[0].id;
+        at(&mut b, seat, SessionState::Sleeping);
+        pane_died(&mut b, seat);
+        assert_eq!(b.d.board.sessions[0].state, SessionState::Sleeping);
+        assert!(b.d.crown_wakes.is_empty());
+
+        for (event, reason) in [("PaneDied", "0"), ("SessionEnd", "logout")] {
+            let mut b = watched_bed("quiet-quit", None);
             let seat = b.d.board.sessions[0].id;
-            at(&mut b, seat, state.clone());
-            if state != SessionState::Sleeping {
-                let change =
-                    b.d.machines
-                        .get_mut(&seat)
-                        .unwrap()
-                        .apply(&Signal::ObservationLost, 2_000)
-                        .unwrap();
-                b.d.apply_change(seat, &change, None, Some("codex"));
-            }
-            pane_died(&mut b, seat);
-            assert!(owed_for(&b.d, b.worker).is_none(), "{state:?}");
+            at(&mut b, seat, idle.clone());
+            let mut frame = worker_frame(seat, event, serde_json::json!({ "reason": reason }));
+            frame.reason = Some(reason.into());
+            b.d.on_hook(frame);
+            let rec = &b.d.board.sessions[0];
+            assert!(!rec.state.is_live() && rec.state != crashed(), "{event}: {:?}", rec.state);
+            assert_eq!(rec.exit, None);
+            assert!(b.d.crown_wakes.is_empty(), "{event} {reason}");
         }
+
+        let mut b = watched_bed("quiet-kill", None);
+        let seat = b.d.board.sessions[0].id;
+        at(&mut b, seat, idle);
+        b.d.kill_session(seat);
+        pane_died(&mut b, seat);
+        assert!(b.d.crown_wakes.is_empty());
+    }
+
+    /// T-1975: a worker that crashes with no turn open is its crown's news,
+    /// once, with how it went, whichever frame says the crash first.
+    #[test]
+    fn an_idle_crash_wakes_the_crown_that_started_watches_or_holds_it_once() {
+        let idle = SessionState::Idle { stop_reason: StopReason::EndTurn };
+        for claim in ["started", "watched", "held", "unclaimed"] {
+            for (parked, end_first) in [(false, false), (true, true)] {
+                let mut b = crate::server::crownask::ledger_tests::bed("idle-crash");
+                let seat = b.d.board.sessions[0].id;
+                b.d.board.sessions[0].started_by = (claim == "started").then_some(b.crown);
+                match claim {
+                    "watched" => drop(b.d.crown_watched.insert(b.worker)),
+                    "held" => drop(b.d.crown_held.insert(b.worker)),
+                    _ => {}
+                }
+                let state = if parked {
+                    SessionState::Idle { stop_reason: StopReason::Background }
+                } else {
+                    idle.clone()
+                };
+                at(&mut b, seat, state);
+                if end_first {
+                    let mut end = worker_frame(seat, "SessionEnd", serde_json::json!({}));
+                    end.reason = Some("other".into());
+                    b.d.on_hook(end);
+                    assert_eq!(b.d.board.sessions[0].exit_words().as_deref(), Some("crashed"));
+                }
+                pane_died(&mut b, seat);
+                let words = b.d.board.sessions[0].exit_words();
+                assert_eq!(words.as_deref(), Some("crashed, status 1"), "{claim}");
+                let owed: Vec<_> = b.d.crown_wakes.iter().cloned().collect();
+                if claim == "unclaimed" {
+                    assert!(owed.is_empty());
+                    continue;
+                }
+                assert_eq!(owed.len(), 1, "{claim}");
+                assert_eq!(owed[0].clause(), "exited between turns");
+                let mut said = vec!["crashed", "status 1"];
+                said.extend(parked.then_some("had background tasks running"));
+                assert_eq!(owed[0].changed(), said, "{claim}");
+                // Saved with the exit, not on the next tick.
+                let (ledger, _, _) = crate::server::crownledger::load_or_recover(&b.d.paths);
+                b.d.crown_wakes.clear();
+                b.d.restore_crown(ledger);
+                let wake = owed_for(&b.d, b.worker).expect("the ledger has it");
+                assert_eq!(wake.clause(), "exited between turns");
+                assert!(wake.changed().iter().any(|c| c == "status 1") || end_first);
+                b.d.crown_wakes.clear();
+                pane_died(&mut b, seat);
+                assert!(b.d.crown_wakes.is_empty(), "told once");
+            }
+        }
+    }
+
+    /// T-1975: a delivery not yet told survives under the crash, and a seat
+    /// resumed before the sentence goes is said to run again.
+    #[test]
+    fn a_crash_keeps_the_news_under_it_and_says_a_seat_running_again() {
+        let idle = SessionState::Idle { stop_reason: StopReason::EndTurn };
+        let mut b = watched_bed("crash-fold", None);
+        let seat = b.d.board.sessions[0].id;
+        at(&mut b, seat, idle.clone());
+        let to = Some(branch("aaa", "ahead", 1, "DONE"));
+        b.d.enter_wake(b.crown, b.worker.into(), WakeCause::Delivered, None, to, Owed::default());
+        pane_died(&mut b, seat);
+        let text = b.d.crown_wake_text();
+        assert!(text.contains("exited between turns (crashed, status 1, "), "{text}");
+        assert!(text.contains("merge_state ahead"), "{text}");
+        assert!(!text.contains("running again"), "{text}");
+        at(&mut b, seat, idle);
+        let text = b.d.crown_wake_text();
+        assert!(text.contains("merge_state ahead") && text.contains("running again"), "{text}");
+        let events = mesimon_core::crownact::parse_wake(&text, None).expect("the parser reads it");
+        assert!(events.iter().any(|e| e.qualifiers.iter().any(|q| q == "running again")));
+    }
+
+    /// T-1975: seats that go down together say so, on every one of them and
+    /// in the wake already owed for the first.
+    #[test]
+    fn seats_that_crash_within_seconds_are_counted_together() {
+        let idle = SessionState::Idle { stop_reason: StopReason::EndTurn };
+        let mut b = watched_bed("crash-together", None);
+        let first = b.d.board.sessions[0].id;
+        let mut other = b.d.board.sessions[0].clone();
+        other.id = uuid::Uuid::from_u128(0x77);
+        other.ticket = b.crown;
+        other.state = idle.clone();
+        let second = other.id;
+        b.d.board.sessions.push(other);
+        b.d.machines.insert(second, Machine::new(idle.clone(), 1_000));
+        at(&mut b, first, idle);
+        pane_died(&mut b, first);
+        assert_eq!(owed_for(&b.d, b.worker).unwrap().changed(), ["crashed", "status 1"]);
+        pane_died(&mut b, second);
+        for rec in &b.d.board.sessions {
+            assert_eq!(rec.exit.as_ref().unwrap().together, 2);
+        }
+        let wake = owed_for(&b.d, b.worker).unwrap();
+        assert_eq!(wake.changed(), ["crashed", "status 1", "2 seats exited at once"]);
+        assert_eq!(b.d.crown_wakes.len(), 1, "the crown's own seat is told to nobody");
+        let log = std::fs::read_to_string(b.d.paths.daemon_log()).unwrap();
+        assert!(log.contains("exited between turns: crashed, status 1 (session "), "{log}");
+        assert!(log.contains("2 seats exited at once: T-"), "{log}");
+    }
+
+    #[test]
+    fn owed_wakes_wait_for_a_crash_to_settle_and_never_for_long() {
+        let at = |ats: &[u64], since, now| gathering(ats.iter().copied(), since, now);
+        assert!(!at(&[], 0, 1), "no crash, no wait");
+        assert!(at(&[1_000], 1_000, 3_999));
+        assert!(!at(&[1_000], 1_000, 4_000));
+        assert!(at(&[1_000, 3_500], 1_000, 6_000), "a newer crash holds the first");
+        assert!(!at(&[1_000, 10_900], 1_000, 11_000), "ten seconds at most");
+        assert!(!at(&[0], 50_000, 50_001), "one found at a restart waits for nothing");
+        assert!(!at(&[9_000], 1_000, 8_000), "nor does one a set-back clock puts ahead");
+        let mut b = watched_bed("crash-gather", None);
+        assert!(!b.d.exits_gathering());
+        let seat = b.d.board.sessions[0].id;
+        at_idle_crash(&mut b, seat);
+        assert!(b.d.exits_gathering());
+        for w in b.d.crown_wakes.iter_mut() {
+            w.crash.as_mut().unwrap().at -= EXIT_GATHER_MS;
+        }
+        assert!(!b.d.exits_gathering());
+        assert_eq!(b.d.exits_since, None, "the next crash has its own ten seconds");
+    }
+
+    fn at_idle_crash(b: &mut crate::server::crownask::ledger_tests::Bed, seat: uuid::Uuid) {
+        at(b, seat, SessionState::Idle { stop_reason: StopReason::EndTurn });
+        pane_died(b, seat);
     }
 
     #[test]
@@ -10321,7 +10569,12 @@ pub(in crate::server) mod tests {
         rec.unsent = Some(mesimon_core::board::Unsent { brief: true, ..Default::default() });
         assert!(found_dead_at_launch(true, rec));
         assert!(!found_dead_at_launch(false, rec), "a corpse persisted dead is old news");
-        b.d.hear_found_dead(seat, Some(1));
+        rec.exit = Some(mesimon_core::board::AgentEnd {
+            status: Some(1),
+            found: true,
+            ..Default::default()
+        });
+        b.d.hear_found_dead(seat);
         let wake = owed_for(&b.d, b.worker).expect("the crown is told the start failed");
         assert_eq!(wake.cause, WakeCause::Unstarted);
         assert_eq!(wake.changed(), ["its agent exited: crashed, status 1, found at a restart"]);

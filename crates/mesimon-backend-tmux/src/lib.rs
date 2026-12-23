@@ -93,7 +93,7 @@ fn fields(names: &[&str]) -> String {
     parts.join(&SEP.to_string())
 }
 
-/// `list-panes -a` output into snapshots: `session|pid|dead|status`, one per
+/// `list-panes -a` output into snapshots: `session|pid|dead|status|signal`, one per
 /// line. A line with fewer than three fields is not a pane row and is skipped.
 fn parse_snapshot(out: &str) -> Vec<PaneSnapshot> {
     let mut v = Vec::new();
@@ -108,9 +108,50 @@ fn parse_snapshot(out: &str) -> Vec<PaneSnapshot> {
             pane_pid: pid.parse().unwrap_or(0),
             pane_dead: dead == "1",
             dead_status: status.and_then(|s| s.parse().ok()),
+            dead_signal: f.next().filter(|s| !s.is_empty()).map(str::to_string),
         });
     }
     v
+}
+
+/// What a dead pane still held (`TmuxBackend::harvest`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DeadPane {
+    pub status: Option<i32>,
+    /// As tmux spells it: `kill`, or the number.
+    pub signal: Option<String>,
+    pub rows: Vec<String>,
+}
+
+const HARVEST_MARK: &str = "mesimon-end:";
+
+fn parse_harvest(out: &str, lines: usize) -> DeadPane {
+    let mut rows: Vec<&str> = out.lines().collect();
+    // The last line, whatever the pane itself printed.
+    let end = rows.pop().and_then(|l| l.strip_prefix(HARVEST_MARK)).unwrap_or_default();
+    let (status, signal) = end.split_once(SEP).unwrap_or_default();
+    while rows.last().is_some_and(|l| l.trim().is_empty()) {
+        rows.pop();
+    }
+    // tmux's own words, joined (`-J`) onto a last row the pane left unfinished.
+    if let Some(last) = rows.last_mut().filter(|l| l.ends_with(')')) {
+        if let Some(at) = last.rfind("Pane is dead (") {
+            *last = &last[..at];
+        }
+    }
+    let mut kept: Vec<String> = rows
+        .into_iter()
+        .rev()
+        .filter(|l| !l.trim().is_empty())
+        .take(lines)
+        .map(str::to_string)
+        .collect();
+    kept.reverse();
+    DeadPane {
+        status: status.parse().ok(),
+        signal: Some(signal).filter(|s| !s.is_empty()).map(str::to_string),
+        rows: kept,
+    }
 }
 
 /// `session|value` rows. The split is on the FIRST separator, so a value that
@@ -844,8 +885,13 @@ impl TmuxBackend {
         if !self.server_alive() {
             return Ok(None);
         }
-        let out =
-            self.list_panes(&["session_name", "pane_pid", "pane_dead", "pane_dead_status"])?;
+        let out = self.list_panes(&[
+            "session_name",
+            "pane_pid",
+            "pane_dead",
+            "pane_dead_status",
+            "pane_dead_signal",
+        ])?;
         Ok(Some(parse_snapshot(&out)))
     }
 
@@ -959,6 +1005,35 @@ impl TmuxBackend {
     pub fn kill_session(&self, sid16: &str) -> Result<()> {
         self.run(&["kill-session", "-t", sid16])?;
         Ok(())
+    }
+
+    /// `kill_session` for a dead pane, reading first what it still holds
+    /// (T-1975): how its process ended and its last `lines` rows. One tmux
+    /// call, so it costs the caller what the kill alone did. tmux writes its
+    /// own `Pane is dead` on the last row and scrolls one into the history
+    /// to do it: that row is read back and tmux's is dropped.
+    pub fn harvest(&self, sid16: &str, lines: usize) -> Result<DeadPane> {
+        let format = format!("{HARVEST_MARK}{}", fields(&["pane_dead_status", "pane_dead_signal"]));
+        let out = self.run(&[
+            "capture-pane",
+            "-p",
+            "-J",
+            "-S",
+            "-1",
+            "-t",
+            sid16,
+            ";",
+            "display-message",
+            "-p",
+            "-t",
+            sid16,
+            &format,
+            ";",
+            "kill-session",
+            "-t",
+            sid16,
+        ])?;
+        Ok(parse_harvest(&out, lines))
     }
 
     /// End the session `name` only while it is what the caller read: this
@@ -1533,14 +1608,30 @@ mod tests {
         assert!(!SEP.is_whitespace(), "a title is trimmed, a whitespace separator would vanish");
         assert_eq!(fields(&["session_name", "pane_pid"]), "#{session_name}|#{pane_pid}");
 
-        let snap = parse_snapshot("abc123|42|0|\ndead1|43|1|7\nnot a pane row\n");
-        assert_eq!(snap.len(), 2);
+        let snap = parse_snapshot("abc123|42|0||\ndead1|43|1|7|\nkilled|44|1||kill\nnot a row\n");
+        assert_eq!(snap.len(), 3);
+        assert_eq!((snap[2].dead_status, snap[2].dead_signal.as_deref()), (None, Some("kill")));
+        assert_eq!(snap[1].dead_signal, None);
         assert_eq!(
             (snap[0].session_name.as_str(), snap[0].pane_pid, snap[0].pane_dead),
             ("abc123", 42, false)
         );
         assert_eq!(snap[0].dead_status, None);
         assert_eq!((snap[1].pane_dead, snap[1].dead_status), (true, Some(7)));
+
+        let dead = parse_harvest(
+            "scrolled\n  last words\n\n\nPane is dead (signal kill, Sun)\nmesimon-end:|kill\n",
+            12,
+        );
+        assert_eq!(dead.rows, ["scrolled", "  last words"]);
+        let joined = parse_harvest("❯\n  ? helpPane is dead (status 1, Sun)\nmesimon-end:1|\n", 9);
+        assert_eq!(joined.rows, ["❯", "  ? help"]);
+        assert_eq!((dead.status, dead.signal.as_deref()), (None, Some("kill")));
+        let dead = parse_harvest("a\nb\nc\nmesimon-end:7|\n", 2);
+        assert_eq!(
+            (dead.rows, dead.status, dead.signal),
+            (vec!["b".into(), "c".into()], Some(7), None)
+        );
 
         let titled: Vec<_> = pairs("abc123|claude | T-12 fix\nbare\n").collect();
         assert_eq!(

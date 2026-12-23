@@ -152,6 +152,37 @@ fn a_start_is_refused_in_words() {
     assert!(matches!(c.b.d.handle_agent(seat, command), Response::Err { .. }));
 }
 
+/// A crashed worker's last rows (T-1975) are the crown's to read under
+/// `sample_agent`'s rule alone; how it ended is every reader's.
+#[test]
+fn a_crashed_agents_rows_reach_only_the_crown_that_may_sample_it() {
+    let mut c = Crowned::new("exit-rows");
+    let ticket = c.b.worker;
+    let at = c.b.d.board.sessions.iter().position(|s| s.ticket == ticket).unwrap();
+    let rec = &mut c.b.d.board.sessions[at];
+    rec.started_by = Some(c.b.crown);
+    rec.set_state(SessionState::Exited { reason: ExitReason::Crashed });
+    rec.exit = Some(mesimon_core::board::AgentEnd {
+        signal: Some("SIGKILL".into()),
+        rows: vec!["last words".into()],
+        ..Default::default()
+    });
+    let read = |c: &mut Crowned| {
+        let state = c.read(ticket).state.unwrap();
+        assert_eq!(state.exited.as_deref(), Some("crashed, signal SIGKILL"));
+        state.exit_rows
+    };
+    c.b.d.board.crown_samples = true;
+    assert_eq!(read(&mut c), ["last words"]);
+    c.b.d.board.crown_samples = false;
+    assert!(read(&mut c).is_empty(), "the board's switch");
+    c.b.d.board.crown_samples = true;
+    c.b.d.board.sessions[at].started_by = None;
+    assert!(read(&mut c).is_empty(), "a person's agent");
+    let plain = c.b.d.agent_ticket_view(ticket).unwrap().state.unwrap();
+    assert!(plain.exit_rows.is_empty(), "a worker's read");
+}
+
 /// The crown's own ticket has helpers; its primary stays the crown itself.
 #[test]
 fn the_crowns_own_ticket_takes_a_helper() {

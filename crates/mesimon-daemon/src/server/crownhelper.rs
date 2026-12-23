@@ -244,6 +244,8 @@ impl Daemon {
                     name,
                     tier,
                     state,
+                    exited: s.exit_words(),
+                    exit_rows: self.exit_rows_for_crown(Some(s)),
                     provider: Some(s.kind.word().into()),
                     started_by: Some(
                         if s.started_by.is_some() { "crown" } else { "person" }.to_string(),

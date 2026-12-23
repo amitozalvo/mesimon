@@ -260,6 +260,117 @@ pub enum ExitReason {
     Dismissed,
 }
 
+/// How a crashed agent's process ended (T-1975): what tmux kept of the dead
+/// pane, on the record while it stays `exited: crashed`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AgentEnd {
+    /// When the board learned of it, epoch ms.
+    pub at: u64,
+    /// The process's exit status; `None` where a signal ended it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<i32>,
+    /// The signal that ended it, as `signal_name` spells it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signal: Option<String>,
+    /// How many agents on the board crashed with this one, itself included
+    /// (`Board::count_exits`); 0 or 1 says nothing.
+    #[serde(default)]
+    pub together: usize,
+    /// It was working a turn when it went.
+    #[serde(default)]
+    pub mid_turn: bool,
+    /// No daemon ran when it went: `at` is when the restart found it, so it
+    /// is counted with no other exit.
+    #[serde(default)]
+    pub found: bool,
+    /// The pane's last rows, scrubbed and bounded (`exit_rows`). They may
+    /// hold the conversation's words: never logged, never on the feed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rows: Vec<String>,
+}
+
+/// Agents that crashed within this long of one another exited at once.
+pub const EXITS_AT_ONCE_MS: u64 = 5_000;
+const EXIT_ROWS: usize = 12;
+const EXIT_ROWS_BYTES: usize = 2 * 1024;
+
+/// The dead pane's rows as a record keeps them: scrubbed, blanks dropped,
+/// the last `EXIT_ROWS` of them and the newest `EXIT_ROWS_BYTES`.
+pub fn exit_rows(rows: &[String]) -> Vec<String> {
+    let mut left = EXIT_ROWS_BYTES;
+    let mut out: Vec<String> = Vec::new();
+    for row in rows.iter().rev() {
+        let row = crate::text::scrub_text(row);
+        let row = row.trim_end();
+        if row.trim().is_empty() {
+            continue;
+        }
+        if out.len() == EXIT_ROWS || left == 0 {
+            break;
+        }
+        let row = crate::text::cap_bytes(row, left);
+        left -= row.len();
+        out.push(row.to_string());
+    }
+    out.reverse();
+    out
+}
+
+/// A signal as the board says it: `SIGKILL`. tmux names one `kill` where the
+/// system has the names and by its number where it does not; a number is
+/// named only where every system agrees on it. `None` for anything else.
+pub fn signal_name(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if let Ok(n) = raw.parse::<i32>() {
+        return (1..=64).contains(&n).then(|| known_signal(n).map_or(raw.into(), String::from));
+    }
+    let name = raw.to_ascii_uppercase();
+    let name = name.strip_prefix("SIG").unwrap_or(&name);
+    ((1..=8).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .then(|| format!("SIG{name}"))
+}
+
+fn known_signal(n: i32) -> Option<&'static str> {
+    Some(match n {
+        1 => "SIGHUP",
+        2 => "SIGINT",
+        3 => "SIGQUIT",
+        4 => "SIGILL",
+        6 => "SIGABRT",
+        8 => "SIGFPE",
+        9 => "SIGKILL",
+        11 => "SIGSEGV",
+        13 => "SIGPIPE",
+        14 => "SIGALRM",
+        15 => "SIGTERM",
+        _ => return None,
+    })
+}
+
+impl AgentEnd {
+    /// `status 1`, `status 143 SIGTERM` or `signal SIGKILL`; `None` where
+    /// tmux said neither.
+    pub fn how(&self) -> Option<String> {
+        if let Some(signal) = &self.signal {
+            return Some(format!("signal {signal}"));
+        }
+        let status = self.status?;
+        // A shell's convention, and what an agent that catches the signal
+        // exits with.
+        Some(match known_signal(status - 128) {
+            Some(name) => format!("status {status} {name}"),
+            None => format!("status {status}"),
+        })
+    }
+
+    /// `how`, then `3 seats exited at once` where it was not alone.
+    pub fn facts(&self) -> Vec<String> {
+        let together =
+            (self.together > 1).then(|| format!("{} seats exited at once", self.together));
+        self.how().into_iter().chain(together).collect()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FailReason {
@@ -451,6 +562,10 @@ pub struct SessionRecord {
     /// an adopted pane, which is never young; nothing else stamps it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launched_at: Option<u64>,
+    /// How the agent's process ended (T-1975), while the state is `exited:
+    /// crashed`; `set_state` drops it with that state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit: Option<AgentEnd>,
     /// The title typed into the current pane before its box drew (T-961): a
     /// start's prefill or a fresh wake's retype, exactly as typed; `None`
     /// when the launch typed nothing (a resume). Renewed with `launched_at`.
@@ -900,6 +1015,19 @@ impl SessionRecord {
         self.unsent.as_ref().filter(|_| self.state.has_pane())
     }
 
+    /// How an exited agent ended, as every reader says it (T-1975):
+    /// `crashed, signal SIGKILL, 3 seats exited at once`, or the reason's
+    /// word alone. A Codex resume that failed keeps its own words.
+    pub fn exit_words(&self) -> Option<String> {
+        let SessionState::Exited { reason } = self.state else { return None };
+        if let Some(words) = self.resume_failure() {
+            return Some(words.to_string());
+        }
+        let mut words = vec![agent_exit_word(reason).to_string()];
+        words.extend(self.exit.iter().flat_map(AgentEnd::facts));
+        Some(words.join(", "))
+    }
+
     /// A failed Codex selection is a crash whose cause the card and ticket read share.
     pub fn resume_failure(&self) -> Option<&'static str> {
         (self.kind == SessionKind::Codex
@@ -974,6 +1102,7 @@ impl SessionRecord {
             unrecognized_claude_failure: false,
             pane_key: None,
             launched_at: None,
+            exit: None,
             typed_title: None,
             mode: None,
             road: crate::road::Road::Hooks,
@@ -1071,6 +1200,9 @@ impl SessionRecord {
     /// departure, a park, a death or a supervisor's loss as much as the
     /// machine's, goes through here.
     pub fn set_state(&mut self, state: SessionState) {
+        if state != (SessionState::Exited { reason: ExitReason::Crashed }) {
+            self.exit = None;
+        }
         if self.kind.is_agent() && self.state != state && state.turn_completed() {
             self.completion_seq = self.completion_seq.wrapping_add(1);
         }
@@ -5498,6 +5630,28 @@ impl Board {
         self.rail_corpse(ticket)
     }
 
+    /// Agent seats that crashed within `EXITS_AT_ONCE_MS` of `id`'s crash,
+    /// itself included, each marked with how many they are (T-1975); one
+    /// marked with more keeps it. Empty where `id` was alone.
+    pub fn count_exits(&mut self, id: uuid::Uuid) -> Vec<uuid::Uuid> {
+        let end = |s: &SessionRecord| {
+            s.exit.as_ref().filter(|e| s.kind.is_agent() && !e.found).map(|e| e.at)
+        };
+        let Some(at) = self.session(id).and_then(end) else { return Vec::new() };
+        let near =
+            |s: &SessionRecord| end(s).is_some_and(|other| other.abs_diff(at) <= EXITS_AT_ONCE_MS);
+        let ids: Vec<uuid::Uuid> = self.sessions.iter().filter(|s| near(s)).map(|s| s.id).collect();
+        if ids.len() < 2 {
+            return Vec::new();
+        }
+        for s in self.sessions.iter_mut().filter(|s| ids.contains(&s.id)) {
+            if let Some(end) = s.exit.as_mut() {
+                end.together = end.together.max(ids.len());
+            }
+        }
+        ids
+    }
+
     /// The ticket's agent as a word to it lands: the one holding the seat,
     /// else the corpse an ask or the crown's start resumes (T-1190). Whose
     /// agent it is (`started_by`) and what the crown reads of it are asked
@@ -5637,6 +5791,48 @@ mod tests {
     /// T-1952: a record holding an empty id names no conversation, on
     /// either provider that learns its id after launch. An empty key would
     /// be an address a hand's answer could be sent to.
+    /// T-1975: one spelling of how an agent ended, gone once it runs again.
+    #[test]
+    fn an_exit_says_its_status_or_signal_and_who_went_with_it() {
+        let crashed = SessionState::Exited { reason: ExitReason::Crashed };
+        let end = |status, signal: Option<&str>, together| AgentEnd {
+            status,
+            signal: signal.and_then(signal_name),
+            together,
+            ..AgentEnd::default()
+        };
+        for (exit, words) in [
+            (end(None, None, 0), "crashed"),
+            (end(Some(7), None, 1), "crashed, status 7"),
+            (end(Some(143), None, 0), "crashed, status 143 SIGTERM"),
+            (end(None, Some("kill"), 3), "crashed, signal SIGKILL, 3 seats exited at once"),
+            (end(None, Some("9"), 0), "crashed, signal SIGKILL"),
+            (end(None, Some("10"), 0), "crashed, signal 10"),
+            (end(None, Some("a b"), 0), "crashed"),
+        ] {
+            let mut rec = SessionRecord::new(
+                uuid::Uuid::from_u128(1),
+                SessionKind::Claude,
+                ulid::Ulid::from(1u128),
+                vec!["claude".into()],
+                "/tmp".into(),
+                crashed.clone(),
+            );
+            rec.exit = Some(exit);
+            assert_eq!(rec.exit_words().as_deref(), Some(words));
+            rec.set_state(crashed.clone());
+            assert!(rec.exit.is_some());
+            rec.set_state(SessionState::Spawning);
+            assert_eq!((rec.exit.clone(), rec.exit_words()), (None, None));
+        }
+        let rows: Vec<String> =
+            (0..40).map(|n| format!("{n}\u{1b}\u{202e} {}", "x".repeat(300))).collect();
+        let kept = exit_rows(&rows);
+        assert!(kept.iter().map(String::len).sum::<usize>() <= 2 * 1024, "{kept:?}");
+        assert!(kept.last().unwrap().starts_with("39 x"), "the newest, scrubbed: {kept:?}");
+        assert_eq!(exit_rows(&["a".into(), "  ".into(), "b".into()]), ["a", "b"]);
+    }
+
     #[test]
     fn an_empty_provider_id_is_no_conversation_key() {
         let mut rec = SessionRecord::new(

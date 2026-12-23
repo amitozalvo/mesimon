@@ -144,6 +144,7 @@ mod crownsample;
 mod crownwake;
 mod duplicate;
 mod eviction;
+mod exits;
 mod gate_reads;
 mod helper_start;
 #[cfg(test)]
@@ -1425,6 +1426,9 @@ pub struct Daemon {
     /// The holds the crown's owed wake has met in this wait (T-1320): each
     /// writes one `crown_wake_held` row, and the wake's going one release.
     crown_wake_held: crownwake::WakeHeld,
+    /// Since when the owed wakes wait for a crash's status and for the
+    /// seats going down with it (`exits_gathering`, T-1975).
+    exits_since: Option<u64>,
     wake_watch: crownwake::WakeWatch,
     /// The session `paste_at` last refused for a person at its pane, before
     /// any key (T-958): the dispatch's own answer that the words are still
@@ -1803,6 +1807,7 @@ pub fn run(paths: Paths) -> Result<()> {
     let mut owed_abandoned = Vec::new();
     let mut owed_handed = Vec::new();
     let mut found_dead = Vec::new();
+    let mut found_crashed = Vec::new();
     let mut found_exited_mid_turn = Vec::new();
     let mut found_exited_between_turns = Vec::new();
     for (id, link) in &rec.links {
@@ -1830,14 +1835,33 @@ pub fn run(paths: Paths) -> Result<()> {
                 r.set_state(SessionState::Exited { reason: ExitReason::Crashed });
                 r.detail = Some(mesimon_core::board::CODEX_RESUME_FAILED.into());
             }
+            // How it ended (T-1975), as far as tmux still says; when is now,
+            // the first anyone knew of it.
+            if had_pane && r.state == (SessionState::Exited { reason: ExitReason::Crashed }) {
+                let (status, signal) = match link {
+                    mesimon_core::reconcile::Link::DeadPane { status, signal, .. } => {
+                        (*status, signal.clone())
+                    }
+                    _ => (None, None),
+                };
+                let at = now_ms();
+                r.state_changed_at = Some(at);
+                if r.kind.is_agent() {
+                    r.exit = Some(mesimon_core::board::AgentEnd {
+                        at,
+                        status,
+                        signal,
+                        mid_turn: in_turn,
+                        found: true,
+                        ..Default::default()
+                    });
+                    found_crashed.push(*id);
+                }
+            }
             // A launch that died with no daemon to see it (T-1220): told to
             // its crown once the ledger is back, below.
             if crownwake::found_dead_at_launch(was_live, r) {
-                let status = match link {
-                    mesimon_core::reconcile::Link::DeadPane { status, .. } => Some(*status),
-                    _ => None,
-                };
-                found_dead.push((*id, status));
+                found_dead.push(*id);
             } else if in_turn && matches!(r.state, SessionState::Exited { .. }) {
                 found_exited_mid_turn.push(*id);
             } else if inspected && had_pane && matches!(r.state, SessionState::Exited { .. }) {
@@ -2125,8 +2149,11 @@ pub fn run(paths: Paths) -> Result<()> {
     d.adopt_unclaimed_hands();
     d.recover_answers();
     d.resume_crown_entering();
-    for (id, status) in found_dead {
-        d.hear_found_dead(id, status);
+    for id in found_crashed {
+        d.journal_exit(id, "with no daemon running");
+    }
+    for id in found_dead {
+        d.hear_found_dead(id);
     }
     // The train's open rebase asks (T-635): the hold through a restart.
     d.restore_train(train_file);
@@ -2169,7 +2196,7 @@ pub fn run(paths: Paths) -> Result<()> {
     // delivery can start, without waiting for the first tick.
     d.persist_crown();
     for id in found_exited_mid_turn {
-        d.hear_turn_exit(id);
+        d.hear_turn_exit(id, false);
     }
     for ticket in owed_abandoned {
         d.feed.board("daemon", "prompt_submit_abandoned", Some(ticket));
@@ -3034,6 +3061,7 @@ impl Daemon {
             crown_submit_refused: Default::default(),
             crown_wake_failed_on: None,
             crown_wake_held: Default::default(),
+            exits_since: None,
             wake_watch: Default::default(),
             refused_for_person: None,
             refused_why: A_PERSON_ATTACHED,
@@ -8647,6 +8675,7 @@ impl Daemon {
             let exited_mid_turn =
                 change.as_ref().is_some_and(|c| matches!(c.to, SessionState::Exited { .. }))
                     && self.board.session(id).is_some_and(SessionRecord::observed_in_turn);
+            let on_tasks = self.board.session(id).is_some_and(|s| s.state.on_tasks());
             // A compaction window's edge moves no state (T-894), and the
             // record carries the window: the card paints it, and auto-park
             // waits it out.
@@ -8675,12 +8704,15 @@ impl Daemon {
                 // ...unless the user simply left. A clean exit is a park.
                 dirty |= self.park_on_exit(id);
             }
-            // Harvest done (status came in the frame) — remove the dead pane
+            if crashed_now {
+                self.note_crash(id, exited_mid_turn);
+            }
+            // Harvest what it still holds (`bury_pane`) and remove the dead pane
             // remain-on-exit was holding (docs/19 §1 lifecycle).
             // A pane whose kill the reaper holds is removed by the reaper's
             // worker, now, never by a tmux call on the writer (T-857): a
             // slow tmux would hold the board behind a kill the person made.
-            if matches!(sig, Signal::PaneDied { .. }) {
+            if let Signal::PaneDied { status } = &sig {
                 if let Some(rec) = self.board.session(id) {
                     let sid = rec.sid16();
                     let reaped = (!rec.codex_stopping).then(|| self.reaping.get_mut(&sid));
@@ -8689,7 +8721,7 @@ impl Daemon {
                             *at = Instant::now();
                         }
                     } else {
-                        let _ = self.backend.kill_session(&sid);
+                        dirty |= self.bury_pane(id, &sid, *status);
                     }
                 }
             }
@@ -8697,13 +8729,9 @@ impl Daemon {
                 dirty |= self.probe_server_access();
             }
             if let Some(heard) = launch.filter(|_| crashed_now) {
-                let status = match &sig {
-                    Signal::PaneDied { status } => *status,
-                    _ => None,
-                };
-                self.hear_launch_death(heard, id, status, false);
-            } else if exited_mid_turn {
-                self.hear_turn_exit(id);
+                self.hear_launch_death(heard, id, false);
+            } else if exited_mid_turn || crashed_now {
+                self.hear_turn_exit(id, on_tasks);
             }
             // The composer's Shift+Enter, second half: the pane is provably
             // alive and reading, so press the Enter its prefilled title has
@@ -13718,7 +13746,7 @@ impl Daemon {
         // (T-1190): `exited` and how, where an absent state read as a ticket
         // nobody had started and the crown started a second agent on it.
         let s = self.board.agent_or_corpse(id)?;
-        if let SessionState::Exited { reason } = s.state {
+        if let Some(exited) = s.exit_words() {
             return Some(AgentStateView {
                 state: mesimon_core::board::agent_state_word(&s.state).to_string(),
                 since_secs: s
@@ -13726,11 +13754,8 @@ impl Daemon {
                     .map(|at| mesimon_core::clock::now_ms().saturating_sub(at) / 1000),
                 raised: t.hand_reason().map(str::to_string),
                 failed: None,
-                exited: Some(
-                    s.resume_failure()
-                        .unwrap_or_else(|| mesimon_core::board::agent_exit_word(reason))
-                        .to_string(),
-                ),
+                exited: Some(exited),
+                exit_rows: Vec::new(),
             });
         }
         let now = mesimon_core::clock::now_ms();
@@ -13753,6 +13778,7 @@ impl Daemon {
                 _ => None,
             },
             exited: None,
+            exit_rows: Vec::new(),
         })
     }
 
@@ -14447,6 +14473,7 @@ impl Daemon {
         }
         if self.wake_waits_for_work_count()
             || self.crown_wake_entering.as_ref().is_some_and(|e| e.frame.is_some())
+            || self.exits_gathering()
         {
             return lost;
         }
@@ -16038,6 +16065,10 @@ impl Daemon {
         }
         self.crown_observed(ticket, view.merge_state.as_deref());
         view.helpers = self.helper_views(ticket, plan);
+        let rows = self.exit_rows_for_crown(self.board.agent_or_corpse(ticket));
+        if let Some(state) = view.state.as_mut() {
+            state.exit_rows = rows;
+        }
         // Unswitched (T-973): the crown armed it.
         view.overrun = self.overrun_view(ticket.into());
         if self.board.crown_context {
@@ -27875,7 +27906,7 @@ impl Daemon {
             self.reaping.insert(sid, Instant::now() + REAP_GRACE);
         }
         if exited_mid_turn {
-            self.hear_turn_exit(id);
+            self.hear_turn_exit(id, false);
         }
         // The user ended the session an ask was waiting for.
         self.forget_queued(key, "queued_ask_dropped", "local", "board");

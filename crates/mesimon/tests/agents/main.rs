@@ -22,6 +22,7 @@ mod codex_startup_recovery_e2e;
 mod compact_e2e;
 mod exec_e2e;
 mod execution_policy_e2e;
+mod exit_reason_e2e;
 mod external_provider_e2e;
 mod hook_e2e;
 mod interrupt_e2e;

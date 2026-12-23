@@ -63,7 +63,8 @@ fn main() -> Result<()> {
         Some("agent-runtime") => {
             let path = arg_value(&args, "--config")
                 .ok_or_else(|| anyhow::anyhow!("agent-runtime needs --config"))?;
-            mesimon_daemon::agents::codex::runtime::run(std::path::Path::new(&path))
+            let code = mesimon_daemon::agents::codex::runtime::run(std::path::Path::new(&path))?;
+            std::process::exit(code)
         }
         Some("daemon") => run_daemon_command(parse_daemon_args(&args[1..])),
         // A board at an explicit root: a joined team board lives under the

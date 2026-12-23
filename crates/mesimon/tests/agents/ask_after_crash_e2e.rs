@@ -121,7 +121,10 @@ fn the_crown_s_start_resumes_the_crashed_worker_it_started() {
     resumable(&h, sw);
     // The ticket says so: `exited` and how, where it said nothing at all.
     let state = c.agent_read(sa, &kw).unwrap().state.expect("an exited agent is read");
-    assert_eq!((state.state.as_str(), state.exited.as_deref()), ("exited", Some("crashed")));
+    assert_eq!(
+        (state.state.as_str(), state.exited.as_deref()),
+        ("exited", Some("crashed, status 1"))
+    );
     let listed = c.crown_board(sa);
     let row = listed.tickets.iter().find(|t| t.key == kw).expect("the row");
     assert_eq!(row.state.as_deref(), Some("exited"), "list_board says it too");

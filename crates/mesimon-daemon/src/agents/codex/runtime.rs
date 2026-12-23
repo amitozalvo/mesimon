@@ -46,6 +46,9 @@ struct Signals {
     pending: SignalDelivery<UnixStream, SignalOnly>,
     // An audit result also wakes the relay, even if neither peer sends another frame.
     wake: UnixStream,
+    /// The outside signal that ended the run (T-1975), SIGTERM or SIGHUP; an
+    /// interrupt is the person's way out.
+    ended_by: Option<i32>,
 }
 impl Signals {
     fn install() -> io::Result<Self> {
@@ -57,11 +60,18 @@ impl Signals {
             SignalOnly,
             [libc::SIGTERM, libc::SIGHUP, libc::SIGINT, libc::SIGCHLD],
         )?;
-        Ok(Self { pending, wake })
+        Ok(Self { pending, wake, ended_by: None })
     }
 
     fn terminated(&mut self) -> bool {
-        self.pending.pending().any(|signal| signal != libc::SIGCHLD)
+        let mut terminated = false;
+        for signal in self.pending.pending().filter(|signal| *signal != libc::SIGCHLD) {
+            terminated = true;
+            if matches!(signal, libc::SIGTERM | libc::SIGHUP) {
+                self.ended_by.get_or_insert(signal);
+            }
+        }
+        terminated
     }
 }
 
@@ -505,7 +515,10 @@ fn stop(child: &mut Child) -> Result<()> {
     bail!("owned child {target} still exists after cleanup deadline")
 }
 
-pub fn run(config_path: &Path) -> Result<()> {
+/// The exit code: 128 and the signal where SIGTERM or SIGHUP ended the run
+/// (T-1975), as if this process had not caught it to clean up. At 0 the
+/// board read a seat somebody killed as one a person had quit.
+pub fn run(config_path: &Path) -> Result<i32> {
     let mut bytes = Vec::new();
     File::open(config_path)?.take(65_537).read_to_end(&mut bytes)?;
     if bytes.len() > 65_536 {
@@ -516,6 +529,9 @@ pub fn run(config_path: &Path) -> Result<()> {
     let mut observation = Observation::new(&config);
     observation.publish(&config)?;
     let result = supervise(&config, &mut observation, &mut signals);
+    // The native half can take a group's signal and be gone before the relay
+    // looks.
+    signals.terminated();
     if observation.snapshot.stopped && observation.snapshot.turn_id.is_none() {
         observation.snapshot.turn_id =
             observation.ledger.as_ref().and_then(|ledger| ledger.last_turn.clone());
@@ -538,7 +554,7 @@ pub fn run(config_path: &Path) -> Result<()> {
             let _ = writeln!(log, "{}", super::failure_line(config.generation, &diagnostic));
         }
     }
-    result
+    result.map(|()| signals.ended_by.map_or(0, |signal| 128 + signal))
 }
 
 fn socket_config() -> WebSocketConfig {
