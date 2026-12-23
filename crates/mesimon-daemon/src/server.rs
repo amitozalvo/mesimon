@@ -728,6 +728,13 @@ enum Msg {
     RecutDone(recut::Completed),
     /// A trip of the merge in hand came back from its worker (T-2045).
     MergeStep(Box<merging::Step>),
+    /// A phone's command the merge held (T-2045), and its connection.
+    PhoneHeld(String, Box<mesimon_core::mesophon::Command>),
+    /// The merged notice's worker read its pane and asks to type.
+    NoticeSeen(uuid::Uuid, ulid::Ulid, Box<merging::PaneRead>, Sender<bool>),
+    NoticePasted(uuid::Uuid, ulid::Ulid, Result<(), String>),
+    /// A tree's lock was let go (or not) after its last session left.
+    WorktreeUnlocked(ulid::Ulid, bool),
     /// A forge pass landed (T-739): the generation it was asked under, and
     /// what it found.
     /// Daemon-owned Remote Control keep-awake state changed (T-1527).
@@ -1514,6 +1521,8 @@ pub struct Daemon {
     /// writer loop parks that call's reply with it (`sample_park_reply`).
     sample_wait: Option<u64>,
     steer_effects: HashMap<ulid::Ulid, Vec<steer::AfterPaste>>,
+    /// Trees whose lock a worker is letting go of (T-2045).
+    unlocking: std::collections::HashSet<ulid::Ulid>,
     steer_calls: Option<Vec<std::sync::mpsc::Receiver<Result<(), String>>>>,
     /// Samples whose read is on a worker thread, by id, with their parked
     /// replies. Memory only: a restart drops the read and the call with it.
@@ -1910,6 +1919,9 @@ pub fn run(paths: Paths) -> Result<()> {
     notices.extend(crown_notices);
     let (train_file, train_notices, train_barred) = crate::train::load_or_recover(&paths);
     notices.extend(train_notices);
+    // A merge the last daemon was killed in (T-2045).
+    let (merges_left, merge_notices, merges_barred) = merging::load_merges(&paths);
+    notices.extend(merge_notices);
     // Read only on a board whose branches land through pull requests
     // (T-810): a board that merges into main never meets the forge.
     let (forge_file, forge_notices, forge_barred) = if board.merge_into.pull_requests() {
@@ -2160,6 +2172,8 @@ pub fn run(paths: Paths) -> Result<()> {
     }
     // Archived trees are judged when the first sample lands.
     d.refresh_worktree_flags();
+    // Before the first client is heard, so what would meet it waits.
+    d.restore_merges(merges_left, merges_barred);
     // The trees a freeing column still holds (T-1147): the last daemon's
     // arrivals died with it.
     d.seed_column_evictions();
@@ -2198,6 +2212,16 @@ pub fn run(paths: Paths) -> Result<()> {
         if let Some(work) = d.merges.take_due() {
             d.off_writer(move || Msg::MergeStep(Box::new(work.run())));
         }
+        for notice in d.merges.take_notices() {
+            notice.start(d.tx.clone());
+        }
+        // What waited for a merge, once its notice is in too.
+        deferred.extend(d.merges.released().into_iter().map(|held| match held {
+            merging::Held::Client(env, protocol, reply, stream) => {
+                Msg::Request(env, protocol, reply, stream)
+            }
+            merging::Held::Phone(peer, command) => Msg::PhoneHeld(peer, Box::new(command)),
+        }));
         let msg = if d.shutting_down {
             rx.recv().ok()
         } else {
@@ -2276,6 +2300,9 @@ pub fn run(paths: Paths) -> Result<()> {
             Msg::ClientGone(_) => "client gone".into(),
             Msg::RecutDone(..) => "worktree update".into(),
             Msg::MergeStep(_) => "merge".into(),
+            Msg::PhoneHeld(..) => "mesophon".into(),
+            Msg::NoticeSeen(..) | Msg::NoticePasted(..) => "merged notice".into(),
+            Msg::WorktreeUnlocked(..) => "worktree unlocked".into(),
             Msg::WorktreeFlags(..) => "worktree flags".into(),
             Msg::ForgeRemotes(..) => "forge remotes".into(),
             Msg::ForgePrepared(..) => "forge prepared".into(),
@@ -2342,7 +2369,7 @@ pub fn run(paths: Paths) -> Result<()> {
             // thread, with the machines in hand.
             // Never over a merge: git may have made it, and the board has not
             // heard (T-2045). The flag stands until it has.
-            Msg::Tick if !d.merges.running() && TERM_REQUESTED.swap(false, Ordering::Relaxed) => {
+            Msg::Tick if !d.merges.in_hand() && TERM_REQUESTED.swap(false, Ordering::Relaxed) => {
                 d.begin_shutdown("SIGTERM");
             }
             Msg::Tick => d.on_tick(),
@@ -2378,10 +2405,13 @@ pub fn run(paths: Paths) -> Result<()> {
             Msg::RecutDone(done) => d.end_recut(done),
             Msg::MergeStep(step) => {
                 d.on_merge_step(*step);
-                for (env, protocol, reply, stream) in d.merges.released() {
-                    deferred.push_back(Msg::Request(env, protocol, reply, stream));
-                }
             }
+            Msg::PhoneHeld(peer, command) => d.phone_held(&peer, *command),
+            Msg::NoticeSeen(id, receipt, read, answer) => {
+                let _ = answer.send(d.notice_seen(id, receipt, *read));
+            }
+            Msg::NoticePasted(id, receipt, result) => d.notice_pasted(id, receipt, result),
+            Msg::WorktreeUnlocked(ticket, released) => d.worktree_unlocked(ticket, released),
             Msg::WorktreeFlags(sample) => {
                 d.on_worktree_flags(sample);
                 if !d.wt_refresh_pending {
@@ -2454,7 +2484,7 @@ pub fn run(paths: Paths) -> Result<()> {
                 merge_reads.push((d.merge_target_gen, env, protocol, reply, stream));
             }
             Msg::Request(env, protocol, reply, stream) if d.waits_for_merge(&env) => {
-                d.merges.hold((env, protocol, reply, stream));
+                d.merges.hold(merging::Held::Client(env, protocol, reply, stream));
             }
             Msg::Request(env, protocol, reply, stream) => {
                 // The mod's bridge poll is no tool call, so it tells no crown.
@@ -2979,6 +3009,7 @@ impl Daemon {
             plan_waits: None,
             sample_wait: None,
             steer_effects: HashMap::new(),
+            unlocking: Default::default(),
             steer_calls: None,
             samples: HashMap::new(),
             sample_seq: 0,
@@ -3390,6 +3421,9 @@ struct Ack {
     by: &'static str,
     word: &'static str,
     board_authored: bool,
+    /// The notice of a merge that just landed (T-2045): its reads and keys
+    /// are a worker's.
+    landed: bool,
 }
 
 impl Ack {
@@ -3403,18 +3437,27 @@ impl Ack {
     /// request. Every launch road takes this one whatever its caller says
     /// (`Daemon::park`), so a queued Start or Wake never reads as an
     /// in-flight ASK (`ask_in_flight`).
-    const PROMPT: Ack = Ack { by: "user", word: "prompt_submitted", board_authored: false };
+    const PROMPT: Ack =
+        Ack { by: "user", word: "prompt_submitted", board_authored: false, landed: false };
     /// A queued ask's paste landed — the one word the snapshot's
     /// `Pending::in_flight` row and the ask receipts read.
-    const QUEUED: Ack =
-        Ack { by: "automation", word: "queued_ask_delivered", board_authored: false };
+    const QUEUED: Ack = Ack {
+        by: "automation",
+        word: "queued_ask_delivered",
+        board_authored: false,
+        landed: false,
+    };
     const HAND_ANSWER: Ack =
-        Ack { by: "user", word: "hand_answer_submitted", board_authored: true };
-    const BACKGROUND_TASK: Ack =
-        Ack { by: "automation", word: "background_task_notice", board_authored: true };
+        Ack { by: "user", word: "hand_answer_submitted", board_authored: true, landed: false };
+    const BACKGROUND_TASK: Ack = Ack {
+        by: "automation",
+        word: "background_task_notice",
+        board_authored: true,
+        landed: false,
+    };
     /// The board's sentence to the crown landed (T-414).
     const CROWN_WAKE: Ack =
-        Ack { by: "automation", word: "crown_wake_delivered", board_authored: true };
+        Ack { by: "automation", word: "crown_wake_delivered", board_authored: true, landed: false };
 }
 
 /// What a Codex crown's box says about the wake pasted into it (T-918,
@@ -5557,6 +5600,7 @@ impl Daemon {
         stage!(self, "team", self.team_tick());
         stage!(self, "control", self.control_tick());
         stage!(self, "host_restart", self.host_restart_tick());
+        stage!(self, "merge_notices", self.tick_merge_notices(now_ms()));
         if self.ticks.is_multiple_of(4) {
             stage!(self, "expire_grace", self.expire_grace());
             stage!(self, "sweep_reaping", self.sweep_reaping());
@@ -7769,6 +7813,7 @@ impl Daemon {
                 self.want_person(&sid);
                 continue;
             }
+            self.owed_notice_leaves(id);
             if shell {
                 if crate::agents::codex::composer_holds_text(&screen)
                     || self.backend.paste_after_literal(&sid, "!", &text[1..]).is_err()
@@ -8778,8 +8823,10 @@ impl Daemon {
             .owed
             .iter()
             .filter_map(|(id, o)| {
-                // The durable hand outbox owns recovery and explicit resend.
+                // The durable hand outbox owns recovery and explicit resend,
+                // and a merge's record its notice (T-2045).
                 if o.hand_answer.is_some()
+                    || self.notice_kept(o)
                     || (self.board.session(*id).is_some_and(|s| s.codex_dispatch.is_some())
                         && o.sent_at.is_some())
                 {
@@ -9083,6 +9130,10 @@ impl Daemon {
         // read.
         let read = words.brief && self.description_body(ticket).is_some();
         let key = ack.board_authored.then(|| mesimon_core::text::fnv1a(text.bytes()));
+        // A bridge already waiting has the frame before its entry is owed.
+        if ack.landed && self.mod_waits(id) {
+            self.notice_leaves(ticket);
+        }
         let frame = self.mod_enqueue(id, ModCommand::Submit { text });
         // A crown wake parked on a launch goes down as this frame (T-936):
         // from here it is that frame's to settle, by seat and pane.
@@ -9983,6 +10034,13 @@ impl Daemon {
                 && (o.sent_at.is_none()
                     || !expected.is_some_and(|text| words == Some(text) || paste == Some(text)))
         });
+        // The agent can have the merged notice before its worker says so
+        // (T-2045): whoever waits for the paste is told ahead of the receipt.
+        if let Some(receipt) =
+            self.owed.get(&id).filter(|o| o.notice && !other_prompt).map(|o| o.receipt_id)
+        {
+            self.notice_told(receipt, true);
+        }
         let awaiting_receipt = other_prompt
             || awaiting_resend_frame
             || self.fill_pending(id)
@@ -10538,6 +10596,7 @@ impl Daemon {
                 continue;
             }
             if let Some(owed) = self.drop_owed(id) {
+                self.notice_told(owed.receipt_id, false);
                 // A crown ask outliving this window keeps its record (T-938):
                 // the mod's `entered` finds it by frame, and a paste's turn
                 // end or the tick settles it (`crownask`).
@@ -10912,6 +10971,7 @@ impl Daemon {
                     if self.control_owns(id) {
                         self.control_pasted(id);
                     }
+                    self.owed_notice_leaves(id);
                     self.supersede_claude_command(id);
                     let pasted = if text.is_empty() {
                         self.backend.send_enter(&sid16).is_ok()
@@ -15584,21 +15644,7 @@ impl Daemon {
         if !self.merged_notice_wanted() {
             return "off";
         }
-        if self.board.pane_target(id).is_none() {
-            return "no_pane";
-        }
-        let req = mesimon_core::command::MergeRequest::MergedNotice;
-        let ack = Ack { by: "automation", word: "merge_notice_landed", ..Ack::PROMPT };
-        match self.merge_to_agent(id, req, by, ack) {
-            Response::Ok => {
-                self.feed_after_paste(id, "automation", "merge_notified", "merge_notice_failed");
-                "sent"
-            }
-            _ => {
-                self.feed.board("automation", "merge_notice_failed", Some(id));
-                "failed"
-            }
-        }
+        self.send_merged_notice(id, by, false)
     }
 
     /// Whether a merge the board makes tells the agent (T-613): the
@@ -18771,7 +18817,9 @@ impl Daemon {
         if !self.worktrees.contains_key(&id) {
             return Response::Err { message: "no worktree on this ticket".into() };
         }
-        let mut base = self.worktree_base().unwrap_or_else(|| "main".into());
+        // A merge that landed read it on its worker.
+        let base = if ack.landed { self.worktree_base_cached() } else { self.worktree_base() };
+        let mut base = base.unwrap_or_else(|| "main".into());
         // On a forge board the counts that asked it are the upstream's
         // (T-786), so the rebase is onto that: `origin/main`.
         if let Some(a) = self.wt_agg.get(&id).filter(|a| !a.counted.is_empty()) {
@@ -19043,7 +19091,6 @@ impl Daemon {
             self.refuse_before_keys(rec.id, ticket, PROMPT_WAITING);
             return Err(PROMPT_WAITING.into());
         }
-        let agy_reviewing = rec.kind == SessionKind::Agy && rec.agy_review_count > 0;
         if rec.observe_only() {
             return Err("external session — resume it to take over before sending a prompt".into());
         }
@@ -19083,11 +19130,7 @@ impl Daemon {
             self.agy_launch_input(id, token, text.to_owned(), None);
             return Ok(());
         }
-        let foreground_idle = if kind == SessionKind::Agy {
-            self.session_takes_words(id) || agy_reviewing
-        } else {
-            self.session_idle(id)
-        };
+        let foreground_idle = self.box_idle(id);
         let immediately = immediately && !foreground_idle;
         // A shell line (T-876) is the box's: `!` switches Claude Code into
         // bash mode only from an empty box, and into one holding a draft
@@ -19100,29 +19143,9 @@ impl Daemon {
         // empty takes one: a command never waits for the box, since the box
         // that draws may hold the start's title, and the line would be text.
         let command = road::is_command(text);
-        if command {
-            use crate::agents::claude::composer::Composer;
-            let what = if road::is_shell(text) { "a `!` line" } else { "a `/` command" };
-            let read = self
-                .backend
-                .capture_input_screen(&sid)
-                .ok()
-                .map(|s| crate::agents::read_box(kind, &s));
-            match read {
-                Some(Composer::Holding) => {
-                    return Err(format!(
-                        "the prompt box holds text ∙ {what} runs only from an empty box"
-                    ));
-                }
-                Some(Composer::Empty) => {}
-                // Refused before any key, as for a person at the pane: a
-                // queue road keeps the ask this send took (T-961 round 3).
-                _ if self.young_seat(id) => {
-                    self.refuse_before_keys(id, ticket, BOX_NOT_DRAWN);
-                    return Err(format!("{BOX_NOT_DRAWN} ∙ {what} runs only from an empty box"));
-                }
-                _ => {}
-            }
+        if command && !ack.landed {
+            let screen = self.backend.capture_input_screen(&sid).ok();
+            self.command_box(id, ticket, kind, text, screen.as_ref())?;
         }
         // Immediately on the mod road (T-601): the words into the empty
         // composer by the mod's `fill`, then the keys, on its `filled`.
@@ -19140,8 +19163,9 @@ impl Daemon {
         // the running turn's next tool step; a plugin's `submit` would wait
         // for that turn's end. The Enter is a key: with a person at the pane
         // (T-958, T-966) the words go by the `submit`, which types nothing.
-        // The crown's wake keeps its own road.
-        if self.fills_now(id, &sid, text, ack) {
+        // The crown's wake keeps its own road, and so does a landed merge's
+        // notice, which finds its agent at rest and asks tmux nothing here.
+        if !ack.landed && self.fills_now(id, &sid, text, ack) {
             let words = Parked { text: text.to_string(), brief: false, title: false };
             if !self.mod_fill(id, ticket, words, ack, FillKey::Enter) {
                 return Err("nothing to send".into());
@@ -19175,56 +19199,15 @@ impl Daemon {
         // the box once it draws and their Enter is lost (2.1.310), so the
         // words wait on the launch road's composer read and wait, read
         // fresh at the key, and are kept `unsent` if no box comes.
+        if ack.landed {
+            return self.notice_off_writer(id, key, text, ack);
+        }
         if ack.word != Ack::CROWN_WAKE.word {
-            use crate::agents::claude::composer::{
-                agy_fullscreen_view, agy_panel_under, is_rule, Composer,
-            };
-            const AGY_MENU_OPEN: &str = "agy has a menu open in its pane ∙ close it there first";
             let clients = self.clients_at_pane(&sid);
-            let young = clients != PaneClients::Here && self.young_seat(id);
-            let screen = (young || clients == PaneClients::Idle || kind == SessionKind::Agy)
-                .then(|| self.backend.capture_input_screen(&sid).ok())
-                .flatten();
-            let read = screen.as_ref().map(|s| crate::agents::read_box(kind, s));
-            if young && !command && !matches!(read, Some(Composer::Empty | Composer::Holding)) {
+            let backend = self.backend.clone();
+            let capture = || backend.capture_input_screen(&sid).ok();
+            if !self.words_box(id, ticket, kind, command, clients, capture)? {
                 return self.park_until_composer(id, ticket, text, ack);
-            }
-            if kind == SessionKind::Agy
-                && clients == PaneClients::Away
-                && read == Some(Composer::Absent)
-                && screen.as_ref().is_some_and(|s| {
-                    agy_fullscreen_view(&s.lines)
-                        || s.lines
-                            .iter()
-                            .enumerate()
-                            .any(|(i, l)| is_rule(l) && agy_panel_under(&s.lines, i))
-                })
-            {
-                self.refuse_before_keys(id, ticket, AGY_MENU_OPEN);
-                return Err(format!("{AGY_MENU_OPEN}{NOT_SENT}"));
-            }
-            if agy_reviewing && clients == PaneClients::Away && read != Some(Composer::Empty) {
-                if read == Some(Composer::Holding) {
-                    self.refuse_before_keys(id, ticket, COMPOSER_NOT_OURS);
-                    return Err(format!("{COMPOSER_NOT_OURS}{NOT_SENT}"));
-                }
-                self.refuse_before_keys(id, ticket, crate::agents::agy::artifacts::IN_PANE);
-                return Err(crate::agents::agy::artifacts::IN_PANE.into());
-            }
-            let refused = clients.refusal(|| read);
-            if let Some(why) = refused {
-                self.refuse_before_keys(id, ticket, A_PERSON_ATTACHED);
-                return Err(format!("{why}{NOT_SENT}"));
-            }
-            // An idle agy takes words only at its focused, empty box over
-            // its idle footer, as the crown's wake does (T-1521, T-1609): a
-            // paste into any other screen can be eaten whole. Its survey
-            // gets its `0` first.
-            if kind == SessionKind::Agy && foreground_idle && !agy_reviewing {
-                if let Some(why) = self.agy_box_unready(id, screen.as_ref()) {
-                    self.refuse_agy_unready(id, ticket, why);
-                    return Err(format!("{why}{NOT_SENT}"));
-                }
             }
         }
         self.supersede_claude_command(id);
@@ -19256,17 +19239,131 @@ impl Daemon {
             self.backend.paste_text(&sid, text).map_err(|e| format!("could not deliver: {e}"))?;
         }
         self.paste_entered(id, ticket, text, ack, None, !(agy && immediately));
+        self.agy_entered(id, foreground_idle, command, immediately);
+        Ok(())
+    }
+
+    fn agy_reviewing(&self, id: uuid::Uuid) -> bool {
+        self.board.session(id).is_some_and(|r| r.kind == SessionKind::Agy && r.agy_review_count > 0)
+    }
+
+    /// Whether words sent to `id` now begin a turn, as `paste_at` reads it.
+    fn box_idle(&self, id: uuid::Uuid) -> bool {
+        if self.session_kind(id) == SessionKind::Agy {
+            self.session_takes_words(id) || self.agy_reviewing(id)
+        } else {
+            self.session_idle(id)
+        }
+    }
+
+    /// `paste_at`'s judgement of the box a `!` line or a `/` command runs in.
+    fn command_box(
+        &mut self,
+        id: uuid::Uuid,
+        ticket: ulid::Ulid,
+        kind: SessionKind,
+        text: &str,
+        screen: Option<&mesimon_backend_tmux::InputScreen>,
+    ) -> Result<(), String> {
+        use crate::agents::claude::composer::Composer;
+        let what = if road::is_shell(text) { "a `!` line" } else { "a `/` command" };
+        match screen.map(|s| crate::agents::read_box(kind, s)) {
+            Some(Composer::Holding) => {
+                Err(format!("the prompt box holds text ∙ {what} runs only from an empty box"))
+            }
+            Some(Composer::Empty) => Ok(()),
+            // Refused before any key, as for a person at the pane: a
+            // queue road keeps the ask this send took (T-961 round 3).
+            _ if self.young_seat(id) => {
+                self.refuse_before_keys(id, ticket, BOX_NOT_DRAWN);
+                Err(format!("{BOX_NOT_DRAWN} ∙ {what} runs only from an empty box"))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// `paste_at`'s judgement of who is at the pane and what its box holds,
+    /// off readings its caller took: `Ok(true)` to type, `Ok(false)` to park
+    /// the words for a box not drawn yet.
+    fn words_box(
+        &mut self,
+        id: uuid::Uuid,
+        ticket: ulid::Ulid,
+        kind: SessionKind,
+        command: bool,
+        clients: PaneClients,
+        capture: impl FnOnce() -> Option<mesimon_backend_tmux::InputScreen>,
+    ) -> Result<bool, String> {
+        use crate::agents::claude::composer::{
+            agy_fullscreen_view, agy_panel_under, is_rule, Composer,
+        };
+        const AGY_MENU_OPEN: &str = "agy has a menu open in its pane ∙ close it there first";
+        let foreground_idle = self.box_idle(id);
+        let agy_reviewing = self.agy_reviewing(id);
+        let young = clients != PaneClients::Here && self.young_seat(id);
+        let screen = (young || clients == PaneClients::Idle || kind == SessionKind::Agy)
+            .then(capture)
+            .flatten();
+        let read = screen.as_ref().map(|s| crate::agents::read_box(kind, s));
+        if young && !command && !matches!(read, Some(Composer::Empty | Composer::Holding)) {
+            return Ok(false);
+        }
+        if kind == SessionKind::Agy
+            && clients == PaneClients::Away
+            && read == Some(Composer::Absent)
+            && screen.as_ref().is_some_and(|s| {
+                agy_fullscreen_view(&s.lines)
+                    || s.lines
+                        .iter()
+                        .enumerate()
+                        .any(|(i, l)| is_rule(l) && agy_panel_under(&s.lines, i))
+            })
+        {
+            self.refuse_before_keys(id, ticket, AGY_MENU_OPEN);
+            return Err(format!("{AGY_MENU_OPEN}{NOT_SENT}"));
+        }
+        if agy_reviewing && clients == PaneClients::Away && read != Some(Composer::Empty) {
+            if read == Some(Composer::Holding) {
+                self.refuse_before_keys(id, ticket, COMPOSER_NOT_OURS);
+                return Err(format!("{COMPOSER_NOT_OURS}{NOT_SENT}"));
+            }
+            self.refuse_before_keys(id, ticket, crate::agents::agy::artifacts::IN_PANE);
+            return Err(crate::agents::agy::artifacts::IN_PANE.into());
+        }
+        let refused = clients.refusal(|| read);
+        if let Some(why) = refused {
+            self.refuse_before_keys(id, ticket, A_PERSON_ATTACHED);
+            return Err(format!("{why}{NOT_SENT}"));
+        }
+        // An idle agy takes words only at its focused, empty box over
+        // its idle footer, as the crown's wake does (T-1521, T-1609): a
+        // paste into any other screen can be eaten whole. Its survey
+        // gets its `0` first.
+        if kind == SessionKind::Agy && foreground_idle && !agy_reviewing {
+            if let Some(why) = self.agy_box_unready(id, screen.as_ref()) {
+                self.refuse_agy_unready(id, ticket, why);
+                return Err(format!("{why}{NOT_SENT}"));
+            }
+        }
+        Ok(true)
+    }
+
+    /// What an agy seat's entry waits for once words went into its box.
+    fn agy_entered(&mut self, id: uuid::Uuid, idle: bool, command: bool, immediately: bool) {
+        if self.session_kind(id) != SessionKind::Agy {
+            return;
+        }
         self.agy_unready.remove(&id);
         // Words into a working agy turn fire no `PreInvocation` of their own
         // while it runs (1.5.9, T-1233): an Enter queues them under the turn,
         // run as a turn of their own after its `Stop`, and alt+m hands them
         // to its next model call. Its box reading empty after the key is
         // agy's receipt, as a command's is.
-        if agy && !foreground_idle {
+        if !idle {
             if let Some(owed) = self.owed.get_mut(&id) {
                 owed.agy_entered_during_turn(immediately);
             }
-        } else if agy && !command {
+        } else if !command {
             // Words into an idle agy are received by its invocation, and a
             // healthy one came as late as 15.4 s (T-1588): the wake's
             // window, so a slow start is not read lost (T-1609).
@@ -19274,7 +19371,6 @@ impl Daemon {
                 crownwake::agy_wake_window(owed);
             }
         }
-        Ok(())
     }
 
     /// A Claude seat whose box may not be drawn yet (T-961): still
@@ -19398,8 +19494,15 @@ impl Daemon {
         sent: Option<Parked>,
         expects_turn: bool,
     ) {
-        let command = road::is_command(text);
         let mut owed = Owed::pasted(self.seat_key_of(id, ticket), ack, now_ms());
+        owed.sent = sent;
+        self.owe_entered(id, text, owed, expects_turn);
+    }
+
+    /// `paste_entered` with the entry its caller made.
+    fn owe_entered(&mut self, id: uuid::Uuid, text: &str, mut owed: Owed, expects_turn: bool) {
+        let command = road::is_command(text);
+        let (ticket, ack) = (owed.ticket, owed.ack);
         self.bash_mode.delivered(id, self.session_kind(id), text, now_ms());
         if ack.board_authored
             && expects_turn
@@ -19416,7 +19519,6 @@ impl Daemon {
         if command && self.session_kind(id) == SessionKind::Agy {
             owed.track_agy_command(text, self.pane_of(id));
         }
-        owed.sent = sent;
         self.owed.insert(id, owed);
         if command {
             self.feed.board("daemon", sent_word(text), Some(ticket));
@@ -27057,25 +27159,43 @@ impl Daemon {
                 (b.locked, b.status == BindingStatus::Attached)
             };
             // Release the lock once the last session on the ticket is gone.
-            if locked && attached {
-                let live = self
-                    .board
-                    .sessions
-                    .iter()
-                    .any(|s| s.ticket == tid && (s.state.is_live() || s.codex_stopping));
-                if !live {
-                    let legs = self.legs_of(tid);
+            if locked && attached && self.tree_session(tid).is_none() && self.unlocking.insert(tid)
+            {
+                let legs = self.legs_of(tid);
+                self.off_writer(move || {
                     let released =
                         legs.iter().all(|leg| worktree::unlock(&leg.repo, &leg.path).is_ok());
-                    if released {
-                        if let Some(b) = self.worktrees.get_mut(&tid) {
-                            b.locked = false;
-                        }
-                    }
-                }
+                    Msg::WorktreeUnlocked(tid, released)
+                });
             }
         }
         changed
+    }
+
+    /// A session the ticket's tree is locked for.
+    fn tree_session(&self, ticket: ulid::Ulid) -> Option<uuid::Uuid> {
+        self.board
+            .sessions
+            .iter()
+            .find(|s| s.ticket == ticket && (s.state.is_live() || s.codex_stopping))
+            .map(|s| s.id)
+    }
+
+    /// The tree's lock is off, or git would not let it go and the next sample
+    /// tries again. A session that started meanwhile found the tree still
+    /// marked locked, and locks it here.
+    fn worktree_unlocked(&mut self, ticket: ulid::Ulid, released: bool) {
+        self.unlocking.remove(&ticket);
+        if !released {
+            return;
+        }
+        if let Some(b) = self.worktrees.get_mut(&ticket) {
+            b.locked = false;
+        }
+        match self.tree_session(ticket) {
+            Some(session) => self.lock_worktree(ticket, session),
+            None => self.persist_worktrees(),
+        }
     }
 
     fn kill_session(&mut self, id: uuid::Uuid) -> Response {
@@ -28084,6 +28204,10 @@ impl Daemon {
                 .map_err(str::to_owned)?;
         }
         self.sleep_eligible(rec, now, enforce_floor, park)?;
+        // Nobody asked for this one, and the merge's notice needs the pane.
+        if matches!(park, Park::Automatic | Park::Inactivity) && self.merging(rec.ticket) {
+            return Err(WORKTREE_BUSY.into());
+        }
         let sid = rec.sid16();
 
         // A shell's pane IS its record (T-366, the user: "sleep of [a] shell

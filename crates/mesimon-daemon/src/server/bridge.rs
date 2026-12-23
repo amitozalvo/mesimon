@@ -711,6 +711,11 @@ impl Daemon {
         id
     }
 
+    /// Whether a frame queued for `session` now is handed out at once.
+    pub(super) fn mod_waits(&self, session: uuid::Uuid) -> bool {
+        self.modroad.waiters.contains_key(&session)
+    }
+
     /// What waits for the session's bridge, each frame marked handed out.
     /// A phone's words wait while the seat holds Remote Control (T-1674,
     /// Carbon B4): their frame stays queued, unhanded. Handed out, the
@@ -739,11 +744,15 @@ impl Daemon {
         };
         let Ok(frame) = serde_json::to_value(&next.frame) else { return Vec::new() };
         next.sent = true;
+        let sent = next.frame.id.clone();
         if let Some((_, op)) = next.hand {
             self.awaiting_hand_input.remove(&op);
         }
-        if phone.as_ref() == Some(&next.frame.id) {
+        if phone.as_ref() == Some(&sent) {
             self.control_pasted(session);
+        }
+        if self.owed.get(&session).is_some_and(|o| o.frame.as_ref() == Some(&sent)) {
+            self.owed_notice_leaves(session);
         }
         vec![frame]
     }

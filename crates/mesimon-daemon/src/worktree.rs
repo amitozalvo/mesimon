@@ -2867,6 +2867,13 @@ fn promote_to_main_with(
     PromotionResult { promoted, refusal: None }
 }
 
+/// Whether a git is at work in the checkout a merge into `base` moves.
+pub fn index_locked(repo: &Path, base: &str) -> bool {
+    let Ok(Some(checkout)) = merge_destination(repo, base) else { return false };
+    git_read(&checkout, &["rev-parse", "--git-path", "index.lock"])
+        .is_ok_and(|lock| checkout.join(lock.trim()).exists())
+}
+
 /// Validate every checkout of the destination, using the existing NUL-safe
 /// worktree parser. Return its checkout so the fast-forward updates its index
 /// and files too; an un-checked-out destination needs only a local ref update.

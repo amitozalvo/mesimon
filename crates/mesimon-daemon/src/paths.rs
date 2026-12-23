@@ -102,6 +102,11 @@ impl Paths {
     pub fn train_file(&self) -> PathBuf {
         self.state_dir.join("train.json")
     }
+    /// The merge in hand and the merged notices on their way (T-2045), one
+    /// file per ticket: what a daemon killed in one leaves the next.
+    pub fn merges_dir(&self) -> PathBuf {
+        self.state_dir.join("merges")
+    }
     /// Each ticket's pull requests as the forge last read them (T-752): what
     /// a restart's first snapshot shows before the first pass answers.
     pub fn forge_file(&self) -> PathBuf {

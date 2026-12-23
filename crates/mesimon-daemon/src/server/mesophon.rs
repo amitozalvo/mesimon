@@ -2160,6 +2160,16 @@ impl Daemon {
         }
     }
     fn control_command(&mut self, peer: &str, command: api::Command) {
+        self.control_command_at(peer, command, false)
+    }
+
+    /// A command a merge held (T-2045), its turn come: its grant and its
+    /// connection are read again, and its number is no repeat of itself.
+    pub(super) fn phone_held(&mut self, peer: &str, command: api::Command) {
+        self.control_command_at(peer, command, true)
+    }
+
+    fn control_command_at(&mut self, peer: &str, command: api::Command, held: bool) {
         let Some(p) = self.control.peers.get(peer) else {
             return;
         };
@@ -2190,9 +2200,17 @@ impl Daemon {
             );
             return;
         }
-        let repeated = command.id <= p.high;
+        let repeated = !held && command.id <= p.high;
         if let Some(p) = self.control.peers.get_mut(peer) {
             p.high = p.high.max(command.id);
+        }
+        // Sent again while it waits for a merge: the first is answered.
+        if repeated && self.merges.holds_phone(peer, command.id) {
+            return;
+        }
+        if !repeated && self.phone_waits_for_merge(peer, &command) {
+            self.merges.hold(super::merging::Held::Phone(peer.to_owned(), command));
+            return;
         }
         let Ok(write) = operations::Write::live(&command) else {
             return self.control.answer(peer, command.id, operations::conflict());
@@ -6571,7 +6589,7 @@ impl Daemon {
             return;
         }
         // A merge in hand ends first (T-2045), as for any stop.
-        let free = !self.shutting_down && !self.merges.running();
+        let free = !self.shutting_down && !self.merges.in_hand();
         if r.due.is_some_and(|at| Instant::now() >= at) && free {
             r.due = None;
             r.respawn = true;
@@ -20642,6 +20660,9 @@ mod t1518_tests {
 }
 
 #[cfg(test)]
+mod merge_wait_tests;
+
+#[cfg(test)]
 mod t1527_remote_awake_tests {
     use super::*;
 
@@ -20651,6 +20672,12 @@ mod t1527_remote_awake_tests {
         dir: &std::path::Path,
     ) -> (Daemon, mesimon_team::crypto::DeviceKeys, Grant, String) {
         let (mut d, _, _rx) = super::super::queued_person_push_tests::daemon(dir);
+        let (phone, grant, peer) = pair(&mut d);
+        (d, phone, grant, peer)
+    }
+
+    /// A phone paired with this board, and its connection up.
+    pub(super) fn pair(d: &mut Daemon) -> (mesimon_team::crypto::DeviceKeys, Grant, String) {
         let credential = mesimon_team::wire::Credential::generate();
         d.control.identity = Some(hex::encode(&credential.hash()));
         let relay = mesimon_team::relay::RelayEndpoint::parse("relay.example:9000").unwrap();
@@ -20709,10 +20736,10 @@ mod t1527_remote_awake_tests {
                 high: 0,
             },
         );
-        (d, phone_keys, grant, peer_id)
+        (phone_keys, grant, peer_id)
     }
 
-    fn cmd(d: &Daemon, id: u64, request: api::Request) -> api::Command {
+    pub(super) fn cmd(d: &Daemon, id: u64, request: api::Request) -> api::Command {
         api::Command { operation: None, incarnation: d.control.incarnation.to_hex(), id, request }
     }
 

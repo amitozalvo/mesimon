@@ -69666,8 +69666,7 @@ Every refusal keeps its words.
   another merge, `PromoteMain`, the merge target, a stop, and any change to that ticket by anyone.
   Reads, and the rest of the board, go on.
 - A stop (`Shutdown`, SIGTERM, the phone's restart) waits, so what git merged the board has
-  recorded and told once. Nothing is persisted for it, and SIGKILL is as before: the next flags
-  sample finds the branch merged.
+  recorded and told once. A SIGKILL is the record's, below.
 - A board-wide flags sample says nothing of the ticket being merged: started after the
   fast-forward and landed before the merge, it would tell the crown of its own merge as news.
 - A worker that panics ends its merge as refused; otherwise the ticket would wait for a restart.
@@ -69679,7 +69678,27 @@ that change. A train candidate that stopped being one is let go without a refusa
 
 **Refused.** One trip with the checks made before it: a turn could begin between the check and the
 fast-forward, seconds apart. Refusing colliding requests as busy: the caller would have to
-retry what used to work. A durable merge intent: a schema for a case git's own state answers.
+retry what used to work.
+
+**After the cold review (four blockers, each reproduced there).**
+- **The merge target.** `ApplySetupLike`, `ImportBoard` and the proposals that can carry one wait
+  too, and so do `ArchiveAll` and `ReclaimAll`. A landing that finds the target changed all the
+  same moves no card and sends no notice: it says which base the branch went into.
+- **Every name of the ticket.** A command is held by the ticket's id, any of its sessions' ids or
+  its key, wherever in the command it stands, so `KillSession` waits. The phone's writes on that
+  ticket are held the same way (`Held::Phone`), run once after it, and die with their connection.
+  The merge counts as in hand until its notice is typed or refused, so a kill cannot beat it.
+- **A daemon killed mid-merge.** "Git's own state answers it" was wrong: git says the branch is
+  merged, not that the card was never moved nor the agent told. `<state>/merges/<ticket>.json`
+  is written before the base moves (each leg's base and tip, the target, who asked, whom to tell);
+  if it cannot be written, nothing is merged. The next daemon asks git whether every tip is in
+  its base, and finishes the merge or drops the record. The notice is **at most once**: the record
+  goes just before the first key, so a kill in those few milliseconds loses the notice and never
+  repeats it. The keys and the disk cannot be one step, and the review asked that none repeat.
+- **Subprocesses left on the writer.** The merged notice reads and types into its pane on a worker
+  (`merging/notice.rs`); the writer only judges what was read. `git worktree unlock` after a
+  tree's last session runs on a worker, and a session that started meanwhile has the tree locked
+  again, that one lock on the writer.
 
 `refresh_ticket_flags` (T-1183), git on the writer, went with its only caller. `PromoteMain` still
 runs git on the writer.
@@ -69692,3 +69711,13 @@ crown's receipt, 106 of 106 of those that merge or restart. `merge_wait_e2e::` h
 call times out), and its stop test does not, since a busy writer held a stop as well. Not run: the
 mod road, Clippy on all targets, a live daemon, so the time saved there is not measured.
 `server.rs` changed, so the suite after merge is owed. The branch stands on T-2044's `cc081bb9`.
+
+After the review: every unit test green, and the `mesimon` e2es on hooks 741 of 745. The four reds
+(`a_stalled_registry_releases_the_seat_with_the_task_unsent`,
+`a_question_too_big_to_draw_keeps_its_call_through_an_id_less_repeat`,
+`a_repeated_prompt_heard_before_its_line_leaves_the_new_turn_running`,
+`a_codex_crown_s_wake_waits_for_a_person_and_never_sends_their_words`) each passed alone. The three
+new e2es (SIGKILL inside `post-merge`, a kill of the worker during the train's merge, a hung
+`list-clients` and a hung `worktree unlock`) go red on the daemon as it was reviewed. The phone, the
+changed target and the unwritable record are unit tests. Still not run: the mod road, Clippy on
+all targets, a live daemon.

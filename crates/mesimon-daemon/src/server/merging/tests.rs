@@ -3,19 +3,19 @@ use queued_person_push_tests::{daemon, worker_ticket};
 use std::sync::mpsc::Receiver;
 
 /// A crown (`T-2`) and its worker (`T-1`) on a branch one commit ahead.
-struct Bed {
-    d: Daemon,
-    _rx: Receiver<Msg>,
+pub(in crate::server) struct Bed {
+    pub(in crate::server) d: Daemon,
+    rx: Receiver<Msg>,
     _dir: tempfile::TempDir,
     repo: std::path::PathBuf,
-    id: ulid::Ulid,
-    worker: uuid::Uuid,
+    pub(in crate::server) id: ulid::Ulid,
+    pub(in crate::server) worker: uuid::Uuid,
     crown: uuid::Uuid,
     base: String,
     tip: String,
 }
 
-fn bed() -> Bed {
+pub(in crate::server) fn bed() -> Bed {
     let dir = tempfile::tempdir().unwrap();
     let (mut d, _, rx) = daemon(dir.path());
     let repo = d.paths.repo_root.clone();
@@ -56,7 +56,7 @@ fn bed() -> Bed {
             ..Default::default()
         },
     );
-    Bed { d, _rx: rx, _dir: dir, repo, id, worker, crown, base, tip }
+    Bed { d, rx, _dir: dir, repo, id, worker, crown, base, tip }
 }
 
 impl Bed {
@@ -84,6 +84,57 @@ impl Bed {
         let client = Arc::new(Mutex::new(UnixStream::pair().unwrap().0));
         self.d.train.arm(&client, false);
         client
+    }
+
+    /// The merge begun, git's part made, and the board not told.
+    pub(in crate::server) fn landing(&mut self) -> Step {
+        assert!(matches!(self.d.hand_merge(self.id), Response::Provisioning));
+        let looked = self.trip();
+        assert!(self.hear(looked).is_none());
+        self.trip()
+    }
+
+    pub(in crate::server) fn hear_all(&mut self, step: Step) {
+        self.hear(step);
+        self.d.type_notices();
+    }
+
+    /// The daemon is killed: what it knew of a merge is gone, and the next
+    /// one has the disk.
+    fn killed(&mut self) {
+        self.d.merges = Merges::default();
+        self.d.owed.clear();
+        self.d.steer_effects.clear();
+        self.d.wt_agg.clear();
+        self.d.wt_answered.clear();
+        let (records, notices, barred) = load_merges(&self.d.paths);
+        assert!(notices.is_empty() && barred.is_empty());
+        self.d.restore_merges(records, barred);
+    }
+
+    /// The board tells an agent of its merge, and this one is a mod's.
+    fn notices(&mut self) {
+        std::fs::write(self.d.paths.prefs_file(), r#"{"merge_train_notice": true}"#).unwrap();
+        self.d.board.sessions[0].road = Road::Mod;
+        self.d.board.sessions[0].pane_key = Some("100:%1".into());
+        self.poll(None);
+    }
+
+    /// The mod's bridge polls: what it is handed.
+    fn poll(&mut self, ack: Option<String>) -> Vec<String> {
+        let speaks = vec!["submit".into()];
+        let r = self.d.mod_next(self.worker, ack, Some("100:%1".into()), speaks);
+        self.d.mod_park = None;
+        let Response::ModFrames { frames } = r else { return Vec::new() };
+        frames.iter().map(|f| f["text"].as_str().unwrap_or_default().to_owned()).collect()
+    }
+
+    fn records(&self) -> usize {
+        std::fs::read_dir(self.d.paths.merges_dir()).map_or(0, |d| d.count())
+    }
+
+    fn column(&self) -> &str {
+        &self.d.board.ticket(self.id).unwrap().column
     }
 
     fn state(&mut self, state: SessionState) {
@@ -217,6 +268,32 @@ fn only_what_would_meet_the_merge_waits_for_it() {
         local(Command::MergeTicket { id: other }),
         local(Command::DeleteTicket { id, discard_worktree: false }),
         local(Command::MoveTicket { id, column: "TODO".into(), before: None }),
+        // What can move the merge target under it (Setup, an import, and a
+        // proposal that carries one).
+        local(Command::ApplySetupLike {
+            template: Default::default(),
+            noun: "ticket".into(),
+            merge_into: MergeInto::Branch("release".into()),
+            workspace: WorkspaceStrategy::Worktree,
+            agent_tools: Default::default(),
+            like: mesimon_core::structure::Like {
+                folder: "/elsewhere".into(),
+                parts: Default::default(),
+                digest: String::new(),
+            },
+            read: None,
+        }),
+        local(Command::ImportBoard {
+            folder: "/elsewhere".into(),
+            parts: Default::default(),
+            digest: String::new(),
+            read: None,
+        }),
+        // By its agent's session, and the sweeps that reach every ticket.
+        local(Command::KillSession { id: b.worker }),
+        local(Command::SleepSession { id: b.worker }),
+        local(Command::ArchiveAll),
+        local(Command::ReclaimAll),
         crown(Command::AgentMergeTicket { key: "T-9".into(), seen: None }),
         crown(rename("T-1")),
         envelope(
@@ -232,6 +309,7 @@ fn only_what_would_meet_the_merge_waits_for_it() {
     let goes = [
         local(Command::Snapshot),
         local(Command::OpenedTicket { id }),
+        local(Command::KillSession { id: b.crown }),
         local(Command::RenameTicket { id: other, title: "t".into() }),
         local(Command::MoveTicket { id: other, column: "TODO".into(), before: None }),
         crown(Command::AgentListBoard),
@@ -356,4 +434,144 @@ fn a_worker_that_panics_ends_its_merge() {
     let begun = b.d.hand_merge(b.id);
     let r = b.d.merge_to_end(begun);
     assert!(matches!(r, Response::Merge { outcome: MergeOutcome::Merged, .. }), "{r:?}");
+}
+
+/// The barrier holds every road to the target, and a landing still does not
+/// take one that moved for its own: the branch is on `main`, `release` lacks
+/// it, and the card is not done.
+#[test]
+fn a_merge_target_changed_as_git_landed_leaves_the_card_where_it_was() {
+    let mut b = bed();
+    crate::testrepo::run(&b.repo, &["branch", "release"]);
+    let landed = b.landing();
+    let mut next = b.d.board.clone();
+    next.merge_into = MergeInto::Branch("release".into());
+    assert!(matches!(b.d.commit_structure(next), Response::Ok));
+    let why = detail(b.hear(landed));
+    assert!(why.contains("merged into main, and the merge target has changed"), "{why}");
+    assert_eq!(b.main(), b.tip);
+    assert_eq!(b.column(), "REVIEW");
+    assert_eq!(b.records(), 0);
+}
+
+/// A daemon killed after git moved the base: the next one moves the card and
+/// tells the agent, once, however often it is started again.
+#[test]
+fn a_merge_the_last_daemon_was_killed_in_is_finished_once() {
+    let mut b = bed();
+    b.notices();
+    b.landing();
+    assert_eq!((b.main(), b.column(), b.records()), (b.tip.clone(), "REVIEW", 1));
+    b.killed();
+    // It is a merge in hand again until git has been asked.
+    let kill = envelope(Principal::Local, Command::KillSession { id: b.worker });
+    assert!(b.d.merging(b.id) && b.d.waits_for_merge(&kill));
+    b.d.merge_to_end(Response::Ok);
+    assert_eq!(b.column(), "DONE");
+    assert!(b.d.wt_agg[&b.id].merged);
+    // Killed again before the notice went: it is still owed, the card not
+    // moved a second time.
+    b.d.board.ticket_mut(b.id).unwrap().column = "REVIEW".into();
+    b.killed();
+    assert!(!b.d.merges.running());
+    b.poll(None);
+    b.d.tick_merge_notices(now_ms());
+    assert_eq!(b.records(), 1, "on disk until the bridge has it");
+    let told = b.poll(None);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("has been merged into main"), "{told:?}");
+    assert_eq!((b.column(), b.records()), ("REVIEW", 0));
+    b.killed();
+    b.d.tick_merge_notices(now_ms());
+    assert!(b.d.owed.is_empty(), "never a second");
+}
+
+/// Killed before git moved anything: there is nothing to finish, and the
+/// merge can be asked for again.
+#[test]
+fn a_merge_git_never_made_is_let_go_after_a_kill() {
+    let mut b = bed();
+    b.d.hand_merge(b.id);
+    let looked = b.trip();
+    assert!(b.hear(looked).is_none());
+    let Some(Work::Land { legs, record: Some((mut record, paths)), .. }) = b.d.merges.take_due()
+    else {
+        panic!("a landing with its record")
+    };
+    record.aim(&legs);
+    record.save(&paths).unwrap();
+    b.killed();
+    b.d.merge_to_end(Response::Ok);
+    assert_eq!((b.main(), b.column(), b.records()), (b.base.clone(), "REVIEW", 0));
+    b.d.wt_agg.insert(b.id, worktree::Aggregate { ahead: 1, ..Default::default() });
+    let begun = b.d.hand_merge(b.id);
+    let r = b.d.merge_to_end(begun);
+    assert!(matches!(r, Response::Merge { outcome: MergeOutcome::Merged, .. }), "{r:?}");
+    assert_eq!(b.records(), 0);
+}
+
+/// Without its record a merge is not made.
+#[test]
+fn a_merge_that_cannot_be_noted_moves_nothing() {
+    let mut b = bed();
+    std::fs::create_dir_all(&b.d.paths.state_dir).unwrap();
+    std::fs::write(b.d.paths.merges_dir(), "in the way").unwrap();
+    let begun = b.d.hand_merge(b.id);
+    let r = b.d.merge_to_end(begun);
+    assert!(detail(Some(r)).contains("could not note the merge"));
+    assert_eq!((b.main(), b.column()), (b.base.clone(), "REVIEW"));
+}
+
+/// The hook set's notice is typed by a worker, and the merge stays in hand
+/// until it is: a kill that waited for the merge must not beat the words.
+#[test]
+fn a_merge_is_in_hand_until_its_notice_is_typed_or_refused() {
+    let mut b = bed();
+    b.notices();
+    b.d.board.sessions[0].road = Road::Hooks;
+    let landed = b.landing();
+    let r = b.hear(landed);
+    assert!(matches!(r, Some(Response::Merge { notified: true, .. })), "{r:?}");
+    let owed = &b.d.owed[&b.worker];
+    assert!(owed.notice && owed.sent_at.is_none(), "owed, and no key yet");
+    let kill = envelope(Principal::Local, Command::KillSession { id: b.worker });
+    let stop = envelope(Principal::Local, Command::Shutdown);
+    assert!(!b.d.merges.running());
+    assert!(b.d.waits_for_merge(&kill) && b.d.waits_for_merge(&stop));
+    // The bed's pane is no pane: the worker finds none, and that settles it.
+    b.d.type_notices();
+    assert!(b.d.owed.is_empty() && !b.d.waits_for_merge(&kill));
+    b.d.forget_unsent_notices();
+    assert_eq!(b.records(), 0);
+}
+
+/// The lock a tree had for its last session comes off on a worker, and one
+/// that starts meanwhile is locked for again.
+#[test]
+fn a_tree_is_unlocked_off_the_writer() {
+    for started in [false, true] {
+        let mut b = bed();
+        let tree = b.d.worktrees[&b.id].path.clone();
+        crate::testrepo::run(&b.repo, &["worktree", "add", "-q", tree.to_str().unwrap(), "topic"]);
+        let locked = |b: &Bed| b.repo.join(".git/worktrees/worker/locked").exists();
+        b.d.lock_worktree(b.id, b.worker);
+        assert!(locked(&b) && b.d.worktrees[&b.id].locked);
+        b.state(SessionState::Exited { reason: ExitReason::Killed });
+        let queries = b.d.wt_queries(false, None);
+        b.d.absorb_worktree_flags(worktree::compute_repo_flags(&queries), u64::MAX / 2, None);
+        assert!(b.d.worktrees[&b.id].locked && b.d.unlocking.contains(&b.id), "a worker has it");
+        let released = loop {
+            match b.rx.recv_timeout(Duration::from_secs(10)).unwrap() {
+                Msg::WorktreeUnlocked(_, released) => break released,
+                _ => continue,
+            }
+        };
+        assert!(released && !locked(&b));
+        if started {
+            b.state(SessionState::Running);
+        }
+        b.d.worktree_unlocked(b.id, released);
+        assert_eq!((b.d.worktrees[&b.id].locked, locked(&b)), (started, started));
+        assert!(b.d.unlocking.is_empty());
+    }
 }

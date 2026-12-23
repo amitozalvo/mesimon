@@ -73,8 +73,12 @@ impl Daemon {
         let id = self.prompt_target(seat)?;
         let owed = self.owed.get(&id)?;
         let staged = owed.parked.is_none() && self.board.session(id)?.agy_startup.is_some();
-        (owed.sent_at.is_none() && (owed.reply_to.is_some() || owed.steer.is_some() || staged))
-            .then_some(owed.receipt_id)
+        (owed.sent_at.is_none()
+            && (owed.reply_to.is_some()
+                || owed.steer.is_some()
+                || staged
+                || (owed.notice && owed.parked.is_none())))
+        .then_some(owed.receipt_id)
     }
 
     /// Success bookkeeping for a send accepted by the dispatch. A pending

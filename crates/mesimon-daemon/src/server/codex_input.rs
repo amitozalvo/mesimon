@@ -241,6 +241,7 @@ impl Daemon {
     }
 
     fn publish_codex_input(&mut self, id: uuid::Uuid, action: Input, resend: bool) -> bool {
+        self.owed_notice_leaves(id);
         let Some(seat) = self.codex_input_seat(id) else { return false };
         let thread = seat.thread.clone();
         let generation = seat.generation;
