@@ -1511,6 +1511,11 @@ pub struct Daemon {
     /// none, so an absent one goes on however its PRs close. Kept in
     /// `crown.json`; an entry whose watch is gone says nothing.
     crown_watch_merged: Tracked<std::collections::BTreeMap<ulid::Ulid, bool>>,
+    /// The landing in `crown_landed` each watched ticket is still to be told
+    /// of (T-2054), where it is from before the watch or is a PR's merge the
+    /// forge pass left to the flags' line (`crownwake::QueuedLanding`). Kept
+    /// in `crown.json`, as the queue is not.
+    crown_watch_queued: Tracked<std::collections::BTreeMap<ulid::Ulid, crownwake::QueuedLanding>>,
     /// A forge pass's lines are being heard: no watch ends before the last.
     forge_hearing: bool,
     /// Tickets the crown holds out of the merge train (T-919,
@@ -3041,6 +3046,7 @@ impl Daemon {
             held: crate::movegate::HeldMoves::default(),
             crown_watched: Default::default(),
             crown_watch_merged: Default::default(),
+            crown_watch_queued: Default::default(),
             forge_hearing: false,
             crown_held: Default::default(),
             archive_undo: None,
@@ -12928,9 +12934,15 @@ impl Daemon {
                         };
                     }
                     // A new watch: what merged under one before it, or
-                    // before any, is none of this one's.
+                    // before any, is none of this one's, a landing the
+                    // tick has yet to say included: it is said all the same.
                     if self.crown_watched.insert(target) {
                         self.crown_watch_merged.remove(&target);
+                        self.crown_watch_queued.remove(&target);
+                        if self.crown_landed.contains(&target) {
+                            self.crown_watch_queued
+                                .insert(target, crownwake::QueuedLanding::before_watch());
+                        }
                     }
                     "watched"
                 };
@@ -26619,11 +26631,7 @@ impl Daemon {
                 let flipping = self.crown_landed.contains(&t);
                 let flags_said = self.wt_agg.get(&t).is_some_and(|a| a.merged) && !flipping;
                 let carried = flipping || flags_said || self.forge_lands_all(t, &set);
-                let tips: Vec<&str> = self
-                    .wt_repos
-                    .get(&t)
-                    .map(|legs| legs.iter().map(|l| l.tip.as_str()).collect())
-                    .unwrap_or_default();
+                let legs = self.wt_repos.get(&t).map(Vec::as_slice).unwrap_or_default();
                 let before = old.as_deref().unwrap_or_default();
                 // One branch merged into two targets (T-2054): the flags said
                 // the first PR's merge at this tip and do not flip again, so
@@ -26635,25 +26643,45 @@ impl Daemon {
                             && o.lands(tip)
                     })
                 };
-                heard.landed = crate::forge::landings(before, &set)
-                    .filter(|p| match tips.iter().find(|tip| p.lands(tip)) {
-                        Some(tip) => {
+                // A branch that landed with no PR was said as its base's
+                // merge: a PR of that tip into another branch is a merge of
+                // its own. So is any the watch has yet to hear one of, since
+                // what the flags said was said before it.
+                let watched = self.crown_watched.contains(&t);
+                let unheard = watched && !self.crown_watch_merged.contains_key(&t);
+                let elsewhere = |p: &mesimon_core::forge::Pr, base: &str| {
+                    !p.target_ref.is_empty()
+                        && !base.is_empty()
+                        && p.target_ref != base.strip_prefix("origin/").unwrap_or(base)
+                };
+                let (said, left): (Vec<_>, Vec<_>) = crate::forge::landings(before, &set)
+                    .partition(|p| match legs.iter().find(|l| p.lands(&l.tip)) {
+                        Some(leg) => {
                             let deployed = crate::forge::newly_reached(before, p).next().is_some();
                             !carried
                                 || (deployed && !flags_said)
-                                || (flags_said && said_before(p, tip))
+                                || (flags_said
+                                    && (unheard
+                                        || said_before(p, &leg.tip)
+                                        || elsewhere(p, &leg.base)))
                         }
                         None => !flipping,
-                    })
-                    .map(mesimon_core::forge::Pr::label)
-                    .collect();
+                    });
+                heard.landed = said.iter().map(|p| p.label()).collect();
+                if watched && !(said.is_empty() && left.is_empty()) {
+                    let left = if flags_said { Vec::new() } else { left };
+                    self.queue_watch_landing(t, &said, &left);
+                }
                 let mut words = heard.news(&set);
                 // The last open PR of a ticket the crown watches closed, after
                 // a merge under the watch (T-2054): one told, one this line
                 // says, or a landing the crown is still to be told of. It is
                 // news here alone, and the end of the watch.
-                if self.crown_watched.contains(&t) {
-                    let landing = carried && !flags_said && !self.merge_told(t);
+                if watched {
+                    let landing = carried
+                        && !flags_said
+                        && !self.merge_told(t)
+                        && !self.landed_before_watch(t);
                     let merged = self.crown_watch_merged.contains_key(&t)
                         || !heard.landed.is_empty()
                         || landing;
@@ -27082,7 +27110,9 @@ impl Daemon {
             // from the queue (T-2054); one told already is silent.
             let watched = self.crown_watched.contains(&t);
             let owed = self.crown_heard.get(t).is_some_and(|h| h.awaits_merge())
-                || (watched && self.crown_watch_merged.contains_key(&t));
+                || (watched
+                    && (self.crown_watch_merged.contains_key(&t)
+                        || self.crown_watch_queued.contains_key(&t)));
             if a.merged
                 && self.board.crown.is_some()
                 && (was == Some(false) || (was.is_none() && owed))
@@ -27091,6 +27121,7 @@ impl Daemon {
                 if watched
                     && !self.merge_told_at(t, &a.tip)
                     && !self.crown_watch_merged.contains_key(&t)
+                    && (was.is_some() || !self.landed_before_watch(t))
                 {
                     self.crown_watch_merged.insert(t, false);
                 }

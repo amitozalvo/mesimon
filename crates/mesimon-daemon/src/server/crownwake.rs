@@ -610,6 +610,39 @@ pub(super) struct ForgeNews {
     pub(super) merged: bool,
 }
 
+/// A landing a watched ticket's crown is still to be told of (T-2054).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct QueuedLanding {
+    /// It was queued when the watch began: told, and none of the watch's.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    before: bool,
+    /// The addresses of the PRs whose merge the forge read under the watch
+    /// and left to the flags' line: said as the forge's own where the branch
+    /// moves off the merge before that line is.
+    #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    prs: std::collections::BTreeSet<String>,
+}
+
+impl QueuedLanding {
+    pub(super) fn before_watch() -> Self {
+        Self { before: true, ..Default::default() }
+    }
+
+    /// `merged #2`, or the branch's own merge where no PR's was read.
+    fn words(&self) -> String {
+        let label = |url: &String| {
+            mesimon_core::forge::pr_number_of(url).map(|(forge, number)| forge.label(number))
+        };
+        let prs: Vec<String> = self.prs.iter().filter_map(label).collect();
+        if prs.is_empty() {
+            "its branch merged".into()
+        } else {
+            format!("merged {}", prs.join(" "))
+        }
+    }
+}
+
 /// What rides a wake beside its cause and delta, as `owe_wake` folds it.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Owed {
@@ -3425,11 +3458,23 @@ impl Daemon {
                 self.crown_landed.push(worker);
                 continue;
             }
+            // A landing from before the watch is told and forgotten; one
+            // under it is told by what follows, whichever arm says it.
+            let before = self.landed_before_watch(worker);
             if !self.wt_agg.get(&worker).is_some_and(|a| a.merged) {
-                if self.crown_watch_merged.get(&worker) == Some(&false) {
+                // A PR's merge stands whatever the branch reads now, and is
+                // the forge's to say (`hear_lost_landings`).
+                if before {
+                    self.crown_watch_queued.remove(&worker);
+                } else if self.crown_watch_merged.get(&worker) == Some(&false)
+                    && !self.crown_watch_queued.contains_key(&worker)
+                {
                     self.crown_watch_merged.remove(&worker);
                 }
                 continue;
+            }
+            if !before && self.crown_watch_queued.contains_key(&worker) {
+                self.crown_watch_queued.remove(&worker);
             }
             let Some(column) = self.board.ticket(worker).map(|t| t.column.clone()) else {
                 continue;
@@ -3477,8 +3522,70 @@ impl Daemon {
             if let Some(h) = self.crown_heard.get_mut(worker) {
                 h.restored = false;
             }
+            if before {
+                self.crown_watch_queued.remove(&worker);
+            }
         }
         woke
+    }
+
+    /// What a forge pass read merged on a watched ticket (T-2054): `said`
+    /// goes in the pass's own line, `left` waits for the flags'.
+    pub(super) fn queue_watch_landing(
+        &mut self,
+        worker: ulid::Ulid,
+        said: &[&mesimon_core::forge::Pr],
+        left: &[&mesimon_core::forge::Pr],
+    ) {
+        let mut queued = self.crown_watch_queued.get(&worker).cloned().unwrap_or_default();
+        said.iter().for_each(|p| {
+            queued.prs.remove(&p.url);
+        });
+        queued.prs.extend(left.iter().map(|p| p.url.clone()));
+        if queued == QueuedLanding::default() {
+            self.crown_watch_queued.remove(&worker);
+        } else {
+            self.crown_watch_queued.insert(worker, queued);
+        }
+    }
+
+    /// The landing queued on `worker` is the one from before its watch, and
+    /// none under the watch has joined it.
+    pub(super) fn landed_before_watch(&self, worker: ulid::Ulid) -> bool {
+        self.crown_watch_queued.get(&worker).is_some_and(|q| q.before && q.prs.is_empty())
+            && self.crown_watch_merged.get(&worker) != Some(&false)
+    }
+
+    /// The merges under a watch no flags' line will say (T-2054): the branch
+    /// took a commit before the tick, or before a restart's first reading of
+    /// it, so it reads unmerged and queues no landing. The merge is a fact
+    /// all the same, so it is said as the forge's news. Waits, as the end of
+    /// a watch does, for the restart's look and that first reading.
+    fn hear_lost_landings(&mut self) -> bool {
+        let under = self.crown_watch_merged.iter().filter(|(_, told)| !**told).map(|(w, _)| *w);
+        let lost: std::collections::BTreeSet<ulid::Ulid> = under
+            .chain(self.crown_watch_queued.keys().copied())
+            .filter(|w| self.crown_watched.contains(w) && !self.crown_landed.contains(w))
+            .filter(|w| !self.restart_looks(*w) && !self.branch_unread(*w))
+            .collect();
+        let mut news = Vec::new();
+        for worker in lost {
+            let before = self.landed_before_watch(worker);
+            let queued = self.crown_watch_queued.remove(&worker).unwrap_or_default();
+            if self.crown_watch_merged.get(&worker) == Some(&false) {
+                self.crown_watch_merged.remove(&worker);
+            }
+            if !before {
+                news.push(ForgeNews { worker, words: queued.words(), late: false, merged: true });
+            }
+        }
+        !news.is_empty() && self.hear_forge(news)
+    }
+
+    /// `worker` has a branch no sample of this daemon's has answered for.
+    fn branch_unread(&self, worker: ulid::Ulid) -> bool {
+        self.worktrees.get(&worker).is_some_and(|b| !b.branch.is_empty())
+            && !self.wt_answered.contains_key(&worker)
     }
 
     /// The restart's look at `worker` is still to come, or out.
@@ -3877,8 +3984,8 @@ impl Daemon {
         }
         // A watch ends at the merge (T-712): the wait it was for is over,
         // and the line that says so is its last, unless a PR of the ticket
-        // is still open (T-2054).
-        if landed {
+        // is still open (T-2054) or the merge is from before the watch.
+        if landed && !self.landed_before_watch(worker.ticket) {
             self.end_merge_watch(worker.ticket);
         }
         let named = ask.filter(|_| cause == WakeCause::Answered);
@@ -4225,6 +4332,10 @@ impl Daemon {
             let Some(column) = self.board.ticket(worker).map(|t| t.column.clone()) else {
                 continue;
             };
+            // A PR's merge under the watch, in the line of the one before it.
+            if merged && self.landed_before_watch(worker) {
+                self.crown_watch_queued.remove(&worker);
+            }
             let now = self.sampled_told(worker, column, Some(words));
             let landing = self.crown_landed.contains(&worker)
                 && now.merged()
@@ -4610,14 +4721,17 @@ impl Daemon {
         }
     }
 
-    /// No PR of `worker` is open and no landing of it is queued.
+    /// No PR of `worker` is open and no landing of it is still to be told.
     fn watch_settled(&self, worker: ulid::Ulid) -> bool {
-        !self.forge.open_pr(worker) && !self.crown_landed.contains(&worker)
+        !self.forge.open_pr(worker)
+            && !self.crown_landed.contains(&worker)
+            && !self.crown_watch_queued.contains_key(&worker)
     }
 
     fn end_watch(&mut self, worker: ulid::Ulid) {
         if self.crown_watched.remove(&worker) {
             self.crown_watch_merged.remove(&worker);
+            self.crown_watch_queued.remove(&worker);
             self.hold_unwatched_sends(worker);
             self.feed.board("automation", "watch_ended", Some(worker));
         }
@@ -4630,21 +4744,19 @@ impl Daemon {
     /// once the restart looked at the worker and its branch was read. Ended
     /// before that merge is told, the watch would leave it told to nobody.
     pub(super) fn end_settled_watches(&mut self) -> bool {
-        let unread = |w: &ulid::Ulid| {
-            self.worktrees.get(w).is_some_and(|b| !b.branch.is_empty())
-                && !self.wt_answered.contains_key(w)
-        };
+        let heard = self.hear_lost_landings();
         let over: Vec<ulid::Ulid> = self
             .crown_watch_merged
             .iter()
             .filter(|(w, told)| **told && self.crown_watched.contains(w))
             .map(|(w, _)| *w)
-            .filter(|w| self.watch_settled(*w) && !self.restart_looks(*w) && !unread(w))
+            .filter(|w| self.watch_settled(*w) && !self.restart_looks(*w))
+            .filter(|w| !self.branch_unread(*w))
             .collect();
         for worker in &over {
             self.end_watch(*worker);
         }
-        !over.is_empty()
+        heard || !over.is_empty()
     }
 
     /// Consume only news already present on the writer thread. Later
@@ -4785,7 +4897,11 @@ impl Daemon {
         });
         if now.is_some() && self.crown_landed.contains(&worker) {
             self.crown_landed.retain(|w| *w != worker);
-            self.end_merge_watch(worker);
+            let before = self.landed_before_watch(worker);
+            self.crown_watch_queued.remove(&worker);
+            if !before {
+                self.end_merge_watch(worker);
+            }
         }
         if now.is_some() || self.crown_heard.contains_key(worker) {
             let h = self.crown_heard.entry(worker).or_default();
@@ -4827,6 +4943,7 @@ impl Daemon {
         self.crown_recheck.clear();
         self.crown_watched.clear();
         self.crown_watch_merged.clear();
+        self.crown_watch_queued.clear();
         self.crown_hands.clear();
         self.set_aside_missing_raises();
         self.open_crown_hands.clear();

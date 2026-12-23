@@ -5,11 +5,12 @@
 use std::collections::HashMap;
 
 use mesimon_core::board::MergeInto;
+use mesimon_core::command::{Command, Response};
 use mesimon_core::forge::{Pr, PrState, Remote};
 
 use super::arrival_tests::{forge_bed, pr, quiet};
 use super::crownask::ledger_tests::Bed;
-use crate::forge::{RepoReport, Sample};
+use crate::forge::{Cli, Query, RepoQuery, RepoReport, Sample, TicketQuery};
 use crate::worktree::{Binding, BindingStatus, RepoFlags};
 use PrState::{Closed, Merged, Open};
 
@@ -68,7 +69,41 @@ fn restarted(b: &Bed, crown: &str, forge: &str) -> Bed {
     next.d.wt_repos.clear();
     next.d.restore_crown(serde_json::from_str(crown).unwrap());
     next.d.restore_forge(serde_json::from_str(forge).unwrap());
+    bind(&mut next);
     next
+}
+
+/// The worker's branch, so that a sample is owed of it.
+fn bind(b: &mut Bed) {
+    let root = b.d.paths.repo_root.clone();
+    let status = BindingStatus::Attached;
+    let bound = Binding::new(root, "msmn/worker".into(), "base".into(), "h1".into(), status);
+    b.d.worktrees.insert(b.worker, bound);
+}
+
+/// The branch as a sample reads it: `o/api`'s one leg at `tip`.
+fn sampled(b: &mut Bed, tip: &str, merged: bool) {
+    let mut legs = b.d.wt_repos.get(&b.worker).cloned().unwrap_or_default();
+    legs.truncate(1);
+    legs.resize_with(1, || RepoFlags { base_oid: "base".into(), ..Default::default() });
+    legs[0].name = "api".into();
+    legs[0].base = "main".into();
+    (legs[0].tip, legs[0].merged) = (tip.into(), merged);
+    legs[0].ahead = u32::from(!merged);
+    b.d.set_ticket_agg(b.worker, &legs);
+    b.d.wt_repos.insert(b.worker, legs);
+}
+
+/// The crown's own `watch_ticket`.
+fn watch(b: &mut Bed) {
+    let mut crown = b.d.board.sessions[0].clone();
+    (crown.ticket, crown.id) = (b.crown, uuid::Uuid::from_u128(2054));
+    let sid = crown.id;
+    b.d.board.sessions.push(crown);
+    let seen = Some(b.d.seen_token(b.worker));
+    let cmd = Command::AgentWatchTicket { key: "T-2".into(), unwatch: false, seen };
+    let reply = b.d.handle_agent(sid, cmd);
+    assert!(matches!(reply, Response::AgentTicketUpdated { .. }), "{reply:?}");
 }
 
 /// `o/api`'s PR 1 at `h1`, and `o/web`'s PR 2 at `h2`.
@@ -314,10 +349,7 @@ fn a_read_that_takes_the_last_landing_ends_the_watch() {
     let mut b = first_merged("read");
     pass(&mut b, &[api(Merged), web(Merged)]);
     assert!(stands(&b) && b.d.crown_landed == [b.worker]);
-    let root = b.d.paths.repo_root.clone();
-    let status = BindingStatus::Attached;
-    let bound = Binding::new(root, "msmn/worker".into(), "base".into(), "h1".into(), status);
-    b.d.worktrees.insert(b.worker, bound);
+    bind(&mut b);
     let mut view = b.d.agent_ticket_view(b.worker).unwrap();
     b.d.crown_reads(&mut view, b.worker, false);
     assert!(!stands(&b));
@@ -416,5 +448,274 @@ fn a_second_merge_at_the_same_tip_is_said() {
     assert!(stands(&b));
     let said = pass(&mut b, &[api(Merged), release(Merged)]);
     assert!(said.contains("merged #3") && !said.contains("#1"), "{said}");
+    assert!(!stands(&b));
+}
+
+/// A pass's own read of `o/api` and `o/web` through a stub `gh`, whose list of
+/// `o/web` holds `listed` PRs of nobody's ticket. `theirs` is what the
+/// Summary names.
+fn read_by_gh(b: &mut Bed, listed: usize, theirs: &[&str]) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = b.d.paths.state_dir.join(format!("gh-{listed}-{}", theirs.len()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let row = |n: usize, repo: &str, state: &str| {
+        format!(
+            r#"{{"number":{n},"title":"t","url":"https://github.com/o/{repo}/pull/{n}","state":"{state}","headRefName":"b{n}","headRefOid":"x{n}","baseRefName":"main","updatedAt":"2026-12-23T10:00:00Z"}}"#
+        )
+    };
+    let rows: Vec<String> = (900..900 + listed).map(|n| row(n, "web", "OPEN")).collect();
+    std::fs::write(dir.join("list"), format!("[{}]", rows.join(","))).unwrap();
+    std::fs::write(dir.join("two"), row(2, "web", "OPEN")).unwrap();
+    let bin = dir.join("gh");
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in\n  'pr list'*o/web*) cat '{0}/list' ;;\n  'pr view 2'*) cat \
+         '{0}/two' ;;\n  'pr list'*) echo '[]' ;;\n  *) exit 1 ;;\nesac\n",
+        dir.display()
+    );
+    std::fs::write(&bin, script).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let repos: Vec<Remote> =
+        ["web"].map(|r| Remote { host: "github.com".into(), path: format!("o/{r}") }).into();
+    let query = Query {
+        repos: repos
+            .iter()
+            .map(|remote| RepoQuery {
+                remote: remote.clone(),
+                cli: Cli { forge: mesimon_core::forge::Forge::GitHub, bin: bin.clone() },
+                viewer: None,
+                dir: dir.clone(),
+            })
+            .collect(),
+        tickets: vec![TicketQuery {
+            ticket: b.worker,
+            branch: String::new(),
+            multi_repo: true,
+            legs: Vec::new(),
+            created: Vec::new(),
+            theirs: theirs.iter().map(|u| u.to_string()).collect(),
+            repos,
+            held: b.d.forge.sets[&b.worker].clone(),
+        }],
+        others: true,
+        ..Default::default()
+    };
+    let at = b.d.forge.at_ms[&b.worker] + 1;
+    let mut sample = crate::forge::sample(crate::forge::prepare(query, at), at);
+    // `o/api`'s part, its PR merged, is another repository's read.
+    let set = sample.sets.get_mut(&b.worker).unwrap();
+    set.push(api(Merged));
+    b.d.absorb_forge(sample);
+    news(b)
+}
+
+/// A PR the Summary alone named leaves the ticket with its line, though its
+/// repository's list came back full and so cut it off. Named, it stays.
+#[test]
+fn a_full_list_keeps_no_pr_the_summary_dropped() {
+    let url = "https://github.com/o/web/pull/2";
+    for listed in [99, 100] {
+        let mut b = watched("full-list");
+        let theirs = |state| Pr { reviewed: true, ..web(state) };
+        pass(&mut b, &[api(Open), theirs(Open)]);
+        assert!(pass(&mut b, &[api(Merged), theirs(Open)]).contains("merged #1"));
+
+        assert_eq!(read_by_gh(&mut b, listed, &[url]), "", "{listed}: still named");
+        let held = &b.d.forge.sets[&b.worker];
+        assert!(held.iter().any(|p| p.number == 2 && p.reviewed), "{listed}: {held:?}");
+        assert!(stands(&b));
+
+        let said = read_by_gh(&mut b, listed, &[]);
+        assert!(said.contains("#2 off the ticket, the rest merged"), "{listed}: {said}");
+        assert!(!stands(&b), "{listed}");
+    }
+}
+
+/// A branch that landed by hand, with no PR, was said as its base's merge. A
+/// PR of that tip into another branch is a merge of its own, whether the
+/// landing came before the watch or under it.
+#[test]
+fn a_pr_merged_from_a_tip_that_landed_by_hand_is_said() {
+    let release = |state| Pr { target_ref: "release".into(), ..api(state) };
+    for under in [false, true] {
+        let mut b = watched("by-hand");
+        legs(&mut b, &[("api", "h1")]);
+        if !under {
+            b.d.crown_watched.clear();
+        }
+        // Under the watch, another PR open keeps it past the landing.
+        pass(&mut b, &[web(Open)]);
+        sampled(&mut b, "h1", true);
+        assert_eq!(tick(&mut b).contains("merged"), under);
+        if !under {
+            watch(&mut b);
+        }
+        assert_eq!(pass(&mut b, &[release(Open), web(Open)]), "");
+        let said = pass(&mut b, &[release(Merged), web(Open)]);
+        assert!(said.contains("merged #1"), "{under}: {said}");
+        assert!(stands(&b), "#2 is open");
+        assert!(pass(&mut b, &[release(Merged), web(Merged)]).contains("merged #2"));
+        assert!(!stands(&b));
+    }
+
+    // Into the base itself, it ends a watch begun after the landing too.
+    let mut b = watched("by-hand-base");
+    legs(&mut b, &[("api", "h1")]);
+    b.d.crown_watched.clear();
+    pass(&mut b, &[api(Open)]);
+    sampled(&mut b, "h1", true);
+    tick(&mut b);
+    watch(&mut b);
+    assert!(pass(&mut b, &[api(Merged)]).contains("merged #1"));
+    assert!(!stands(&b));
+}
+
+/// A landing already queued when `watch_ticket` came is told, and is no merge
+/// under the watch: PRs that then close unmerged leave it, whether the tick
+/// or the closings come first, and across a restart. One that merges ends it.
+#[test]
+fn a_landing_queued_before_the_watch_is_none_of_its_merges() {
+    let side = |n, state| of("api", pr(n, state, "side", &[]));
+    let queued_with = |sides: &[Pr]| {
+        let with = |state| [&[api(state)], sides].concat();
+        let mut b = watched("queued-before");
+        b.d.crown_watched.clear();
+        legs(&mut b, &[("api", "h1")]);
+        pass(&mut b, &with(Open));
+        assert_eq!(pass(&mut b, &with(Merged)), "");
+        assert_eq!(b.d.crown_landed, [b.worker]);
+        watch(&mut b);
+        b
+    };
+    let queued = || queued_with(&[side(3, Open), side(4, Open)]);
+
+    let mut b = queued();
+    assert!(tick(&mut b).contains("merged"), "told all the same");
+    pass(&mut b, &[api(Merged), side(3, Closed), side(4, Open)]);
+    assert_eq!(pass(&mut b, &[api(Merged), side(3, Closed), side(4, Closed)]), "");
+    assert_eq!(tick(&mut b), "");
+    assert!(stands(&b), "none merged under it");
+    pass(&mut b, &[api(Merged), side(5, Open)]);
+    assert!(pass(&mut b, &[api(Merged), side(5, Merged)]).contains("merged #5"));
+    assert!(!stands(&b));
+
+    let mut b = queued();
+    let said = pass(&mut b, &[api(Merged), side(3, Closed), side(4, Closed)]);
+    assert!(!said.contains("closed"), "{said}");
+    assert!(tick(&mut b).contains("merged"));
+    assert_eq!(tick(&mut b), "");
+    assert!(stands(&b), "none merged under it");
+
+    // The crown's own read takes it off the queue, and credits it no more.
+    let mut b = queued_with(&[]);
+    bind(&mut b);
+    let mut view = b.d.agent_ticket_view(b.worker).unwrap();
+    b.d.crown_reads(&mut view, b.worker, false);
+    assert!(b.d.crown_landed.is_empty(), "the read said it");
+    pass(&mut b, &[api(Merged), side(3, Open), side(4, Open)]);
+    pass(&mut b, &[api(Merged), side(3, Closed), side(4, Closed)]);
+    assert_eq!(tick(&mut b), "");
+    assert!(stands(&b));
+
+    // A PR merged under the watch before the tick is the watch's.
+    let mut b = queued();
+    pass(&mut b, &[api(Merged), side(3, Merged), side(4, Closed)]);
+    tick(&mut b);
+    assert!(!stands(&b), "#3 merged under it");
+
+    for stray in [false, true] {
+        let b = queued();
+        let (crown, forge) = saved(&b);
+        let mut b = restarted(&b, &crown, &forge);
+        assert_eq!(tick(&mut b), "");
+        sampled(&mut b, if stray { "h9" } else { "h1" }, !stray);
+        assert_eq!(tick(&mut b).contains("merged"), !stray);
+        pass(&mut b, &[api(Merged), side(3, Closed), side(4, Closed)]);
+        assert_eq!(tick(&mut b), "");
+        assert!(stands(&b), "none merged under it");
+    }
+}
+
+/// The last PR merged and the branch took a commit before the merge was told:
+/// no landing is read any more, in this daemon or the one after a restart,
+/// and the merge is said from the forge's read of it, once.
+#[test]
+fn a_merge_is_said_though_the_branch_moved_on_before_it_was() {
+    for (two, restart) in [(false, false), (false, true), (true, false), (true, true)] {
+        let case = format!("two {two}, restart {restart}");
+        let mut b = if two { first_merged("moved-on") } else { watched("moved-on") };
+        let last = if two {
+            pass(&mut b, &[api(Merged), web(Merged)])
+        } else {
+            legs(&mut b, &[("api", "h1")]);
+            pass(&mut b, &[api(Open)]);
+            pass(&mut b, &[api(Merged)])
+        };
+        assert_eq!(last, "", "{case}: the flags' to say");
+        assert_eq!(b.d.crown_landed, [b.worker], "{case}");
+        if restart {
+            let (crown, forge) = saved(&b);
+            b = restarted(&b, &crown, &forge);
+            assert_eq!(tick(&mut b), "", "{case}: the branch is unread");
+            assert!(stands(&b), "{case}");
+        }
+        sampled(&mut b, "h9", false);
+        if b.d.crown_recheck.contains_key(b.worker) {
+            assert_eq!(tick(&mut b), "", "{case}: the restart's look is owed");
+            assert!(stands(&b), "{case}");
+            b.d.crown_recheck.remove(b.worker);
+        }
+        let said = tick(&mut b);
+        assert!(said.contains(if two { "merged #2" } else { "merged #1" }), "{case}: {said}");
+        assert!(!stands(&b), "{case}");
+        let set = if two { vec![api(Merged), web(Merged)] } else { vec![api(Merged)] };
+        assert_eq!(pass(&mut b, &set), "", "{case}: said once");
+        assert_eq!(tick(&mut b), "", "{case}");
+    }
+}
+
+/// The same with a PR still open: the merge is said, and the watch goes on to
+/// that PR's own end. A landing git alone saw is said without a PR's number.
+#[test]
+fn a_merge_said_late_keeps_the_watch_for_an_open_pr() {
+    let mut b = watched("late-open");
+    legs(&mut b, &[("api", "h1")]);
+    pass(&mut b, &[api(Open), web(Open)]);
+    assert_eq!(pass(&mut b, &[api(Merged), web(Open)]), "");
+    let (crown, forge) = saved(&b);
+    let mut b = restarted(&b, &crown, &forge);
+    sampled(&mut b, "h9", false);
+    assert!(tick(&mut b).contains("merged #1"));
+    assert!(stands(&b), "#2 is open");
+    let said = pass(&mut b, &[api(Merged), web(Closed)]);
+    assert!(said.contains("closed #2, the rest merged"), "{said}");
+    assert!(!stands(&b));
+
+    let mut b = watched("late-git");
+    legs(&mut b, &[("api", "h1")]);
+    sampled(&mut b, "h1", true);
+    assert_eq!(b.d.crown_landed, [b.worker]);
+    let (crown, forge) = saved(&b);
+    let mut b = restarted(&b, &crown, &forge);
+    sampled(&mut b, "h9", false);
+    let said = tick(&mut b);
+    assert!(said.contains("its branch merged"), "{said}");
+    assert!(!stands(&b));
+}
+
+/// A daemon that died between `crown.json` and `forge.json` reads the merge's
+/// edge again, and says it once.
+#[test]
+fn a_merge_whose_edge_is_read_again_is_said_once() {
+    let mut b = watched("edge-again");
+    legs(&mut b, &[("api", "h1")]);
+    pass(&mut b, &[api(Open)]);
+    let (_, forge) = saved(&b);
+    pass(&mut b, &[api(Merged)]);
+    let (crown, _) = saved(&b);
+    let mut b = restarted(&b, &crown, &forge);
+    assert!(pass(&mut b, &[api(Merged)]).contains("merged #1"));
+    sampled(&mut b, "h9", false);
+    assert_eq!(tick(&mut b), "");
     assert!(!stands(&b));
 }

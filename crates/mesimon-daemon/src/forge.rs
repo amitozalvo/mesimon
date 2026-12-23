@@ -346,6 +346,23 @@ impl TicketQuery {
     pub fn named(&self) -> impl Iterator<Item = (&String, bool)> {
         self.created.iter().map(|u| (u, false)).chain(self.theirs.iter().map(|u| (u, true)))
     }
+
+    /// Whether nothing keeps a held PR on the ticket any more (T-2054): a
+    /// reviewed one is there by its address alone, and that has gone (its
+    /// `Summary` line removed), or the board no longer takes such PRs. A list
+    /// that cut it off says nothing against that.
+    fn let_go(&self, held: &Pr, others: bool) -> bool {
+        held.reviewed && !(others && self.named().any(|(url, _)| names(url, held)))
+    }
+}
+
+/// Whether an address names this PR: the same URL, or its number and
+/// repository as either forge routes them.
+fn names(url: &str, p: &Pr) -> bool {
+    forge::same_url(&p.url, url)
+        || forge::repo_of_url(url).is_some_and(|r| {
+            forge::url_names(url, &p.repo, p.number) && r.path.eq_ignore_ascii_case(&p.repo)
+        })
 }
 
 /// A host to probe on this pass: the candidate CLIs in the order to try.
@@ -1169,6 +1186,9 @@ pub fn sample(prepared: Prepared, now_ms: u64) -> Sample {
         // pipeline and deployments are read by commit below.
         let cut: Vec<Pr> = unlisted(&t.held, &bound, &full).into_iter().cloned().collect();
         for old in cut {
+            if t.let_go(&old, q.others) {
+                continue;
+            }
             if settled(&old) {
                 bound.push(old);
                 continue;
@@ -1190,13 +1210,7 @@ pub fn sample(prepared: Prepared, now_ms: u64) -> Sample {
         // owed no further read. Found only this way and not a `pr create`'s,
         // it is someone else's: reviewed.
         for (url, theirs) in t.named() {
-            let named = |p: &Pr| {
-                forge::same_url(&p.url, url)
-                    || forge::repo_of_url(url).is_some_and(|r| {
-                        forge::url_names(url, &p.repo, p.number)
-                            && r.path.eq_ignore_ascii_case(&p.repo)
-                    })
-            };
+            let named = |p: &Pr| names(url, p);
             if bound.iter().any(named) {
                 continue;
             }

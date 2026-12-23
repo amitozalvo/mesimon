@@ -98,6 +98,11 @@ pub(super) struct Ledger {
     /// build that drops the field ends such a watch at the next merge.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     watch_merged: BTreeMap<ulid::Ulid, bool>,
+    /// `Daemon::crown_watch_queued` (T-2054): the landing a watch's crown is
+    /// still to be told of, so a restart before the tick loses none. Same
+    /// schema: a build that drops the field says it by the branch alone.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    watch_queued: BTreeMap<ulid::Ulid, crownwake::QueuedLanding>,
     /// `Daemon::crown_held` (T-919): the train holds the crown made, so a
     /// restart keeps them the crown's to return. Same schema: a build that
     /// drops the field leaves each flag on its ticket, held as a person's,
@@ -381,6 +386,7 @@ impl Daemon {
         lingered: lingered => self.lingered.iter().copied().collect(),
         watched: crown_watched => self.crown_watched.iter().copied().collect(),
         watch_merged: crown_watch_merged => self.crown_watch_merged.iter().filter(|(w, _)| self.crown_watched.contains(w)).map(|(w, told)| (*w, *told)).collect(),
+        watch_queued: crown_watch_queued => self.crown_watch_queued.iter().filter(|(w, _)| self.crown_watched.contains(w)).map(|(w, q)| (*w, q.clone())).collect(),
         held: crown_held => self.crown_held.iter().copied().collect(),
         hands: crown_hands => self.crown_hands.iter().filter(|(w, _)| helper_stands(&self.board, w)).map(|(w, h)| (*w, h.clone())).collect(),
         open_hands: open_crown_hands => (*self.open_crown_hands).clone(),
@@ -653,6 +659,11 @@ impl Daemon {
             .collect();
         self.crown_watch_merged = ledger
             .watch_merged
+            .into_iter()
+            .filter(|(w, _)| self.crown_watched.contains(w))
+            .collect();
+        self.crown_watch_queued = ledger
+            .watch_queued
             .into_iter()
             .filter(|(w, _)| self.crown_watched.contains(w))
             .collect();
@@ -961,6 +972,7 @@ mod tests {
             lingered,
             crown_watched,
             crown_watch_merged,
+            crown_watch_queued,
             crown_held,
             crown_hands,
             open_crown_hands,
