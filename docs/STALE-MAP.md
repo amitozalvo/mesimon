@@ -69910,3 +69910,100 @@ filing and starting are named and refused until slice 4; no README or promise wo
   words and past 180 characters) in the two core `strip` tests; daemon
   `an_attachment_behind_a_unicode_blank_reaches_no_assistant` and four rows in
   `a_latest_line_is_cut_after_its_attachments_are_gone` (both red on the old trim).
+
+## An assistant files and starts once, and leaves the owner two holds (T-2050, 2026-12-23, T-2040 Revision 2 slice 4)
+
+**What changed.** A connected assistant's `file`, `start` and `status` are built on the Mac
+(they answered `not_yet`). No relay half and no words for a person are in this slice.
+
+- **One ledger, written before anything is done.** `<state>/assistant-ops.json` (0600, schema
+  1; `assistants/operations.rs`) holds each operation by (grant, operation id) with the board,
+  what was asked and a SHA-256 of its content, never the words. The same id with the same
+  content is answered from the first result; the same id with other content, or with the other
+  request, is `refused conflict`. A new id with the same title, description, column and tags by
+  the same assistant inside 24 h (`SAME_TICKET_MS`) names the first ticket (`existing: true`)
+  while that ticket is still on the board. Operations are kept 90 days, 2048 at most. Relay
+  mail retention is the relay's (slice 3); 90 days is meant to outlast it and is the number to
+  revisit there. A ledger this build cannot read bars `file`, `start` and `status`
+  (`unavailable`), is never written over, and leaves reading alone.
+- **The ticket answers for its own filing.** `Ticket.assistant.operation` is the filing's id,
+  so `status` and the same request are answered after the ledger forgot, lost the file, or
+  stopped between writing the ticket and saying so.
+- **A restart in the middle.** A filing recorded and not yet written reads `expired` and the
+  same request files it once (a letter the relay hands over again lands once). A start recorded
+  and not launched reads `expired`, gives its seat and its merge hold back, and is never tried
+  again: a start nobody is waiting on is not made later.
+- **`status`** says `queued`, `applied`, `expired`, `refused` with its reason, or `unknown`
+  (no record: the board says whether it happened, and sending it again could do it twice).
+  New refusals on the wire: `conflict`, `seat`, `limit`, `failed`, `revoked`.
+- **Filing** goes through `authorize(FileTicket)` and the ordinary mint. Attachments are
+  stripped from the title and description (`attachment::strip`) and the wire names no upload,
+  tier or workspace (`deny_unknown_fields`), so a filing opens and links nothing. A start that
+  waited at the relay is answered `unavailable` and not made.
+- **One mark on the ticket, one on the session.** `Ticket.assistant` (`AssistantMark`: who
+  filed, who started, the filing's operation, `start_hold`, `merge_hold`) and
+  `SessionRecord.assistant` (`AssistantStart`) keep the assistant's id and name, so the page's
+  `created … by Claude` and both refusals name it after it is unpaired. A copy keeps the
+  attribution and both holds, not the operation.
+- **The start hold.** An assistant-filed ticket is refused at `spawn_in_seat` for every source
+  but the assistant's own start, and the crown's `start_agent` and `ask_agent` (on a seat with
+  no live pane) are refused in the board's words before anything is queued. The owner's own
+  start is the approval and lifts it for good: `c`, a prompt from the page, a helper, a queued
+  ask sent or confirmed, a column prompt, and the phone's Start (`owner_starts`). An assistant
+  with its starts switch on starts its own ticket and leaves the hold standing.
+- **The start.** Behind the starts switch and `authorize(StartAgent)`: no agent session on the
+  ticket in any state, not the crown's ticket, the ticket's own worktree (a shared checkout or
+  an adopted tree is refused), not an `OwnerOnly` ticket, nothing queued or starting. The
+  launch is the ticket's title and description on the ticket's tier (`spawn_session` with no
+  prompt). Three seats per board across all assistants (`STARTS_MAX`): the seat is saved in
+  the ledger and the merge hold in `ticket.toml` before the launch, and
+  `assistant_launch_refusal` reads every condition again when the worktree is ready. A seat
+  returns on a failed launch, an exit or a sleep, and is matched at daemon start to the session
+  carrying its operation. A revoke, Remote Control turned off or a board rebind cancels what
+  has not launched (`refused revoked`), and a starts switch turned off meanwhile refuses the
+  launch when it is read again; a running agent keeps going and keeps its seat. A seat is
+  found by its ticket and operation and its record by its grant, so two assistants that count
+  operations from the same number never meet. A launch the Mac refused for a reason of its own
+  reads one fixed line to the assistant (`NOT_LAUNCHED`): the Mac's message, which may name a
+  local file, stays on the Mac.
+- **The owner's merge hold.** `merge_refused` (`server/merging.rs`, asked as a merge begins and
+  again before anything moves) refuses every principal but `Local` while
+  `assistant.merge_hold` stands, so the train and the crown's `merge_ticket` get the same
+  answer; `train::lane` leaves the ticket out of the plan and `merge_by` tells the crown it is
+  the person's. The person's `m` merges it; their `t` returns it to the train and the crown.
+  The crown's `hold_ticket` does not reach it.
+
+**Decided here, and what was refuted.**
+- **The ticket names `attempt_merge`; T-2045 removed it.** The one place every merge passes is
+  `merge_refused`.
+- **Not `manual_merge`, not `ExecutionPolicy::OwnerOnly`.** The crown clears the first with
+  `hold_ticket`, and the second never comes off and refuses the person's phone too. The TUI
+  reads `manual_merge || assistant.merge_hold` as held, so the existing `t` row and key show
+  and release it with no new word or key.
+- **No approve gesture without a start.** Approval today is the owner starting an agent. A key
+  or a phone button that approves and starts nothing is a visible change and was left for the
+  person to decide. Refuted as approvals: opening the ticket's page, moving the card, a hand
+  minted per filed ticket.
+- **The hold is refused, not skipped.** A crown that asks is told why; a rule's start fails at
+  the one road every start takes, so a road added later cannot pass it.
+- **Renamed:** core `an_assistant_only_reads_whatever_its_switches` is
+  `an_assistant_reads_files_and_starts_and_nothing_else`; daemon
+  `file_start_and_status_are_named_and_not_built_yet` is gone, and
+  `a_collected_letter_is_judged_against_the_grant_as_it_stands` now expects the letter filed
+  once.
+- **Not run:** no rig case or live crown run for the two refusals and `merge_by`'s clause. No
+  assistant can pair until the relay slice ships, so no crown can meet these words yet; slice
+  5 ("words, then a live run") owns them.
+
+**Tests.** Daemon `assistants/tests/operations.rs` (fourteen): a filing once and its replays,
+the 24 h rule, a restart at every step of a filing and of a start, an unreadable ledger, no
+attachment, the crown and a rule held off until the owner starts (Mac and phone), fresh seat
+only, four starts against three seats, every condition read again at launch, a revoke
+mid-start, two assistants on one operation id, and the train and the crown both refused the
+held merge with `m` and `t` passing.
+Core: `an_assistants_merge_hold_keeps_the_ticket_off_the_train`,
+`an_operation_serializes_only_its_listed_fields`,
+`a_file_and_a_start_carry_an_operation_and_nothing_unlisted`. E2e
+`assistant_e2e::a_filing_and_a_start_happen_once_across_a_daemon_restart_e2e`: the real daemon
+and relay, a letter filed while the Mac was away, a real worktree and launch, and every
+answer again after the restart.

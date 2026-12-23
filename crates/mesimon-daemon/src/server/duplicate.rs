@@ -219,6 +219,7 @@ impl Daemon {
             work_counts: Default::default(),
             tier: source.tier,
             import_origin: source.import_origin,
+            assistant: source.assistant.copied(),
             envelope: None,
             raised: None,
             helper_hands: Vec::new(),

@@ -52,7 +52,7 @@ pub enum Principal {
         name: String,
         /// May read descriptions, notes and agents' latest lines.
         notes: bool,
-        /// May start agents (the start itself is a later slice's).
+        /// May start agents: a ticket's empty seat, in its own worktree.
         starts: bool,
     },
 }

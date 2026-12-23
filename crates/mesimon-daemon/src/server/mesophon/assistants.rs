@@ -21,6 +21,8 @@ use mesimon_core::assistant::{
     self as wire, Card, Needs, NoteLine, Refusal, Row, Stage, State, Switch, Switches,
 };
 
+mod operations;
+
 const FILE: &str = "assistants.json";
 /// The one schema this build writes and reads.
 const SCHEMA: u32 = 1;
@@ -244,6 +246,8 @@ pub(in crate::server) struct Assistants {
     copy_next: Option<Instant>,
     /// When `last asked` last reached the file.
     asked_saved: Option<Instant>,
+    /// What assistants filed and started, and the seats their starts hold.
+    ops: operations::Operations,
 }
 
 impl Assistants {
@@ -324,6 +328,7 @@ impl Daemon {
         }
         self.assistants_bind();
         self.assistants_expire(mesimon_core::clock::now_ms());
+        self.assistant_ops_start();
     }
 
     /// Grants made under another Remote Control board or host key are
@@ -347,6 +352,7 @@ impl Daemon {
         a.code = None;
         (a.stored.board, a.stored.host) = (now.map(|n| n.0), now.map(|n| n.1));
         self.assistants_drop_connections(None);
+        self.assistant_cancel_starts(None);
         if had {
             self.assistants_save();
         }
@@ -589,6 +595,9 @@ impl Daemon {
         if !a.stored.owed.contains(&g.device) {
             a.stored.owed.push(g.device);
         }
+        // Its starts that have not launched go with it (T-2050); an agent
+        // already running keeps going.
+        self.assistant_cancel_starts(Some(grant));
         true
     }
 
@@ -628,6 +637,7 @@ impl Daemon {
 
     /// Every tick: expiry, a save that failed or is due, and offline copies.
     pub(super) fn assistants_tick(&mut self) {
+        self.assistant_ops_tick();
         if self.control.assistants.barred {
             return;
         }
@@ -663,6 +673,7 @@ impl Daemon {
         (a.stored.board, a.stored.host) = (None, None);
         a.code = None;
         a.copies.clear();
+        self.assistant_cancel_starts(None);
         self.assistants_save();
     }
 
@@ -1073,10 +1084,20 @@ impl Daemon {
         let Some(by) = self.assistant_principal(grant, device) else {
             return wire::Reply::Revoked;
         };
-        self.assistant_read(&by, g.switches, ask)
+        // Its two writes and their status (T-2050), each under the
+        // operation id it carries; everything else is a read.
+        match ask {
+            wire::Request::File { operation, title, description, column, tags } => self
+                .assistant_file(&g, &by, *operation, (title, description), column.as_deref(), tags),
+            wire::Request::Start { operation, ticket } => {
+                self.assistant_start(&g, &by, *operation, ticket)
+            }
+            wire::Request::Status { operation } => self.assistant_status(&g, *operation),
+            _ => self.assistant_read(&by, g.switches, ask),
+        }
     }
 
-    /// What a connected assistant is answered. Reads only, each through
+    /// What a connected assistant is answered to a read, each through
     /// `authorize` with the requester just minted; an answer is built here,
     /// field by field, from the board itself.
     pub(in crate::server) fn assistant_read(
@@ -1127,12 +1148,12 @@ impl Daemon {
                     None => wire::Reply::refused(Refusal::NotFound, "no such note on that ticket"),
                 }
             }
+            // Answered by `assistant_ask`, which holds the grant.
             wire::Request::File { .. }
             | wire::Request::Start { .. }
-            | wire::Request::Status { .. } => wire::Reply::refused(
-                Refusal::NotYet,
-                format!("{} is not available to an assistant on this version", ask.word()),
-            ),
+            | wire::Request::Status { .. } => {
+                wire::Reply::refused(Refusal::Invalid, format!("{} is not a read", ask.word()))
+            }
         }
     }
 
@@ -1274,10 +1295,14 @@ impl Daemon {
             return Some(discard);
         };
         // Only a ticket to file waits at the relay; a read or a start is
-        // asked live or not at all.
+        // asked live or not at all. A start that waited is never made
+        // (T-2050): the Mac was away, and it is answered so.
         let reply = match serde_json::from_value::<wire::Letter>(body) {
             Ok(wire::Letter { ask: ask @ wire::Request::File { .. }, .. }) => {
                 self.assistant_ask(g.id, device, &ask)
+            }
+            Ok(wire::Letter { ask: wire::Request::Start { .. }, .. }) => {
+                wire::Reply::Unavailable { message: operations::START_WAITED.into() }
             }
             Ok(_) => wire::Reply::refused(Refusal::Invalid, "only a ticket to file waits here"),
             Err(_) => wire::Reply::refused(Refusal::Invalid, "that is not an assistant's letter"),

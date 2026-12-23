@@ -32,6 +32,12 @@ pub const CODE_PREFIX: &str = "ASSIST-";
 /// The name an assistant is shown under when its own does not read, or
 /// spells a word the board already uses for someone else.
 pub const UNNAMED: &str = "assistant";
+/// The most agents assistants hold started on one board at a time, across
+/// every assistant on it (T-2050).
+pub const STARTS_MAX: usize = 3;
+/// How long a ticket an assistant filed answers an identical filing under a
+/// new operation: a model that timed out may ask again with a new id.
+pub const SAME_TICKET_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// What the person allowed one assistant, beyond reading the board's cards
 /// and filing tickets, which connecting gives. All off at connect.
@@ -154,9 +160,11 @@ pub fn age(ms: u64) -> String {
     }
 }
 
-/// What an assistant asks. `file`, `start` and `status` are named so that
-/// they read as an assistant's and never fall to another parser; this slice
-/// answers them `not_yet`.
+/// What an assistant asks. A `file` and a `start` each carry an operation
+/// id the assistant mints (T-2050): the Mac keeps it with the request's
+/// fingerprint before acting, so the same id with the same content is
+/// answered with the first result and never acts twice, and the same id
+/// with other content is refused. `status` asks where one stands.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "ask", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
@@ -337,6 +345,9 @@ pub enum Reply {
         reason: Refusal,
         message: String,
     },
+    /// Where a `file` or a `start` stands: the answer to each, and to
+    /// `status`.
+    Operation(Operation),
     /// Nothing to answer from: this is never an empty board.
     Unavailable {
         message: String,
@@ -349,6 +360,61 @@ fn is_zero(n: &usize) -> bool {
     *n == 0
 }
 
+/// What was asked under an operation id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Asked {
+    File,
+    Start,
+}
+
+/// Where an operation stands on the Mac, in one of five fixed words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpStatus {
+    /// Taken and not finished: a start whose worktree is being cut.
+    Queued,
+    /// Done: the ticket is on the board, or the agent launched.
+    Applied,
+    /// Taken, and it did not happen and will not by itself: the Mac
+    /// stopped or restarted first. A start is never tried again.
+    Expired,
+    /// The Mac holds no record of this id. The board says whether it
+    /// happened; sending it again could do it twice.
+    Unknown,
+    /// Refused, with `reason`. Nothing happened.
+    Refused,
+}
+
+/// One operation's standing. Every field is listed here; there is no other.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Operation {
+    pub operation: uuid::Uuid,
+    pub status: OpStatus,
+    /// `file` or `start`; absent where the Mac holds no record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked: Option<Asked>,
+    /// The ticket's key: the one filed, or the one whose agent was started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticket: Option<String>,
+    /// The column a filed ticket landed in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column: Option<String>,
+    /// The ticket named was already on the board: this assistant filed an
+    /// identical one within a day, and nothing new was filed.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub existing: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<Refusal>,
+    /// What the status means here, in a sentence.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub message: String,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Refusal {
@@ -356,12 +422,24 @@ pub enum Refusal {
     Waiting,
     /// A switch the person left off.
     SwitchOff,
-    /// No such ticket or note.
+    /// No such ticket, note or column.
     NotFound,
-    /// Named, not built yet: filing, starting and their status.
+    /// What a Mac on a version before filing and starting answers them.
     NotYet,
     /// The request did not read, or belongs to another connection.
     Invalid,
+    /// The operation id was already used for a different request.
+    Conflict,
+    /// The ticket is not one an assistant starts: it has or had an agent,
+    /// wears the crown, works in the shared checkout, or waits for the
+    /// person at the keyboard.
+    Seat,
+    /// Assistants already hold as many started agents as this board allows.
+    Limit,
+    /// The Mac could not do it: a save or a launch failed.
+    Failed,
+    /// The grant was revoked before the start launched.
+    Revoked,
 }
 
 impl Reply {
@@ -813,6 +891,95 @@ mod tests {
             serde_json::to_value(OfflineCopy { at: 1, held: Reply::Revoked, words: Some(false) })
                 .unwrap();
         assert_eq!(said["words"], false);
+    }
+
+    /// An operation's answer holds the listed fields and no other, and
+    /// only those that say something.
+    #[test]
+    fn an_operation_serializes_only_its_listed_fields() {
+        let id = uuid::Uuid::from_u128(7);
+        let bare = Operation {
+            operation: id,
+            status: OpStatus::Unknown,
+            asked: None,
+            ticket: None,
+            column: None,
+            existing: false,
+            reason: None,
+            message: String::new(),
+        };
+        let wire = serde_json::to_value(Reply::Operation(bare.clone())).unwrap();
+        let mut keys: Vec<&str> = wire.as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["kind", "operation", "status"]);
+        assert_eq!(wire["kind"], "operation");
+        assert_eq!(wire["status"], "unknown");
+        let full = Operation {
+            status: OpStatus::Refused,
+            asked: Some(Asked::Start),
+            ticket: Some("T-1".into()),
+            column: Some("TODO".into()),
+            existing: true,
+            reason: Some(Refusal::Limit),
+            message: "three".into(),
+            ..bare
+        };
+        let wire = serde_json::to_value(Reply::Operation(full.clone())).unwrap();
+        let mut keys: Vec<&str> = wire.as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "asked",
+                "column",
+                "existing",
+                "kind",
+                "message",
+                "operation",
+                "reason",
+                "status",
+                "ticket"
+            ]
+        );
+        assert_eq!((&wire["asked"], &wire["reason"]), (&"start".into(), &"limit".into()));
+        assert_eq!(serde_json::from_value::<Reply>(wire).unwrap(), Reply::Operation(full));
+        for (status, word) in [
+            (OpStatus::Queued, "queued"),
+            (OpStatus::Applied, "applied"),
+            (OpStatus::Expired, "expired"),
+            (OpStatus::Unknown, "unknown"),
+            (OpStatus::Refused, "refused"),
+        ] {
+            assert_eq!(serde_json::to_value(status).unwrap(), word);
+        }
+    }
+
+    /// A `file` and a `start` each name their operation, and neither reads
+    /// with a field the wire does not list: no prompt, tier or upload.
+    #[test]
+    fn a_file_and_a_start_carry_an_operation_and_nothing_unlisted() {
+        let op = "00000000-0000-0000-0000-000000000001";
+        let file = serde_json::json!({"ask": "file", "operation": op, "title": "A ticket"});
+        assert!(serde_json::from_value::<Request>(file.clone()).is_ok());
+        let start = serde_json::json!({"ask": "start", "operation": op, "ticket": "T-1"});
+        assert!(serde_json::from_value::<Request>(start.clone()).is_ok());
+        for (base, field) in [
+            (&file, "uploads"),
+            (&file, "tier"),
+            (&file, "workspace"),
+            (&start, "prompt"),
+            (&start, "tier"),
+            (&start, "uploads"),
+            (&start, "host"),
+        ] {
+            let mut with = base.clone();
+            with[field] = serde_json::json!([]);
+            assert!(serde_json::from_value::<Request>(with).is_err(), "{field}");
+        }
+        for mut without in [file, start] {
+            without.as_object_mut().unwrap().remove("operation");
+            assert!(serde_json::from_value::<Request>(without).is_err());
+        }
     }
 
     #[test]

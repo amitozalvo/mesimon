@@ -5935,6 +5935,7 @@ impl Daemon {
             note: Some((note, images)),
             tier: self.new_ticket_pick(None),
             envelope,
+            assistant: Default::default(),
         };
         match self.mint_full(by, mint) {
             Ok(id) => {
@@ -6058,6 +6059,11 @@ impl Daemon {
         // same start, already asked for; a second would lose its words.
         if self.queued.iter().any(|q| q.key() == id) {
             return reject("a prompt is queued for this ticket at your terminal");
+        }
+        // The owner's start on their phone is their approval of a ticket
+        // an assistant filed (T-2050), as their start at the Mac is.
+        if !self.owner_starts(id, by) {
+            return reject("could not save this ticket's approval; nothing was started");
         }
         // The pick lands on the ticket before the seat is read, as the desk's
         // `^r` before its Shift+Enter (T-643): an empty seat starts on it and
@@ -10809,6 +10815,7 @@ fn bare_ticket(id: ulid::Ulid, key: impl Into<String>, title: impl Into<String>)
         envelope: None,
         workspace: None,
         import_origin: None,
+        assistant: Default::default(),
         raised: None,
         helper_hands: Vec::new(),
         open_hands: Vec::new(),

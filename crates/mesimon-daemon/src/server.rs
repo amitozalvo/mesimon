@@ -82,6 +82,10 @@ pub(crate) struct Mint {
     pub tier: Option<String>,
     /// The Mesophon envelope a paired browser filed this from (T-497).
     pub envelope: Option<String>,
+    /// What a connected assistant's filing leaves on the ticket (T-2050):
+    /// its id, its name, its operation and the start hold. Empty on every
+    /// other mint.
+    pub assistant: mesimon_core::board::AssistantMark,
 }
 
 /// The composer's draft as `CreateTicketWithNote` carries it: what
@@ -109,6 +113,7 @@ impl Mint {
             note: None,
             tier: None,
             envelope: None,
+            assistant: Default::default(),
         }
     }
 }
@@ -3351,6 +3356,10 @@ enum SpawnSource {
     Ordinary,
     Crown(ulid::Ulid),
     PhoneFresh(uuid::Uuid),
+    /// A connected assistant's start (T-2050), by its operation: a fresh
+    /// seat alone, in a slot the ledger reserved, and the one source the
+    /// start hold on an assistant's ticket lets through.
+    Assistant(uuid::Uuid),
 }
 
 impl SpawnSource {
@@ -4905,6 +4914,30 @@ impl Daemon {
             }
             _ => None,
         };
+        // The person's own start of a ticket an assistant filed is their
+        // approval of it (T-2050): the start hold comes off before the
+        // start's road is taken, and stays off. Only the person at this
+        // machine reaches here.
+        let approves = match &env.command {
+            Command::PromptSession { ticket, .. }
+            | Command::StartHelper { ticket, .. }
+            | Command::SendQueuedAsk { ticket, .. }
+            | Command::ConfirmQueuedAsk { ticket, .. } => Some(*ticket),
+            Command::SpawnSession { ticket, kind, .. }
+            | Command::SpawnSessionTakeover { ticket, kind, .. }
+                if kind.is_agent() =>
+            {
+                Some(*ticket)
+            }
+            _ => None,
+        };
+        if let Some(ticket) = approves.filter(|_| env.principal == Principal::Local) {
+            if !self.owner_starts(ticket, &Principal::Local) {
+                return Response::Err {
+                    message: "could not save this ticket's approval; nothing was started".into(),
+                };
+            }
+        }
         // Another board may have changed the machine's tiers (T-443): one
         // `stat`, so what this command reads or launches is current.
         self.refresh_machine_tiers();
@@ -12452,6 +12485,14 @@ impl Daemon {
                     Ok(t) => t,
                     Err(message) => return Response::Err { message },
                 };
+                // Words to an empty or a parked seat start or wake its
+                // agent, which a ticket an assistant filed refuses the
+                // crown until its owner started it (T-2050).
+                if !matches!(self.seat_of(target), QueuedSeat::Pane(_)) {
+                    if let Some(message) = self.start_hold_refusal(target) {
+                        return Response::Err { message };
+                    }
+                }
                 let ask = crownhelper::Ask { text, plan, deliver, expect_secs };
                 self.send_crown_ask(ticket, target.into(), &key, write, ask)
             }
@@ -12581,6 +12622,12 @@ impl Daemon {
                     Err(message) => return Response::Err { message },
                 };
                 let by = Principal::Agent { session };
+                // A ticket an assistant filed waits for its owner (T-2050):
+                // no start and no wake, before anything of it moves.
+                if let Some(message) = self.start_hold_refusal(target) {
+                    self.feed.board_outcome(by.actor(), "start_agent", Some(target), "refused");
+                    return Response::Err { message };
+                }
                 // Where it works is the crown's to decide on every start
                 // (T-583): a shim from before the field sends none.
                 let Some(word) = workspace else {
@@ -14868,6 +14915,7 @@ impl Daemon {
             note: description.map(|text| (text, Vec::new())),
             tier,
             envelope: None,
+            assistant: Default::default(),
         };
         let id = match self.mint_full(by, mint) {
             Ok(id) => id,
@@ -15546,6 +15594,15 @@ impl Daemon {
         };
         if !t.effective_execution_policy().allows_automation() {
             return view("person", "this ticket's words came from outside; a person merges it");
+        }
+        // An assistant started its agent (T-2050): the train and the crown
+        // are both refused until the person at the Mac releases it.
+        if t.assistant.merge_hold {
+            return view(
+                "person",
+                "a connected assistant started this ticket's agent; only the person at the Mac \
+                 merges it or returns it to the train",
+            );
         }
         // A hold first (T-919): it outlasts the train's on and off, and a
         // crown reviewing the branch reads that the merge waits on it.
@@ -17933,6 +17990,7 @@ impl Daemon {
             note: Some((text, images)),
             tier: self.new_ticket_pick(tier),
             envelope: None,
+            assistant: Default::default(),
         };
         match self.mint_full(&Principal::Local, mint) {
             Ok(id) => {
@@ -18062,7 +18120,7 @@ impl Daemon {
     /// ticket yet. Persists and notifies; the caller adds its own feed
     /// line or upload commit.
     fn mint_full(&mut self, by: &Principal, mint: Mint) -> Result<ulid::Ulid, String> {
-        let Mint { column, title, workspace, from, tags, note, tier, envelope } = mint;
+        let Mint { column, title, workspace, from, tags, note, tier, envelope, assistant } = mint;
         // A barred columns.toml means next_key cannot be persisted, so a new
         // ticket's short_key would regress on the next start and save_ticket
         // would write over an existing ticket directory.
@@ -18165,6 +18223,7 @@ impl Daemon {
             work_counts: Default::default(),
             tier,
             import_origin: None,
+            assistant,
             envelope,
             raised: None,
             helper_hands: Vec::new(),
@@ -20854,6 +20913,13 @@ impl Daemon {
             let accept = accepts.contains(&ticket);
             if external || (words.is_none() && !starts && !accept) {
                 skipped += 1;
+                continue;
+            }
+            // The person's column ask starts or wakes this seat: their
+            // approval of a ticket an assistant filed (T-2050).
+            if !matches!(seat, QueuedSeat::Pane(_)) && !self.owner_starts(ticket, &Principal::Local)
+            {
+                failed += 1;
                 continue;
             }
             let word = seat.word();
@@ -23700,6 +23766,12 @@ impl Daemon {
     /// Whatever it sets, the hold is no longer the crown's (T-919): off
     /// ends the crown's, on keeps it as the person's.
     fn set_manual_merge(&mut self, id: ulid::Ulid, on: bool) -> Response {
+        // The person at this Mac returns the branch to the train (T-2050):
+        // that is also their release of an assistant-started agent's work,
+        // which nobody else gives. Taking it off the train releases nothing.
+        if !on {
+            self.release_merge_hold(id);
+        }
         match self.board.ticket(id) {
             None => return no_such_ticket(),
             Some(t) if t.manual_merge == on => {
@@ -24660,7 +24732,59 @@ impl Daemon {
         source: SpawnSource,
         plan: bool,
     ) -> Response {
+        let answer =
+            self.spawn_in_seat_gated(ticket, helper, kind, submit_prompt, prompt, source, plan);
+        // An assistant's start (T-2050): its slot and its operation follow
+        // what the launch answered, now or on the replay after the cut.
+        if let SpawnSource::Assistant(op) = source {
+            self.assistant_spawned(ticket, op, &answer);
+        }
+        answer
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_in_seat_gated(
+        &mut self,
+        ticket: ulid::Ulid,
+        helper: Option<HelperSlot>,
+        kind: SessionKind,
+        submit_prompt: bool,
+        prompt: Option<String>,
+        source: SpawnSource,
+        plan: bool,
+    ) -> Response {
         let key = HelperSlot::key(ticket, helper.as_ref());
+        // A ticket an assistant filed (T-2050) waits for its owner: every
+        // road here that is not the owner's own start, which lifted the
+        // hold before it came, is refused, the crown's and a rule's alike.
+        // An assistant's start passes it, and meets its own conditions
+        // again here, as the launch is made.
+        if kind.is_agent() {
+            match source {
+                SpawnSource::Assistant(op) => {
+                    if let Some(message) = self.assistant_launch_refusal(ticket, op) {
+                        return Response::Err { message };
+                    }
+                }
+                _ => {
+                    if let Some(message) = self.start_hold_refusal(ticket) {
+                        return Response::Err { message };
+                    }
+                    // An assistant's start already cutting this ticket's
+                    // worktree is the start under way: no second one joins
+                    // it under another's name.
+                    if self.pending_spawns.iter().any(|s| {
+                        s.ticket == ticket && matches!(s.source, SpawnSource::Assistant(_))
+                    }) {
+                        return Response::Err {
+                            message: "a connected assistant's start is already under way on \
+                                      this ticket"
+                                .into(),
+                        };
+                    }
+                }
+            }
+        }
         // An archived ticket must not grow a live pane no board surface shows.
         if let Err(message) = self.open_ticket(ticket) {
             return Response::Err { message: message.into() };
@@ -24744,6 +24868,8 @@ impl Daemon {
                     // T-1190: a failed launch without a conversation needs the brief.
                     SpawnSource::Crown(_) => self.resumable_corpse(ticket).is_none(),
                     SpawnSource::PhoneFresh(id) => dead.id == id,
+                    // An assistant never replaces an exited agent.
+                    SpawnSource::Assistant(_) => false,
                 };
                 if !replace {
                     let message = if source == SpawnSource::Ordinary {
@@ -24838,6 +24964,9 @@ impl Daemon {
         rec.codex_dispatch_turn = None;
         rec.codex_plan_required = false;
         rec.started_by = source.started_by();
+        if let SpawnSource::Assistant(op) = source {
+            rec.assistant = self.assistant_start_mark(ticket, op);
+        }
         rec.road = road;
         rec.native = pick.native();
         if kind == SessionKind::Codex {

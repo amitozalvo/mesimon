@@ -149,6 +149,15 @@ pub(super) fn created_clause(
             .map(|parent| parent.short_key.clone())
             .unwrap_or_else(|| author_word(&ticket.created_by, app));
         format!(" by {who}")
+    } else if !ticket.assistant.filed_by.is_empty() {
+        // A ticket an assistant filed (T-2050) is never read as the
+        // person's: the name it had at the filing, which the ticket keeps
+        // after the assistant is unpaired and its name forgotten.
+        let who = match ticket.assistant.filed_name.as_str() {
+            "" => author_word(&ticket.created_by, app),
+            name => mesimon_core::text::scrub_cells(name, false),
+        };
+        format!(" by {who}")
     } else {
         String::new()
     };

@@ -199,10 +199,13 @@ pub fn authorize(principal: &Principal, action: &Action, resource: &Resource) ->
     // A connected assistant (T-2047) is judged here and nowhere below, so no
     // branch written for a person, a phone or an agent can ever admit it:
     // the board's cards, and a ticket's free text behind its notes switch.
+    // Its two writes (T-2050): one new ticket into a column, which every
+    // connection has, and one agent started in a ticket's empty seat behind
+    // its starts switch; the daemon's own gates stand under each.
     // Everything else is refused whatever its switches say: no permission,
     // plan, hand, prompt, key, crown, merge, archive, setting, restart,
-    // upload or conversation. Filing and starting are a later slice's.
-    if let Principal::Assistant { notes, .. } = principal {
+    // upload or conversation.
+    if let Principal::Assistant { notes, starts, .. } = principal {
         return match (action, resource) {
             (_, Resource::Session { .. }) => deny("an assistant never reads or changes a session"),
             (Action::Read, Resource::Board | Resource::Ticket { .. } | Resource::Column { .. }) => {
@@ -212,7 +215,10 @@ pub fn authorize(principal: &Principal, action: &Action, resource: &Resource) ->
             (Action::ReadWords, _) => {
                 deny("this assistant may not read notes, descriptions or latest lines")
             }
-            _ => deny("an assistant only reads the board"),
+            (Action::FileTicket, Resource::Column { .. }) => Decision::Allow,
+            (Action::StartAgent, Resource::Ticket { .. }) if *starts => Decision::Allow,
+            (Action::StartAgent, _) => deny("this assistant may not start agents"),
+            _ => deny("an assistant reads the board, files tickets and nothing else"),
         };
     }
     if *action == Action::ReadWords {
@@ -961,10 +967,12 @@ mod tests {
         all
     }
 
-    /// The assistant floor (T-2047): with every switch on it reads the
-    /// board and a ticket's words and does nothing else, on any resource.
+    /// The assistant floor (T-2047, T-2050): with every switch on it reads
+    /// the board and a ticket's words, files a ticket into a column and
+    /// starts an agent on a ticket, and does nothing else, on any resource.
+    /// Filing comes with the connection; a start only behind its switch.
     #[test]
-    fn an_assistant_only_reads_whatever_its_switches() {
+    fn an_assistant_reads_files_and_starts_and_nothing_else() {
         let resources = [
             Resource::Board,
             Resource::Ticket { id: ulid::Ulid::nil() },
@@ -979,6 +987,8 @@ mod tests {
                         (Action::Read, Resource::Session { .. }) => false,
                         (Action::Read, _) => true,
                         (Action::ReadWords, Resource::Ticket { .. }) => notes,
+                        (Action::FileTicket, Resource::Column { .. }) => true,
+                        (Action::StartAgent, Resource::Ticket { .. }) => starts,
                         _ => false,
                     };
                     assert_eq!(

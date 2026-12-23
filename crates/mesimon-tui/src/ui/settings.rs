@@ -465,6 +465,7 @@ fn sample_ticket(n: u128, key: &str, title: &str) -> mesimon_core::board::Ticket
         work_counts: Default::default(),
         tier: None,
         import_origin: None,
+        assistant: Default::default(),
         envelope: None,
         raised: None,
         helper_hands: Vec::new(),

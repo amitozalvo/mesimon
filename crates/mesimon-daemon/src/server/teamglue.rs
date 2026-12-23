@@ -3759,6 +3759,7 @@ impl Daemon {
                 work_counts: Default::default(),
                 tier: None,
                 import_origin: None,
+                assistant: Default::default(),
                 envelope: None,
                 raised: None,
                 helper_hands: Vec::new(),

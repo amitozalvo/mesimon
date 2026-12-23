@@ -421,6 +421,11 @@ pub struct SessionRecord {
     /// restart keeps the count honest; `#[serde(default)]` is the migration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_by: Option<ulid::Ulid>,
+    /// The connected assistant that started this session (T-2050), by the
+    /// id and the name it had then. `None` on every other session. One of
+    /// the board's three assistant-started seats while it is awake.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assistant: Option<AssistantStart>,
     /// The claude-side session id when it differs from `id` — set for adopted
     /// sessions, and relearned from the SessionStart transcript filename when
     /// an in-app /resume hands the pane a different conversation. Stays None
@@ -960,6 +965,7 @@ impl SessionRecord {
             detail: None,
             title: None,
             started_by: None,
+            assistant: None,
             foreground: None,
             agy_thought: None,
             confidence: Confidence::default(),
@@ -2437,6 +2443,69 @@ impl ExecutionPolicy {
     }
 }
 
+/// What a connected assistant left on a ticket (T-2050): who filed it, who
+/// started its agent, and the two holds that only the owner lifts. All of it
+/// is the ticket's own, so it outlives the grant, the pairing and a daemon
+/// restart, and a copy keeps it.
+///
+/// The ids are the ones this Mac minted at pairing; the names are the
+/// display names as they stood, so a ticket keeps reading `Claude` after
+/// the assistant is unpaired and its name forgotten.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AssistantMark {
+    /// The assistant that filed the ticket.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub filed_by: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub filed_name: String,
+    /// The operation the filing carried, so one sent twice files once
+    /// however long ago the first was. A copy does not carry it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub operation: Option<uuid::Uuid>,
+    /// Set at an assistant's filing: neither the crown nor any rule of the
+    /// board starts or wakes an agent here until the owner starts one, at
+    /// the Mac or on their phone, or approves the ticket at the Mac. An
+    /// assistant allowed to start agents passes it and does not lift it.
+    #[serde(skip_serializing_if = "is_false")]
+    pub start_hold: bool,
+    /// The assistant that last started the ticket's agent.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub started_by: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub started_name: String,
+    /// Set before an assistant's start launches: the branch is merged by
+    /// the person at the Mac alone. The train and the crown are both
+    /// refused until that person returns it to them. Not `manual_merge`,
+    /// which the crown may set and lift and may merge past.
+    #[serde(skip_serializing_if = "is_false")]
+    pub merge_hold: bool,
+}
+
+impl AssistantMark {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// What a copy of the ticket carries: the attribution and both holds,
+    /// never the filing's operation.
+    pub fn copied(&self) -> Self {
+        Self { operation: None, ..self.clone() }
+    }
+}
+
+/// The assistant that started a session (T-2050), kept on the record so the
+/// seat keeps its name after the assistant is unpaired.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AssistantStart {
+    pub assistant: String,
+    pub name: String,
+    /// The start's operation: what a reservation is matched to its session
+    /// by after a daemon restart.
+    pub operation: Option<uuid::Uuid>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Ticket {
     /// Immutable identity; never appears in a path (D24).
@@ -2534,6 +2603,11 @@ pub struct Ticket {
     /// A TOML table, so it follows all scalar fields.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub import_origin: Option<crate::content::ImportOrigin>,
+    /// What a connected assistant left here (T-2050): its filing, its start
+    /// and the owner's two holds. Empty on every other ticket and omitted
+    /// from the file. A TOML table, with the tables.
+    #[serde(default, skip_serializing_if = "AssistantMark::is_empty")]
+    pub assistant: AssistantMark,
     /// An agent asked for a person and has not been answered (T-107): the
     /// SECOND ticket-level producer of the saturated colour, beside
     /// `woke_at`. A fact about the ticket rather than about the session, so
@@ -3381,6 +3455,25 @@ impl Ticket {
         } else {
             self.execution_policy
         }
+    }
+
+    /// Why neither the crown nor a rule of the board starts an agent here
+    /// (T-2050): an assistant filed the ticket and its owner has not started
+    /// or approved it. The name is the one the assistant had at the filing.
+    pub fn start_held_by(&self) -> Option<&str> {
+        self.assistant.start_hold.then(|| match self.assistant.filed_name.as_str() {
+            "" => crate::assistant::UNNAMED,
+            name => name,
+        })
+    }
+
+    /// The assistant whose start left the branch for the person at the Mac
+    /// alone to merge (T-2050), by the name it had then.
+    pub fn merge_held_by(&self) -> Option<&str> {
+        self.assistant.merge_hold.then(|| match self.assistant.started_name.as_str() {
+            "" => crate::assistant::UNNAMED,
+            name => name,
+        })
     }
 
     /// An agent minted this ticket (`created_by` is `agent:<uuid>`). A person's
@@ -6578,6 +6671,7 @@ mod tests {
             work_counts: Default::default(),
             tier: None,
             import_origin: None,
+            assistant: Default::default(),
             envelope: None,
             raised: None,
             helper_hands: Vec::new(),

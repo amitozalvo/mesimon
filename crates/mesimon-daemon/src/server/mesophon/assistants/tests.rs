@@ -7,6 +7,8 @@ use mesimon_core::command::{Command, Envelope};
 use mesimon_team::crypto::DeviceKeys;
 use std::sync::mpsc::Receiver;
 
+mod operations;
+
 struct Bed {
     d: Daemon,
     wires: Receiver<Wire>,
@@ -435,32 +437,6 @@ fn every_phone_request_is_refused_on_an_assistants_grant() {
     let id = phone.next;
     assert!(b.send(&mut phone, id, body).is_none());
     assert!(b.closed(&phone.peer));
-}
-
-/// The requests a later version answers are named and refused in their own
-/// words, with every switch on.
-#[test]
-fn file_start_and_status_are_named_and_not_built_yet() {
-    let mut b = bed();
-    let id = b.ticket("Fix the parser", "");
-    let mut seat = b.connect_assistant("Claude", all_on());
-    let operation = uuid::Uuid::new_v4();
-    for ask in [
-        wire::Request::File {
-            operation,
-            title: "From an assistant".into(),
-            description: String::new(),
-            column: None,
-            tags: Vec::new(),
-        },
-        wire::Request::Start { operation, ticket: b.key(id) },
-        wire::Request::Status { operation },
-    ] {
-        let reply = b.ask(&mut seat, ask);
-        assert!(matches!(reply, wire::Reply::Refused { reason: Refusal::NotYet, .. }), "{reply:?}");
-    }
-    assert_eq!(b.d.board.tickets.len(), 1, "nothing was filed");
-    assert!(b.d.board.sessions.iter().all(|s| s.ticket != id), "nothing was started");
 }
 
 /// Phone first, then assistant; and assistant first, then phone. Either way
@@ -1516,18 +1492,24 @@ fn a_collected_letter_is_judged_against_the_grant_as_it_stands() {
         );
     }
     assert_eq!(b.d.board.tickets.len(), before, "nothing was filed");
-    // Its own ticket letter is its own kind, and not built yet.
+    // Its own ticket letter is its own kind and files its ticket (T-2050),
+    // once however often the relay hands the letter over.
     let file = serde_json::json!({"letter": "assistant", "ask": {"ask": "file",
         "operation": uuid::Uuid::new_v4(), "title": "From Claude"}});
-    let reply = mail(&mut b, file.clone()).unwrap();
-    assert!(matches!(reply, wire::Reply::Refused { reason: Refusal::NotYet, .. }), "{reply:?}");
+    let first = mail(&mut b, file.clone()).unwrap();
+    let wire::Reply::Operation(filed) = &first else { panic!("{first:?}") };
+    assert_eq!(filed.status, wire::OpStatus::Applied, "{filed:?}");
+    assert_eq!(b.d.board.tickets.len(), before + 1);
+    assert_eq!(b.d.board.tickets.last().unwrap().title, "From Claude");
+    assert_eq!(mail(&mut b, file.clone()).unwrap(), first, "the same letter again");
+    assert_eq!(b.d.board.tickets.len(), before + 1);
     // A read never waits at the relay.
     let read = serde_json::json!({"letter": "assistant", "ask": {"ask": "board"}});
     assert!(matches!(
         mail(&mut b, read).unwrap(),
         wire::Reply::Refused { reason: Refusal::Invalid, .. }
     ));
-    assert_eq!(b.d.board.tickets.len(), before);
+    assert_eq!(b.d.board.tickets.len(), before + 1);
 
     // Revoked between the letter's writing and its collection: dropped
     // unanswered, as mail from no grant is.

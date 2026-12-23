@@ -190,6 +190,7 @@ impl PreparedImport {
                 tier: None,
                 workspace: Some(WorkspaceStrategy::Worktree),
                 import_origin: Some(origin),
+                assistant: Default::default(),
                 envelope: None,
                 raised: None,
                 helper_hands: Vec::new(),

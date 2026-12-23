@@ -197,6 +197,7 @@ pub fn lane(t: &Ticket, r: &Reading) -> Option<Lane> {
         || f.conflict
         || f.merged
         || t.manual_merge
+        || t.assistant.merge_hold
         || !t.effective_execution_policy().allows_automation()
         || t.hand_raised()
         || t.answer_pending()
@@ -672,6 +673,24 @@ mod tests {
             let flags = HashMap::from([(t.id, flags(1, needs_rebase))]);
             assert_eq!(run(&b, &flags), Plan::default());
         }
+    }
+
+    /// The owner's merge hold on an assistant-started ticket (T-2050) keeps
+    /// it off the train, merge and rebase ask both, through a reload, and
+    /// whatever `manual_merge` says.
+    #[test]
+    fn an_assistants_merge_hold_keeps_the_ticket_off_the_train() {
+        let mut b = board();
+        let mut t = ticket(1, REVIEW, "a");
+        t.assistant.merge_hold = true;
+        b.tickets.push(serde_json::from_str(&serde_json::to_string(&t).unwrap()).unwrap());
+        b.sessions.push(claude(1, idle(), Confidence::High));
+        for needs_rebase in [false, true] {
+            assert_eq!(run(&b, &HashMap::from([(t.id, flags(1, needs_rebase))])), Plan::default());
+        }
+        // Lifted, the same ticket is the train's again.
+        b.tickets[0].assistant.merge_hold = false;
+        assert_ne!(run(&b, &HashMap::from([(t.id, flags(1, false))])), Plan::default());
     }
 
     #[test]
