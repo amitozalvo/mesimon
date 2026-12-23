@@ -554,6 +554,7 @@ mod tests {
                     plan: false,
                     ack: Ack::PROMPT,
                     ask: None,
+                    assistant: None,
                 });
             }
             let e = d.column_evictions.get_mut(&id).unwrap();

@@ -370,6 +370,7 @@ fn a_replayed_wake_and_an_answer_wait_for_the_main_checkout() {
             brief: false,
             ack: Ack::PROMPT,
             ask: None,
+            assistant: None,
             prompt: prompt.clone(),
             prompt_receipt: None,
             plan: false,

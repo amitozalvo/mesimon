@@ -70839,24 +70839,49 @@ crown. T-2012's "live idle deaths remain quiet" is reversed here, by the person'
   card themselves; `assistant_asks_settle` (each tick and each request) is the net. A staged
   entry and a plan's send-on-accept are never an assistant's (`park_ask` stages a person's words
   only).
+- **Off the card is not with the crown.** The words may still be this Mac's: a frame in the mod
+  outbox no bridge was handed, words parked for a pane coming up, a wake behind a worktree. The
+  delivery is stamped with the ask (`Owed::assistant`, carried by `resubmit` and the repaste;
+  `PendingResume::assistant`, a `peer::AssistantRide`), and the grant, the switch, the crown and
+  its primary session are read again where the words leave the daemon: `mod_frames` before any
+  frame is marked handed, `owed_allowed` and `settle_owed` before parked words go in or a key
+  follows, the fill's key edge, and the submit or paste that stands in for a refusal
+  (`assistant_owed_allowed`, `assistant_flight_allowed`). Every way an ask ends goes through
+  `assistant_ask_expire`, which takes back what has not gone (`assistant_flight_retract`: the
+  unhanded frame, the parked words, the ask's own waiting wake; feed
+  `assistant_ask_retracted`). A frame already handed to the mod is past taking back: the ask
+  ends and the board owes the words nothing more.
 - **A sleeping or exited crown** is woken only where that assistant's *Starting agents* is on and
   `authorize_execution` passes for the crown's ticket, judged at the ask and again at the wake.
   An empty seat is refused; nothing is started. A crown at a question or a plan, or with the
-  person's words queued, refuses `busy` (`Refusal::Busy`, new).
+  person's words queued, refuses `busy` (`Refusal::Busy`, new). **A wake that waits for its
+  worktree** keeps the words waiting with it: an assistant's entry stays on the card while one
+  is pending for its seat (`assistant_ask_waits`, in the drain and in a person's send, which is
+  told `the crown's agent is being woken`), so it replaces neither a person's words nor an
+  earlier ask's, and later asks keep their order. A wake an ask made carries that ask:
+  `replay_resumes` reads the grant, both switches, the crown, the session and the ticket's
+  policy again (`assistant_ride_refused`) before it launches or queues the wake once more, and
+  queues it as the assistant's (`Asker::Board`), never the person's. Refused, the wake is not
+  made unless a person asked for the same one (`cancel_pending_takeover` clears `own_wake`),
+  which goes on without the words. Other words that take the wake end the ask.
 - **The answer.** `answer_assistant { reply, text }` (crown only, top rung, tool 27): from the
-  session the words were handed to, while it is still the crown's primary, once. `scrub_lines`
+  session that reported the words as its prompt, while it is still the crown's primary, once. A
+  handle is neither listed nor taken before that report (`AskStand::Delivered` alone). `scrub_lines`
   and `attachment::strip`, 8 KiB, refused whole past that with the byte count. Kept 24 h in
   `assistant-ops.json` (`Ledger.asks`, schema still 1, every field defaulted) and read as often
   as asked; dropped at 24 h, at switch-off, Disconnect and Remote Control off, while the
   operation's 90-day record stays so an id is never done twice. The crown's own `get_ticket`
-  lists unanswered handles (`assistant_asks`: handle, name, age; no words).
+  lists the handles of asks its session reported and has not answered (`assistant_asks`:
+  handle, name, age; no words).
 - **What the assistant reads** (`OpStatus` gains `delivered`, `answered`; `Operation.answer`):
   `queued` until the crown's own `UserPromptSubmit` carries the words (their key, or
-  `reply=<handle>`), then `delivered`, `answered`, `expired` with why, `unknown` for words handed
-  over as this Mac stopped (still answerable by the session that has them). A restart ends
+  `reply=<handle>`), or, on a road whose report carries no text, until the stamped delivery's
+  own receipt; then `delivered`, `answered`, `expired` with why, `unknown` for words handed
+  over as this Mac stopped (answerable once that session reports them). A restart ends
   unsent asks; nothing is sent twice. **Every status and every replay of an ask is refused
-  `switch_off` while the switch is off**, so an answer written before never leaves after. Three
-  unanswered asks a board (`CROWN_ASKS_MAX`), whoever made them. An `ask_crown` letter left at
+  `switch_off` while the switch is off**, so an answer written before never leaves after, and
+  the day is read on each of them, not only by the tick. Three unanswered asks an assistant
+  (`CROWN_ASKS_MAX`), each its own share. An `ask_crown` letter left at
   the relay is answered `unavailable`: words for the crown never wait there.
 - **What is disclosed, and what is not stopped.** The dialog row's detail: `unread by you ∙ the
   crown's replies leave this Mac`. The answer is the crown's free text and leaves whatever
@@ -70872,16 +70897,31 @@ crown. T-2012's "live idle deaths remain quiet" is reversed here, by the person'
   *Delivered at the paste*: a paste is no receipt; the session's own prompt hook is. *Cutting a
   long answer*: refused whole, the ask left open. *Keeping the answer until read*: a dropped
   HTTP response would lose it, so it is read repeatedly for a day.
+- **Refuted by the adversarial review (Astra), before merge.** *Reading the binding once, as the
+  entry leaves the card*: on an idle mod seat the words sat as an unhanded frame, and a crown
+  moved, a switch turned off, a Disconnect, Remote Control off or a rebind expired the record
+  and left the frame for the old crown's next poll. *A handle live from the handover*: the
+  crown's `get_ticket` listed it and `answer_assistant` took it before the bridge had polled,
+  spending the one answer on words the crown never had. *A wake's words are whoever asked
+  last*: an ask replaced a person's waiting prompt, a second ask the first, and a wake replayed
+  or was queued again as the person's after its assistant lost the switch. *A board-wide cap*:
+  one assistant's three asks held every other out. *The day's end left to the tick*: a status
+  or a replay between ticks read an aged ask or answer as live.
 - **Public words**, approved with the proposal: README's assistant section (four switches) and
   one paragraph in promise 3. The phone names such an entry `Claude (assistant)`
   (`Waiting.assistant`, `Queue.assistant`), which had read `Claude's crown`.
 - **Not in this repository.** The service's `ask_crown(board, operation_id, text)` tool and its
   `operation_status` extension are the relay's own change; until it ships no assistant can send
   this request. A CHANGELOG line is owed at the next bump.
-- **Tests.** `assistants::tests::tocrown` (fifteen: the switch, the template and a person's own,
-  one answer read again, switch-off and Disconnect gating every read, the crown moved on each
-  road, another session in the seat, the wake's two gates, the cap, two grants on one id, 8 KiB
-  and markers, the day's end, a restart, a letter and the feed); core `authorize`, `assistant`,
+- **Tests.** `assistants::tests::tocrown` (twenty-four: the switch, the template and a person's
+  own, one answer read again, switch-off and Disconnect gating every read, the crown moved on
+  each road, another session in the seat, the wake's two gates, each assistant's cap, two
+  grants on one id, 8 KiB and markers, the day's end by the tick and on a read, a restart, a
+  letter and the feed; and from the review: an unhanded frame taken back on each of the five
+  endings, the bridge's own read of the binding, no handle and no answer before the session's
+  report, a textless receipt, a waiting wake's words kept from an assistant's and from a second
+  one, a waiting wake judged again on four changes, parked words taken back; seven of them were
+  run red with their fix disabled); core `authorize`, `assistant`,
   `mcp`, `prompts`, `keymap`; `assistant_e2e::an_assistants_words_reach_the_crown_and_its_answer_comes_back_e2e`
   through a real daemon, relay and pane, on both roads. Changed by the decision: the tool
   counts (`mcp_e2e`, `crown_e2e`), the template count, the dialog and Agent prompts goldens.

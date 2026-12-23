@@ -524,6 +524,11 @@ struct PendingResume {
     /// tags that ask and no other, and an expectation armed on it waits
     /// only while this resume still carries it.
     ask: Option<ulid::Ulid>,
+    /// `prompt` is a connected assistant's words to the crown (T-2062),
+    /// with what they were taken under: the replay reads the grant, the
+    /// switches, the crown and its session again before the wake is made
+    /// or queued once more, and words that take the resume end the ask.
+    assistant: Option<peer::AssistantRide>,
 }
 
 /// What `refresh_panes` moved: a record's title, which persists, and a
@@ -3686,6 +3691,11 @@ struct Owed {
     sent_at: Option<u64>,
     /// Writer order at that dispatch, meaningful only while sent_at is set.
     sent_order: u64,
+    /// These words are a connected assistant's ask of the crown (T-2062),
+    /// by its grant and operation: until the crown's session has them they
+    /// go no further than what the ask was taken under still allows
+    /// (`assistant_owed_allowed`), and an ask that ends takes them back.
+    assistant: Option<(mesimon_team::crypto::BoardId, uuid::Uuid)>,
     /// The words are the box's own (`road::is_command`, T-876, T-894): a
     /// `!` shell line, which Claude Code runs in its bash mode, or a `/`
     /// command, which it runs itself; neither fires a `UserPromptSubmit`
@@ -3922,6 +3932,7 @@ impl Owed {
             screen_after: now,
             sent_at: Some(now),
             sent_order: next_delivery_order(),
+            assistant: None,
             screen_acked: false,
             agy_command: None,
             agy_queued: false,
@@ -9417,6 +9428,13 @@ impl Daemon {
                     return;
                 }
             }
+            // An assistant's words stand in the box (T-2062): their key
+            // goes only under what the ask was taken for, read at this edge.
+            if !self.assistant_owed_allowed(id) {
+                self.feed.board_outcome("daemon", key.words().1, ticket, "held");
+                self.persist_and_notify();
+                return;
+            }
             // Never under a person's hands (T-958): one typing since the
             // fill would have their keys sent with the words. `None` is that
             // refusal, before any key. The `filled` report says only that the
@@ -9570,6 +9588,15 @@ impl Daemon {
                 return;
             }
         }
+        // An assistant's words (T-2062): the submit that stands in for the
+        // refused fill is a new handover, judged as the first was.
+        if !self.assistant_flight_allowed(owed.assistant) {
+            if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
+                rec.pending_submit = false;
+            }
+            self.persist_and_notify();
+            return;
+        }
         if !self.resubmit(id, words, &owed) {
             if phone {
                 self.control_cancel(id);
@@ -9607,6 +9634,7 @@ impl Daemon {
             o.notice = from.notice;
             o.asked = from.asked;
             o.ask = from.ask;
+            o.assistant = from.assistant;
             o.receipt_id = from.receipt_id;
             o.resend_words.clone_from(&from.resend_words);
             for g in &from.phone_grants {
@@ -9910,6 +9938,13 @@ impl Daemon {
             self.persist_and_notify();
             return refused;
         }
+        // An assistant's words (T-2062): the paste that stands in for a
+        // refused submit is a new handover, judged as the first was.
+        if !self.assistant_flight_allowed(owed.assistant) {
+            self.feed.board_outcome("daemon", "prompt_submit_refused", Some(ticket), outcome);
+            self.persist_and_notify();
+            return refused;
+        }
         // Claude Code holds a plugin's input after a person's Esc until the
         // person types (2.1.308, T-894: "the session was stopped and nobody
         // has sent input since"), and a submit is a plugin's. The paste road
@@ -9989,6 +10024,7 @@ impl Daemon {
                             o.notice = owed.notice;
                             o.asked = owed.asked;
                             o.ask = owed.ask;
+                            o.assistant = owed.assistant;
                         }
                         if let Some(ask) = owed.ask {
                             self.crown_ask_repasted(id, ask);
@@ -10387,6 +10423,12 @@ impl Daemon {
             // one, says whether the words are the ask's (T-1025).
             if let Some(ask) = owed.ask {
                 self.crown_ask_acked(key, id, ask, words);
+            }
+            // An assistant's ask (T-2062) is confirmed by this entry's own
+            // receipt where the report carries no text to read; one that
+            // does is judged by its words (`assistant_ask_heard`).
+            if let Some(ask) = owed.assistant.filter(|_| owed.parked.is_none() && words.is_none()) {
+                self.assistant_ask_confirmed(ask);
             }
             changed = true;
         }
@@ -10870,6 +10912,13 @@ impl Daemon {
                 continue;
             }
             if owned && !self.control_delivery_allowed(id) {
+                changed = true;
+                continue;
+            }
+            // An assistant's words still owed (T-2062): parked ones go in,
+            // and a key follows pasted ones, only under what their ask was
+            // taken for.
+            if !self.assistant_owed_allowed(id) {
                 changed = true;
                 continue;
             }
@@ -22305,7 +22354,8 @@ impl Daemon {
                 && !seen.contains(&cwd)
                 && self.ask_holders(&self.queued[i]).is_empty()
                 && !self.checkout_unresolved(&cwd)
-                && self.queued_target_ready_in(&self.queued[i], &reaping);
+                && self.queued_target_ready_in(&self.queued[i], &reaping)
+                && !self.assistant_ask_waits(&self.queued[i]);
             seen.push(cwd);
             if quiet {
                 take.push(i);
@@ -23246,6 +23296,13 @@ impl Daemon {
                 return self.dispatch_staged_queue(i, id);
             }
         }
+        // A wake already waits for this seat (T-2062): an assistant's words
+        // never take the place of the words waiting with it.
+        if self.assistant_ask_waits(&self.queued[i]) {
+            return Response::Err {
+                message: "the crown's agent is being woken ∙ the words stay queued".into(),
+            };
+        }
         let q = self.queued.remove(i);
         let kept = q.clone();
         self.persist_queue();
@@ -23529,6 +23586,7 @@ impl Daemon {
                 if self.control_owns_resume(id) {
                     self.control_unsent(id);
                 }
+                let mut overtaken = None;
                 if let Some(r) = self.pending_resumes.iter_mut().find(|r| r.session == id) {
                     r.prompt = Some(words.text);
                     r.prompt_receipt = Some(ulid::Ulid::new());
@@ -23538,6 +23596,13 @@ impl Daemon {
                     // Whose words these are is the crown's to claim
                     // (`crown_ask_sent`), after this; any others are no ask.
                     r.ask = None;
+                    // An assistant's words these replace (T-2062) go
+                    // nowhere, and its own are claimed after this too
+                    // (`assistant_ask_handed`).
+                    overtaken = r.assistant.take();
+                }
+                if let Some(ride) = overtaken {
+                    self.assistant_ride_overtaken(&ride);
                 }
             }
             _ => {}
@@ -25702,13 +25767,34 @@ impl Daemon {
         if self.control_owns_resume(id) {
             self.control_unsent(id);
         }
-        self.pending_resumes.retain(|r| r.session != id);
+        let gone: Vec<PendingResume> =
+            self.pending_resumes.extract_if(.., |r| r.session == id).collect();
+        // An assistant's words that waited with it (T-2062) were not sent.
+        for ride in gone.into_iter().filter_map(|r| r.assistant) {
+            self.assistant_ride_failed(&ride);
+        }
     }
 
     fn replay_resumes(&mut self, resumes: Vec<PendingResume>) {
-        for r in resumes {
+        for mut r in resumes {
             let ticket = r.ticket;
             let key = self.seat_key_of(r.session, ticket);
+            // An assistant's words waited with this wake (T-2062): the
+            // grant, its switches, the crown, its session and the ticket's
+            // policy are read again before it launches or is queued to wait
+            // again. Where they no longer stand the words go nowhere, and
+            // a wake that was the ask's own is not made.
+            if let Some(ride) = r.assistant.take() {
+                if self.assistant_ride_refused(&ride).is_some() {
+                    self.feed.board("automation", "queued_wake_refused", Some(ticket));
+                    if ride.own_wake {
+                        continue;
+                    }
+                    (r.prompt, r.prompt_receipt, r.brief, r.ack) = (None, None, false, Ack::PROMPT);
+                } else {
+                    r.assistant = Some(ride);
+                }
+            }
             // The crown's wake waited, and the ticket's words may have come
             // from outside since (T-1954): read before it launches, and
             // before it is queued to wait again.
@@ -25721,12 +25807,25 @@ impl Daemon {
                     continue;
                 }
                 let (seat, text) = (QueuedSeat::Wake(r.session), r.prompt.unwrap_or_default());
-                let asker = r.by.map_or(Asker::Person, Asker::CrownWake);
+                // An assistant's words wait as an assistant's (T-2062),
+                // never as the person's: the card reads their binding again
+                // before they go.
+                let ride = r.assistant.take();
+                let asker = match &ride {
+                    Some(ride) => Asker::Board(ride.from.clone()),
+                    None => r.by.map_or(Asker::Person, Asker::CrownWake),
+                };
+                if let Some(ride) = &ride {
+                    self.assistant_ride_requeued(ride);
+                }
                 if let Err(message) = self.park_ask(key, seat, text, asker, false, r.plan) {
                     eprintln!("mesimon: parked wake could not queue: {message}");
                     self.feed.board("daemon", "resume_replay_failed", Some(ticket));
                     if let Some(crown) = r.by {
                         self.crown_start_failed(crown, key, &self.helper_words(key), &message);
+                    }
+                    if let Some(ride) = &ride {
+                        self.assistant_ride_failed(ride);
                     }
                 }
                 continue;
@@ -25755,6 +25854,13 @@ impl Daemon {
                             self.control_stamp_owed(r.session);
                         }
                         self.crown_ask_retag(key, r.session, r.ask);
+                        // The parked words are the assistant's still.
+                        if let (Some(ask), Some(o)) = (
+                            r.assistant.as_ref().and_then(peer::AssistantRide::key),
+                            self.owed.get_mut(&r.session),
+                        ) {
+                            o.assistant = Some(ask);
+                        }
                     }
                 }
                 Response::Provisioning => {
@@ -25767,6 +25873,7 @@ impl Daemon {
                         next.brief = r.brief;
                         next.ack = r.ack;
                         next.ask = r.ask;
+                        next.assistant = r.assistant;
                     }
                 }
                 Response::Err { message } => {
@@ -25775,6 +25882,9 @@ impl Daemon {
                     }
                     eprintln!("mesimon: parked wake replay failed: {message}");
                     self.feed.board("daemon", "resume_replay_failed", Some(ticket));
+                    if let Some(ride) = &r.assistant {
+                        self.assistant_ride_failed(ride);
+                    }
                     let crown = r.by.or(match r.cause {
                         ResumeCause::CrownTakeover(crown) => Some(crown),
                         _ => None,
@@ -25891,6 +26001,9 @@ impl Daemon {
                 for r in failed {
                     if r.prompt_receipt.is_some_and(|rid| self.control_rides(r.session, rid)) {
                         self.control_cancel(r.session);
+                    }
+                    if let Some(ride) = &r.assistant {
+                        self.assistant_ride_failed(ride);
                     }
                 }
                 let words = worktree::error_words(&stage, &message);
@@ -28410,6 +28523,7 @@ impl Daemon {
                 plan,
                 ack: Ack::PROMPT,
                 ask: None,
+                assistant: None,
             });
             return Response::Provisioning;
         }
@@ -28472,6 +28586,7 @@ impl Daemon {
                             plan,
                             ack: Ack::PROMPT,
                             ask: None,
+                            assistant: None,
                         });
                     }
                     self.persist_and_notify();
@@ -29108,6 +29223,11 @@ impl Daemon {
     fn cancel_pending_takeover(&mut self, id: uuid::Uuid) {
         let Some(r) = self.pending_resumes.iter_mut().find(|r| r.session == id) else { return };
         r.by = None;
+        // The wake is the person's now, whatever becomes of an assistant's
+        // words waiting with it (T-2062).
+        if let Some(ride) = &mut r.assistant {
+            ride.own_wake = false;
+        }
         let ResumeCause::CrownTakeover(crown) = r.cause else { return };
         let ticket = r.ticket;
         r.cause = ResumeCause::ParkedWake;

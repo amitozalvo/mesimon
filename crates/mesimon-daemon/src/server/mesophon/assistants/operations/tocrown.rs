@@ -22,10 +22,25 @@
 //! execution policy lets a start that is not the person's through; an empty
 //! seat is never started.
 //!
+//! **Past the card.** Leaving the card is not reaching the crown: the words
+//! may wait as a frame for the session's bridge, parked for a pane that is
+//! coming up, or with a wake behind a worktree being rebuilt. The delivery
+//! that carries them is stamped with the ask (`Owed::assistant`,
+//! `PendingResume::assistant`), and everything the ask was taken under is
+//! read again where the words actually leave the daemon: as the bridge is
+//! handed its frames, before parked words go in or a key follows them, and
+//! before a waiting wake is made or queued again (`assistant_owed_allowed`,
+//! `assistant_ride_refused`). An ask that ends meanwhile takes back what
+//! has not gone (`assistant_flight_retract`). Words waiting with a wake are
+//! never replaced by an assistant's: its entry stays on the card behind
+//! that wake (`assistant_ask_waits`), and other words that take a wake an
+//! assistant's waited with end its ask.
+//!
 //! **The answer.** `answer_assistant` names the handle and nothing else. It
-//! is taken once, from the session the words were handed to while that
-//! session is still the crown's, and only while the grant and its switch
-//! stand. The text is scrubbed, markers of attachments taken out, held to
+//! is taken once, from the session that reported the words as its prompt,
+//! while that session is still the crown's, and only while the grant and
+//! its switch stand. A handle is neither listed nor taken before that
+//! report: an answer to words the crown never had would spend the ask. The text is scrubbed, markers of attachments taken out, held to
 //! 8 KiB and refused whole past that. It is kept a day for the assistant to
 //! read as often as it asks, then dropped; turning the switch off or
 //! disconnecting the assistant drops it at once. The operation's record
@@ -37,7 +52,7 @@
 //! stopped as the words went in. Every read is judged against the grant
 //! and the switch as they stand when it is made.
 use super::*;
-use crate::server::peer::{AssistantBind, FromBoard};
+use crate::server::peer::{AssistantBind, AssistantRide, FromBoard};
 use mesimon_core::assistant::{CROWN_ANSWER_KEPT_MS, CROWN_ANSWER_MAX_BYTES, CROWN_ASKS_MAX};
 use mesimon_core::command::AgentAssistantAsk;
 use mesimon_core::crownact::{ANSWERED_ASSISTANT, ASSISTANT_ASKED};
@@ -57,8 +72,8 @@ const ASLEEP_KEYBOARD: &str = "the crown's agent is asleep or has exited, and it
                                for the person at the keyboard";
 const SHELL_LINE: &str = "a line that begins with ! runs as a shell command, which only the \
                           person sends";
-const TOO_MANY: &str = "the crown already holds as many unanswered asks from assistants as this \
-                        board takes; another is taken once one is answered or a day old";
+const TOO_MANY: &str = "the crown already holds as many unanswered asks from this assistant as \
+                        the board takes; another is taken once one is answered or a day old";
 const NOT_TAKEN: &str = "the crown's card did not take the words, and nothing was sent";
 
 /// Why an ask ended unsent or unanswered, as the assistant reads it.
@@ -77,6 +92,15 @@ const ANSWER_AGED: &str = "the crown answered; the answer was kept for a day and
                            held";
 const ANSWER_DROPPED: &str = "the crown answered; the answer was dropped when the switch was \
                               turned off or the assistant disconnected";
+const WAKE_OVERTAKEN: &str = "other words took the crown's wake before these were sent, and \
+                              these were not sent";
+const WAKE_FAILED: &str = "the crown's agent could not be woken, and the words were not sent";
+const NOT_YET_HAD: &str = "the crown's session has not reported those words as its prompt yet; \
+                           an ask is answered once it has";
+
+/// An ask by the grant and operation it was made under: what a delivery
+/// carrying its words is stamped with.
+type AskKey = (BoardId, Uuid);
 
 /// Where an ask stands.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -97,14 +121,15 @@ pub(super) enum AskStand {
 }
 
 impl AskStand {
-    /// Still the crown's to answer, and counted against the board's cap.
+    /// Still the crown's to answer, and counted against its assistant's cap.
     fn open(self) -> bool {
         matches!(self, Self::Queued | Self::Handed | Self::Delivered | Self::Unsure)
     }
 
-    /// Handed to the crown's session: what it may answer and reads listed.
-    fn handed(self) -> bool {
-        matches!(self, Self::Handed | Self::Delivered | Self::Unsure)
+    /// Off the card with no report of the words from the crown's session:
+    /// they may still be this Mac's to hold back.
+    fn flying(self) -> bool {
+        matches!(self, Self::Handed | Self::Unsure)
     }
 }
 
@@ -196,10 +221,11 @@ impl Daemon {
             return wire::Reply::refused(Refusal::Invalid, SHELL_LINE);
         }
         let print = print_of(&("ask_crown", &text));
+        // Before the replay is read: an ask or an answer a day old reads so.
+        self.assistant_asks_settle();
         if let Some(reply) = self.assistant_op_replay(g.id, id, Asked::AskCrown, &print) {
             return reply;
         }
-        self.assistant_asks_settle();
         if let Some(reply) =
             self.assistant_op_record(g, id, Asked::AskCrown, &print, crown).refusal()
         {
@@ -209,7 +235,9 @@ impl Daemon {
             Ok(found) => found,
             Err((reason, message)) => return self.assistant_op_refuse(g.id, id, reason, message),
         };
-        if self.asks().iter().filter(|a| a.stand.open()).count() >= CROWN_ASKS_MAX {
+        // Each assistant's own: one that fills its share holds no other out.
+        let held = self.asks().iter().filter(|a| a.grant == g.id && a.stand.open()).count();
+        if held >= CROWN_ASKS_MAX {
             return self.assistant_op_refuse(g.id, id, Refusal::Limit, TOO_MANY);
         }
         let handle = loop {
@@ -385,13 +413,226 @@ impl Daemon {
 
     /// An open ask ends unanswered, for `why`.
     fn assistant_ask_end(&mut self, grant: BoardId, op: Uuid, why: &str) {
-        let Some(ask) =
-            self.asks_mut().iter_mut().find(|a| a.grant == grant && a.op == op && a.stand.open())
-        else {
-            return;
-        };
-        (ask.stand, ask.message) = (AskStand::Expired, why.into());
+        let open = |a: &Ask| a.grant == grant && a.op == op && a.stand.open();
+        let Some(at) = self.asks().iter().position(open) else { return };
+        self.assistant_ask_expire(at, why);
         self.assistant_ops_save();
+    }
+
+    /// The open ask at `at` ends, for `why`. Words of it that left the card
+    /// and that the crown's session never reported are taken back, as far
+    /// as they still can be. The caller saves.
+    fn assistant_ask_expire(&mut self, at: usize, why: &str) {
+        let ask = &mut self.asks_mut()[at];
+        let flying = ask.stand.flying();
+        (ask.stand, ask.message) = (AskStand::Expired, why.into());
+        if flying {
+            let ask = ask.clone();
+            self.assistant_flight_retract(&ask);
+        }
+    }
+
+    // ---- past the card ---------------------------------------------------
+
+    /// Whether a wake that waits for its worktree carries ask `key` as the
+    /// ask's own: the start it would make is then read again with the rest.
+    fn assistant_owns_wake(&self, key: AskKey) -> bool {
+        self.pending_resumes
+            .iter()
+            .filter_map(|r| r.assistant.as_ref())
+            .any(|ride| ride.key() == Some(key) && ride.own_wake)
+    }
+
+    /// Why words that left the card under ask `a`, and that the crown's
+    /// session has not reported, go no further. Everything they were taken
+    /// under is read as it stands now: the grant, its switch, the crown and
+    /// its own session, and for a wake still to be made (`wake`) the start
+    /// it needs.
+    fn assistant_flight_refusal(&self, a: &Ask, wake: bool) -> Option<&'static str> {
+        let device = self
+            .control
+            .assistants
+            .stored
+            .grants
+            .iter()
+            .find(|g| g.id == a.grant)
+            .map(|g| g.device);
+        let Some(by) = device.and_then(|device| self.assistant_principal(a.grant, device)) else {
+            return Some(DISCONNECTED);
+        };
+        if authorize(&by, &Action::AskCrown, &Resource::Ticket { id: a.crown }).denied() {
+            return Some(SWITCHED_OFF);
+        }
+        if !self.board.is_crowned(a.crown) {
+            return Some(CROWN_MOVED);
+        }
+        let primary = self.board.seat_or_corpse(SeatKey::primary(a.crown)).map(|s| s.id);
+        if primary != Some(a.session) {
+            return Some(SEAT_CHANGED);
+        }
+        if wake {
+            return self.assistant_wake_refusal(&by, a.crown).map(|(_, why)| why);
+        }
+        None
+    }
+
+    /// Take back what of ask `a` has not reached the crown's agent: a frame
+    /// its bridge was never handed, words parked for a pane, a wake of its
+    /// own that waits for its worktree. Words already in the pane stay
+    /// there; the board owes them nothing more, so no key of its follows.
+    fn assistant_flight_retract(&mut self, a: &Ask) {
+        let key = (a.grant, a.op);
+        let rides = |r: &PendingResume| r.assistant.as_ref().is_some_and(|x| x.key() == Some(key));
+        let mut unsent = false;
+        // The wake was the ask's alone: it is not made. A wake a person
+        // also asked for goes on without the words.
+        let before = self.pending_resumes.len();
+        self.pending_resumes
+            .retain(|r| !(rides(r) && r.assistant.as_ref().is_some_and(|x| x.own_wake)));
+        unsent |= self.pending_resumes.len() != before;
+        for r in self.pending_resumes.iter_mut().filter(|r| rides(r)) {
+            (r.prompt, r.prompt_receipt, r.brief, r.assistant) = (None, None, false, None);
+            unsent = true;
+        }
+        if let Some(o) = self.owed.get(&a.session).filter(|o| o.assistant == Some(key)) {
+            let frame = o.frame.clone().filter(|f| !self.mod_frame_handed(a.session, f));
+            unsent |= frame.is_some() || o.parked.is_some();
+            if let Some(frame) = &frame {
+                self.mod_unqueue(a.session, frame);
+            }
+            self.drop_owed(a.session);
+            self.persist_and_notify();
+        }
+        if unsent {
+            // No turn of the crown's is this assistant's now.
+            if self.crown_cause_owed.as_ref().is_some_and(|(words, _)| *words == a.words) {
+                self.crown_cause_owed = None;
+            }
+            self.feed.board_outcome(
+                "assistant",
+                "assistant_ask_retracted",
+                Some(a.crown),
+                "unsent",
+            );
+        }
+    }
+
+    /// Words stamped `key` are about to go further: a frame to its bridge,
+    /// parked words into a pane, a key after them, a paste in a refused
+    /// submit's place. `false` where their ask is over, or where what it
+    /// was taken under no longer stands: the ask ends, and what of it has
+    /// not gone is taken back. Words the crown's session already reported
+    /// are past holding.
+    pub(in crate::server) fn assistant_flight_allowed(&mut self, key: Option<AskKey>) -> bool {
+        let Some(key) = key else { return true };
+        let Some(at) = self.asks().iter().position(|a| (a.grant, a.op) == key) else {
+            return false;
+        };
+        let ask = self.asks()[at].clone();
+        match ask.stand {
+            AskStand::Delivered | AskStand::Answered => true,
+            AskStand::Expired => {
+                self.assistant_flight_retract(&ask);
+                false
+            }
+            AskStand::Queued | AskStand::Handed | AskStand::Unsure => {
+                let wake = self.assistant_owns_wake(key);
+                let Some(why) = self.assistant_flight_refusal(&ask, wake) else { return true };
+                self.assistant_ask_expire(at, why);
+                self.assistant_ops_save();
+                self.feed.board_outcome(
+                    "assistant",
+                    "assistant_ask_dropped",
+                    Some(ask.crown),
+                    "unsent",
+                );
+                self.broadcast();
+                false
+            }
+        }
+    }
+
+    /// `assistant_flight_allowed` of the delivery owed on `session`. Where
+    /// it is refused the entry is gone, and with it a frame no bridge was
+    /// handed: nothing of it is sent, pressed or sent again.
+    pub(in crate::server) fn assistant_owed_allowed(&mut self, session: Uuid) -> bool {
+        let Some(key) = self.owed.get(&session).and_then(|o| o.assistant) else { return true };
+        if self.assistant_flight_allowed(Some(key)) {
+            return true;
+        }
+        // An ask whose record is gone left its entry behind.
+        if let Some(o) = self.owed.get(&session).filter(|o| o.assistant == Some(key)) {
+            if let Some(frame) = o.frame.clone() {
+                self.mod_unqueue(session, &frame);
+            }
+            self.drop_owed(session);
+            self.persist_and_notify();
+        }
+        false
+    }
+
+    /// A card entry of an assistant's waits where a wake is already being
+    /// prepared for its seat: the words waiting with that wake, a person's
+    /// or an earlier ask's, are never replaced by an assistant's, and the
+    /// asks behind keep their order on the card.
+    pub(in crate::server) fn assistant_ask_waits(&self, q: &QueuedAsk) -> bool {
+        let session = match q.seat {
+            QueuedSeat::Pane(id) | QueuedSeat::Wake(id) => id,
+            QueuedSeat::Start(..) => return false,
+        };
+        q.from_board.as_ref().is_some_and(|fb| fb.assistant.is_some())
+            && self.pending_resumes.iter().any(|r| r.session == session)
+    }
+
+    /// A wake that waited for its worktree is about to be made, or queued
+    /// to wait again, with an assistant's words: why they go no further,
+    /// the ask ended, or `None` where everything it was taken under stands.
+    /// The start is read again only while the wake is the ask's own.
+    pub(in crate::server) fn assistant_ride_refused(
+        &mut self,
+        ride: &AssistantRide,
+    ) -> Option<&'static str> {
+        let key = ride.key()?;
+        let Some(at) = self.asks().iter().position(|a| (a.grant, a.op) == key) else {
+            return Some(LEFT_CARD);
+        };
+        let ask = self.asks()[at].clone();
+        if ask.stand != AskStand::Handed {
+            return Some(LEFT_CARD);
+        }
+        let why = self.assistant_flight_refusal(&ask, ride.own_wake)?;
+        self.assistant_ask_expire(at, why);
+        self.assistant_ops_save();
+        self.feed.board_outcome("assistant", "assistant_ask_dropped", Some(ask.crown), "unsent");
+        self.broadcast();
+        Some(why)
+    }
+
+    /// Other words took the wake an assistant's waited with: its ask ends.
+    pub(in crate::server) fn assistant_ride_overtaken(&mut self, ride: &AssistantRide) {
+        self.assistant_ride_ended(ride, WAKE_OVERTAKEN);
+    }
+
+    /// The wake an assistant's words waited with was not made.
+    pub(in crate::server) fn assistant_ride_failed(&mut self, ride: &AssistantRide) {
+        self.assistant_ride_ended(ride, WAKE_FAILED);
+    }
+
+    fn assistant_ride_ended(&mut self, ride: &AssistantRide, why: &str) {
+        let Some((grant, op)) = ride.key() else { return };
+        self.assistant_ask_end(grant, op, why);
+        self.broadcast();
+    }
+
+    /// The wake goes back on the crown's card to wait for the main
+    /// checkout: its words are queued once more, as the assistant's.
+    pub(in crate::server) fn assistant_ride_requeued(&mut self, ride: &AssistantRide) {
+        let Some(key) = ride.key() else { return };
+        let handed = |a: &&mut Ask| (a.grant, a.op) == key && a.stand == AskStand::Handed;
+        if let Some(ask) = self.asks_mut().iter_mut().find(handed) {
+            (ask.stand, ask.words, ask.handed_ms) = (AskStand::Queued, 0, 0);
+            self.assistant_ops_save();
+        }
     }
 
     /// Put right what moved under the asks: queued words whose binding no
@@ -441,14 +682,24 @@ impl Daemon {
                 let why = match a.stand {
                     AskStand::Queued if !on_card.contains(&(a.grant, a.op)) => LEFT_CARD,
                     AskStand::Queued => return None,
-                    s if s.handed() => {
+                    // Off the card and unreported: all of it read again,
+                    // so words still this Mac's to hold back are held.
+                    s if s.flying() => {
+                        let wake = self.assistant_owns_wake((a.grant, a.op));
+                        match self.assistant_flight_refusal(a, wake) {
+                            Some(why) => why,
+                            None if asked_out(a, now) => NO_ANSWER,
+                            None => return None,
+                        }
+                    }
+                    AskStand::Delivered => {
                         let primary =
                             self.board.seat_or_corpse(SeatKey::primary(a.crown)).map(|s| s.id);
                         if !self.board.is_crowned(a.crown) {
                             CROWN_MOVED
                         } else if primary != Some(a.session) {
                             SEAT_CHANGED
-                        } else if now.saturating_sub(a.handed_ms) > CROWN_ANSWER_KEPT_MS {
+                        } else if asked_out(a, now) {
                             NO_ANSWER
                         } else {
                             return None;
@@ -460,13 +711,10 @@ impl Daemon {
             })
             .collect();
         for (at, why) in ended {
-            let ask = &mut self.asks_mut()[at];
-            (ask.stand, ask.message) = (AskStand::Expired, why.into());
+            self.assistant_ask_expire(at, why);
             changed = true;
         }
-        for ask in self.asks_mut().iter_mut().filter(|a| {
-            a.answer.is_some() && now.saturating_sub(a.answered_ms) > CROWN_ANSWER_KEPT_MS
-        }) {
+        for ask in self.asks_mut().iter_mut().filter(|a| answer_aged(a, now)) {
             (ask.answer, ask.message) = (None, ANSWER_AGED.into());
             changed = true;
         }
@@ -495,11 +743,15 @@ impl Daemon {
             !q.from_board.as_ref().and_then(|fb| fb.assistant.as_ref()).is_some_and(|b| of(b.grant))
         });
         let mut changed = self.queued.len() != before;
-        for ask in self.asks_mut().iter_mut().filter(|a| of(a.grant)) {
-            if ask.stand.open() {
-                (ask.stand, ask.message) = (AskStand::Expired, why.into());
+        for at in 0..self.asks().len() {
+            if !of(self.asks()[at].grant) {
+                continue;
+            }
+            if self.asks()[at].stand.open() {
+                self.assistant_ask_expire(at, why);
                 changed = true;
             }
+            let ask = &mut self.asks_mut()[at];
             if ask.answer.take().is_some() {
                 ask.message = ANSWER_DROPPED.into();
                 changed = true;
@@ -518,9 +770,11 @@ impl Daemon {
         let before = self.queued.len();
         self.queued.retain(|q| q.from_board.as_ref().is_none_or(|fb| fb.assistant.is_none()));
         let mut changed = self.queued.len() != before;
-        for ask in self.asks_mut().iter_mut().filter(|a| a.stand.open()) {
-            (ask.stand, ask.message) = (AskStand::Expired, CROWN_MOVED.into());
-            changed = true;
+        for at in 0..self.asks().len() {
+            if self.asks()[at].stand.open() {
+                self.assistant_ask_expire(at, CROWN_MOVED);
+                changed = true;
+            }
         }
         if changed {
             self.assistant_ops_save();
@@ -546,9 +800,11 @@ impl Daemon {
 
     // ---- the handover ----------------------------------------------------
 
-    /// An assistant's words went into the crown's session: the feed names
-    /// the road and never the words, the crown's card says whose they were,
-    /// and the turn that takes them is caused by that assistant.
+    /// An assistant's words left the card for the crown's session: the feed
+    /// names the road and never the words, the crown's card says whose they
+    /// were, and the turn that takes them is caused by that assistant. The
+    /// delivery that carries them, an entry owed on the session or a wake
+    /// behind its worktree, is stamped with the ask.
     pub(in crate::server) fn assistant_ask_handed(
         &mut self,
         crown: ulid::Ulid,
@@ -567,7 +823,34 @@ impl Daemon {
         {
             (ask.stand, ask.words, ask.handed_ms) = (AskStand::Handed, words, now);
         }
+        let key = (bind.grant, bind.op);
+        let these = |text: &str| mesimon_core::crownact::words_key(text) == words;
+        let owed = self.owed.get_mut(&bind.session).filter(|o| {
+            o.assistant.is_none()
+                && o.sent.as_ref().or(o.parked.as_ref()).is_some_and(|p| these(&p.text))
+        });
+        if let Some(o) = owed {
+            o.assistant = Some(key);
+        } else if let Some(r) = self.pending_resumes.iter_mut().find(|r| {
+            r.session == bind.session
+                && r.assistant.is_none()
+                && r.prompt.as_deref().is_some_and(these)
+        }) {
+            // The queue held the entry back while a wake waited here, so
+            // one that carries these words was made for them.
+            r.assistant = Some(AssistantRide { from: fb.clone(), own_wake: true });
+        }
         self.assistant_ops_save();
+    }
+
+    /// The delivery stamped `key` was acked by the crown's session on a
+    /// road whose report carries no text: the handover is confirmed.
+    pub(in crate::server) fn assistant_ask_confirmed(&mut self, key: AskKey) {
+        let handed = |a: &&mut Ask| (a.grant, a.op) == key && a.stand == AskStand::Handed;
+        if let Some(ask) = self.asks_mut().iter_mut().find(handed) {
+            (ask.stand, ask.message) = (AskStand::Delivered, String::new());
+            self.assistant_ops_save();
+        }
     }
 
     /// The crown's session `session` reported `words` as its prompt: where
@@ -579,9 +862,7 @@ impl Daemon {
         for ask in self
             .asks_mut()
             .iter_mut()
-            .filter(|a| {
-                a.session == session && matches!(a.stand, AskStand::Handed | AskStand::Unsure)
-            })
+            .filter(|a| a.session == session && a.stand.flying())
             .filter(|a| a.words == key || words.contains(&format!("reply={}", a.handle)))
         {
             (ask.stand, ask.message) = (AskStand::Delivered, String::new());
@@ -633,8 +914,12 @@ impl Daemon {
                     ask.name, ask.message
                 ))
             }
-            AskStand::Queued => return err("that ask has not been handed over yet".into()),
-            AskStand::Handed | AskStand::Delivered | AskStand::Unsure => {}
+            // An answer to words this session never reported would spend
+            // the ask on something its agent may not have read.
+            AskStand::Queued | AskStand::Handed | AskStand::Unsure => {
+                return err(NOT_YET_HAD.into())
+            }
+            AskStand::Delivered => {}
         }
         if !self.assistant_crown_allowed(ask.grant, ticket) {
             self.assistant_asks_close(Some(ask.grant), true);
@@ -680,8 +965,9 @@ impl Daemon {
         }
     }
 
-    /// The asks handed to the crown's session `session` on `ticket` that it
-    /// has not answered: handle, whose, and how long ago. Never the words.
+    /// The asks the crown's session `session` on `ticket` reported as its
+    /// prompt and has not answered: handle, whose, and how long ago. Never
+    /// the words, and never an ask still on its way.
     pub(in crate::server) fn assistant_asks_view(
         &self,
         ticket: ulid::Ulid,
@@ -690,7 +976,7 @@ impl Daemon {
         let now = mesimon_core::clock::now_ms();
         self.asks()
             .iter()
-            .filter(|a| a.crown == ticket && a.session == session && a.stand.handed())
+            .filter(|a| a.crown == ticket && a.session == session && a.stand == AskStand::Delivered)
             .map(|a| AgentAssistantAsk {
                 reply: a.handle.clone(),
                 assistant: a.name.clone(),
@@ -716,9 +1002,18 @@ impl Daemon {
     pub(super) fn assistant_crown_report(&self, op: &Op) -> Operation {
         let ask = self.asks().iter().find(|a| a.grant == op.grant && a.op == op.id);
         let allowed = self.assistant_crown_allowed(op.grant, op.ticket.unwrap_or_default());
+        // The day is read here, on every status and every replay, and not
+        // left to the tick that drops what aged.
+        let now = mesimon_core::clock::now_ms();
         let (status, message, answer) = match ask {
             // Recorded and never queued: this Mac stopped in between.
             None => (OpStatus::Expired, INTERRUPTED.to_string(), None),
+            Some(a) if a.stand != AskStand::Queued && a.stand.open() && asked_out(a, now) => {
+                (OpStatus::Expired, NO_ANSWER.to_string(), None)
+            }
+            Some(a) if a.stand == AskStand::Answered && answer_aged(a, now) => {
+                (OpStatus::Answered, ANSWER_AGED.to_string(), None)
+            }
             Some(a) => match a.stand {
                 AskStand::Queued => {
                     (OpStatus::Queued, "the words wait on the crown's card".into(), None)
@@ -770,6 +1065,15 @@ impl Daemon {
         self.asks().iter().find(|a| a.op == op).map(|a| a.handle.clone())
     }
 
+    /// Why the ask made under `op` ended, where it did.
+    #[cfg(test)]
+    pub(in crate::server) fn assistant_ask_ended(&self, op: Uuid) -> Option<String> {
+        self.asks()
+            .iter()
+            .find(|a| a.op == op && a.stand == AskStand::Expired)
+            .map(|a| a.message.clone())
+    }
+
     /// Age an ask's clocks by `ms`, for a test of the day's end.
     #[cfg(test)]
     pub(in crate::server) fn assistant_asks_age(&mut self, ms: u64) {
@@ -779,4 +1083,14 @@ impl Daemon {
             ask.answered_ms = ask.answered_ms.saturating_sub(ms);
         }
     }
+}
+
+/// An ask that left the card a day ago and is still unanswered.
+fn asked_out(a: &Ask, now: u64) -> bool {
+    now.saturating_sub(a.handed_ms) > CROWN_ANSWER_KEPT_MS
+}
+
+/// An answer kept its day.
+fn answer_aged(a: &Ask, now: u64) -> bool {
+    a.answer.is_some() && now.saturating_sub(a.answered_ms) > CROWN_ANSWER_KEPT_MS
 }

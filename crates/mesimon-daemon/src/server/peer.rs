@@ -112,6 +112,24 @@ pub(super) struct AssistantBind {
     pub(super) handle: String,
 }
 
+/// An assistant's words riding a wake that waits for its worktree (T-2062):
+/// whose they are and what they were taken under, kept so the replay reads
+/// all of it again and a wake queued once more is still the assistant's.
+#[derive(Debug, Clone)]
+pub(super) struct AssistantRide {
+    pub(super) from: FromBoard,
+    /// The wake is this ask's own. `false` once a person asked for the same
+    /// wake: theirs goes on whatever becomes of the words.
+    pub(super) own_wake: bool,
+}
+
+impl AssistantRide {
+    /// The grant and operation of the ask these words are.
+    pub(super) fn key(&self) -> Option<(mesimon_team::crypto::BoardId, uuid::Uuid)> {
+        self.from.assistant.as_ref().map(|b| (b.grant, b.op))
+    }
+}
+
 fn peer_wait_ms() -> u64 {
     std::env::var("MESIMON_PEER_WAIT_MS")
         .ok()

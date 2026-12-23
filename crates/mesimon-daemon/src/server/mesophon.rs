@@ -9004,8 +9004,11 @@ impl Daemon {
     }
     /// `control_delivery_allowed`, read at the owed entry's own keys: a
     /// delivery the entry does not carry neither stops them nor is cancelled.
+    /// And an assistant's words to the crown (T-2062) by what their ask was
+    /// taken under.
     pub(super) fn owed_allowed(&mut self, id: uuid::Uuid) -> bool {
-        !self.control_owns(id) || self.control_delivery_allowed(id)
+        (!self.control_owns(id) || self.control_delivery_allowed(id))
+            && self.assistant_owed_allowed(id)
     }
     /// The phone's principal for the owed entry's keys, when it carries one.
     pub(super) fn owed_principal(&self, id: uuid::Uuid) -> Option<Principal> {

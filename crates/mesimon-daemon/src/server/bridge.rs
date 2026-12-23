@@ -145,6 +145,12 @@ impl ModRoad {
         let speaks = speaks.iter().map(|k| k.to_string()).collect();
         self.bridges.insert(session, Bridge { pane: None, speaks, since: now_ms() });
     }
+
+    /// The frames queued for `session` that no bridge was handed yet.
+    #[cfg(test)]
+    pub(super) fn unhanded(&self, session: uuid::Uuid) -> usize {
+        self.outbox.get(&session).map_or(0, |q| q.iter().filter(|f| !f.sent).count())
+    }
 }
 
 /// Why a mod launch is judged silent (`relaunch_silent_mods`): its mod never
@@ -720,7 +726,12 @@ impl Daemon {
     /// A phone's words wait while the seat holds Remote Control (T-1674,
     /// Carbon B4): their frame stays queued, unhanded. Handed out, the
     /// phone's delivery is pasted: the mod may fill or submit them.
+    /// An assistant's words to the crown (T-2062) are judged here, where
+    /// they leave the daemon: a frame whose ask ended, or whose grant,
+    /// switch, crown or session changed since it was queued, is taken back
+    /// and never handed out.
     fn mod_frames(&mut self, session: uuid::Uuid) -> Vec<serde_json::Value> {
+        self.assistant_owed_allowed(session);
         // Only the phone's own words' frame (T-1679, Carbon B1): a board
         // frame beside a phone's queued words is no delivery of the phone's.
         let phone = self

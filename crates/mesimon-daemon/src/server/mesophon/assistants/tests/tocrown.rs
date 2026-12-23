@@ -119,6 +119,80 @@ impl Bed {
     fn answered(r: &Response) -> bool {
         matches!(r, Response::AgentAnsweredAssistant { .. })
     }
+    /// What the crown's bridge is handed at its next poll, each frame as
+    /// its JSON.
+    fn polled(&mut self, sid: uuid::Uuid) -> Vec<String> {
+        match self.d.mod_next(sid, None, None, vec!["submit".into()]) {
+            Response::ModFrames { frames } => frames.iter().map(ToString::to_string).collect(),
+            _ => Vec::new(),
+        }
+    }
+    /// An ask whose words left the card and wait as a frame the crown's
+    /// bridge has not been handed: its operation.
+    fn unpolled(&mut self, seat: &mut Seat, sid: uuid::Uuid, text: &str) -> uuid::Uuid {
+        let id = uuid::Uuid::new_v4();
+        let taken = self.asked(seat, id, text);
+        assert_eq!(taken.status, OpStatus::Queued, "{taken:?}");
+        assert!(self.d.queued.is_empty(), "off the card");
+        assert!(self.sent_to(sid).contains(text), "owed to the crown's session");
+        assert_eq!(self.d.modroad.unhanded(sid), 1, "one frame waits for the bridge");
+        id
+    }
+    /// The handles the crown reads on its own ticket.
+    fn listed(&mut self, sid: uuid::Uuid) -> Vec<String> {
+        match self.d.handle_agent(sid, Command::AgentGetTicket { full: false }) {
+            Response::AgentTicket { ticket } => {
+                ticket.assistant_asks.into_iter().map(|a| a.reply).collect()
+            }
+            other => panic!("the crown's own read: {other:?}"),
+        }
+    }
+    /// The crown's agent sleeps, and `seat`'s assistant may wake it.
+    fn asleep(&mut self, crown: ulid::Ulid, sid: uuid::Uuid, seat: &Seat) {
+        let rec = self.d.board.sessions.iter_mut().find(|s| s.id == sid).unwrap();
+        rec.set_state(SessionState::Sleeping);
+        self.d.board.ticket_mut(crown).unwrap().execution_policy =
+            mesimon_core::board::ExecutionPolicy::LocalAutomation;
+        self.flip(seat, Switch::Starts, true);
+    }
+    /// A wake of the crown's agent already waits behind its worktree, with
+    /// the person's `words`.
+    fn waking(&mut self, crown: ulid::Ulid, sid: uuid::Uuid, words: &str) {
+        self.d.pending_resumes.push(PendingResume {
+            cause: ResumeCause::ParkedWake,
+            by: None,
+            ticket: crown,
+            session: sid,
+            confirm: false,
+            prompt: Some(words.into()),
+            prompt_receipt: Some(ulid::Ulid::new()),
+            brief: false,
+            plan: false,
+            ack: Ack::PROMPT,
+            ask: None,
+            assistant: None,
+        });
+    }
+    /// The crown's pane is still being reaped, so a wake of it waits.
+    fn reaping(&mut self, sid: uuid::Uuid) {
+        let sid16 = self.d.board.session(sid).unwrap().sid16();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        self.d.responsive.reaping.insert(sid16, until);
+    }
+    /// The wakes that waited are made, as when their worktree is ready.
+    fn replay(&mut self) {
+        self.d.responsive.reaping.clear();
+        let resumes = std::mem::take(&mut self.d.pending_resumes);
+        self.d.replay_resumes(resumes);
+    }
+    fn card(&self) -> Vec<&str> {
+        self.d
+            .queued
+            .iter()
+            .filter_map(|q| q.from_board.as_ref())
+            .map(|f| f.words.as_str())
+            .collect()
+    }
 }
 
 fn err_of(r: Response) -> String {
@@ -563,31 +637,32 @@ fn the_person_goes_first_and_a_crown_at_a_dialog_takes_nothing() {
     }
 }
 
-/// Three unanswered asks on a board, whoever made them; the fourth is
-/// refused, and an answer makes room.
+/// Three unanswered asks for each assistant: its fourth is refused, another
+/// assistant's is still taken, and an answer makes room.
 #[test]
-fn the_crown_holds_three_unanswered_asks_and_no_more() {
+fn the_crown_holds_three_unanswered_asks_of_each_assistant() {
     let mut b = bed();
     let (crown, sid) = b.crowned();
     let mut claude = b.connect_assistant("Claude", crown_on());
     let mut other = b.connect_assistant("ChatGPT", crown_on());
     let first = uuid::Uuid::new_v4();
     let handle = b.delivered(&mut claude, sid, first, "one");
-    // Words of the board's are going in; the next two wait on the card
-    // in order.
+    // Words of the board's are going in; the next wait on the card in
+    // order.
     b.hold_flight(crown, sid);
-    assert_eq!(b.asked(&mut other, uuid::Uuid::new_v4(), "two").status, OpStatus::Queued);
+    assert_eq!(b.asked(&mut claude, uuid::Uuid::new_v4(), "two").status, OpStatus::Queued);
     assert_eq!(b.asked(&mut claude, uuid::Uuid::new_v4(), "three").status, OpStatus::Queued);
-    let order: Vec<&str> =
-        b.d.queued.iter().filter_map(|q| q.from_board.as_ref()).map(|f| f.words.as_str()).collect();
-    assert_eq!(order, ["two", "three"], "in the order they were asked");
-    let fourth = b.asked(&mut other, uuid::Uuid::new_v4(), "four");
+    let fourth = b.asked(&mut claude, uuid::Uuid::new_v4(), "four");
     assert!(turned_away(&fourth, Refusal::Limit), "{fourth:?}");
-    assert_eq!(b.d.queued.len(), 2);
+    assert!(fourth.message.contains("from this assistant"), "{fourth:?}");
+    // One assistant's full share holds no other out.
+    let theirs = b.asked(&mut other, uuid::Uuid::new_v4(), "from another");
+    assert_eq!(theirs.status, OpStatus::Queued, "{theirs:?}");
+    assert_eq!(b.card(), ["two", "three", "from another"], "in the order they were asked");
 
     assert!(Bed::answered(&b.crown_answers(sid, &handle, "done")));
-    assert_eq!(b.asked(&mut other, uuid::Uuid::new_v4(), "five").status, OpStatus::Queued);
-    assert_eq!(b.d.queued.len(), 3);
+    assert_eq!(b.asked(&mut claude, uuid::Uuid::new_v4(), "five").status, OpStatus::Queued);
+    assert_eq!(b.d.queued.len(), 4);
 }
 
 /// Two assistants may mint the same operation id: each ask is its own, with
@@ -674,7 +749,8 @@ fn a_day_on_the_answer_is_dropped_and_the_record_stays() {
 
 /// A restart: words still on the card were never sent and are not sent
 /// again; words handed over with no report may or may not have gone in, and
-/// the crown that has them still answers; a confirmed handover stands.
+/// are answered only once the crown's session reports them; a confirmed
+/// handover stands.
 #[test]
 fn a_restart_settles_unsent_and_unconfirmed_asks() {
     let mut b = bed();
@@ -685,7 +761,8 @@ fn a_restart_settles_unsent_and_unconfirmed_asks() {
     b.d.owed.clear();
     let handed = uuid::Uuid::new_v4();
     assert_eq!(b.asked(&mut seat, handed, "two").status, OpStatus::Queued);
-    assert!(b.sent_to(sid).contains("two"), "handed, not yet reported");
+    let words = b.sent_to(sid);
+    assert!(words.contains("two"), "handed, not yet reported");
     let unsent = uuid::Uuid::new_v4();
     b.hold_flight(crown, sid);
     assert_eq!(b.asked(&mut seat, unsent, "three").status, OpStatus::Queued);
@@ -704,8 +781,15 @@ fn a_restart_settles_unsent_and_unconfirmed_asks() {
     }
     b.d.drain_queue();
     assert!(b.d.queued.is_empty() && b.sent_to(sid).is_empty(), "nothing is sent again");
-    // The crown that did get the words answers them.
+    // Whether the crown has the words is not known: no handle is listed
+    // for them and no answer is taken, until its session reports them.
     let handle = b.d.assistant_ask_handle(handed).unwrap();
+    assert!(!b.listed(sid).contains(&handle));
+    let refused = err_of(b.crown_answers(sid, &handle, "too early"));
+    assert!(refused.contains("has not reported"), "{refused}");
+    b.heard_by(sid, &words);
+    assert_eq!(b.stands(&mut seat, handed).status, OpStatus::Delivered);
+    assert!(b.listed(sid).contains(&handle));
     assert!(Bed::answered(&b.crown_answers(sid, &handle, "got them after all")));
     assert_eq!(b.stands(&mut seat, handed).answer.as_deref(), Some("got them after all"));
 }
@@ -744,4 +828,385 @@ fn a_letter_carries_no_words_to_the_crown_and_the_feed_keeps_none() {
         assert!(feed.contains(cmd), "{cmd} is in the feed");
     }
     assert!(!feed.contains("secret"), "the feed keeps no words");
+}
+
+/// Leaving the card is not reaching the crown. Words that wait as a frame
+/// for the crown's bridge are taken back when their ask ends, whatever
+/// ended it: the bridge's next poll is handed nothing, and the session owes
+/// no receipt for words it never had.
+#[test]
+fn a_frame_the_bridge_was_not_handed_is_taken_back_when_its_ask_ends() {
+    type Ending = (&'static str, fn(&mut Bed, &Seat), &'static str);
+    let endings: [Ending; 5] = [
+        (
+            "the crown moved",
+            |b, _| {
+                let next = b.ticket("Next crown", "");
+                b.d.crown_leaves();
+                b.d.board.crown = Some(next);
+            },
+            "crown moved",
+        ),
+        ("the switch went off", |b, seat| b.flip(seat, Switch::Crown, false), "turned off"),
+        (
+            "the assistant was revoked",
+            |b, seat| {
+                b.local(LocalAction::AssistantRevoke { grant: seat.grant.to_hex() }).unwrap();
+            },
+            "disconnected",
+        ),
+        ("Remote Control went off", |b, _| b.d.assistants_disabled(), "disconnected"),
+        (
+            "the board was bound anew",
+            |b, _| {
+                b.d.control.assistants.stored.board = None;
+                b.d.assistants_bind();
+            },
+            "disconnected",
+        ),
+    ];
+    for (what, end, why) in endings {
+        let mut b = bed();
+        let (_, sid) = b.crowned();
+        let mut seat = b.connect_assistant("Claude", crown_on());
+        let id = b.unpolled(&mut seat, sid, "for the crown alone");
+        end(&mut b, &seat);
+        assert_eq!(b.d.modroad.unhanded(sid), 0, "{what}: the frame was taken back");
+        let handed = b.polled(sid);
+        assert!(handed.is_empty(), "{what}: the bridge was handed {handed:?}");
+        assert!(b.sent_to(sid).is_empty(), "{what}: nothing is owed to the session");
+        assert!(!b.d.board.session(sid).unwrap().pending_submit, "{what}");
+        let ended = b.d.assistant_ask_ended(id).unwrap_or_default();
+        assert!(ended.contains(why), "{what}: {ended:?}");
+        assert_eq!(b.d.assistant_asks_open(), 0, "{what}");
+        b.d.feed.flush().unwrap();
+        let feed = std::fs::read_to_string(b.d.paths.activity_log()).unwrap();
+        assert!(feed.contains("assistant_ask_retracted"), "{what}: the feed says so");
+        assert!(!feed.contains("for the crown alone"), "{what}: and keeps no words");
+    }
+}
+
+/// The binding is read again where the words actually leave the daemon: a
+/// switch or a crown that changed with no word of it to the asks still
+/// stops the frame at the bridge's poll. One whose binding stands is
+/// handed out.
+#[test]
+fn the_bridge_reads_the_binding_again_as_it_is_handed_the_frame() {
+    // The switch is off in the grant as it stands, and nothing said so.
+    let mut b = bed();
+    let (_, sid) = b.crowned();
+    let mut seat = b.connect_assistant("Claude", crown_on());
+    let id = b.unpolled(&mut seat, sid, "one");
+    let grants = &mut b.d.control.assistants.stored.grants;
+    grants.iter_mut().find(|g| g.id == seat.grant).unwrap().switches.crown = false;
+    assert!(b.polled(sid).is_empty(), "the frame is not handed out");
+    assert_eq!(b.d.modroad.unhanded(sid), 0);
+    assert!(b.sent_to(sid).is_empty());
+    assert!(b.d.assistant_ask_ended(id).unwrap().contains("turned off"));
+
+    // The crown is elsewhere, and its leaving ran no hook.
+    let mut b = bed();
+    let (_, sid) = b.crowned();
+    let mut seat = b.connect_assistant("Claude", crown_on());
+    let id = b.unpolled(&mut seat, sid, "two");
+    let next = b.ticket("Next crown", "");
+    b.d.board.crown = Some(next);
+    assert!(b.polled(sid).is_empty(), "the old crown's bridge is handed nothing");
+    assert!(b.d.assistant_ask_ended(id).unwrap().contains("crown moved"));
+
+    // The tick reads it too, before any poll.
+    let mut b = bed();
+    let (_, sid) = b.crowned();
+    let mut seat = b.connect_assistant("Claude", crown_on());
+    let id = b.unpolled(&mut seat, sid, "three");
+    let next = b.ticket("Next crown", "");
+    b.d.board.crown = Some(next);
+    b.d.assistant_ops_tick();
+    assert_eq!(b.d.modroad.unhanded(sid), 0, "the tick took the frame back");
+    assert!(b.d.assistant_ask_ended(id).unwrap().contains("crown moved"));
+
+    // Everything stands: the frame goes out, once.
+    let mut b = bed();
+    let (_, sid) = b.crowned();
+    let mut seat = b.connect_assistant("Claude", crown_on());
+    let id = b.unpolled(&mut seat, sid, "four");
+    let handed = b.polled(sid);
+    assert!(handed.len() == 1 && handed[0].contains("four"), "{handed:?}");
+    assert!(b.d.assistant_ask_ended(id).is_none());
+    // Handed to the mod, the words are past taking back: an ask that ends
+    // now ends, and the board owes them nothing more.
+    b.flip(&seat, Switch::Crown, false);
+    assert!(b.sent_to(sid).is_empty());
+    assert!(b.d.assistant_ask_ended(id).unwrap().contains("turned off"));
+}
+
+/// A handle is the crown's only once its session reported the words as its
+/// prompt. Before that, on the card, as an unhanded frame, or handed to the
+/// mod with no report, no handle is listed and no answer is taken, so the
+/// one answer is never spent on words the crown did not have.
+#[test]
+fn an_ask_the_crown_has_not_reported_lists_no_handle_and_takes_no_answer() {
+    let mut b = bed();
+    let (_, sid) = b.crowned();
+    let mut seat = b.connect_assistant("Claude", crown_on());
+    let id = b.unpolled(&mut seat, sid, "what is blocked?");
+    let words = b.sent_to(sid);
+    let handle = b.d.assistant_ask_handle(id).unwrap();
+    let early = |b: &mut Bed, seat: &mut Seat, when: &str| {
+        assert!(b.listed(sid).is_empty(), "{when}: no handle is listed");
+        let refused = err_of(b.crown_answers(sid, &handle, "an answer too early"));
+        assert!(refused.contains("has not reported"), "{when}: {refused}");
+        assert!(!b.ops_file().contains("an answer too early"), "{when}: nothing was kept");
+        assert_eq!(b.stands(seat, id).status, OpStatus::Queued, "{when}");
+    };
+    early(&mut b, &mut seat, "before the bridge polled");
+    // A receipt with no text confirms nothing while the frame is unhanded.
+    b.d.settle_prompt(sid, None, true);
+    early(&mut b, &mut seat, "a receipt ahead of the frame");
+    assert!(!b.polled(sid).is_empty());
+    early(&mut b, &mut seat, "handed to the mod, unreported");
+    // Another prompt in that session is not these words.
+    let road = b.d.board.session(sid).unwrap().road;
+    b.d.on_hook(prompt_frame(sid, road, "something the person typed"));
+    early(&mut b, &mut seat, "another prompt");
+
+    b.d.on_hook(prompt_frame(sid, road, &words));
+    assert_eq!(b.stands(&mut seat, id).status, OpStatus::Delivered);
+    assert_eq!(b.listed(sid), [handle.clone()]);
+    assert!(Bed::answered(&b.crown_answers(sid, &handle, "nothing is blocked")));
+    assert_eq!(b.stands(&mut seat, id).answer.as_deref(), Some("nothing is blocked"));
+}
+
+/// A session whose report of a prompt carries no text confirms an ask by
+/// the delivery's own receipt, once the words were handed to it.
+#[test]
+fn a_receipt_without_text_confirms_the_ask_its_delivery_carried() {
+    let mut b = bed();
+    let (_, sid) = b.crowned();
+    let mut seat = b.connect_assistant("Claude", crown_on());
+    let id = b.unpolled(&mut seat, sid, "one");
+    assert!(!b.polled(sid).is_empty());
+    b.d.settle_prompt(sid, None, true);
+    assert_eq!(b.stands(&mut seat, id).status, OpStatus::Delivered);
+}
+
+/// A wake of the crown already waits behind its worktree with the person's
+/// words. An assistant's ask never takes their place: it stays on the card,
+/// a second behind it in order, both `queued`, by the queue's own send and
+/// by a person's alike.
+#[test]
+fn words_waiting_with_a_wake_are_never_replaced_by_an_assistants() {
+    let mut b = bed();
+    let (crown, sid) = b.crowned();
+    let mut claude = b.connect_assistant("Claude", crown_on());
+    let mut other = b.connect_assistant("ChatGPT", crown_on());
+    b.asleep(crown, sid, &claude);
+    b.flip(&other, Switch::Starts, true);
+    b.waking(crown, sid, "the person's own words");
+    let first = uuid::Uuid::new_v4();
+    let second = uuid::Uuid::new_v4();
+    assert_eq!(b.asked(&mut claude, first, "from the first").status, OpStatus::Queued);
+    assert_eq!(b.asked(&mut other, second, "from the second").status, OpStatus::Queued);
+    let waiting = |b: &Bed| b.d.pending_resumes[0].prompt.clone().unwrap_or_default();
+    assert_eq!(waiting(&b), "the person's own words");
+    assert_eq!(b.card(), ["from the first", "from the second"]);
+    b.d.drain_queue();
+    let refused = err_of(b.d.send_queued_ask(crown));
+    assert!(refused.contains("being woken") && refused.contains("stay queued"), "{refused}");
+    assert_eq!(waiting(&b), "the person's own words");
+    assert!(b.d.pending_resumes[0].assistant.is_none());
+    assert_eq!(b.card(), ["from the first", "from the second"]);
+    for id in [first, second] {
+        let read = b.stands(if id == first { &mut claude } else { &mut other }, id);
+        assert_eq!(read.status, OpStatus::Queued, "{read:?}");
+        assert!(read.message.contains("card"), "{read:?}");
+    }
+}
+
+/// An assistant's own ask wakes the crown, and the wake waits. A second
+/// assistant's ask waits on the card behind it and replaces nothing; the
+/// person's own words for that wake take it, and the ask they replaced ends
+/// unsent.
+#[test]
+fn an_assistants_waiting_wake_keeps_its_words_until_the_persons_take_it() {
+    let mut b = bed();
+    let (crown, sid) = b.crowned();
+    let mut claude = b.connect_assistant("Claude", crown_on());
+    let mut other = b.connect_assistant("ChatGPT", crown_on());
+    b.asleep(crown, sid, &claude);
+    b.flip(&other, Switch::Starts, true);
+    b.reaping(sid);
+    let first = uuid::Uuid::new_v4();
+    assert_eq!(b.asked(&mut claude, first, "from the first").status, OpStatus::Queued);
+    assert!(b.d.queued.is_empty(), "the words left the card with the wake");
+    let ride = b.d.pending_resumes[0].assistant.clone().expect("the wake carries the ask");
+    assert!(ride.own_wake && ride.from.words == "from the first");
+    let waiting = b.d.pending_resumes[0].prompt.clone().unwrap();
+    assert!(waiting.contains("from the first"), "{waiting}");
+
+    let second = uuid::Uuid::new_v4();
+    assert_eq!(b.asked(&mut other, second, "from the second").status, OpStatus::Queued);
+    b.d.drain_queue();
+    assert_eq!(b.d.pending_resumes[0].prompt.as_deref(), Some(waiting.as_str()));
+    assert_eq!(b.card(), ["from the second"], "the later ask keeps its place on the card");
+    assert_eq!(b.stands(&mut claude, first).status, OpStatus::Queued);
+    assert_eq!(b.stands(&mut other, second).status, OpStatus::Queued);
+
+    // The person's own words for the sleeping crown take the wake.
+    let resp = b.d.prompt_sleeping(crown, "mine, first".into(), false, Ack::PROMPT);
+    assert!(matches!(resp, Response::Provisioning), "{resp:?}");
+    assert_eq!(b.d.pending_resumes[0].prompt.as_deref(), Some("mine, first"));
+    assert!(b.d.pending_resumes[0].assistant.is_none());
+    let over = b.stands(&mut claude, first);
+    assert_eq!(over.status, OpStatus::Expired, "{over:?}");
+    assert!(over.message.contains("other words took"), "{over:?}");
+    assert_eq!(b.card(), ["from the second"]);
+}
+
+/// A wake that waits with an assistant's words is the assistant's still
+/// when it is made: the grant, both switches, the crown and the ticket's
+/// policy are read again, and where one no longer stands no agent is woken
+/// and no words go in.
+#[test]
+fn a_waiting_wake_is_judged_again_before_it_is_made() {
+    type Change = (&'static str, fn(&mut Bed, &Seat, ulid::Ulid), &'static str);
+    let changes: [Change; 4] = [
+        ("starts off", |b, seat, _| b.flip(seat, Switch::Starts, false), "start agents"),
+        (
+            "the ticket waits for the keyboard",
+            |b, _, crown| {
+                b.d.board.ticket_mut(crown).unwrap().execution_policy =
+                    mesimon_core::board::ExecutionPolicy::OwnerOnly;
+            },
+            "keyboard",
+        ),
+        (
+            "the crown switch off in the grant",
+            |b, seat, _| {
+                let grants = &mut b.d.control.assistants.stored.grants;
+                grants.iter_mut().find(|g| g.id == seat.grant).unwrap().switches.crown = false;
+            },
+            "turned off",
+        ),
+        (
+            "the crown elsewhere",
+            |b, _, _| {
+                let next = b.ticket("Next crown", "");
+                b.d.board.crown = Some(next);
+            },
+            "crown moved",
+        ),
+    ];
+    for (what, change, why) in changes {
+        let mut b = bed();
+        let (crown, sid) = b.crowned();
+        let mut seat = b.connect_assistant("Claude", crown_on());
+        b.asleep(crown, sid, &seat);
+        b.reaping(sid);
+        let id = uuid::Uuid::new_v4();
+        assert_eq!(b.asked(&mut seat, id, "wake up").status, OpStatus::Queued, "{what}");
+        assert!(b.d.pending_resumes[0].assistant.is_some(), "{what}");
+        change(&mut b, &seat, crown);
+        b.replay();
+        assert!(b.d.pending_resumes.is_empty() && b.d.queued.is_empty(), "{what}");
+        assert!(b.sent_to(sid).is_empty() && !b.d.owed.contains_key(&sid), "{what}");
+        let rec = b.d.board.session(sid).unwrap();
+        assert_eq!(rec.state, SessionState::Sleeping, "{what}: no agent was woken");
+        let ended = b.d.assistant_ask_ended(id).unwrap_or_default();
+        assert!(ended.contains(why), "{what}: {ended:?}");
+    }
+
+    // Turning the switch off by hand, or the tick finding the start gone,
+    // takes the wake away before any replay.
+    for by_tick in [false, true] {
+        let mut b = bed();
+        let (crown, sid) = b.crowned();
+        let mut seat = b.connect_assistant("Claude", crown_on());
+        b.asleep(crown, sid, &seat);
+        b.reaping(sid);
+        let id = uuid::Uuid::new_v4();
+        assert_eq!(b.asked(&mut seat, id, "wake up").status, OpStatus::Queued);
+        if by_tick {
+            b.flip(&seat, Switch::Starts, false);
+            b.d.assistant_ops_tick();
+        } else {
+            b.flip(&seat, Switch::Crown, false);
+        }
+        assert!(b.d.pending_resumes.is_empty(), "by_tick {by_tick}: the wake is not made");
+        assert!(b.d.assistant_ask_ended(id).is_some(), "by_tick {by_tick}");
+    }
+
+    // A wake the person asked for too goes on without the words.
+    let mut b = bed();
+    let (crown, sid) = b.crowned();
+    let mut seat = b.connect_assistant("Claude", crown_on());
+    b.asleep(crown, sid, &seat);
+    b.reaping(sid);
+    let id = uuid::Uuid::new_v4();
+    assert_eq!(b.asked(&mut seat, id, "wake up").status, OpStatus::Queued);
+    b.d.cancel_pending_takeover(sid);
+    b.flip(&seat, Switch::Crown, false);
+    assert_eq!(b.d.pending_resumes.len(), 1, "the person's wake stands");
+    assert!(b.d.pending_resumes[0].prompt.is_none(), "without the assistant's words");
+    assert!(b.d.pending_resumes[0].assistant.is_none());
+}
+
+/// The day is read on every status and every replay, not only by the tick
+/// that drops what aged.
+#[test]
+fn a_day_old_ask_or_answer_reads_so_before_any_tick() {
+    let mut b = bed();
+    let (_, sid) = b.crowned();
+    let mut seat = b.connect_assistant("Claude", crown_on());
+    let answered = uuid::Uuid::new_v4();
+    let handle = b.delivered(&mut seat, sid, answered, "one");
+    assert!(Bed::answered(&b.crown_answers(sid, &handle, "kept a day")));
+    b.d.owed.clear();
+    let silent = uuid::Uuid::new_v4();
+    b.delivered(&mut seat, sid, silent, "two");
+    b.d.assistant_asks_age(DAY_AND_MORE);
+    let read = b.stands(&mut seat, answered);
+    assert_eq!((read.status, read.answer.as_deref()), (OpStatus::Answered, None), "{read:?}");
+    assert!(read.message.contains("kept for a day"), "{read:?}");
+    let over = b.stands(&mut seat, silent);
+    assert_eq!(over.status, OpStatus::Expired, "{over:?}");
+    let again = b.asked(&mut seat, answered, "one");
+    assert_eq!((again.status, again.answer.as_deref()), (OpStatus::Answered, None), "{again:?}");
+    let again = b.asked(&mut seat, silent, "two");
+    assert_eq!(again.status, OpStatus::Expired, "{again:?}");
+}
+
+/// A waiting wake whose binding stands is made, and the words parked for
+/// the pane that comes up are the assistant's still: an ask that ends
+/// before they go in takes them with it, by the person's switch or by the
+/// tick's own read.
+#[test]
+fn words_parked_for_a_woken_crown_are_taken_back_when_their_ask_ends() {
+    for by_tick in [false, true] {
+        let mut b = bed();
+        let (crown, sid) = b.crowned();
+        let mut seat = b.connect_assistant("Claude", crown_on());
+        b.asleep(crown, sid, &seat);
+        b.reaping(sid);
+        let id = uuid::Uuid::new_v4();
+        assert_eq!(b.asked(&mut seat, id, "wake up").status, OpStatus::Queued);
+        b.replay();
+        assert_eq!(b.d.board.session(sid).unwrap().state, SessionState::Spawning);
+        let parked = b.d.owed[&sid].parked.clone().expect("parked for the pane");
+        assert!(parked.text.contains("wake up"), "{}", parked.text);
+        assert_eq!(b.d.owed[&sid].assistant, Some((seat.grant, id)), "the assistant's still");
+        assert_eq!(b.stands(&mut seat, id).status, OpStatus::Queued);
+        assert!(b.listed(sid).is_empty(), "no handle before the session reports the words");
+
+        if by_tick {
+            let grants = &mut b.d.control.assistants.stored.grants;
+            grants.iter_mut().find(|g| g.id == seat.grant).unwrap().switches.crown = false;
+            b.d.assistant_ops_tick();
+        } else {
+            b.flip(&seat, Switch::Crown, false);
+        }
+        assert!(!b.d.owed.contains_key(&sid), "by_tick {by_tick}: the parked words are gone");
+        let ended = b.d.assistant_ask_ended(id).unwrap_or_default();
+        assert!(ended.contains("turned off"), "by_tick {by_tick}: {ended:?}");
+    }
 }
