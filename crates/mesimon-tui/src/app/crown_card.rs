@@ -86,7 +86,7 @@ impl App {
     }
 
     /// Put the cursor on the card, where there is one.
-    pub(super) fn to_crown_card(&mut self) -> bool {
+    pub(super) fn enter_crown_card(&mut self) -> bool {
         let Some((ci, row)) = self.crown_card_row() else { return false };
         (self.cursor_col, self.cursor_row) = (ci, Some(row));
         true
@@ -97,7 +97,7 @@ impl App {
     pub(super) fn down_to_crown_card(&mut self) -> bool {
         let Some((ci, row)) = self.crown_card_row() else { return false };
         let last = self.cursor_row.map_or(0, |r| r + 1) == row;
-        ci == self.cursor_col && last && self.to_crown_card()
+        ci == self.cursor_col && last && self.enter_crown_card()
     }
 
     /// After a key or a click: did it bring the cursor here?

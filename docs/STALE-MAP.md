@@ -71786,3 +71786,14 @@ once more: nothing recorded it. While the card shimmers, a board at rest redraws
 - **A folded column is passed over** in `Board::crown_spot`, so the card, and the crown it makes,
   go to the first open column that takes new tickets.
 - At 60×20 START HERE drops the blanks between its examples and wraps them: all three, whole.
+
+## Prepare v0.1.0-beta.32 (T-2082, 2026-12-24)
+
+The stable notes cover T-2076 to T-2079 and T-2081, everything since beta.31. No state-file
+schema moved: `had_crown` in `columns.toml`, `title_opened` on a session and `crown_card` in
+`prefs.json` are optional fields. The notes name one known limitation, T-2076's: on a Claude Team
+or Enterprise account an answer read inside a running turn has no receipt, so its hand can read
+`delivery unknown`.
+
+Pre-bump Clippy failed on `wrong_self_convention` for the crown card's `to_crown_card(&mut self)`.
+It is `enter_crown_card` now, with no behaviour change, and Clippy passed after it.

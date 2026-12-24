@@ -10,6 +10,74 @@ A heading whose version ends `unstable.N` is an unstable build's. A stable
 release's notes cover every unstable build before it, and a stable build's
 `Release notes` list stable releases alone.
 
+## v0.1.0-beta.32 — 2026-12-24
+
+### Upgrade
+
+- **No state-file format changes.** Existing boards open as they are.
+- **A board whose crown was removed before this update shows the new
+  `Add a crown` card.** Press `d` twice on it to delete it.
+
+### Added
+
+- **Add a crown from the board.** Boards that haven’t had a crown show an
+  `Add a crown` card. Select it and press `Enter` to create a crowned
+  ticket named `Crown`. Press `d` twice to delete the card from every
+  board on this computer. It isn’t shown in table view or when space is
+  short.
+- **Press `Ctrl+O` with no ticket selected to create a crown.** This
+  works in an empty column when the board has no crown, including after
+  you delete the card.
+- **A new crown’s page suggests what to ask.** `START HERE` explains what
+  a crown does and offers three example prompts. Choose one with the up
+  and down arrows or a click and edit it. Nothing is sent until you press
+  `Enter`.
+- **A new crown can introduce itself.** Press `Enter` on `+ agent session`
+  without writing a prompt. The agent says what it can do and asks what
+  you want. This applies while the ticket is still named `Crown` and has
+  no notes.
+
+### Changed
+
+- **Starting an agent from the ticket page keeps you on the page.** Press
+  `Enter` on `+ agent session` to start it, then `Enter` on its row to
+  open the session. Starting an agent from the board still opens it.
+- **The ticket page shows when a new agent is waiting for its first
+  prompt.** It reads `title typed, unsent` while the title sits in the
+  agent’s prompt box, or `nothing sent yet`.
+- **Cards distinguish three outcomes for prompts you send.**
+  `sent ∙ after its turn` means Claude Code holds the prompt until the
+  current turn ends. `prompt unconfirmed` means it was sent but nothing
+  confirms the agent took it. `prompt not sent` means it never went in,
+  and is the only one marked as needing you. Previously, a prompt that
+  had been sent could still read `queued ∙ sending`.
+
+### Fixed
+
+- **Answers to raised hands reach a Claude agent while it’s working.**
+  They previously waited for the agent to become idle, which could take
+  a long time on a busy crown. Several answers arrive one after another
+  in the order you gave them. Codex and agy agents still receive answers
+  when their turn ends.
+- **The crown’s count of waiting messages includes answers still on
+  their way to an agent.** It could previously read zero while answers
+  were waiting.
+- **Messages to a linked board report what happened when that board is
+  slow.** The crown could previously see an unknown result for a message
+  that had arrived. If the other board hasn’t taken the message in time,
+  it is withdrawn and the crown can send it again. Both boards need this
+  version.
+- **agy agents in the shared checkout follow your saved “always allow”
+  rules.** Previously only agents in worktrees did when they had
+  mesimon’s board tools.
+
+### Known limitation
+
+- **On a Claude Team or Enterprise account, an answer given while the
+  agent is working can read `delivery unknown` after it arrives.** Check
+  the agent’s session before resending. The next answer waits up to 30
+  seconds.
+
 ## v0.1.0-beta.31 — 2026-12-24
 
 ### Upgrade

@@ -6040,7 +6040,7 @@ impl App {
         }
         self.clamp_cursor();
         if on_crown_card {
-            self.to_crown_card();
+            self.enter_crown_card();
         }
         self.settle_header();
         self.watch_join();
@@ -7964,7 +7964,7 @@ impl App {
         self.person(|app| {
             app.leave_pending_create();
             app.header_focus = false;
-            app.to_crown_card();
+            app.enter_crown_card();
             Ok(())
         })
     }
