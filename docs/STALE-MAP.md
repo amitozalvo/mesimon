@@ -71494,3 +71494,16 @@ promised the phone's copy: it follows the shelf and the assistant's own offline 
 
 **Laws kept.** The one amber is the `!` of a waiting assistant, swept on every page and flavour. A
 license key is stars. No page cuts a sentence, down to 60 by 20.
+
+## Prepare v0.1.0-beta.31 (T-2075, 2026-12-24)
+
+The stable notes cover both beta.30 unstable builds and the changes through
+`ad6f6a28`. Two details supersede unstable.2. New assistant connections allow
+notes by default, while saved permissions stay as chosen. The helper formats
+alone no longer describe the upgrade. An unconfirmed assistant answer needs
+`ticket.toml` schema 11 so an older writer cannot lose its origin. The optional
+`on_ticked` rule leaves the columns schema unchanged.
+
+Pre-bump Clippy passed after `1527553f`. The focus request boxes the pending
+command, assistant offers keep their pairing-time and grant ordering, and the
+hand guard and test assertions keep their original conditions.

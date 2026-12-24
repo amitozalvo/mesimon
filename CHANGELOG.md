@@ -10,6 +10,170 @@ A heading whose version ends `unstable.N` is an unstable build's. A stable
 release's notes cover every unstable build before it, and a stable build's
 `Release notes` list stable releases alone.
 
+## v0.1.0-beta.31 — 2026-12-24
+
+### Upgrade
+
+- **Existing boards open without a manual migration.** Mesimon preserves
+  older files. Earlier builds skip files with a newer schema and leave
+  them untouched.
+- **Helpers use new file formats.** Definitions use `columns.toml` schema
+  13, notes and raised hands use `ticket.toml` schema 10 and queued
+  requests use `queue.json` schema 9. When tracking helpers,
+  `sessions.json`, `crown.json` and `team.json` use schema 5.
+- **A ticket with an unconfirmed assistant answer uses `ticket.toml`
+  schema 11.** Older builds skip that ticket while the answer is pending.
+  New files for assistant connections, assistant activity and merge
+  recovery start at schema 1.
+
+### Remote Control and assistants
+
+- **Remote Control guides you through setup one step at a time.** Choose
+  **Set up your phone** or **Connect an assistant** to turn it on for
+  this board. The phone’s QR code now fits an 80 × 24 terminal.
+- **Connect an AI assistant you already chat with.** Add
+  `https://remote.mesimon.dev/mcp` as a connector and sign in with the
+  board’s code. On the board, type or paste the three five-letter words
+  from your chat and press `Enter`.
+- **Give the same assistant access to another board on this Mac.** Choose
+  it under **Connect an assistant** and press `Enter` once. Each board
+  has its own permissions and **Disconnect**.
+- **A connected assistant can read cards and file tickets in its name.**
+  New connections also let it read notes, descriptions and agents’ latest
+  lines by default. You can turn this off. Existing connections keep
+  their settings.
+- **Four permissions are off by default.** You can let the assistant
+  keep an offline copy, start up to three agents at once, exchange
+  messages with the crown or answer the crown’s hands on your behalf.
+- **Your own answer takes priority over a waiting assistant answer.**
+  The crown sees which assistant answered. The assistant can’t see
+  pictures on a hand, answer other agents’ hands or approve board setup
+  proposals.
+- **Assistant connections lack end-to-end encryption.** The Remote
+  Control service can read requests and replies while handling them,
+  and the assistant’s maker receives them. Your phone’s separate
+  connection stays end-to-end encrypted.
+- **Approve long agy commands from your phone.** The card handles wrapped,
+  shortened and multi-line commands and tells you when a command runs
+  outside agy’s sandbox.
+- **Chat stays in place while you answer a hand.** Wide screens show
+  the hand’s details, and dragging with a mouse selects text in chats
+  and notes. Messages waiting to send wrap inside their bubbles.
+- **The crown stays in your phone’s Inbox** after an hour of inactivity.
+- **Pictures survive a failed note save on your phone.** Tap **Edit**
+  to get the pictures and text back.
+
+### Helpers and agents
+
+- **Run helpers alongside a ticket’s agent.** Define a name and prompt
+  in **Settings › Agents › Helpers**. On the ticket page, select the
+  helper’s `+` row, choose a tier with `Ctrl+R` and press `Enter` to start
+  or `Shift+Enter` to add instructions. No helpers come preconfigured.
+- **Helpers share the ticket folder and keep separate conversations.**
+  Each uses its provider’s file permissions, edits only its own notes
+  and can’t move the ticket. Its checklists and pull requests stay off
+  the card. The card names helpers working or needing attention.
+- **Answer a helper’s questions in your phone’s Inbox.** Send other
+  messages to the helper from the computer. The crown can propose
+  helpers for your approval, start them and ask them for work. Messages
+  from the crown to helpers you started wait for you to send them.
+- **Helper replies, retries and notes stay with the right agent.** After
+  a restart the crown learns when a Codex helper finished. A helper’s
+  open agy menu now explains why its message field is unavailable.
+- **Press `x` on the board to put the agent and helpers to sleep.** Waking
+  the ticket wakes its own agent alone. Put helpers to sleep before
+  archiving or snoozing.
+- **See why an agent crashed.** The ticket page shows its exit status or
+  signal and how many agents exited with it. The crown hears about idle
+  worker crashes and gets one report after a restart, including workers
+  that had background tasks running.
+- **Resume a crashed agent with `Enter` on its row.** The ticket page no
+  longer offers dismissal. Duplicate the ticket to start fresh.
+- **agy reviews can resume when you wake an agent.** Mesimon recovers a review
+  when it can identify the request. If a review still blocks a session
+  the crown started, the crown can use `/clear` when no request is
+  available.
+- **agy error reports now distinguish server errors, invalid requests
+  and missing models.**
+- **Start agents on imported tickets yourself.** The crown can no longer
+  start or wake them.
+
+### Tickets and checklists
+
+- **Track other tickets in a Summary checklist.** Write a ticket key
+  alone after a checkbox, as in `- [ ] T-42`. The board and phone show
+  its title and tick the box when it’s archived or in a column with
+  **Needs merged branch**. If no column requires a merge, the last
+  column counts. Reopening the ticket reopens its box.
+- **Open a linked ticket with `Ctrl+J` then `Enter` on its row.** Add
+  words after a key to keep that checkbox manual.
+- **Move a ticket when its last Summary box is ticked.** Set **Last box
+  ticked** in the column settings (`on_ticked`). New kanban boards move
+  these tickets from REVIEW to DONE. Existing boards keep their rules.
+  The last box must be ticked in that column. Active agents and raised
+  hands delay the move. Open pull requests and unmerged branches still
+  follow the merge rules.
+- **The crowned ticket stays in the column you choose.** Automatic moves
+  resume when you remove the crown.
+- **Choose what to copy when duplicating a ticket.** Press `y` on a card
+  or table row and edit the title. **Notes** copies the description,
+  notes and saved attachments by default. Check **Worktree** to copy
+  committed work onto independent branches. The agent and uncommitted
+  changes stay on the original.
+- **Delete, archive or snooze tickets from the board.** On the ticket
+  page, press `d` on a note to see its name and `d` again to delete it.
+  Changing selection cancels a pending confirmation.
+- **Ticket terminals stay private.** Press `x` on the `!` terminal’s row
+  after its jobs finish to close it before archiving, snoozing or
+  deleting the ticket. `Shift+Enter` copies output into an agent draft.
+  Shell sharing with the crown and `MESIMON_TICKET_SHELLS` are gone.
+  Opening a board terminal leaves ticket terminals running.
+
+### Reading, writing and raised hands
+
+- **`Tab` switches instantly between the ticket page and full screen,**
+  even in long conversations. Use `h` and `l` or the left and right
+  arrows to jump between your messages, and up and down to move between
+  waiting hands. Open a hand with `Enter` then press `Tab` to expand it.
+- **Lower a hand marked `delivery unknown` without resending.** Choose
+  **Lower the hand** on the computer. The asking agent can also withdraw
+  it. The phone’s recovery options are unchanged.
+- **`Ctrl+G` opens your editor on a selected note or in the note reader.**
+  It also works for answers, questions back and notes on a raised hand.
+  Notes save when you leave the editor. Answers wait for `Enter`.
+- **Saving warns you if someone changed the note.** Your draft stays
+  open. Press `Ctrl+S` again to overwrite the newer version. A note
+  you’re writing on a hand also survives the hand closing.
+- **Long prompts wrap to six rows** on the ticket page. Written answers
+  and questions back wrap to five. Hands display Markdown tables, links
+  and emphasis, and setup proposals show long values in full.
+- **Codex plans stay whole up to 32 KB.** Longer plans from Codex or
+  Claude Code now say when they’ve been cut.
+- **The ticket page shows one cost figure for the selected period.**
+  The board title flags a temporary switch to all-time costs.
+- **Long lists keep the selection in view.** This includes tiers, boards,
+  the ticket terminal and the offer to start an agent.
+- **Hebrew text stays inside its card in iTerm2.**
+- **A space before a shell command’s `!` no longer hides the red `!`.**
+- **Prompts can quote Git conflict markers.** Mesimon preserves quoted
+  examples and detects unresolved conflicts inside `columns.toml` prompts.
+
+### Merges and deployments
+
+- **Keep using the board while a branch merges.** Mesimon finishes
+  recording interrupted merges on restart. When closing a Claude Code
+  session that uses the mod, it waits up to ten seconds for confirmation
+  that the merge notice arrived.
+- **Set a pull request aside with `Ctrl+H`.** Select it and press `x`
+  twice. The ticket can move on once its remaining pull requests merge
+  or deploy. Press `x` again to restore it.
+- **See why a merged ticket is still waiting.** The ticket page names
+  the outstanding pipeline or deployment. Deployment columns skip
+  repositories without that environment.
+- **The crown watches until the last pull request closes.** It hears
+  about each merge once, subsequent deployments and failed pipelines,
+  including a retried job that fails again.
+
 ## v0.1.0-beta.30.unstable.2 — 2026-12-23
 
 ### Upgrade
