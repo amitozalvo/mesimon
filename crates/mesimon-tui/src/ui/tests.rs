@@ -13805,6 +13805,65 @@ fn golden_assistants_dialog() {
     assert!(rows.iter().any(|r| matches!(r, SharingRow::AssistantRevoke(_))), "still its way out");
 }
 
+/// An assistant connected on another board of this Mac (T-2072): one, the
+/// question with where it is under it; several, a line each. Before the new
+/// assistant's rows, whose switches the press sends.
+#[test]
+fn golden_assistant_offers() {
+    use mesimon_core::assistant::Offer;
+    let mut app = app_graphite(fixture_archived());
+    app.mesophon_available = true;
+    app.team.device = crate::app::shared_team_fixture().device;
+    app.mesophon_dialog = true;
+    app.assistant_dialog = true;
+    let now = mesimon_core::clock::now_ms();
+    let offer = |connection: &str, boards: &[&str], asked_min: u64| Offer {
+        connection: connection.into(),
+        name: "Claude".into(),
+        boards: boards.iter().map(|b| b.to_string()).collect(),
+        last_asked_ms: Some(now - asked_min * 60_000),
+    };
+    app.control = mesimon_core::mesophon::Info {
+        enabled: true,
+        connected: true,
+        assistant_offers: vec![offer("c1", &["mesimon"], 12)],
+        ..Default::default()
+    };
+    let at = |app: &App| {
+        app.sharing_rows().iter().position(|r| matches!(r, SharingRow::AssistantOffer(_))).unwrap()
+    };
+    app.mode = Mode::Sharing { idx: at(&app), editing: None, armed: false };
+    let lines = render(&app, 80, 24);
+    for line in [
+        "ALREADY ON THIS MAC",
+        "Claude is already connected on this Mac. Turn it on here? ",
+        "on mesimon ∙ last asked 12 min ago",
+        "NEW ASSISTANT",
+        "Make a pairing code",
+    ] {
+        assert!(lines.iter().any(|l| l.contains(line)), "{line}: {lines:?}");
+    }
+    assert!(lines.iter().any(|l| l.contains("turn on")), "Enter's word: {lines:?}");
+    let cut: Vec<&String> = lines.iter().filter(|l| l.contains("~ │")).collect();
+    assert!(cut.is_empty(), "a row is cut: {cut:?}");
+    golden("assistant_offer_80x24", &lines);
+
+    app.control.assistant_offers =
+        vec![offer("c1", &["mesimon", "simbly"], 12), offer("c2", &["notedly"], 3 * 24 * 60)];
+    app.mode = Mode::Sharing { idx: at(&app), editing: None, armed: false };
+    let lines = render(&app, 80, 24);
+    for line in [
+        "Claude ∙ on mesimon, simbly ∙ last asked 12 min ago ",
+        "Claude ∙ on notedly ∙ last asked 3 d ago ",
+        "already connected on this Mac ∙ no new code",
+    ] {
+        assert!(lines.iter().any(|l| l.contains(line)), "{line}: {lines:?}");
+    }
+    let cut: Vec<&String> = lines.iter().filter(|l| l.contains("~ │")).collect();
+    assert!(cut.is_empty(), "a row is cut: {cut:?}");
+    golden("assistant_offers_80x24", &lines);
+}
+
 /// A connected assistant's line is never cut: whole where it fits the row,
 /// and where its switches make it longer, the name and when it last asked
 /// on the row and the switches under the list (found by the walk at 80×24).

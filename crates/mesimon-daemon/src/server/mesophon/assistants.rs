@@ -21,6 +21,7 @@ use mesimon_core::assistant::{
     self as wire, Card, Needs, NoteLine, Refusal, Row, Stage, State, Switch, Switches,
 };
 
+mod attach;
 mod operations;
 
 const FILE: &str = "assistants.json";
@@ -43,6 +44,8 @@ const OFFLINE_EVERY: Duration = Duration::from_secs(30);
 const ASKED_SAVE_MS: u64 = 60_000;
 /// The slot name of an assistant's offline board: never a phone's `board`.
 pub(super) const OFFLINE_SLOT: &str = "assistant:board";
+/// The most disconnected devices kept until the relay says it forgot them.
+const OWED_KEPT: usize = 256;
 
 /// One assistant on this board: its device key for this board, the id and
 /// name it is known by, and what the person allowed it.
@@ -72,6 +75,27 @@ pub(in crate::server) struct AssistantGrant {
     /// Wrong words typed at the Mac so far.
     #[serde(default)]
     tries: u8,
+    /// The connection this grant was turned on under (T-2072), on a board
+    /// that took it from another board of this Mac with one press. Empty on
+    /// a grant paired with a code, which is its own (`effective_connection`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    connection: String,
+}
+
+/// The connection a grant belongs to (T-2072): the one it was turned on
+/// under, and for a grant paired with a code, itself. Typing three words
+/// mints nothing, so a grant from before reads the same.
+fn effective_connection(g: &AssistantGrant) -> String {
+    if g.connection.is_empty() {
+        g.id.to_hex()
+    } else {
+        g.connection.clone()
+    }
+}
+
+/// A connection id as this build writes one: a grant's hex id.
+fn connection_reads(text: &str) -> bool {
+    (1..=64).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
 /// A grant as the file holds it: every field may be absent, so one entry
@@ -100,6 +124,8 @@ struct Entry {
     last_asked_ms: u64,
     #[serde(default)]
     tries: u8,
+    #[serde(default)]
+    connection: String,
 }
 
 impl Entry {
@@ -127,6 +153,11 @@ impl Entry {
             paired_ms: self.paired_ms,
             last_asked_ms: self.last_asked_ms,
             tries: self.tries,
+            connection: if connection_reads(&self.connection) {
+                self.connection
+            } else {
+                String::new()
+            },
         })
     }
 }
@@ -147,6 +178,8 @@ struct Read {
     names: BTreeMap<String, String>,
     #[serde(default)]
     owed: Vec<serde_json::Value>,
+    #[serde(default)]
+    board_name: String,
 }
 
 impl Read {
@@ -176,6 +209,7 @@ impl Read {
             grants,
             names,
             owed: self.owed.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect(),
+            board_name: self.board_name,
         }
     }
 }
@@ -196,9 +230,15 @@ struct Saved {
     /// keeps its name after it is unpaired.
     #[serde(default)]
     names: BTreeMap<String, String>,
-    /// Devices revoked whose shorter list the relay has not taken yet.
+    /// Devices revoked whose shorter list the relay has not taken yet; to
+    /// a relay that forgets a disconnected board (T-2072), until it says it
+    /// forgot them.
     #[serde(default)]
     owed: Vec<DeviceId>,
+    /// This board's name as an assistant is told it, for the offer another
+    /// board of this Mac draws (T-2072). Written at every save.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    board_name: String,
 }
 
 struct Connection {
@@ -248,6 +288,8 @@ pub(in crate::server) struct Assistants {
     asked_saved: Option<Instant>,
     /// What assistants filed and started, and the seats their starts hold.
     ops: operations::Operations,
+    /// An assistant on one more board of this Mac (T-2072).
+    attach: attach::Attach,
 }
 
 impl Assistants {
@@ -260,6 +302,42 @@ impl Assistants {
         self.in_flight_owed.clear();
         self.copies.clear();
         self.copy_next = None;
+        // A press the relay may have taken with its answer lost (T-2072):
+        // nothing is saved for it, and the relay is told to forget it.
+        if let Some(device) = self.attach.dropped() {
+            self.owe(device);
+            self.unsaved = true;
+        }
+        self.attach.listed = false;
+    }
+
+    /// The relay is to forget `device` on this board.
+    fn owe(&mut self, device: DeviceId) {
+        let owed = &mut self.stored.owed;
+        if !owed.contains(&device) {
+            owed.push(device);
+        }
+        if owed.len() > OWED_KEPT {
+            let over = owed.len() - OWED_KEPT;
+            owed.drain(..over);
+        }
+    }
+
+    /// Keep a new grant's name for what it writes, the oldest unpaired
+    /// names making room.
+    fn remember(&mut self, g: &AssistantGrant) {
+        self.stored.names.insert(g.assistant.clone(), g.name.clone());
+        while self.stored.names.len() > NAMES_KEPT {
+            // Ids are ULIDs: the first is the oldest pairing. One still
+            // connected keeps its name however old it is.
+            let held = |id: &String| {
+                *id == g.assistant || self.stored.grants.iter().any(|o| o.assistant == *id)
+            };
+            let Some(oldest) = self.stored.names.keys().find(|id| !held(id)).cloned() else {
+                break;
+            };
+            self.stored.names.remove(&oldest);
+        }
     }
 }
 
@@ -329,6 +407,7 @@ impl Daemon {
         self.assistants_bind();
         self.assistants_expire(mesimon_core::clock::now_ms());
         self.assistant_ops_start();
+        self.assistants_pointer_sync();
     }
 
     /// Grants made under another Remote Control board or host key are
@@ -350,6 +429,8 @@ impl Daemon {
         a.stored.owed.clear();
         a.copies.clear();
         a.code = None;
+        // A press in flight was for the board that is gone.
+        a.attach.dropped();
         (a.stored.board, a.stored.host) = (now.map(|n| n.0), now.map(|n| n.1));
         self.assistants_drop_connections(None);
         self.assistant_cancel_starts(None);
@@ -361,11 +442,13 @@ impl Daemon {
     }
 
     fn assistants_save(&mut self) {
-        let a = &mut self.control.assistants;
-        if a.barred {
+        if self.control.assistants.barred {
             return;
         }
+        let board_name = self.assistant_board_name();
+        let a = &mut self.control.assistants;
         a.stored.schema = SCHEMA;
+        a.stored.board_name = board_name;
         let saved = serde_json::to_string(&a.stored).ok().is_some_and(|text| {
             store::write_atomic(&self.paths.state_dir.join(FILE), &text, 0o600).is_ok()
         });
@@ -373,6 +456,7 @@ impl Daemon {
         if saved {
             a.asked_dirty = false;
             a.asked_saved = Some(Instant::now());
+            self.assistants_pointer_sync();
         }
     }
 
@@ -513,11 +597,17 @@ impl Daemon {
     /// The relay took the list in flight: an assistant it lists is welcomed,
     /// and a revocation it left out is cleared there.
     pub(super) fn assistants_published(&mut self, served: Option<&[DeviceId]>) {
+        // A relay that forgets a disconnected board says so itself
+        // (`Forgotten`, T-2072): its taking a shorter list clears nothing.
+        let forgets = self.control.attach_relay;
         let a = &mut self.control.assistants;
+        a.attach.listed = true;
         let listed = std::mem::take(&mut a.in_flight);
         let cleared = std::mem::take(&mut a.in_flight_owed);
         let before = a.stored.owed.len();
-        a.stored.owed.retain(|d| !cleared.contains(d));
+        if !forgets {
+            a.stored.owed.retain(|d| !cleared.contains(d));
+        }
         let changed = a.stored.owed.len() != before;
         let waiting = std::mem::take(&mut a.welcomes);
         let (answered, waiting): (Vec<_>, Vec<_>) =
@@ -539,6 +629,35 @@ impl Daemon {
         if changed || !refused.is_empty() {
             self.assistants_save();
             self.broadcast();
+        }
+        self.assistants_forget_send();
+    }
+
+    /// Tell a relay that forgets a disconnected board (T-2072) which
+    /// devices this board dropped. Sent after each list it takes and at
+    /// each drop, until it names them back.
+    pub(super) fn assistants_forget_send(&mut self) {
+        if !self.attach_live() {
+            return;
+        }
+        let owed = &self.control.assistants.stored.owed;
+        if owed.is_empty() {
+            return;
+        }
+        let devices = owed.iter().take(control::FORGET_MAX).copied().collect();
+        self.control.send(Wire::Forget { devices });
+    }
+
+    /// The relay forgot these devices on this board: nothing is owed it
+    /// for them.
+    pub(super) fn assistants_forgotten(&mut self, devices: &[DeviceId]) {
+        let a = &mut self.control.assistants;
+        let before = a.stored.owed.len();
+        a.stored.owed.retain(|d| !devices.contains(d));
+        if a.stored.owed.len() != before {
+            self.assistants_save();
+            // More than one frame's worth was owed.
+            self.assistants_forget_send();
         }
     }
 
@@ -604,9 +723,7 @@ impl Daemon {
         let Some(at) = a.stored.grants.iter().position(|g| g.id == grant) else { return false };
         let g = a.stored.grants.remove(at);
         a.copies.remove(&grant);
-        if !a.stored.owed.contains(&g.device) {
-            a.stored.owed.push(g.device);
-        }
+        a.owe(g.device);
         // Its starts that have not launched go with it (T-2050); an agent
         // already running keeps going. Its words to the crown still unsent
         // go too, and every answer kept for it (T-2062).
@@ -674,16 +791,28 @@ impl Daemon {
             self.assistants_save();
         }
         self.assistants_copy_tick();
+        self.assistants_attach_tick();
     }
 
     /// Remote Control was turned off: its board is gone, and every grant
     /// made under it with it. The names stay.
     pub(super) fn assistants_disabled(&mut self) {
         self.assistants_drop_connections(None);
-        let a = &mut self.control.assistants;
-        if a.barred {
+        if self.control.assistants.barred {
             return;
         }
+        // The relay drops each of them from its sign-in now, where it does
+        // (T-2072): after this the board and its list are gone.
+        if self.attach_live() {
+            let a = &self.control.assistants.stored;
+            let devices: Vec<DeviceId> =
+                a.grants.iter().map(|g| g.device).chain(a.owed.iter().copied()).collect();
+            for devices in devices.chunks(control::FORGET_MAX) {
+                self.control.send(Wire::Forget { devices: devices.to_vec() });
+            }
+        }
+        let a = &mut self.control.assistants;
+        a.attach.dropped();
         a.stored.grants.clear();
         a.stored.owed.clear();
         (a.stored.board, a.stored.host) = (None, None);
@@ -728,6 +857,9 @@ impl Daemon {
                     switches,
                 });
                 self.control_publish();
+            }
+            LocalAction::AssistantAttach { connection, switches } => {
+                self.assistant_attach(&connection, switches)?;
             }
             LocalAction::AssistantCancel => {
                 if self.control.assistants.code.take().is_some() {
@@ -953,19 +1085,9 @@ impl Daemon {
                 paired_ms: mesimon_core::clock::now_ms(),
                 last_asked_ms: 0,
                 tries: 0,
+                connection: String::new(),
             };
-            a.stored.names.insert(g.assistant.clone(), g.name.clone());
-            while a.stored.names.len() > NAMES_KEPT {
-                // Ids are ULIDs: the first is the oldest pairing. One still
-                // connected keeps its name however old it is.
-                let held = |id: &String| {
-                    *id == g.assistant || a.stored.grants.iter().any(|o| o.assistant == *id)
-                };
-                let Some(oldest) = a.stored.names.keys().find(|id| !held(id)).cloned() else {
-                    break;
-                };
-                a.stored.names.remove(&oldest);
-            }
+            a.remember(&g);
             a.stored.owed.retain(|d| *d != device);
             a.stored.grants.push(g.clone());
             self.assistants_save();

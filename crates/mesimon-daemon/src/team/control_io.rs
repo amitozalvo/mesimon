@@ -13,9 +13,10 @@ use tungstenite::Message;
 
 pub enum Event {
     /// The browser origin, whether this relay keeps mail for the host while
-    /// it is away (T-497), and whether it keeps a shelf for each paired
-    /// browser (T-698).
-    Online(String, bool, bool),
+    /// it is away (T-497), whether it keeps a shelf for each paired
+    /// browser (T-698), and whether it puts an assistant on one more board
+    /// of its Mac (T-2072).
+    Online(String, bool, bool, bool),
     Offline,
     Frame(Wire),
 }
@@ -77,6 +78,13 @@ fn run(device: DeviceFile, rx: Receiver<Wire>, report: &impl Fn(Event) -> bool) 
         client.call(device.credential.as_ref(), Request::ControlShelf),
         Ok(Response::ControlShelf { version: 1 })
     );
+    // And for an assistant on one more board (T-2072): a relay from before,
+    // or one that serves no assistant, is sent neither an `Attach` nor a
+    // `Forget`.
+    let attach = matches!(
+        client.call(device.credential.as_ref(), Request::ControlAttach),
+        Ok(Response::ControlAttach { version: 1 })
+    );
     let mut ws = client.control_socket(&origin).map_err(|_| ())?;
     let auth = Auth { credential: device.credential, register: None };
     ws.send(Message::Text(serde_json::to_string(&auth).map_err(|_| ())?.into())).map_err(|_| ())?;
@@ -85,7 +93,7 @@ fn run(device: DeviceFile, rx: Receiver<Wire>, report: &impl Fn(Event) -> bool) 
         return Err(());
     }
     ws.get_mut().set_read_timeout(Some(Duration::from_millis(100))).map_err(|_| ())?;
-    if !report(Event::Online(origin, mail, shelf)) {
+    if !report(Event::Online(origin, mail, shelf, attach)) {
         return Err(());
     }
     let (mut heard, mut pinged) = (Instant::now(), Instant::now());

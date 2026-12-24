@@ -595,6 +595,9 @@ pub(super) struct Control {
     mail: bool,
     /// This relay keeps a shelf for each paired browser (T-698).
     pub(super) shelf_relay: bool,
+    /// This relay puts an assistant on one more board of its Mac, and
+    /// forgets a board its Mac disconnected (T-2072).
+    pub(super) attach_relay: bool,
     /// What this host left there, and what goes next.
     pub(super) shelf: super::shelf::Shelf,
     error: Option<String>,
@@ -789,6 +792,7 @@ impl Control {
             online: false,
             mail: false,
             shelf_relay: false,
+            attach_relay: false,
             shelf: Default::default(),
             error: None,
             retry: Instant::now(),
@@ -1124,6 +1128,9 @@ impl Daemon {
             assistant_hold: self.assistants_hold().map(str::to_owned),
             assistant_code_switches: self.assistant_code_switches(),
             assistant_names: self.assistant_names(),
+            assistant_offers: self.assistant_offers(),
+            assistant_attaching: self.assistant_attaching(),
+            assistant_attach_refusal: self.assistant_attach_refusal(),
         }
     }
     pub(super) fn control_local(&mut self, action: LocalAction) -> Response {
@@ -1135,7 +1142,12 @@ impl Daemon {
             return Response::Mesophon { info: self.control_info() };
         }
         match action {
-            LocalAction::Status => return Response::Mesophon { info: self.control_info() },
+            LocalAction::Status => {
+                // The dialog was opened: what this Mac's other boards hold
+                // is read again (T-2072), which no broadcast does.
+                self.assistant_anchors_refresh();
+                return Response::Mesophon { info: self.control_info() };
+            }
             LocalAction::HandInputPermit { session, generation, dispatch } => {
                 let matches = self.board.session(session).is_some_and(|s| {
                     s.codex_generation == Some(generation) && s.codex_dispatch == Some(dispatch)
@@ -1252,6 +1264,7 @@ impl Daemon {
                 self.control.forget_binding();
                 self.control.mail = false;
                 self.control.shelf_relay = false;
+                self.control.attach_relay = false;
                 self.control.generation += 1;
                 // The retirement's own connection, at the next tick.
                 self.control.retry = Instant::now();
@@ -1262,6 +1275,7 @@ impl Daemon {
                 }
             }
             action @ (LocalAction::AssistantPair { .. }
+            | LocalAction::AssistantAttach { .. }
             | LocalAction::AssistantCancel
             | LocalAction::AssistantConfirm { .. }
             | LocalAction::AssistantSwitch { .. }
@@ -1658,7 +1672,7 @@ impl Daemon {
                 | NetEvent::Frame(Wire::Peer { .. } | Wire::Gone { .. } | Wire::Error { .. })
         );
         match event {
-            NetEvent::Online(origin, mail, shelf) => {
+            NetEvent::Online(origin, mail, shelf, attach) => {
                 // Every browser was on the connection before (Carbon B4).
                 self.control.peers.clear();
                 self.control.welcomes_waiting.clear();
@@ -1667,6 +1681,7 @@ impl Daemon {
                 self.control.online = true;
                 self.control.mail = mail;
                 self.control.shelf_relay = shelf;
+                self.control.attach_relay = attach;
                 self.control.shelf.forget();
                 self.control.error = None;
                 self.control.in_flight_publish = None;
@@ -1713,6 +1728,7 @@ impl Daemon {
                 self.control.online = false;
                 self.control.mail = false;
                 self.control.shelf_relay = false;
+                self.control.attach_relay = false;
                 self.control.shelf.forget();
                 self.control.jobs = None;
                 self.control.peers.clear();
@@ -1862,6 +1878,12 @@ impl Daemon {
                     }
                 }
             }
+            // An assistant on one more board of this Mac (T-2072).
+            NetEvent::Frame(Wire::Attached { device }) => self.assistant_attached(device),
+            NetEvent::Frame(Wire::AttachRefused { device, code }) => {
+                self.assistant_attach_refused(device, &code)
+            }
+            NetEvent::Frame(Wire::Forgotten { devices }) => self.assistants_forgotten(&devices),
             NetEvent::Frame(_) => {}
         }
         self.control_expire_permissions();
@@ -23938,7 +23960,7 @@ exit 1
         // The next connection lists it; that peer is not on it.
         let (tx, wires) = std::sync::mpsc::sync_channel(64);
         b.d.control.jobs = Some(tx);
-        b.d.on_control(generation, NetEvent::Online(String::new(), false, false));
+        b.d.on_control(generation, NetEvent::Online(String::new(), false, false, false));
         b.d.on_control(generation, NetEvent::Frame(Wire::Published { devices: None }));
         let sent: Vec<Wire> = wires.try_iter().collect();
         assert!(!sent.iter().any(|w| matches!(w, Wire::Welcome { .. })), "no stale welcome");
@@ -24381,7 +24403,7 @@ exit 1
         let (tx, wires) = std::sync::mpsc::sync_channel(64);
         b.d.control.jobs = Some(tx);
         let generation = b.d.control.generation;
-        b.d.on_control(generation, NetEvent::Online(String::new(), false, false));
+        b.d.on_control(generation, NetEvent::Online(String::new(), false, false, false));
         assert!(wires.try_iter().any(|w| matches!(w,
             Wire::Host { hold: false, reader: r, devices, .. } if r == reader && devices.is_empty())));
         for sharing_on in [false, true] {
@@ -24411,7 +24433,7 @@ exit 1
         assert!(!b.d.control_serving());
         let generation = b.d.control.generation;
         while b.wires.try_recv().is_ok() {}
-        b.d.on_control(generation, NetEvent::Online(String::new(), true, false));
+        b.d.on_control(generation, NetEvent::Online(String::new(), true, false, false));
         let sent: Vec<Wire> = b.wires.try_iter().collect();
         assert!(!sent.iter().any(|w| matches!(w, Wire::Collect { .. })), "no Collect while held");
         let board = b.d.control.stored.as_ref().unwrap().board;
@@ -25029,7 +25051,7 @@ exit 1
         // Its retirement owed again on the next connection, at the rules too.
         let (tx, wires) = std::sync::mpsc::sync_channel(64);
         b.d.control.jobs = Some(tx);
-        b.d.on_control(generation, NetEvent::Online(String::new(), true, false));
+        b.d.on_control(generation, NetEvent::Online(String::new(), true, false, false));
         assert!(wires.try_iter().any(|w| matches!(
             w,
             Wire::Host { reader, hold: false, .. }
@@ -25112,7 +25134,7 @@ exit 1
         assert!(b.d.control.jobs.is_none(), "no connection opened");
         let (tx, wires) = std::sync::mpsc::sync_channel(64);
         b.d.control.jobs = Some(tx);
-        b.d.on_control(generation, NetEvent::Online(String::new(), true, false));
+        b.d.on_control(generation, NetEvent::Online(String::new(), true, false, false));
         b.d.on_control(generation, NetEvent::Frame(Wire::Published { devices: Some(Vec::new()) }));
         assert!(!wires.try_iter().any(|w| matches!(w, Wire::Host { .. })), "no retirement sent");
         assert!(b.d.control.retired.is_some(), "kept");
@@ -27218,7 +27240,7 @@ exit 1
         let desk = DeviceKeys::generate();
         let (mut b, desk_board, id) = parked_phone_words(&desk);
         let generation = b.d.control.generation;
-        b.d.on_control(generation, NetEvent::Online(String::new(), true, false));
+        b.d.on_control(generation, NetEvent::Online(String::new(), true, false, false));
         let board = b.d.control.stored.as_ref().unwrap().board;
         let envelope =
             control::seal_mail(board, b.grant, &b.phone, &b.host.public(), serde_json::json!({}))

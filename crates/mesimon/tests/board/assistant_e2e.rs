@@ -10,7 +10,10 @@
 //! crown's pane under its name, and the crown's one answer read back. And
 //! the crown's raised hands (T-2066): read and answered only behind their
 //! own switch, the answer in the crown's pane under the assistant's name,
-//! and named again where the crown reads its own ticket.
+//! and named again where the crown reads its own ticket. And one more board
+//! of the same Mac (T-2072): offered there from the first board's files,
+//! turned on with one press, its key sealed to the assistant's first device
+//! alone, and each board disconnected on its own.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use super::mesophon_multihost_e2e::{control, enable, Phone};
@@ -98,6 +101,60 @@ impl Assistant {
             sock,
             channel,
             next: 1,
+        }
+    }
+
+    /// The assistant on one more board of its Mac (T-2072): the key the
+    /// Mac sealed to the device it holds on its first board, registered as
+    /// a relay device and connected under the grant the Mac made for it.
+    fn attached(
+        key: mesimon_team::control::AttachKey,
+        host: mesimon_team::crypto::DevicePublic,
+        http_port: u16,
+    ) -> Self {
+        let keys = DeviceKeys::from_seed(key.seed);
+        let deadline = Instant::now() + LONG;
+        let mut sock = WsSocket::open(http_port);
+        sock.send_json(&Auth {
+            credential: None,
+            register: Some(Registration { name: "Claude".into(), public: keys.public() }),
+        });
+        let Wire::Authenticated { credential, .. } = sock.read_json() else {
+            panic!("authenticated")
+        };
+        let challenge = ObjectId::random();
+        // Welcomed once the Mac's list with this device reached the relay.
+        let welcome = loop {
+            sock.send_json(&Wire::Connect {
+                challenge,
+                host: host.id(),
+                board: key.board,
+                public: keys.public(),
+            });
+            match sock.read_json() {
+                Wire::Welcome { welcome, .. } => break *welcome,
+                Wire::Error { code } if code == "offline" || code == "denied" => {
+                    assert!(Instant::now() < deadline, "its new board never took it: {code}");
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                other => panic!("connecting: {}", serde_json::to_string(&other).unwrap()),
+            }
+        };
+        assert_eq!(welcome.host, host, "the Mac it already knew");
+        assert_eq!(welcome.grant, key.grant, "the grant the Mac made for this board");
+        let (channel, ready) = Channel::client(&welcome, &keys).unwrap();
+        assert_eq!(ready["reply"]["kind"], "ready", "{ready}");
+        Self {
+            incarnation: ready["reply"]["incarnation"].as_str().unwrap().into(),
+            stage: ready["reply"]["stage"].as_str().unwrap().into(),
+            board: welcome.board.to_hex(),
+            grant: welcome.grant.to_hex(),
+            host: welcome.host,
+            credential,
+            keys,
+            sock,
+            channel,
+            next: ready["reply"]["next"].as_u64().unwrap_or(1),
         }
     }
 
@@ -891,5 +948,216 @@ fn an_assistant_reads_and_answers_the_crowns_raised_hand_e2e() {
             matches!(gated, wire::Reply::Refused { reason: Refusal::SwitchOff, .. }),
             "{gated:?}"
         );
+    }
+}
+
+/// One more board of the same Mac (T-2072), through two real daemons under
+/// one home and the relay's public frames. The second board reads the first
+/// board's own files, offers the assistant by name and board, and one press
+/// with the switches chosen there turns it on: no code, no words. The key
+/// the Mac made for the second board opens only for the device the
+/// assistant holds on the first, and the Mac keeps no secret half of it.
+/// Each board is then its own: its switches, its Disconnect, and what the
+/// relay is told to forget.
+#[test]
+fn a_connected_assistant_is_turned_on_for_another_board_of_its_mac_e2e() {
+    if !require_tmux() {
+        return;
+    }
+    let rig = Rig::new("assistant-attach");
+    let http_port = rig.relay.http_port;
+    let mut first = rig.mac("Studio", repository(&rig.dir().join("studio"), "first"));
+    enable(&mut first);
+    // The same Mac: one home, so one identity, and a second checkout.
+    let mut second =
+        rig.start("Studio", first.home.clone(), repository(&rig.dir().join("notes"), "first"));
+    enable(&mut second);
+    let created = second.client.request(Command::CreateTicket {
+        column: "TODO".into(),
+        title: "Sort the notes".into(),
+        workspace: None,
+        tier: None,
+    });
+    assert!(matches!(created, Response::Created { .. }), "{created:?}");
+    let pointer = first.home.join(".local/state/mesimon/team/assistants.json");
+    assert!(local(&mut second, LocalAction::Status).assistant_offers.is_empty());
+
+    // Waiting on the first board: nothing is listed and nothing offered.
+    let code = local(&mut first, LocalAction::AssistantPair { switches: Switches::default() })
+        .assistant_code
+        .unwrap();
+    let mut claude = Assistant::pair(&code, http_port);
+    assert!(!pointer.exists(), "a waiting assistant lists no board");
+    assert!(local(&mut second, LocalAction::Status).assistant_offers.is_empty());
+    let wire::Reply::Confirm { words, .. } = claude.ask(wire::Request::Confirm {}) else {
+        panic!("its words")
+    };
+    local(
+        &mut first,
+        LocalAction::AssistantConfirm { grant: claude.grant.clone(), words: words.join(" ") },
+    );
+    assert_eq!(claude.heard()["reply"]["kind"], "connected");
+
+    // Its words typed there: the second board offers it, by name and board.
+    let info = local(&mut second, LocalAction::Status);
+    assert_eq!(info.assistant_offers.len(), 1, "{info:?}");
+    let offer = info.assistant_offers[0].clone();
+    assert_eq!((offer.name.as_str(), offer.boards.clone()), ("Claude", vec!["studio".to_string()]));
+    assert!(info.assistants.is_empty());
+    // And the first board, which holds it, offers itself nothing.
+    assert!(local(&mut first, LocalAction::Status).assistant_offers.is_empty());
+
+    // One press, with the switches chosen on this board.
+    let chosen = Switches { notes: true, ..Switches::default() };
+    let info = local(
+        &mut second,
+        LocalAction::AssistantAttach { connection: offer.connection.clone(), switches: chosen },
+    );
+    assert!(info.assistant_attach_refusal.is_none(), "{info:?}");
+    let mut on = info;
+    wait_until(LONG, "the relay took the second board", || {
+        on = local(&mut second, LocalAction::Status);
+        on.assistants.len() == 1
+    });
+    let row = &on.assistants[0];
+    assert_eq!((row.stage, row.switches, row.last_asked_ms), (Stage::Active, chosen, None));
+    assert_ne!(row.grant, claude.grant, "a grant of its own");
+    assert!(on.assistant_offers.is_empty() && on.assistant_attaching.is_none());
+
+    // What the relay was sent: this board's device, sealed to the first
+    // board's device. Only that device opens it, as its own Mac's.
+    let second_board = {
+        let boards = control(&rig);
+        let boards = boards.as_object().unwrap();
+        boards
+            .iter()
+            .find(|(_, b)| b["attached"].as_object().is_some_and(|a| !a.is_empty()))
+            .map(|(id, _)| id.clone())
+            .expect("an attach reached the relay")
+    };
+    assert_ne!(second_board, claude.board);
+    let taken = control(&rig)[&second_board]["attached"].clone();
+    let (device, frame) = taken.as_object().unwrap().iter().next().unwrap();
+    assert_eq!(frame["anchor_board"], claude.board);
+    assert_eq!(frame["anchor_device"], claude.keys.id().to_hex());
+    assert_eq!(serde_json::from_value::<Switches>(frame["switches"].clone()).unwrap(), chosen);
+    let envelope: mesimon_team::control::Envelope =
+        serde_json::from_value(frame["envelope"].clone()).unwrap();
+    let anchor_board = BoardId::parse(&claude.board).unwrap();
+    let anchor_grant = BoardId::parse(&claude.grant).unwrap();
+    let stranger = DeviceKeys::generate();
+    let opens = |keys: &DeviceKeys| {
+        mesimon_team::control::open_attach(
+            anchor_board,
+            anchor_grant,
+            &envelope,
+            keys,
+            &claude.host,
+        )
+    };
+    assert!(opens(&stranger).is_err(), "no other key opens it");
+    let key = opens(&claude.keys).expect("the first board's device opens it");
+    assert_eq!(key.board.to_hex(), second_board);
+    assert_eq!(key.grant.to_hex(), row.grant);
+    assert_eq!(&DeviceKeys::from_seed(key.seed).id().to_hex(), device);
+    wait_until(LONG, "the second board lists its new device", || {
+        control(&rig)[&second_board]["devices"]
+            .as_array()
+            .is_some_and(|d| d.iter().any(|x| x == device))
+    });
+
+    // This Mac kept the public half alone: no file under its home holds
+    // the seed, and the list of its boards holds no key at all.
+    let listed = fs_text(&pointer);
+    for board in [&first, &second] {
+        let state = rig.paths(&board.home, &board.repo).state_dir;
+        assert!(listed.contains(state.to_str().unwrap()), "{listed}");
+    }
+    assert!(!listed.contains(device) && !listed.contains(&claude.keys.id().to_hex()), "{listed}");
+    let seed = mesimon_team::hex::encode(&key.seed);
+    let mut files = Vec::new();
+    every_file(&first.home, &mut files);
+    for (path, bytes) in &files {
+        assert!(
+            !bytes.windows(32).any(|w| w == key.seed)
+                && !String::from_utf8_lossy(bytes).contains(&seed),
+            "the seed is in {}",
+            path.display()
+        );
+    }
+
+    // The assistant on its new board: on at once, reading that board, with
+    // the switches of the press and no others.
+    let mut there = Assistant::attached(key, claude.host, http_port);
+    assert_eq!(there.stage, "active");
+    let wire::Reply::Board { tickets, board_name, .. } = there.ask(wire::Request::Board {}) else {
+        panic!("its new board")
+    };
+    assert_eq!(board_name.as_deref(), Some("notes"));
+    assert_eq!(tickets.len(), 1);
+    assert_eq!(tickets[0].title, "Sort the notes");
+    assert!(matches!(
+        there.ask(wire::Request::Confirm {}),
+        wire::Reply::Connected { switches, .. } if switches == chosen
+    ));
+    // Its first board still reads its own, with the switches it had there.
+    let wire::Reply::Board { tickets, .. } = claude.ask(wire::Request::Board {}) else {
+        panic!("its first board")
+    };
+    assert!(tickets.is_empty());
+    assert!(tickets.iter().all(|t| t.latest.is_none()));
+
+    // Disconnect on the first board: the second is as it was, and the
+    // relay is told to forget the first board's device alone.
+    let me = claude.keys.id().to_hex();
+    local(&mut first, LocalAction::AssistantRevoke { grant: claude.grant.clone() });
+    assert_eq!(claude.heard()["reply"]["kind"], "revoked");
+    wait_until(LONG, "the relay is told to forget the first board's device", || {
+        control(&rig)[&claude.board]["forgotten"]
+            .as_array()
+            .is_some_and(|f| f.contains(&me.clone().into()))
+    });
+    assert!(control(&rig)[&second_board]["forgotten"].as_array().unwrap().is_empty());
+    let wire::Reply::Board { tickets, .. } = there.ask(wire::Request::Board {}) else {
+        panic!("the second board still reads")
+    };
+    assert_eq!(tickets.len(), 1);
+    assert_eq!(local(&mut second, LocalAction::Status).assistants.len(), 1);
+    // The first board is offered it back, from the second.
+    let back = local(&mut first, LocalAction::Status).assistant_offers;
+    assert_eq!(back.len(), 1, "{back:?}");
+    assert_eq!(
+        (back[0].connection.as_str(), back[0].boards.clone()),
+        (offer.connection.as_str(), vec!["notes".to_string()])
+    );
+
+    // And on the second: refused from that moment, and forgotten there.
+    local(&mut second, LocalAction::AssistantRevoke { grant: there.grant.clone() });
+    assert_eq!(there.heard()["reply"]["kind"], "revoked");
+    wait_until(LONG, "the relay is told to forget the second board's device", || {
+        control(&rig)[&second_board]["forgotten"]
+            .as_array()
+            .is_some_and(|f| f.contains(&device.clone().into()))
+    });
+    assert!(local(&mut first, LocalAction::Status).assistant_offers.is_empty());
+    assert!(!fs_text(&pointer).contains("state_dir"), "no board holds an assistant now");
+}
+
+fn fs_text(path: &std::path::Path) -> String {
+    std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+/// Every regular file under `dir`, read whole.
+fn every_file(dir: &std::path::Path, out: &mut Vec<(std::path::PathBuf, Vec<u8>)>) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let Ok(kind) = entry.file_type() else { continue };
+        if kind.is_dir() {
+            every_file(&path, out);
+        } else if kind.is_file() {
+            if let Ok(bytes) = std::fs::read(&path) {
+                out.push((path, bytes));
+            }
+        }
     }
 }

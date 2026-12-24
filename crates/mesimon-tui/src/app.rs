@@ -574,6 +574,10 @@ pub enum SharingRow {
     Note(&'static str),
     /// Why this board connects no assistant, in place of the new one's rows.
     AssistantHold,
+    /// An assistant connected on another board of this Mac, by connection
+    /// (T-2072): Enter turns it on here, with the switches of the rows
+    /// under `NEW ASSISTANT`.
+    AssistantOffer(String),
     /// A switch of the assistant about to be connected.
     AssistantDraft(mesimon_core::assistant::Switch),
     /// `Make a pairing code`, with the switches chosen above it.
@@ -17722,7 +17726,19 @@ impl App {
     /// and its way out.
     fn assistant_rows(&self) -> Vec<SharingRow> {
         use mesimon_core::assistant::{Stage, Switch};
-        let mut rows = vec![SharingRow::Heading("NEW ASSISTANT")];
+        let mut rows = Vec::new();
+        // Before the new one's rows (T-2072): an assistant this Mac already
+        // connected is one press, and the cursor opens on it.
+        if self.control.assistant_hold.is_none() && !self.control.assistant_offers.is_empty() {
+            rows.push(SharingRow::Heading("ALREADY ON THIS MAC"));
+            rows.extend(
+                self.control
+                    .assistant_offers
+                    .iter()
+                    .map(|o| SharingRow::AssistantOffer(o.connection.clone())),
+            );
+        }
+        rows.push(SharingRow::Heading("NEW ASSISTANT"));
         if self.control.assistant_hold.is_some() {
             rows.push(SharingRow::AssistantHold);
         } else {
@@ -17893,6 +17909,37 @@ impl App {
                 self.control.assistant_hold.clone().unwrap_or_default(),
                 "",
             ),
+            SharingRow::AssistantOffer(connection) => {
+                use unicode_width::UnicodeWidthStr;
+                let offers = &self.control.assistant_offers;
+                let Some(o) = offers.iter().find(|o| o.connection == *connection) else {
+                    return ("assistant".into(), String::new(), "");
+                };
+                let rest = o.detail(mesimon_core::clock::now_ms());
+                let question =
+                    format!("{} is already connected on this Mac. Turn it on here?", o.name);
+                let line = format!("{} ∙ {rest}", o.name);
+                // One assistant, and room for the question: the question.
+                // Several, or a long name: a line each, as a connected
+                // assistant's reads, the boards under it where they are
+                // too many for the row.
+                let (label, detail) =
+                    if offers.len() == 1 && question.width() <= ASSISTANT_LINE_CELLS {
+                        (question, assistant_may(&rest))
+                    } else if line.width() <= ASSISTANT_LINE_CELLS {
+                        (line, "already connected on this Mac ∙ no new code".into())
+                    } else {
+                        (
+                            assistant_named(&o.name, "already connected on this Mac"),
+                            assistant_may(&rest),
+                        )
+                    };
+                if self.control.assistant_attaching.as_deref() == Some(connection.as_str()) {
+                    (label, "waiting for the relay".into(), "")
+                } else {
+                    (label, detail, "turn on")
+                }
+            }
             SharingRow::AssistantDraft(switch) => (
                 format!(
                     "{}: {}",
@@ -18363,6 +18410,14 @@ impl App {
             Mode::Sharing { .. } => Some(self.sharing_rows()),
             _ => None,
         };
+        // Why a press turned nothing on (T-2072), said by the relay after
+        // the press was answered: read once, where the dialog is open.
+        if self.assistant_dialog
+            && info.assistant_attach_refusal.is_some()
+            && info.assistant_attach_refusal != self.control.assistant_attach_refusal
+        {
+            self.status = info.assistant_attach_refusal.clone().unwrap_or_default();
+        }
         self.control = info;
         if self.control.assistant_code.is_some() {
             self.assistant_draft = self.control.assistant_code_switches;
@@ -18452,6 +18507,14 @@ impl App {
             }
             SharingRow::Heading(_) | SharingRow::Note(_) | SharingRow::AssistantHold => Ok(()),
             SharingRow::ControlAssistants => {
+                // What this Mac's other boards hold is read when the dialog
+                // opens (T-2072): no broadcast reads another board's file.
+                // A daemon from before answers the same, with no offer.
+                if let Response::Mesophon { info } = self
+                    .req(Command::Mesophon { action: mesimon_core::mesophon::LocalAction::Status })
+                {
+                    self.set_control(info);
+                }
                 self.assistant_dialog = true;
                 self.assistant_armed = None;
                 // A new visit is a new assistant: nothing chosen for the
@@ -18484,6 +18547,18 @@ impl App {
             SharingRow::AssistantPair => {
                 let switches = self.assistant_draft;
                 self.control_action(mesimon_core::mesophon::LocalAction::AssistantPair { switches })
+            }
+            // The switches are the ones on screen, sent as they are: the
+            // daemon has no default of its own (T-2072).
+            SharingRow::AssistantOffer(connection) => {
+                if self.control.assistant_attaching.is_some() {
+                    return Ok(());
+                }
+                let switches = self.assistant_draft;
+                self.control_action(mesimon_core::mesophon::LocalAction::AssistantAttach {
+                    connection,
+                    switches,
+                })
             }
             SharingRow::AssistantCode(code) => {
                 self.status = self.copy("pairing code", &code);
@@ -26206,6 +26281,21 @@ pub(crate) mod test_support {
                             info.assistant_code = None;
                             info.assistant_code_switches = Default::default();
                         }
+                        LocalAction::AssistantAttach { connection, switches } => {
+                            let offers = &mut info.assistant_offers;
+                            if let Some(at) = offers.iter().position(|o| o.connection == connection)
+                            {
+                                let offer = offers.remove(at);
+                                info.assistants.push(mesimon_core::assistant::Row {
+                                    grant: connection,
+                                    name: offer.name,
+                                    stage: mesimon_core::assistant::Stage::Active,
+                                    switches,
+                                    last_asked_ms: None,
+                                    waits_secs: None,
+                                });
+                            }
+                        }
                         LocalAction::AssistantSwitch { grant, switch, on } => {
                             if let Some(a) = info.assistants.iter_mut().find(|a| a.grant == grant) {
                                 a.switches.set(switch, on);
@@ -33030,6 +33120,110 @@ mod tests {
             app.mode = Mode::Sharing { idx, editing: None, armed: false };
         }
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    }
+
+    /// An assistant this Mac connected on another board is one press here
+    /// (T-2072): the dialog asks the daemon what the other boards hold when
+    /// it opens, the cursor opens on the offer, and Enter sends that
+    /// connection with the switches on screen and nothing of its own.
+    #[test]
+    fn an_offer_is_one_press_with_the_switches_on_screen() {
+        use mesimon_core::assistant::{Offer, Switch};
+        use mesimon_core::mesophon::Info;
+        let offer = |connection: &str, name: &str, boards: &[&str]| Offer {
+            connection: connection.into(),
+            name: name.into(),
+            boards: boards.iter().map(|b| b.to_string()).collect(),
+            last_asked_ms: None,
+        };
+        let claude = offer("c1", "Claude", &["mesimon"]);
+        let online = Info {
+            enabled: true,
+            connected: true,
+            assistant_offers: vec![claude.clone()],
+            ..Default::default()
+        };
+        let (mut app, sent) = assistants_app(online.clone());
+        let count = |what: &str| sent.borrow().iter().filter(|s| s.contains(what)).count();
+        assert_eq!(count("Status"), 1, "the other boards are read when the dialog opens");
+        let rows = app.sharing_rows();
+        assert_eq!(
+            rows[..3],
+            [
+                SharingRow::Heading("ALREADY ON THIS MAC"),
+                SharingRow::AssistantOffer("c1".into()),
+                SharingRow::Heading("NEW ASSISTANT"),
+            ]
+        );
+        assert!(matches!(app.mode, Mode::Sharing { idx: 1, .. }), "the cursor opens on the offer");
+        assert_eq!(
+            app.sharing_words(&rows[1], false),
+            (
+                "Claude is already connected on this Mac. Turn it on here?".to_string(),
+                "on mesimon ∙ has not asked yet".to_string(),
+                "turn on"
+            )
+        );
+
+        // A switch chosen first is the one sent; the others stay off.
+        press_row(&mut app, |r| *r == SharingRow::AssistantDraft(Switch::Notes));
+        press_row(&mut app, |r| matches!(r, SharingRow::AssistantOffer(_)));
+        assert!(
+            sent.borrow().last().unwrap().contains(
+                "AssistantAttach { connection: \"c1\", switches: Switches { notes: true, offline: false, starts: false, crown: false, hands: false } }"
+            ),
+            "{:?}",
+            sent.borrow().last()
+        );
+        assert!(!app.sharing_rows().iter().any(|r| matches!(r, SharingRow::AssistantOffer(_))));
+        assert_eq!(app.control.assistants.len(), 1, "connected, as any assistant");
+        assert_eq!(app.sharing_rows()[0], SharingRow::Heading("NEW ASSISTANT"));
+
+        // While the relay has not answered, the row is read and not pressed.
+        app.set_control(Info { assistant_attaching: Some("c1".into()), ..online.clone() });
+        let row = SharingRow::AssistantOffer("c1".into());
+        let (_, detail, word) = app.sharing_words(&row, false);
+        assert_eq!((detail.as_str(), word), ("waiting for the relay", ""));
+        press_row(&mut app, |r| matches!(r, SharingRow::AssistantOffer(_)));
+        assert_eq!(count("AssistantAttach"), 1, "nothing sent while one waits");
+
+        // What the relay said after the press is read once.
+        let refused = "Claude's connection is no longer live. Connect it again with a code.";
+        let told = Info { assistant_attach_refusal: Some(refused.into()), ..online.clone() };
+        app.set_control(told.clone());
+        assert_eq!(app.status, refused);
+        app.status.clear();
+        app.set_control(told);
+        assert_eq!(app.status, "", "not said again with every snapshot");
+
+        // Several, or a name too long for the question: a line each.
+        app.set_control(Info {
+            assistant_offers: vec![
+                offer("c1", "Claude", &["mesimon", "simbly"]),
+                offer("c2", "Claude", &["notedly"]),
+            ],
+            ..online.clone()
+        });
+        let words =
+            |app: &App, c: &str| app.sharing_words(&SharingRow::AssistantOffer(c.into()), false);
+        assert_eq!(
+            words(&app, "c1"),
+            (
+                "Claude ∙ on mesimon, simbly ∙ has not asked yet".to_string(),
+                "already connected on this Mac ∙ no new code".to_string(),
+                "turn on"
+            )
+        );
+        assert_eq!(words(&app, "c2").0, "Claude ∙ on notedly ∙ has not asked yet");
+        app.set_control(Info {
+            assistant_offers: vec![offer("c1", "Perplexity", &["mesimon"])],
+            ..online.clone()
+        });
+        assert_eq!(words(&app, "c1").0, "Perplexity ∙ on mesimon ∙ has not asked yet");
+
+        // A board that connects no assistant offers none.
+        app.set_control(Info { assistant_hold: Some("shared".into()), ..online });
+        assert!(!app.sharing_rows().iter().any(|r| matches!(r, SharingRow::AssistantOffer(_))));
     }
 
     /// Each new assistant starts from every switch off, and a switch changed

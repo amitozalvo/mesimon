@@ -16,7 +16,9 @@ Seams, files in the state directory:
 - `relay-frames.log`: every request line, as it arrived.
 - `relay-control.json`: written after each Remote Control change: per
   control board, its host, whether it is connected, its ACL, each browser's
-  shelf size, its mail and the browsers connected to it.
+  shelf size, its mail and the browsers connected to it; and (T-2072) each
+  device a host attached to it with the frame as it came, and each device
+  its host asked to be forgotten.
 """
 import base64
 import hashlib
@@ -443,6 +445,9 @@ def main():
             # T-1665: when each browser was withdrawn here, and when each
             # invite was first listed, on one clock.
             "withheld_at": {}, "invites_seen": {},
+            # T-2072: device -> the `attach` frame that named it, and the
+            # devices this board's host asked to be forgotten, in order.
+            "attached": {}, "forgotten": [],
         })
 
     def tick():
@@ -461,6 +466,8 @@ def main():
                 "shelves": {d: len(items) for d, items in h["shelves"].items() if items},
                 "mail": [{"id": i, "device": m["device"], "stage": m["stage"]} for i, m in h["mail"].items()],
                 "live": live,
+                "attached": h["attached"],
+                "forgotten": h["forgotten"],
             }
         path = os.path.join(state_dir, "relay-control.json")
         with open(path + ".tmp", "w") as f:
@@ -909,6 +916,8 @@ def main():
                     resp = {"kind": "control_mail", "version": 1}
                 elif kind == "control_shelf":
                     resp = {"kind": "control_shelf", "version": 1}
+                elif kind == "control_attach":
+                    resp = {"kind": "control_attach", "version": 1}
                 elif kind == "boards":
                     resp = {"kind": "boards", "boards": []}
                 else:
@@ -1053,6 +1062,30 @@ def main():
                             item = wire.get("item")
                             if item is not None and item["id"] in keep:
                                 shelf[item["id"]] = item
+                    elif kind == "attach" and board is not None:
+                        # T-2072: this connection's board joins what holds
+                        # `anchor_device` on another board of the same host.
+                        # The sealed key is kept as it came, unopened, and
+                        # the answer names the device of the try.
+                        device = device_id_of(wire["public"])
+                        anchor = state["hosts"].get(wire["anchor_board"])
+                        known = anchor is not None and anchor["device"] == dev and (
+                            wire["anchor_device"] in anchor["devices"])
+                        if not known or wire["anchor_board"] == board:
+                            ws_send(conn, wlock, json.dumps(
+                                {"kind": "attach_refused", "device": device, "code": "gone"}))
+                        else:
+                            control_board(board)["attached"][device] = {
+                                k: wire[k] for k in
+                                ("anchor_board", "anchor_device", "public", "switches", "envelope")}
+                            ws_send(conn, wlock, json.dumps({"kind": "attached", "device": device}))
+                    elif kind == "forget" and board is not None:
+                        h = control_board(board)
+                        for device in wire["devices"]:
+                            h["attached"].pop(device, None)
+                            h["forgotten"].append(device)
+                        ws_send(conn, wlock, json.dumps(
+                            {"kind": "forgotten", "devices": wire["devices"]}))
                     elif kind in ("welcome", "packet", "close"):
                         target = state["peers"].get(wire.get("peer"))
                         # The unlisted-child check (T-1653).

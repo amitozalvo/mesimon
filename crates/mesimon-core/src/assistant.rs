@@ -180,6 +180,39 @@ impl Row {
     }
 }
 
+/// The most boards one assistant's sign-in holds at the relay.
+pub const CONNECTION_BOARDS: usize = 8;
+
+/// An assistant this Mac connected on another of its boards, which this
+/// board can turn on with one press (T-2072): no new code and no words.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Offer {
+    /// What the press names: opaque, and this Mac's alone.
+    pub connection: String,
+    pub name: String,
+    /// The boards of this Mac it is on, oldest connection first.
+    pub boards: Vec<String>,
+    /// When it last asked any of them anything, epoch ms.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_asked_ms: Option<u64>,
+}
+
+impl Offer {
+    /// `on mesimon, simbly`.
+    pub fn on(&self) -> String {
+        format!("on {}", self.boards.join(", "))
+    }
+
+    /// `on mesimon ∙ last asked 12 min ago`.
+    pub fn detail(&self, now_ms: u64) -> String {
+        match self.last_asked_ms {
+            Some(at) => format!("{} ∙ last asked {}", self.on(), age(now_ms.saturating_sub(at))),
+            None => format!("{} ∙ has not asked yet", self.on()),
+        }
+    }
+}
+
 /// An age in the connected line's words.
 pub fn age(ms: u64) -> String {
     let secs = ms / 1000;

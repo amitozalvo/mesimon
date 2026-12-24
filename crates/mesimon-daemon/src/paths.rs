@@ -174,6 +174,32 @@ impl Paths {
         }
         Some(self.state_dir.join("global-CROWN.md"))
     }
+    /// The directory this computer's boards keep their state dirs in, when
+    /// this board's is one of them (`<root>/<proj16>`): where a board finds
+    /// the others (T-2072). Derived from `state_dir` as `global_crown_file`
+    /// is, so a harness with its own `HOME` and an in-process unit test
+    /// never read the developer's own boards.
+    pub fn boards_root(&self) -> Option<PathBuf> {
+        if self.state_dir.file_name().and_then(|n| n.to_str()) != Some(self.proj16.as_str()) {
+            return None;
+        }
+        #[cfg(test)]
+        if std::env::var_os("HOME")
+            .is_some_and(|home| self.state_dir.starts_with(PathBuf::from(home)))
+        {
+            return None;
+        }
+        self.state_dir.parent().map(Path::to_path_buf)
+    }
+    /// This computer's list of its boards that hold a connected assistant
+    /// (T-2072): `team/assistants.json` beside the boards' state dirs, and
+    /// inside this board's own where it has no such neighbours.
+    pub fn assistants_pointer(&self) -> PathBuf {
+        match self.boards_root() {
+            Some(root) => root.join("team").join("assistants.json"),
+            None => self.state_dir.join("machine-assistants.json"),
+        }
+    }
     /// User-authored per-board crown instructions (`<repo>/.mesimon/CROWN.md`,
     /// T-1515).
     pub fn board_crown_file(&self) -> PathBuf {

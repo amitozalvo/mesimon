@@ -98,6 +98,19 @@ pub struct Info {
     /// wrote keeps its name on the board after it is unpaired.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub assistant_names: std::collections::BTreeMap<String, String>,
+    /// Assistants connected on other boards of this Mac that this board can
+    /// turn on with one press (T-2072), one per connection. Empty where
+    /// there is none, the relay takes no such press, or a daemon is from
+    /// before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assistant_offers: Vec<crate::assistant::Offer>,
+    /// The connection a press is waiting on the relay for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assistant_attaching: Option<String>,
+    /// Why the last press turned nothing on, when the relay or the wait
+    /// said so after the press was answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assistant_attach_refusal: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -130,6 +143,13 @@ pub enum LocalAction {
     /// with the switches the assistant it pairs starts with.
     AssistantPair {
         #[serde(default)]
+        switches: crate::assistant::Switches,
+    },
+    /// Turn on here an assistant this Mac connected on another of its
+    /// boards (T-2072), by an offer's `connection`, with exactly these
+    /// switches: the daemon has no default of its own.
+    AssistantAttach {
+        connection: String,
         switches: crate::assistant::Switches,
     },
     /// Drop the assistant's pairing code that stands.
