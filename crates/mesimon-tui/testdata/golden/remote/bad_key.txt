@@ -1,0 +1,22 @@
+╭─ ACCOUNT & PLAN ─────────────────────────────────────────────────────────╮
+│                                                                          │
+│  Sign in on this Mac                                                     │
+│                                                                          │
+│   Display name                                                     Sam   │
+│   Relay                                                 Mesimon hosted   │
+│                                                                          │
+│   License key    ************                                            │
+│   That key wasn't accepted. Check it and try again.                      │
+│                                                                          │
+│   Get a license key                                    open in browser   │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│  The relay gets your display name and public key.                        │
+│  Remote Control then turns on for simbly only.                           │
+╰─────────────────────────────────────────────── enter sign in ∙ esc back ─╯

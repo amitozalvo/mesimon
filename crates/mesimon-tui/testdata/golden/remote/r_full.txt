@@ -1,0 +1,22 @@
+╭─ CONNECT AN ASSISTANT ───────────────────────────────────────────────────╮
+│                                                                          │
+│  Claude is already connected on this Mac                                 │
+│  On mesimon and acme-api. Nothing to redo in Claude.                     │
+│                                                                          │
+│   Claude's connection holds 8 boards, the most one can.                  │
+│   Disconnect it from a board first.                                      │
+│                                                                          │
+│   Turn on for simbly                                                     │
+│                                                                          │
+│   Notes, descriptions and latest lines                            ● on   │
+│   Offline copy while this Mac is away                            ○ off   │
+│   Starting agents                                                ○ off   │
+│   Words to the crown                                             ○ off   │
+│   Answers to the crown's raised hands                            ○ off   │
+│                                                                          │
+│   Connect a different assistant                          with a code ›   │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+╰───────────────────────────────── enter try again ∙ jk select ∙ esc back ─╯

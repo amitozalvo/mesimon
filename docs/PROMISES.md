@@ -106,13 +106,14 @@ still waits for you. Only you can
 crown a ticket; an agent that asks for it is told to ask you.
 `mesimon doctor --mcp` prints the current tool registry verbatim.
 
-An assistant reaches a board only after you allow it on that board, at this Mac. The first
-board takes a code and the three words the assistant shows in your own chat. After that,
-*Connect an assistant* on another board of this Mac offers the same assistant, and Enter allows
-it there with no new code or words. The Mac hands that board to the sign-in you already proved
-and to no other. Nothing is offered from another Mac or another sign-in. Each board has its own
-switches, chosen on that board when you turn it on, and *Disconnect* on one board leaves the
-others as they are.
+An assistant reaches a board only after you allow it on that board, at this Mac. It can then read
+that board's cards and file tickets there. It also reads descriptions, notes and agents' latest
+lines unless you turn that off. The first board takes a code and the three words the assistant
+shows in your own chat. After that, *Connect an assistant* on another board of this Mac offers
+the same assistant, and Enter allows it there with no new code or words. The Mac hands that board
+to the sign-in you already proved and to no other. Nothing is offered from another Mac or another
+sign-in. Each board has its own switches, chosen on that board when you turn it on, and
+*Disconnect* on one board leaves the others as they are.
 
 Where you turn on *Words to the crown* for a connected assistant, its words reach the crown's
 agent through the board's *Assistant ask* text, and the crown's reply goes back to it. An

@@ -68,6 +68,10 @@ pub struct Info {
     pub pairing_hold: Option<String>,
     pub origin: String,
     pub code: Option<String>,
+    /// When that code runs out, epoch ms, so a page counts down by itself
+    /// (T-2071). `None` with no code, or from a daemon from before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_until_ms: Option<u64>,
     pub error: Option<String>,
     pub devices: Vec<Device>,
     /// Whether the board keeps a sealed copy at the relay for its paired
@@ -86,6 +90,9 @@ pub struct Info {
     /// An assistant's pairing code while one stands, as the person copies it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assistant_code: Option<String>,
+    /// When that code runs out, epoch ms, as `code_until_ms`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assistant_code_until_ms: Option<u64>,
     /// Why this board connects no assistant: it is linked to another
     /// computer or shared with a team.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -104,6 +111,16 @@ pub struct Info {
     /// before.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub assistant_offers: Vec<crate::assistant::Offer>,
+    /// Whether the offers above are known: the board is online and the relay
+    /// has answered its list, or takes no such press (T-2071). Until then an
+    /// empty list says nothing, so a page waits before it makes a code.
+    /// `None` from a daemon from before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assistant_offers_known: Option<bool>,
+    /// While Remote Control is off here: the names of the assistants this
+    /// Mac's other boards hold, which one press may turn on once it is on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assistants_nearby: Vec<String>,
     /// The connection a press is waiting on the relay for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assistant_attaching: Option<String>,
@@ -117,6 +134,9 @@ pub struct Info {
 pub struct Device {
     pub grant: String,
     pub name: String,
+    /// It is connected to this board now (T-2071).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub here: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

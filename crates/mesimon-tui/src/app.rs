@@ -19,6 +19,7 @@ mod import;
 pub(crate) mod message_walk;
 mod pr_preview;
 pub(crate) mod proposals;
+pub(crate) mod remote;
 use background::ReadKey;
 use chord::Chord;
 pub(crate) use pr_preview::{PrAnchor, PrTip};
@@ -556,41 +557,8 @@ pub enum SharingRow {
     GetKey,
     /// The license key dialog's sign-out, two presses.
     SignOut,
+    /// The door to Remote Control's own pages.
     RemoteControl,
-    ControlEnable,
-    ControlDisable,
-    ControlPair,
-    ControlOrigin,
-    /// `Keep a copy at the relay` (T-698): the board's sealed copy for its
-    /// paired browsers to read while this Mac is away.
-    ControlShelf,
-    /// `Keep awake on AC power` (T-1527): live status of the daemon's AC-gated
-    /// Remote Control hold, jumping to Settings › Behaviour.
-    ControlAwake,
-    ControlDevice(String),
-    /// `Connect an assistant` (T-2047): the door to the assistants' dialog.
-    ControlAssistants,
-    /// A quiet line of the assistants' dialog, read and never chosen.
-    Note(&'static str),
-    /// Why this board connects no assistant, in place of the new one's rows.
-    AssistantHold,
-    /// An assistant connected on another board of this Mac, by connection
-    /// (T-2072): Enter turns it on here, with the switches of the rows
-    /// under `NEW ASSISTANT`.
-    AssistantOffer(String),
-    /// A switch of the assistant about to be connected.
-    AssistantDraft(mesimon_core::assistant::Switch),
-    /// `Make a pairing code`, with the switches chosen above it.
-    AssistantPair,
-    /// The assistant's pairing code, while it is live.
-    AssistantCode(String),
-    /// An assistant, by grant: waiting, the field its three words go in;
-    /// connected, its line.
-    Assistant(String),
-    /// One of a connected or waiting assistant's switches.
-    AssistantSwitch(String, mesimon_core::assistant::Switch),
-    /// An assistant's way out, two presses.
-    AssistantRevoke(String),
     Publish,
     InviteContributor,
     InviteViewer,
@@ -625,71 +593,7 @@ pub enum SharingRow {
 impl SharingRow {
     /// Rows the cursor rests on; a heading is skipped over.
     fn selectable(&self) -> bool {
-        !matches!(self, SharingRow::Heading(_) | SharingRow::Note(_))
-    }
-}
-
-/// The three confirmation words and the blanks between them; the cap only
-/// keeps a paste from running away.
-const ASSISTANT_WORDS_MAX_BYTES: usize = 96;
-
-/// The cells a row's words have in the dialog at its full width
-/// (`ui::dialog::MAX_W` less the row's indent and edge).
-const ASSISTANT_LINE_CELLS: usize = 60;
-
-/// The cells the selected row's detail has in that dialog.
-const ASSISTANT_DETAIL_CELLS: usize = 56;
-
-/// What an assistant may do, as the detail under its row: on one line
-/// where it fits, else broken after the last word that does (T-2066: five
-/// switches on are wider than the dialog, and no word of them is cut).
-pub(crate) fn assistant_may(words: &str) -> String {
-    use unicode_width::UnicodeWidthStr;
-    if words.width() <= ASSISTANT_DETAIL_CELLS {
-        return words.to_string();
-    }
-    let mut at = 0;
-    for (i, _) in words.match_indices(", ") {
-        if words[..=i].width() > ASSISTANT_DETAIL_CELLS {
-            break;
-        }
-        at = i + 1;
-    }
-    match at {
-        0 => words.to_string(),
-        at => format!("{}\n{}", &words[..at], words[at..].trim_start()),
-    }
-}
-
-/// `<name> ∙ <rest>` within a row's cells: a name too long for the row
-/// beside `rest` is cut at its own end, and `rest` stays whole.
-pub(crate) fn assistant_named(name: &str, rest: &str) -> String {
-    use unicode_width::UnicodeWidthStr;
-    const JOIN: &str = " ∙ ";
-    let room = ASSISTANT_LINE_CELLS.saturating_sub(JOIN.width() + rest.width());
-    format!("{}{JOIN}{rest}", crate::text::truncate(name, room))
-}
-
-/// The warning beside the field the three words go in (T-2040), as two
-/// lines of the dialog's width.
-const ASSISTANT_WORDS_WARNING: [&str; 2] = [
-    "only words your own assistant showed you in your own chat,",
-    "never from a link or a message",
-];
-
-/// The one fact a switch's label lacks (T-2047).
-fn assistant_switch_detail(switch: mesimon_core::assistant::Switch) -> &'static str {
-    use mesimon_core::assistant::Switch;
-    match switch {
-        Switch::Notes => "what people and agents wrote ∙ off: titles and states",
-        Switch::Offline => "sealed at the relay, 7 days ∙ off: this Mac must be on",
-        Switch::Starts => "starts a ticket's agent ∙ never one that waits for you",
-        // Its replies are an agent's free text (T-2062), and they leave
-        // whatever the notes switch says.
-        Switch::Crown => "unread by you ∙ the crown's replies leave this Mac",
-        // What a hand asks leaves, and the answer goes in as the person's
-        // own with nobody at the board reading it first (T-2066).
-        Switch::Hands => "as you, unread by you ∙ the hands' text leaves this Mac",
+        !matches!(self, SharingRow::Heading(_))
     }
 }
 
@@ -728,6 +632,8 @@ const JOIN_CODE_MAX_BYTES: usize = 64;
 pub enum Mode {
     Cost(Box<crate::cost::Dialog>),
     Duplicate(duplicate::Dialog),
+    /// Remote Control (T-2071), one page at a time.
+    Remote(Box<remote::Remote>),
     Normal,
     /// Pending adjacent-column move. The initiating `grab` key confirms on
     /// its second press; every other key cancels. The ghost stays at the
@@ -3081,27 +2987,12 @@ pub struct App {
     /// shared, how the sync stands. Read by the team screens.
     pub team: mesimon_core::team::TeamInfo,
     pub control: mesimon_core::mesophon::Info,
-    pub mesophon_dialog: bool,
-    /// Remote Control's dialog was opened by the header's `remote` chip
-    /// (T-666), so Esc puts the cursor back on the chip, not in the menu.
-    remote_from_header: bool,
     /// The Reaches boards list was opened by the header's boards count
     /// (T-905): Esc puts the cursor back on the chip, not in Settings.
     boards_from_header: bool,
     /// The license key dialog (T-647), one level under the sharing dialog's
     /// `Sign in` or `Signed in as …`: `sharing_rows` is its rows while set.
     pub key_dialog: bool,
-    /// The assistants' dialog, one level under Remote Control's (T-2047).
-    pub assistant_dialog: bool,
-    /// The switches the next pairing code carries: all off for each new
-    /// assistant, and while a code stands, that code's own.
-    pub assistant_draft: mesimon_core::assistant::Switches,
-    /// The grant whose `Disconnect` took its first press: the second acts
-    /// on that grant or on nothing.
-    pub assistant_armed: Option<String>,
-    /// The row under the dialog's cursor went away and the cursor stands on
-    /// another: the next Enter is not that row's (`set_control`).
-    pub sharing_displaced: bool,
     pub mesophon_available: bool,
     pub theme: Theme,
     /// The drawer row whose resume was refused as running-elsewhere — a
@@ -3970,14 +3861,8 @@ impl App {
             claude_default_mode: snap.claude_default_mode,
             team: snap.team,
             control: snap.mesophon,
-            mesophon_dialog: false,
-            remote_from_header: false,
             boards_from_header: false,
             key_dialog: false,
-            assistant_dialog: false,
-            assistant_draft: Default::default(),
-            assistant_armed: None,
-            sharing_displaced: false,
             mesophon_available: false,
             theme,
             resume_refused: None,
@@ -7227,6 +7112,7 @@ impl App {
         // thread that never waited for it.
         dirty |= self.poll_snapshot()?;
         dirty |= self.poll_created();
+        dirty |= self.remote_tick();
         if matches!(self.mode, Mode::Normal) {
             if let Some(mode) = self.write_recovery.take() {
                 self.mode = mode;
@@ -7765,6 +7651,7 @@ impl App {
         }
         match &mut self.mode {
             Mode::Duplicate(d) => Some(d.focus_name()),
+            Mode::Remote(r) => r.field.as_mut(),
             Mode::Input { buffer, .. } => Some(buffer),
             Mode::Editor(ed) if ed.focus == Field::Title => Some(&mut ed.title),
             Mode::Search(s) => Some(&mut s.query),
@@ -7943,6 +7830,7 @@ impl App {
             | Mode::ColumnSettings {
                 idx, naming: None, describing: None, env_naming: None, ..
             } => Some(*idx),
+            Mode::Remote(_) => self.remote_idx(),
             Mode::Search(s) => Some(s.idx),
             Mode::Tour => self.tour.as_ref().filter(|t| !t.trying).map(|t| t.idx),
             _ => None,
@@ -8348,6 +8236,8 @@ impl App {
                 }
                 Field::Title => ("a title", ed.title.paste(text), ed.title.limit()),
             }
+        } else if matches!(self.mode, Mode::Remote(_)) {
+            return Ok(self.remote_paste(text));
         // The three lists whose selected row is a field in place: a relay
         // address and its pin are exactly what gets pasted (T-334).
         // A relay address, its pin and an invite code all arrive by paste.
@@ -10134,17 +10024,10 @@ impl App {
         keymap::settings_items(&ctx).iter().position(|m| m.verb == verb).unwrap_or(0)
     }
 
-    /// The sharing dialog, or with `mesophon` (or while board sharing is
-    /// held, T-637) Remote Control's own. One dialog; it opens on the first
-    /// row that matters: the relay while there is no identity, this board's
-    /// first row otherwise.
-    fn open_sharing(&mut self, mesophon: bool) {
-        self.mesophon_dialog = mesophon || (!self.teams && self.mesophon_available);
+    /// The sharing dialog, on the first row that matters: the relay while
+    /// there is no identity, this board's first row otherwise.
+    fn open_sharing(&mut self) {
         self.key_dialog = false;
-        self.assistant_dialog = false;
-        self.assistant_armed = None;
-        self.sharing_displaced = false;
-        self.remote_from_header = false;
         let rows = self.sharing_rows();
         let signed = self.team.device.as_ref().is_some_and(|d| d.registered);
         let idx = if signed {
@@ -12680,6 +12563,7 @@ impl App {
     pub(crate) fn text_field(&self) -> bool {
         self.typing()
             || matches!(&self.mode, Mode::Duplicate(d) if d.naming())
+            || matches!(&self.mode, Mode::Remote(r) if r.typing())
             || self.sheet_typing()
             || matches!(
                 self.mode,
@@ -12758,6 +12642,8 @@ impl App {
             Mode::Prompts { .. } => Scope::Prompts,
             Mode::Sharing { editing: Some(_), .. } => Scope::Input,
             Mode::Sharing { .. } => Scope::Sharing,
+            Mode::Remote(r) if r.typing() => Scope::RemoteField,
+            Mode::Remote(_) => Scope::Remote,
             Mode::Tiers { naming: Some(_), .. } | Mode::TierEdit { field: Some(_), .. } => {
                 Scope::Input
             }
@@ -12847,6 +12733,8 @@ impl App {
                     | Scope::Usage
                     | Scope::Prompts
                     | Scope::Sharing
+                    | Scope::Remote
+                    | Scope::RemoteField
                     | Scope::Tiers
                     | Scope::TierEdit
                     | Scope::Helpers
@@ -13439,6 +13327,14 @@ impl App {
                 .unwrap_or(0),
             team_sync: self.team.board.as_ref().map(|b| b.sync.state.clone()).unwrap_or_default(),
             sharing_enter_word: "",
+            remote_enter: "",
+            remote_esc: "",
+            remote_short: false,
+            remote_sides: false,
+            remote_account: false,
+            remote_idle: false,
+            remote_words: false,
+            remote_why: false,
             content_only: self.content_only(),
             team_viewer: self.team_viewer(),
             team_owner_name: self
@@ -13487,6 +13383,7 @@ impl App {
                 ctx.sharing_enter_word = self.sharing_words(row, *armed).2;
             }
         }
+        self.fill_remote_ctx(&mut ctx);
         if let Mode::Settings { idx } = self.mode {
             if ctx.settings_section == keymap::SettingsSection::Appearance
                 && keymap::settings_items(&ctx).get(idx).is_some_and(|m| m.verb == Verb::BoardView)
@@ -13814,6 +13711,9 @@ impl App {
         }
         if let Mode::Sharing { editing: Some(_), .. } = self.mode {
             return self.key_sharing_field(code, mods);
+        }
+        if matches!(&self.mode, Mode::Remote(r) if r.typing()) {
+            return self.key_remote(code, mods);
         }
         if matches!(
             self.mode,
@@ -14915,9 +14815,19 @@ impl App {
             Verb::AgentPrompts => self.mode = Mode::Prompts { idx: 0, editing: None },
             // ---- board sharing (T-334, T-335) ------------------------------
             // With board sharing held (T-653) the menu row is Remote
-            // Control's and opens its dialog at once (T-637): there is no
-            // sharing dialog to pass through, so the identity sits in it.
-            Verb::Sharing | Verb::Mesophon => self.open_sharing(verb == Verb::Mesophon),
+            // Control's and opens it at once (T-637).
+            Verb::Sharing if !self.teams && self.mesophon_available => {
+                self.open_remote(remote::RemoteFrom::Menu)
+            }
+            Verb::Sharing => self.open_sharing(),
+            Verb::Mesophon => self.open_remote(match scope {
+                Scope::Sharing => remote::RemoteFrom::Teams,
+                _ => remote::RemoteFrom::Menu,
+            }),
+            Verb::RemoteSwap => self.remote_swap(),
+            Verb::RemoteAccount => self.remote_account(),
+            Verb::RemoteTurnOff => self.remote_turn_off(),
+            Verb::RemoteWhy => self.remote_why(),
             // The row IS the field: Enter opens the template that stands
             // there now — theirs if they wrote one, mesimon's otherwise — so
             // a rewrite starts from the sentence being rewritten and not from
@@ -16520,10 +16430,10 @@ impl App {
                     }
                 }
             },
+            Scope::Remote | Scope::RemoteField => self.remote_step(down),
             // Over the headings, never onto one; any motion disarms.
             Scope::Sharing => {
                 let rows = self.sharing_rows();
-                self.sharing_displaced = false;
                 if let Mode::Sharing { idx, armed, .. } = &mut self.mode {
                     // The list clamps at its ends, so a heading with nothing
                     // past it leaves the cursor where it was.
@@ -16606,8 +16516,7 @@ impl App {
                 Ok(())
             }
             HeaderChip::Remote if self.control.enabled => {
-                self.open_sharing(true);
-                self.remote_from_header = true;
+                self.open_remote(remote::RemoteFrom::Header);
                 Ok(())
             }
             HeaderChip::Workflow if self.workflow_mark().is_some() => {
@@ -16733,6 +16642,7 @@ impl App {
                 self.dispatch(verb, Key::Enter, Scope::Board, &ctx)
             }
             Scope::Sharing => self.sharing_act(),
+            Scope::Remote | Scope::RemoteField => self.remote_act(),
             Scope::Tiers => self.tiers_act(),
             Scope::Boards => self.boards_act(),
             Scope::Import => self.import_act(),
@@ -16894,6 +16804,7 @@ impl App {
                     .unwrap_or(0);
                 self.mode = Mode::Tiers { idx, naming: None };
             }
+            Scope::Remote | Scope::RemoteField => self.remote_back(),
             Scope::Sharing => {
                 self.join_watch = None;
                 if self.key_dialog {
@@ -16905,31 +16816,7 @@ impl App {
                         .position(|row| matches!(row, SharingRow::SignIn | SharingRow::Account))
                         .unwrap_or(0);
                     self.mode = Mode::Sharing { idx, editing: None, armed: false };
-                } else if self.assistant_dialog {
-                    self.assistant_dialog = false;
-                    let idx = self
-                        .sharing_rows()
-                        .iter()
-                        .position(|row| *row == SharingRow::ControlAssistants)
-                        .unwrap_or(0);
-                    self.mode = Mode::Sharing { idx, editing: None, armed: false };
-                } else if self.remote_from_header {
-                    // Opened by the header's chip (T-666): back onto it.
-                    self.remote_from_header = false;
-                    self.mesophon_dialog = false;
-                    self.mode = Mode::Normal;
-                } else if self.mesophon_dialog && self.teams {
-                    self.mesophon_dialog = false;
-                    let idx = self
-                        .sharing_rows()
-                        .iter()
-                        .position(|row| *row == SharingRow::RemoteControl)
-                        .unwrap_or(0);
-                    self.mode = Mode::Sharing { idx, editing: None, armed: false };
                 } else {
-                    // Remote Control's dialog opened from the menu (T-637)
-                    // goes back to it.
-                    self.mesophon_dialog = false;
                     self.mode = Mode::Menu { idx: self.menu_row(Verb::Sharing) };
                 }
             }
@@ -17389,7 +17276,7 @@ impl App {
     fn follow_ticket(&mut self, id: Option<ulid::Ulid>) {
         let Some(id) = (match &self.mode {
             Mode::Duplicate(d) => Some(d.ticket),
-            Mode::Normal | Mode::Menu { .. } | Mode::Sharing { .. } => id,
+            Mode::Normal | Mode::Menu { .. } | Mode::Sharing { .. } | Mode::Remote(_) => id,
             _ => None,
         }) else {
             return;
@@ -17542,15 +17429,6 @@ impl App {
                     Some(SharingRow::LicenseKey) if !text.is_empty() => {
                         self.send(Command::RedeemCode { code: text })?;
                     }
-                    Some(SharingRow::Assistant(grant)) if !text.is_empty() => {
-                        let grant = grant.clone();
-                        self.control_action(
-                            mesimon_core::mesophon::LocalAction::AssistantConfirm {
-                                grant,
-                                words: text,
-                            },
-                        )?;
-                    }
                     Some(SharingRow::ClaimLink) if !text.is_empty() => {
                         self.send(Command::TeamClaimLink { code: text, allow_empty_repo: false })?;
                     }
@@ -17605,41 +17483,9 @@ impl App {
                 SharingRow::SignIn,
             ];
         }
-        if self.assistant_dialog {
-            return self.assistant_rows();
-        }
         let mut rows = Vec::new();
-        // The identity belongs to the sharing dialog (T-513); with board
-        // sharing held there is none, so Remote Control's carries it (T-637).
-        if !self.mesophon_dialog || !self.teams {
-            rows.extend([SharingRow::Heading("YOU"), SharingRow::Account]);
-        }
+        rows.extend([SharingRow::Heading("YOU"), SharingRow::Account]);
         rows.push(SharingRow::Heading("THIS BOARD"));
-        if self.mesophon_dialog {
-            if !self.control.origin.is_empty() {
-                rows.push(SharingRow::ControlOrigin);
-            }
-            if self.control.enabled {
-                rows.push(SharingRow::ControlPair);
-                if let Some(code) = &self.control.code {
-                    rows.push(SharingRow::Code(code.clone()));
-                }
-                rows.extend(
-                    self.control.devices.iter().map(|d| SharingRow::ControlDevice(d.grant.clone())),
-                );
-                rows.push(SharingRow::ControlAssistants);
-                if self.control.shelf.is_some() {
-                    rows.push(SharingRow::ControlShelf);
-                }
-                if self.control.awake.is_some() {
-                    rows.push(SharingRow::ControlAwake);
-                }
-                rows.push(SharingRow::ControlDisable);
-            } else {
-                rows.push(SharingRow::ControlEnable);
-            }
-            return rows;
-        }
         if self.mesophon_available {
             rows.push(SharingRow::RemoteControl);
             // Remote Control can expose this parent even when Teams is off.
@@ -17720,60 +17566,6 @@ impl App {
         self.send(Command::TeamSignIn { relay, display_name, code })
     }
 
-    /// The assistants' dialog (T-2047): the next assistant's switches and
-    /// its pairing code, then each assistant this board holds: waiting, the
-    /// field its three words go in under the warning; then its switches
-    /// and its way out.
-    fn assistant_rows(&self) -> Vec<SharingRow> {
-        use mesimon_core::assistant::{Stage, Switch};
-        let mut rows = Vec::new();
-        // Before the new one's rows (T-2072): an assistant this Mac already
-        // connected is one press, and the cursor opens on it.
-        if self.control.assistant_hold.is_none() && !self.control.assistant_offers.is_empty() {
-            rows.push(SharingRow::Heading("ALREADY ON THIS MAC"));
-            rows.extend(
-                self.control
-                    .assistant_offers
-                    .iter()
-                    .map(|o| SharingRow::AssistantOffer(o.connection.clone())),
-            );
-        }
-        rows.push(SharingRow::Heading("NEW ASSISTANT"));
-        if self.control.assistant_hold.is_some() {
-            rows.push(SharingRow::AssistantHold);
-        } else {
-            rows.extend(Switch::ALL.map(SharingRow::AssistantDraft));
-            rows.push(SharingRow::AssistantPair);
-            if let Some(code) = &self.control.assistant_code {
-                rows.push(SharingRow::AssistantCode(code.clone()));
-            }
-        }
-        for (stage, heading) in [(Stage::Waiting, "WAITING FOR YOU"), (Stage::Active, "CONNECTED")]
-        {
-            let of_stage: Vec<_> =
-                self.control.assistants.iter().filter(|a| a.stage == stage).collect();
-            if of_stage.is_empty() {
-                continue;
-            }
-            rows.push(SharingRow::Heading(heading));
-            for a in of_stage {
-                // The warning stands over the field, never under it: the
-                // list scrolls to keep the cursor's row as its last, and
-                // what is under that row is the first thing a short screen
-                // loses (80×24 with a third assistant waiting).
-                if stage == Stage::Waiting {
-                    rows.extend(ASSISTANT_WORDS_WARNING.map(SharingRow::Note));
-                }
-                rows.push(SharingRow::Assistant(a.grant.clone()));
-                rows.extend(
-                    Switch::ALL.map(|switch| SharingRow::AssistantSwitch(a.grant.clone(), switch)),
-                );
-                rows.push(SharingRow::AssistantRevoke(a.grant.clone()));
-            }
-        }
-        rows
-    }
-
     fn assistant(&self, grant: &str) -> Option<&mesimon_core::assistant::Row> {
         self.control.assistants.iter().find(|a| a.grant == grant)
     }
@@ -17797,226 +17589,10 @@ impl App {
         match row {
             SharingRow::RemoteControl => (
                 "Remote Control".into(),
-                "browser access to this board ∙ pair and revoke".into(),
+                "this board on your phone, or in Claude or ChatGPT".into(),
                 "open",
             ),
-            SharingRow::ControlOrigin => (
-                format!("Browser: {}", self.control.origin),
-                "open this address on your phone or computer ∙ enter copies it".into(),
-                "copy",
-            ),
-            // The state is the frame's title (`draw_sharing`); what failed
-            // reads under the row that would act next.
-            SharingRow::ControlEnable => (
-                "Enable Remote Control on this board".into(),
-                self.control.error.clone().unwrap_or_else(|| {
-                    "your paired browsers can preview and prompt its agents".into()
-                }),
-                "enable",
-            ),
-            SharingRow::ControlPair if self.control.pairing_hold.is_some() => (
-                "Pairing on hold".into(),
-                self.control.pairing_hold.clone().unwrap_or_default(),
-                "",
-            ),
-            SharingRow::ControlPair => (
-                "Pair a browser".into(),
-                match &self.control.error {
-                    Some(error) => error.clone(),
-                    None if self.control.connected => {
-                        "one-use code ∙ expires in ten minutes".into()
-                    }
-                    None => "waits for the relay connection".into(),
-                },
-                if self.control.connected { "pair" } else { "" },
-            ),
-            SharingRow::ControlShelf => {
-                let on = self.control.shelf == Some(true);
-                (
-                    format!("Keep a copy at the relay: {}", if on { "on" } else { "off" }),
-                    if on {
-                        "board, notes, conversations ∙ sealed ∙ kept 7 days"
-                    } else {
-                        "while away, browsers show only what they saw live"
-                    }
-                    .into(),
-                    "switch",
-                )
-            }
-            SharingRow::ControlAwake => {
-                use mesimon_core::mesophon::RemoteAwake;
-                let on = self.prefs.keep_awake_remote;
-                let detail = match self.control.awake {
-                    Some(RemoteAwake::Holding) => {
-                        "holding awake on AC ∙ releases after 15 min idle ∙ display and closed lid still sleep"
-                    }
-                    Some(RemoteAwake::Battery) => "paused on battery ∙ resumes on AC power",
-                    Some(RemoteAwake::PowerUnknown) => {
-                        "power source unknown ∙ paused to avoid battery drain"
-                    }
-                    Some(RemoteAwake::Unavailable) => {
-                        "nothing on this machine can hold it awake ∙ mesimon doctor says what would"
-                    }
-                    Some(RemoteAwake::Idle) if on => {
-                        "armed ∙ holds on AC for 15 min after remote use"
-                    }
-                    _ => "machine may sleep once agents are idle ∙ global setting",
-                };
-                (
-                    format!("Keep awake on AC power: {}", if on { "on" } else { "off" }),
-                    detail.into(),
-                    "settings",
-                )
-            }
-            SharingRow::ControlDisable => (
-                if armed { "Disable Remote Control?" } else { "Disable Remote Control" }.into(),
-                "all devices lose access to this board ∙ enter again confirms".into(),
-                "disable",
-            ),
-            SharingRow::ControlDevice(grant) => (
-                format!(
-                    "{}{}",
-                    if armed { "Revoke " } else { "" },
-                    self.control
-                        .devices
-                        .iter()
-                        .find(|d| &d.grant == grant)
-                        .map(|d| d.name.as_str())
-                        .unwrap_or("device")
-                ),
-                "paired to this board ∙ enter again confirms".into(),
-                "revoke",
-            ),
             SharingRow::Heading(word) => ((*word).to_string(), String::new(), ""),
-            SharingRow::Note(line) => (format!("  {line}"), String::new(), ""),
-            SharingRow::ControlAssistants => {
-                use mesimon_core::assistant::Stage;
-                let all = &self.control.assistants;
-                let waiting = all.iter().filter(|a| a.stage == Stage::Waiting).count();
-                let detail = match (&self.control.assistant_hold, all.as_slice()) {
-                    (Some(hold), _) => hold.clone(),
-                    (None, []) => "an AI assistant that reads the board and files tickets".into(),
-                    (None, _) if waiting > 0 => {
-                        format!("{} for its three words", plural(waiting, "assistant waits"))
-                    }
-                    (None, [one]) => one.line(mesimon_core::clock::now_ms()),
-                    (None, many) => format!("{} connected", many.len()),
-                };
-                ("Connect an assistant".into(), detail, "open")
-            }
-            SharingRow::AssistantHold => (
-                "Not on this board".into(),
-                self.control.assistant_hold.clone().unwrap_or_default(),
-                "",
-            ),
-            SharingRow::AssistantOffer(connection) => {
-                use unicode_width::UnicodeWidthStr;
-                let offers = &self.control.assistant_offers;
-                let Some(o) = offers.iter().find(|o| o.connection == *connection) else {
-                    return ("assistant".into(), String::new(), "");
-                };
-                let rest = o.detail(mesimon_core::clock::now_ms());
-                let question =
-                    format!("{} is already connected on this Mac. Turn it on here?", o.name);
-                let line = format!("{} ∙ {rest}", o.name);
-                // One assistant, and room for the question: the question.
-                // Several, or a long name: a line each, as a connected
-                // assistant's reads, the boards under it where they are
-                // too many for the row.
-                let (label, detail) =
-                    if offers.len() == 1 && question.width() <= ASSISTANT_LINE_CELLS {
-                        (question, assistant_may(&rest))
-                    } else if line.width() <= ASSISTANT_LINE_CELLS {
-                        (line, "already connected on this Mac ∙ no new code".into())
-                    } else {
-                        (
-                            assistant_named(&o.name, "already connected on this Mac"),
-                            assistant_may(&rest),
-                        )
-                    };
-                if self.control.assistant_attaching.as_deref() == Some(connection.as_str()) {
-                    (label, "waiting for the relay".into(), "")
-                } else {
-                    (label, detail, "turn on")
-                }
-            }
-            SharingRow::AssistantDraft(switch) => (
-                format!(
-                    "{}: {}",
-                    switch.label(),
-                    if self.assistant_draft.get(*switch) { "on" } else { "off" }
-                ),
-                assistant_switch_detail(*switch).into(),
-                "switch",
-            ),
-            SharingRow::AssistantPair => (
-                "Make a pairing code".into(),
-                match &self.control.error {
-                    Some(error) => error.clone(),
-                    None if self.control.connected => {
-                        "one-use code ∙ expires in ten minutes".into()
-                    }
-                    None => "waits for the relay connection".into(),
-                },
-                if self.control.connected { "pair" } else { "" },
-            ),
-            SharingRow::AssistantCode(code) => (
-                format!("Pairing code: {code}"),
-                "your assistant then shows three words to type here".into(),
-                "copy",
-            ),
-            SharingRow::Assistant(grant) => {
-                use mesimon_core::assistant::Stage;
-                match self.assistant(grant) {
-                    Some(a) if a.stage == Stage::Waiting => (
-                        assistant_named(&a.name, "type its three words"),
-                        match a.waits_secs {
-                            Some(secs) => format!(
-                                "it reads nothing until you do ∙ dropped in {} min",
-                                secs.div_ceil(60).max(1)
-                            ),
-                            None => "it reads nothing until you do".into(),
-                        },
-                        "confirm",
-                    ),
-                    // Its whole line where the row has room for it; where
-                    // the switches on make it longer than the row, they
-                    // move to the detail, and a name still too long for
-                    // the row is the part cut, never when it last asked.
-                    Some(a) => {
-                        use unicode_width::UnicodeWidthStr;
-                        let now = mesimon_core::clock::now_ms();
-                        let line = a.line(now);
-                        if line.width() <= ASSISTANT_LINE_CELLS {
-                            (line, String::new(), "")
-                        } else {
-                            (
-                                assistant_named(&a.name, &a.asked(now)),
-                                assistant_may(&a.switches.words()),
-                                "",
-                            )
-                        }
-                    }
-                    None => ("assistant".into(), String::new(), ""),
-                }
-            }
-            SharingRow::AssistantSwitch(grant, switch) => {
-                let on = self.assistant(grant).is_some_and(|a| a.switches.get(*switch));
-                (
-                    format!("  {}: {}", switch.label(), if on { "on" } else { "off" }),
-                    assistant_switch_detail(*switch).into(),
-                    "switch",
-                )
-            }
-            SharingRow::AssistantRevoke(grant) => (
-                format!(
-                    "  Disconnect {}{}",
-                    self.assistant(grant).map_or("assistant", |a| a.name.as_str()),
-                    if armed { "?" } else { "" }
-                ),
-                "it is refused from this moment ∙ enter again confirms".into(),
-                "disconnect",
-            ),
             SharingRow::Relay => (
                 if self.team_relay_draft.is_empty() {
                     "Relay: not set".into()
@@ -18165,16 +17741,8 @@ impl App {
                 "invite",
             ),
             SharingRow::Code(code) => (
-                format!(
-                    "{}: {code}",
-                    if self.mesophon_dialog { "Pairing code" } else { "Invite code" }
-                ),
-                if self.mesophon_dialog {
-                    "one use ∙ expires in ten minutes ∙ enter copies it"
-                } else {
-                    "hand it over out of band ∙ one use ∙ enter copies it"
-                }
-                .into(),
+                format!("Invite code: {code}"),
+                "hand it over out of band ∙ one use ∙ enter copies it".into(),
                 "copy",
             ),
             SharingRow::Member(device) => self.member_words(device, armed),
@@ -18375,80 +17943,11 @@ impl App {
         (label, detail, if removable { "remove" } else { "" })
     }
 
-    fn control_action(&mut self, action: mesimon_core::mesophon::LocalAction) -> Result<()> {
-        match self.req(Command::Mesophon { action }) {
-            Response::Mesophon { info } => {
-                self.set_control(info);
-                self.settle_header();
-            }
-            Response::Err { message } => self.status = message,
-            _ => self.status = "Remote Control is unavailable on this daemon".into(),
-        }
-        if let Mode::Sharing { armed, .. } = &mut self.mode {
-            *armed = false;
-        }
-        self.assistant_armed = None;
-        Ok(())
-    }
-
-    /// Remote Control's state as the daemon just said it, from a snapshot
-    /// or an action's answer. Two things on the dialog follow it (T-2047):
-    ///
-    /// - **The cursor stays on its row, not its number.** The dialog's rows
-    ///   come and go with the grants (a waiting one expires under the
-    ///   cursor), and a press lands on whatever row the number names. The
-    ///   cursor follows the row it was on; where that row is gone a field
-    ///   open on it closes; and any change to the rows disarms, so a second
-    ///   press never confirms on a row the first did not arm.
-    /// - **The next assistant's switches are the standing code's, or off.**
-    ///   A code carries the switches it was minted with, so while one
-    ///   stands the rows read those; once it is spent or gone they are off
-    ///   again, and no assistant inherits what the one before was allowed.
+    /// Remote Control's state as the daemon just said it, from a snapshot or
+    /// an action's answer. What its page does with it is the page's own
+    /// (`remote_tick`).
     pub(crate) fn set_control(&mut self, info: mesimon_core::mesophon::Info) {
-        let had_code = self.control.assistant_code.is_some();
-        let before = match &self.mode {
-            Mode::Sharing { .. } => Some(self.sharing_rows()),
-            _ => None,
-        };
-        // Why a press turned nothing on (T-2072), said by the relay after
-        // the press was answered: read once, where the dialog is open.
-        if self.assistant_dialog
-            && info.assistant_attach_refusal.is_some()
-            && info.assistant_attach_refusal != self.control.assistant_attach_refusal
-        {
-            self.status = info.assistant_attach_refusal.clone().unwrap_or_default();
-        }
         self.control = info;
-        if self.control.assistant_code.is_some() {
-            self.assistant_draft = self.control.assistant_code_switches;
-        } else if had_code {
-            self.assistant_draft = Default::default();
-        }
-        let Some(before) = before else { return };
-        let after = self.sharing_rows();
-        if before == after {
-            return;
-        }
-        self.assistant_armed = None;
-        if let Mode::Sharing { idx, editing, armed } = &mut self.mode {
-            *armed = false;
-            let same = before.get(*idx).and_then(|row| after.iter().position(|r| r == row));
-            match same {
-                Some(at) => *idx = at,
-                None => {
-                    // The cursor now stands on a row the person did not
-                    // choose: an Enter already on its way acts on nothing.
-                    self.sharing_displaced = true;
-                    *editing = None;
-                    let last = after.len().saturating_sub(1);
-                    let from = (*idx).min(last);
-                    *idx = (from..after.len())
-                        .chain((0..from).rev())
-                        .find(|i| after[*i].selectable())
-                        .unwrap_or(0);
-                }
-            }
-        }
     }
 
     /// Enter on the sharing dialog: the row under the cursor, in words the
@@ -18463,10 +17962,6 @@ impl App {
         let Some(row) = self.sharing_rows().get(idx).cloned() else {
             return Ok(());
         };
-        if std::mem::take(&mut self.sharing_displaced) {
-            self.status = "the list changed under the cursor ∙ enter again acts on this row".into();
-            return Ok(());
-        }
         if self.sharing_words(&row, armed).2.is_empty() {
             return Ok(());
         }
@@ -18477,116 +17972,7 @@ impl App {
             SharingRow::RemoteControl => {
                 self.dispatch(Verb::Mesophon, Key::Enter, Scope::Sharing, &self.ctx())
             }
-            SharingRow::ControlOrigin => {
-                self.status = self.copy("browser URL", &self.control.origin);
-                Ok(())
-            }
-            SharingRow::ControlEnable => {
-                self.control_action(mesimon_core::mesophon::LocalAction::Enable)
-            }
-            SharingRow::ControlPair => {
-                self.control_action(mesimon_core::mesophon::LocalAction::Pair)
-            }
-            SharingRow::ControlShelf => {
-                let on = self.control.shelf != Some(true);
-                self.control_action(mesimon_core::mesophon::LocalAction::Shelf { on })
-            }
-            SharingRow::ControlAwake => {
-                self.return_to_settings(Verb::KeepAwakeRemote);
-                Ok(())
-            }
-            SharingRow::ControlDisable if armed => {
-                self.control_action(mesimon_core::mesophon::LocalAction::Disable)
-            }
-            SharingRow::ControlDevice(grant) if armed => {
-                self.control_action(mesimon_core::mesophon::LocalAction::Revoke { grant })
-            }
-            SharingRow::ControlDisable | SharingRow::ControlDevice(_) => {
-                self.mode = Mode::Sharing { idx, editing: None, armed: true };
-                Ok(())
-            }
-            SharingRow::Heading(_) | SharingRow::Note(_) | SharingRow::AssistantHold => Ok(()),
-            SharingRow::ControlAssistants => {
-                // What this Mac's other boards hold is read when the dialog
-                // opens (T-2072): no broadcast reads another board's file.
-                // A daemon from before answers the same, with no offer.
-                if let Response::Mesophon { info } = self
-                    .req(Command::Mesophon { action: mesimon_core::mesophon::LocalAction::Status })
-                {
-                    self.set_control(info);
-                }
-                self.assistant_dialog = true;
-                self.assistant_armed = None;
-                // A new visit is a new assistant: nothing chosen for the
-                // one before carries over. A code still standing shows its own.
-                self.assistant_draft = match self.control.assistant_code {
-                    Some(_) => self.control.assistant_code_switches,
-                    None => Default::default(),
-                };
-                let idx = self.sharing_rows().iter().position(SharingRow::selectable).unwrap_or(0);
-                self.mode = Mode::Sharing { idx, editing: None, armed: false };
-                Ok(())
-            }
-            SharingRow::AssistantDraft(switch) => {
-                let mut next = self.assistant_draft;
-                next.set(switch, !next.get(switch));
-                // A code on screen was minted with the switches as they
-                // were. It is withdrawn before they change, so no code ever
-                // stands for more, or other, than its rows say; where the
-                // daemon did not withdraw it, the rows stay the code's.
-                if self.control.assistant_code.is_some() {
-                    self.control_action(mesimon_core::mesophon::LocalAction::AssistantCancel)?;
-                    if self.control.assistant_code.is_some() {
-                        return Ok(());
-                    }
-                    self.status = "pairing code withdrawn ∙ make a new one".into();
-                }
-                self.assistant_draft = next;
-                Ok(())
-            }
-            SharingRow::AssistantPair => {
-                let switches = self.assistant_draft;
-                self.control_action(mesimon_core::mesophon::LocalAction::AssistantPair { switches })
-            }
-            // The switches are the ones on screen, sent as they are: the
-            // daemon has no default of its own (T-2072).
-            SharingRow::AssistantOffer(connection) => {
-                if self.control.assistant_attaching.is_some() {
-                    return Ok(());
-                }
-                let switches = self.assistant_draft;
-                self.control_action(mesimon_core::mesophon::LocalAction::AssistantAttach {
-                    connection,
-                    switches,
-                })
-            }
-            SharingRow::AssistantCode(code) => {
-                self.status = self.copy("pairing code", &code);
-                Ok(())
-            }
-            SharingRow::Assistant(_) => {
-                open(self, EditBuffer::new(ASSISTANT_WORDS_MAX_BYTES));
-                Ok(())
-            }
-            SharingRow::AssistantSwitch(grant, switch) => {
-                let on = !self.assistant(&grant).is_some_and(|a| a.switches.get(switch));
-                self.control_action(mesimon_core::mesophon::LocalAction::AssistantSwitch {
-                    grant,
-                    switch,
-                    on,
-                })
-            }
-            // The second press acts only on the grant the first one armed.
-            SharingRow::AssistantRevoke(grant)
-                if armed && self.assistant_armed.as_deref() == Some(grant.as_str()) =>
-            {
-                self.control_action(mesimon_core::mesophon::LocalAction::AssistantRevoke { grant })
-            }
-            SharingRow::AssistantRevoke(grant) => {
-                self.assistant_armed = Some(grant);
-                self.mode = Mode::Sharing { idx, editing: None, armed: true };
-                Ok(())
-            }
+            SharingRow::Heading(_) => Ok(()),
             SharingRow::Relay => {
                 open(
                     self,
@@ -18670,8 +18056,7 @@ impl App {
             }
             SharingRow::InviteViewer => self.send(Command::MintInvite { role: "viewer".into() }),
             SharingRow::Code(code) => {
-                let what = if self.mesophon_dialog { "pairing code" } else { "invite code" };
-                self.status = self.copy(what, &code);
+                self.status = self.copy("invite code", &code);
                 Ok(())
             }
             SharingRow::Member(device) if armed => {
@@ -25048,7 +24433,7 @@ pub(crate) mod test_support {
         /// Remote Control's state, answered to every `Mesophon` command with
         /// an assistant's action applied to it (T-2047). `None`: the fake
         /// knows no Remote Control, as a daemon from before.
-        pub mesophon: Option<mesimon_core::mesophon::Info>,
+        pub mesophon: Option<std::rc::Rc<std::cell::RefCell<mesimon_core::mesophon::Info>>>,
     }
 
     /// The fake daemon's fresh ticket: always `T-999` at the bottom of the column.
@@ -25851,7 +25236,11 @@ pub(crate) mod test_support {
                             Some(rest.trim_end_matches("\" }").to_string())
                         }),
                         team: Default::default(),
-                        mesophon: Default::default(),
+                        mesophon: self
+                            .mesophon
+                            .as_ref()
+                            .map(|i| i.borrow().clone())
+                            .unwrap_or_default(),
                         terminals: self.terminals.clone(),
                         crown_touches: Vec::new(),
                         crown_said: Vec::new(),
@@ -26271,8 +25660,51 @@ pub(crate) mod test_support {
                 }
                 Command::Mesophon { action } if self.mesophon.is_some() => {
                     use mesimon_core::mesophon::LocalAction;
-                    let info = self.mesophon.as_mut().expect("checked");
+                    let mut info = self.mesophon.as_ref().expect("checked").borrow_mut();
+                    let info = &mut *info;
                     match action {
+                        LocalAction::Enable => info.enabled = true,
+                        LocalAction::Disable => {
+                            *info = mesimon_core::mesophon::Info {
+                                assistants_nearby: info.assistants_nearby.clone(),
+                                origin: info.origin.clone(),
+                                connected: info.connected,
+                                ..Default::default()
+                            }
+                        }
+                        LocalAction::Pair => {
+                            info.code = Some("7K2M-QX4P-0B9D-RT6W-HN3C-5VJE-8FGA-1YSZ".into());
+                        }
+                        LocalAction::Revoke { grant } => {
+                            info.devices.retain(|d| d.grant != grant);
+                        }
+                        LocalAction::Shelf { on } => info.shelf = Some(on),
+                        LocalAction::AssistantConfirm { grant, words } => {
+                            let at = info.assistants.iter().position(|a| a.grant == grant);
+                            let Some(at) = at else {
+                                return Ok(Response::Err { message: "gone".into() });
+                            };
+                            let row = &mut info.assistants[at];
+                            if words != "amber otter cedar" {
+                                let left = row.tries_left.unwrap_or(5) - 1;
+                                row.tries_left = Some(left);
+                                if left == 0 {
+                                    info.assistants.remove(at);
+                                    return Ok(Response::Err {
+                                        message: "those are not the words this assistant was \
+                                                  given; it is disconnected, connect it again"
+                                            .into(),
+                                    });
+                                }
+                                return Ok(Response::Err {
+                                    message: "those are not the words this assistant was given"
+                                        .into(),
+                                });
+                            }
+                            row.stage = mesimon_core::assistant::Stage::Active;
+                            (row.waits_secs, row.until_ms) = (None, None);
+                            row.word_lens.clear();
+                        }
                         LocalAction::AssistantPair { switches } => {
                             info.assistant_code = Some("ASSIST-AAAA-BBBB".into());
                             info.assistant_code_switches = switches;
@@ -26286,13 +25718,18 @@ pub(crate) mod test_support {
                             if let Some(at) = offers.iter().position(|o| o.connection == connection)
                             {
                                 let offer = offers.remove(at);
+                                if info.assistants.iter().any(|a| a.name == offer.name) {
+                                    let message =
+                                        format!("{} is already on this board", offer.name);
+                                    return Ok(Response::Err { message });
+                                }
                                 info.assistants.push(mesimon_core::assistant::Row {
                                     grant: connection,
                                     name: offer.name,
                                     stage: mesimon_core::assistant::Stage::Active,
                                     switches,
-                                    last_asked_ms: None,
-                                    waits_secs: None,
+                                    also: Some(offer.boards),
+                                    ..Default::default()
                                 });
                             }
                         }
@@ -26619,6 +26056,7 @@ fn held_for_a_client(why: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    mod remote;
     mod subtasks;
 
     use super::*;
@@ -32685,9 +32123,6 @@ mod tests {
         assert!(detail.starts_with("license key accepted"), "{detail}");
         app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
         assert_eq!(app.mode, Mode::Sharing { idx: 1, editing: None, armed: false });
-        // Remote Control's own dialog is this board's rows alone (T-513).
-        app.mesophon_dialog = true;
-        assert!(!app.sharing_rows().contains(&SharingRow::Account));
     }
 
     /// `Get a license key` opens the checkout where an opener was found,
@@ -32744,7 +32179,14 @@ mod tests {
         }
         let app = include_str!("app.rs");
         let tiers = include_str!("app/tiers.rs");
+        let remote = include_str!("app/remote.rs");
         for (src, head) in [
+            (remote, "fn remote_first_view("),
+            (remote, "fn remote_back_view("),
+            (remote, "fn remote_code_view("),
+            (remote, "fn remote_words_view("),
+            (remote, "fn remote_attach_view("),
+            (remote, "fn remote_access_view("),
             (app, "pub fn sharing_words("),
             (app, "fn member_words("),
             (tiers, "fn tier_row_words("),
@@ -32972,550 +32414,6 @@ mod tests {
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
         assert!(sent.borrow().iter().any(|s| s.contains("LeaveBoard")));
-    }
-
-    /// The assistants' dialog (T-2047): the switches chosen ride the code's
-    /// request, the three words go as typed, a switch flips by grant and a
-    /// disconnect takes two presses.
-    #[test]
-    fn the_assistants_dialog_speaks_the_local_control_surface() {
-        use mesimon_core::assistant::{Row, Stage, Switch, Switches};
-        let (mut app, sent) = App::for_test_logged(board_three_columns(), theme(), false);
-        app.team.device = shared_team_fixture().device;
-        app.mesophon_available = true;
-        app.mesophon_dialog = true;
-        app.control.enabled = true;
-        app.control.connected = true;
-        let at = |app: &App, want: &dyn Fn(&SharingRow) -> bool| {
-            app.sharing_rows().iter().position(want).expect("the row")
-        };
-        let press = |app: &mut App, idx: usize| {
-            if !matches!(app.mode, Mode::Sharing { idx: i, .. } if i == idx) {
-                app.mode = Mode::Sharing { idx, editing: None, armed: false };
-            }
-            app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-        };
-        let said = |sent: &std::rc::Rc<std::cell::RefCell<Vec<String>>>, what: &str| {
-            sent.borrow().iter().any(|s| s.contains(what))
-        };
-        let door = at(&app, &|r| *r == SharingRow::ControlAssistants);
-        press(&mut app, door);
-        assert!(app.assistant_dialog);
-        assert_eq!(app.sharing_rows()[0], SharingRow::Heading("NEW ASSISTANT"));
-        assert!(matches!(app.mode, Mode::Sharing { idx: 1, .. }), "on the first switch");
-        // Every switch starts off; the one chosen rides the code's request.
-        assert_eq!(app.assistant_draft, Switches::default());
-        let notes = at(&app, &|r| *r == SharingRow::AssistantDraft(Switch::Notes));
-        press(&mut app, notes);
-        assert!(sent.borrow().iter().all(|s| !s.contains("Assistant")), "a draft sends nothing");
-        let pair = at(&app, &|r| *r == SharingRow::AssistantPair);
-        press(&mut app, pair);
-        assert!(
-            said(&sent, "AssistantPair { switches: Switches { notes: true, offline: false, starts: false, crown: false, hands: false } }"),
-            "{:?}",
-            sent.borrow()
-        );
-        // Offline, no code can be made.
-        app.control.connected = false;
-        assert_eq!(app.sharing_words(&SharingRow::AssistantPair, false).2, "");
-        app.control.connected = true;
-
-        // A waiting assistant: Enter opens the field, Enter sends the words.
-        app.control.assistants = vec![Row {
-            grant: "g1".into(),
-            name: "Claude".into(),
-            stage: Stage::Waiting,
-            switches: Switches::default(),
-            last_asked_ms: None,
-            waits_secs: Some(600),
-        }];
-        let row = at(&app, &|r| matches!(r, SharingRow::Assistant(_)));
-        press(&mut app, row);
-        assert!(matches!(app.mode, Mode::Sharing { editing: Some(_), .. }));
-        assert!(app.text_field(), "a text field: a paste and Hebrew are its own");
-        app.on_paste(" Amber  otter\nquiver ").unwrap();
-        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-        assert!(
-            said(&sent, r#"AssistantConfirm { grant: "g1", words: "Amber otter quiver" }"#),
-            "{:?}",
-            sent.borrow()
-        );
-        // Nothing typed sends nothing.
-        let before = sent.borrow().len();
-        press(&mut app, row);
-        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-        assert_eq!(sent.borrow().len(), before);
-        // Its switches flip by grant, waiting or connected.
-        let offline =
-            at(&app, &|r| *r == SharingRow::AssistantSwitch("g1".into(), Switch::Offline));
-        press(&mut app, offline);
-        assert!(said(&sent, r#"AssistantSwitch { grant: "g1", switch: Offline, on: true }"#));
-        app.control.assistants[0].stage = Stage::Active;
-        app.control.assistants[0].switches.offline = true;
-        let offline =
-            at(&app, &|r| *r == SharingRow::AssistantSwitch("g1".into(), Switch::Offline));
-        press(&mut app, offline);
-        assert!(said(&sent, r#"AssistantSwitch { grant: "g1", switch: Offline, on: false }"#));
-        // Connected, its line is read, not pressed.
-        let row = at(&app, &|r| matches!(r, SharingRow::Assistant(_)));
-        app.mode = Mode::Sharing { idx: row, editing: None, armed: false };
-        assert_eq!(app.ctx().sharing_enter_word, "");
-        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-        assert!(matches!(app.mode, Mode::Sharing { editing: None, .. }));
-        // Two presses disconnect.
-        let out = at(&app, &|r| matches!(r, SharingRow::AssistantRevoke(_)));
-        press(&mut app, out);
-        assert!(!said(&sent, "AssistantRevoke"));
-        assert!(matches!(app.mode, Mode::Sharing { armed: true, .. }));
-        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-        assert!(said(&sent, r#"AssistantRevoke { grant: "g1" }"#));
-        // Esc: back onto the door, then out as Remote Control's dialog goes.
-        app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
-        assert!(!app.assistant_dialog && app.mesophon_dialog);
-        assert_eq!(app.mode, Mode::Sharing { idx: door, editing: None, armed: false });
-        // Remote Control off: no door.
-        app.control.enabled = false;
-        assert!(!app.sharing_rows().contains(&SharingRow::ControlAssistants));
-    }
-
-    /// An app on the assistants' dialog, its daemon answering assistant
-    /// actions from `info`.
-    fn assistants_app(
-        info: mesimon_core::mesophon::Info,
-    ) -> (App, std::rc::Rc<std::cell::RefCell<Vec<String>>>) {
-        let (mut app, sent) = App::for_test_with(board_three_columns(), theme(), |fake| {
-            fake.mesophon = Some(info.clone())
-        });
-        app.team.device = shared_team_fixture().device;
-        app.mesophon_available = true;
-        app.mesophon_dialog = true;
-        app.control = info;
-        let door = app
-            .sharing_rows()
-            .iter()
-            .position(|r| *r == SharingRow::ControlAssistants)
-            .expect("the door");
-        app.mode = Mode::Sharing { idx: door, editing: None, armed: false };
-        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-        assert!(app.assistant_dialog);
-        (app, sent)
-    }
-
-    fn assistant_row(grant: &str, name: &str, waiting: bool) -> mesimon_core::assistant::Row {
-        use mesimon_core::assistant::Stage;
-        mesimon_core::assistant::Row {
-            grant: grant.into(),
-            name: name.into(),
-            stage: if waiting { Stage::Waiting } else { Stage::Active },
-            switches: Default::default(),
-            last_asked_ms: None,
-            waits_secs: waiting.then_some(300),
-        }
-    }
-
-    /// Enter on the row `want` picks, the cursor put there first.
-    fn press_row(app: &mut App, want: impl Fn(&SharingRow) -> bool) {
-        let idx = app.sharing_rows().iter().position(want).expect("the row");
-        if !matches!(app.mode, Mode::Sharing { idx: i, .. } if i == idx) {
-            app.mode = Mode::Sharing { idx, editing: None, armed: false };
-        }
-        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-    }
-
-    /// An assistant this Mac connected on another board is one press here
-    /// (T-2072): the dialog asks the daemon what the other boards hold when
-    /// it opens, the cursor opens on the offer, and Enter sends that
-    /// connection with the switches on screen and nothing of its own.
-    #[test]
-    fn an_offer_is_one_press_with_the_switches_on_screen() {
-        use mesimon_core::assistant::{Offer, Switch};
-        use mesimon_core::mesophon::Info;
-        let offer = |connection: &str, name: &str, boards: &[&str]| Offer {
-            connection: connection.into(),
-            name: name.into(),
-            boards: boards.iter().map(|b| b.to_string()).collect(),
-            last_asked_ms: None,
-        };
-        let claude = offer("c1", "Claude", &["mesimon"]);
-        let online = Info {
-            enabled: true,
-            connected: true,
-            assistant_offers: vec![claude.clone()],
-            ..Default::default()
-        };
-        let (mut app, sent) = assistants_app(online.clone());
-        let count = |what: &str| sent.borrow().iter().filter(|s| s.contains(what)).count();
-        assert_eq!(count("Status"), 1, "the other boards are read when the dialog opens");
-        let rows = app.sharing_rows();
-        assert_eq!(
-            rows[..3],
-            [
-                SharingRow::Heading("ALREADY ON THIS MAC"),
-                SharingRow::AssistantOffer("c1".into()),
-                SharingRow::Heading("NEW ASSISTANT"),
-            ]
-        );
-        assert!(matches!(app.mode, Mode::Sharing { idx: 1, .. }), "the cursor opens on the offer");
-        assert_eq!(
-            app.sharing_words(&rows[1], false),
-            (
-                "Claude is already connected on this Mac. Turn it on here?".to_string(),
-                "on mesimon ∙ has not asked yet".to_string(),
-                "turn on"
-            )
-        );
-
-        // A switch chosen first is the one sent; the others stay off.
-        press_row(&mut app, |r| *r == SharingRow::AssistantDraft(Switch::Notes));
-        press_row(&mut app, |r| matches!(r, SharingRow::AssistantOffer(_)));
-        assert!(
-            sent.borrow().last().unwrap().contains(
-                "AssistantAttach { connection: \"c1\", switches: Switches { notes: true, offline: false, starts: false, crown: false, hands: false } }"
-            ),
-            "{:?}",
-            sent.borrow().last()
-        );
-        assert!(!app.sharing_rows().iter().any(|r| matches!(r, SharingRow::AssistantOffer(_))));
-        assert_eq!(app.control.assistants.len(), 1, "connected, as any assistant");
-        assert_eq!(app.sharing_rows()[0], SharingRow::Heading("NEW ASSISTANT"));
-
-        // While the relay has not answered, the row is read and not pressed.
-        app.set_control(Info { assistant_attaching: Some("c1".into()), ..online.clone() });
-        let row = SharingRow::AssistantOffer("c1".into());
-        let (_, detail, word) = app.sharing_words(&row, false);
-        assert_eq!((detail.as_str(), word), ("waiting for the relay", ""));
-        press_row(&mut app, |r| matches!(r, SharingRow::AssistantOffer(_)));
-        assert_eq!(count("AssistantAttach"), 1, "nothing sent while one waits");
-
-        // What the relay said after the press is read once.
-        let refused = "Claude's connection is no longer live. Connect it again with a code.";
-        let told = Info { assistant_attach_refusal: Some(refused.into()), ..online.clone() };
-        app.set_control(told.clone());
-        assert_eq!(app.status, refused);
-        app.status.clear();
-        app.set_control(told);
-        assert_eq!(app.status, "", "not said again with every snapshot");
-
-        // Several, or a name too long for the question: a line each.
-        app.set_control(Info {
-            assistant_offers: vec![
-                offer("c1", "Claude", &["mesimon", "simbly"]),
-                offer("c2", "Claude", &["notedly"]),
-            ],
-            ..online.clone()
-        });
-        let words =
-            |app: &App, c: &str| app.sharing_words(&SharingRow::AssistantOffer(c.into()), false);
-        assert_eq!(
-            words(&app, "c1"),
-            (
-                "Claude ∙ on mesimon, simbly ∙ has not asked yet".to_string(),
-                "already connected on this Mac ∙ no new code".to_string(),
-                "turn on"
-            )
-        );
-        assert_eq!(words(&app, "c2").0, "Claude ∙ on notedly ∙ has not asked yet");
-        app.set_control(Info {
-            assistant_offers: vec![offer("c1", "Perplexity", &["mesimon"])],
-            ..online.clone()
-        });
-        assert_eq!(words(&app, "c1").0, "Perplexity ∙ on mesimon ∙ has not asked yet");
-
-        // A board that connects no assistant offers none.
-        app.set_control(Info { assistant_hold: Some("shared".into()), ..online });
-        assert!(!app.sharing_rows().iter().any(|r| matches!(r, SharingRow::AssistantOffer(_))));
-    }
-
-    /// Each new assistant starts from every switch off, and a switch changed
-    /// under a standing code withdraws that code, here and at the daemon:
-    /// no code on screen stands for switches other than the rows beside it.
-    #[test]
-    fn a_new_assistant_starts_from_off_and_a_changed_switch_withdraws_the_code() {
-        use mesimon_core::assistant::{Switch, Switches};
-        use mesimon_core::mesophon::Info;
-        let online = Info { enabled: true, connected: true, ..Default::default() };
-        let (mut app, sent) = assistants_app(online.clone());
-        let count = |what: &str| sent.borrow().iter().filter(|s| s.contains(what)).count();
-        assert_eq!(app.assistant_draft, Switches::default());
-
-        // Assistant A: notes and offline chosen, then its code.
-        press_row(&mut app, |r| *r == SharingRow::AssistantDraft(Switch::Notes));
-        press_row(&mut app, |r| *r == SharingRow::AssistantDraft(Switch::Offline));
-        assert_eq!(count("AssistantCancel"), 0, "no code stood: nothing to withdraw");
-        press_row(&mut app, |r| *r == SharingRow::AssistantPair);
-        let chosen = Switches { notes: true, offline: true, ..Switches::default() };
-        assert_eq!(app.control.assistant_code_switches, chosen);
-        assert!(app.sharing_rows().iter().any(|r| matches!(r, SharingRow::AssistantCode(_))));
-
-        // A switch changed under the code: the code goes, at the daemon
-        // first, and is not minted again unasked.
-        press_row(&mut app, |r| *r == SharingRow::AssistantDraft(Switch::Starts));
-        assert_eq!(count("AssistantCancel"), 1);
-        assert_eq!(count("AssistantPair"), 1, "a new code is the person's to ask for");
-        assert!(app.control.assistant_code.is_none());
-        assert!(!app.sharing_rows().iter().any(|r| matches!(r, SharingRow::AssistantCode(_))));
-        assert_eq!(app.assistant_draft, Switches { starts: true, ..chosen });
-        assert!(app.status.contains("withdrawn"), "{}", app.status);
-        // Turned back off the same way, and the new code carries what the
-        // rows say now.
-        press_row(&mut app, |r| *r == SharingRow::AssistantDraft(Switch::Starts));
-        assert_eq!(count("AssistantCancel"), 1, "no code stood this time");
-        press_row(&mut app, |r| *r == SharingRow::AssistantPair);
-        assert!(sent.borrow().last().unwrap().contains(
-            "AssistantPair { switches: Switches { notes: true, offline: true, starts: false, crown: false, hands: false } }"
-        ));
-
-        // A paired with it: the code is spent, and assistant B starts from off.
-        app.set_control(Info {
-            assistants: vec![assistant_row("a", "Claude", true)],
-            ..online.clone()
-        });
-        assert_eq!(app.assistant_draft, Switches::default(), "nothing of A's is B's");
-        let words =
-            |app: &App, s: Switch| app.sharing_words(&SharingRow::AssistantDraft(s), false).0;
-        for s in Switch::ALL {
-            assert!(words(&app, s).ends_with(": off"), "{}", words(&app, s));
-        }
-        press_row(&mut app, |r| *r == SharingRow::AssistantPair);
-        assert!(sent.borrow().last().unwrap().contains(
-            "AssistantPair { switches: Switches { notes: false, offline: false, starts: false, crown: false, hands: false } }"
-        ));
-
-        // A draft left behind does not wait for the next visit either.
-        app.set_control(online.clone());
-        press_row(&mut app, |r| *r == SharingRow::AssistantDraft(Switch::Notes));
-        assert!(app.assistant_draft.notes);
-        app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
-        press_row(&mut app, |r| *r == SharingRow::ControlAssistants);
-        assert_eq!(app.assistant_draft, Switches::default());
-
-        // A code minted elsewhere reads its own switches, whatever was drafted.
-        let all = Switches { notes: true, offline: true, starts: true, crown: true, hands: true };
-        app.set_control(Info {
-            assistant_code: Some("ASSIST-CCCC".into()),
-            assistant_code_switches: all,
-            ..online.clone()
-        });
-        assert_eq!(app.assistant_draft, all);
-
-        // A daemon that does not withdraw the code: the rows stay the
-        // code's, and nothing is drafted over it.
-        let (mut app, sent) = App::for_test_logged(board_three_columns(), theme(), false);
-        app.team.device = shared_team_fixture().device;
-        app.mesophon_dialog = true;
-        app.assistant_dialog = true;
-        app.control = Info {
-            assistant_code: Some("ASSIST-CCCC".into()),
-            assistant_code_switches: all,
-            ..online
-        };
-        app.assistant_draft = all;
-        press_row(&mut app, |r| *r == SharingRow::AssistantDraft(Switch::Starts));
-        assert!(sent.borrow().iter().any(|s| s.contains("AssistantCancel")));
-        assert!(app.control.assistant_code.is_some());
-        assert_eq!(app.assistant_draft, all, "the code's switches still");
-    }
-
-    /// `Disconnect <name>?` is one grant's: a list that changes between the
-    /// two presses disarms it, the cursor follows its own row, and where
-    /// that row is gone the next Enter acts on nothing.
-    #[test]
-    fn a_disconnect_confirms_only_the_grant_it_armed() {
-        use mesimon_core::assistant::Switch;
-        use mesimon_core::mesophon::Info;
-        let info = |rows: &[(&str, &str, bool)]| Info {
-            enabled: true,
-            connected: true,
-            assistants: rows.iter().map(|(g, n, w)| assistant_row(g, n, *w)).collect(),
-            ..Default::default()
-        };
-        let all = [("w", "Gemini", true), ("a", "Claude", false), ("b", "ChatGPT", false)];
-        let (mut app, sent) = assistants_app(info(&all));
-        let acted = |sent: &std::rc::Rc<std::cell::RefCell<Vec<String>>>| -> Vec<String> {
-            sent.borrow()
-                .iter()
-                .filter(|s| s.contains("AssistantRevoke") || s.contains("AssistantSwitch"))
-                .cloned()
-                .collect()
-        };
-        let out =
-            |g: &'static str| move |r: &SharingRow| *r == SharingRow::AssistantRevoke(g.into());
-        let cursor = |app: &App| {
-            let Mode::Sharing { idx, .. } = app.mode else { panic!("{:?}", app.mode) };
-            app.sharing_rows()[idx].clone()
-        };
-
-        // Armed on Claude; the waiting grant above it expires.
-        press_row(&mut app, out("a"));
-        assert!(matches!(app.mode, Mode::Sharing { armed: true, .. }));
-        assert_eq!(app.assistant_armed.as_deref(), Some("a"));
-        app.set_control(info(&all[1..]));
-        assert!(matches!(app.mode, Mode::Sharing { armed: false, .. }), "disarmed");
-        assert_eq!(app.assistant_armed, None);
-        assert_eq!(cursor(&app), SharingRow::AssistantRevoke("a".into()), "on its own row");
-        // The press that would have confirmed arms again, and names Claude.
-        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-        assert!(acted(&sent).is_empty(), "{:?}", acted(&sent));
-        assert_eq!(app.sharing_words(&cursor(&app), true).0, "  Disconnect Claude?");
-        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-        assert_eq!(acted(&sent).len(), 1);
-        assert!(acted(&sent)[0].contains(r#"AssistantRevoke { grant: "a" }"#));
-
-        // Armed on Claude, and Claude itself goes (dropped elsewhere): the
-        // cursor is on a row of ChatGPT's, and Enter does nothing to it.
-        let (mut app, sent) = assistants_app(info(&all));
-        press_row(&mut app, out("a"));
-        app.set_control(info(&[all[0], all[2]]));
-        assert!(matches!(app.mode, Mode::Sharing { armed: false, editing: None, .. }));
-        assert!(app.sharing_displaced);
-        let landed = cursor(&app);
-        assert!(landed.selectable());
-        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-        assert!(acted(&sent).is_empty(), "on {landed:?}: {:?}", acted(&sent));
-        assert!(!matches!(app.mode, Mode::Sharing { armed: true, .. }));
-        assert!(app.status.contains("list changed"), "{}", app.status);
-        // A press after that one is the person's own, on the row they see.
-        press_row(&mut app, out("b"));
-        press_row(&mut app, out("b"));
-        assert_eq!(acted(&sent).len(), 1);
-        assert!(acted(&sent)[0].contains(r#"AssistantRevoke { grant: "b" }"#));
-
-        // An armed state that outlives its row some other way still acts on
-        // its own grant alone: armed for Claude, cursor on ChatGPT's.
-        let (mut app, sent) = assistants_app(info(&all));
-        press_row(&mut app, out("a"));
-        let idx = app.sharing_rows().iter().position(out("b")).unwrap();
-        app.mode = Mode::Sharing { idx, editing: None, armed: true };
-        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-        assert!(acted(&sent).is_empty(), "armed for a, pressed on b: {:?}", acted(&sent));
-        assert_eq!(app.assistant_armed.as_deref(), Some("b"), "armed anew, for the row pressed");
-
-        // A field open on a waiting grant that expires closes; the words
-        // typed go to nobody else.
-        let (mut app, sent) = assistants_app(info(&all));
-        press_row(&mut app, |r| *r == SharingRow::Assistant("w".into()));
-        assert!(matches!(app.mode, Mode::Sharing { editing: Some(_), .. }));
-        app.on_paste("amber otter quiver").unwrap();
-        app.set_control(info(&all[1..]));
-        assert!(matches!(app.mode, Mode::Sharing { editing: None, .. }));
-        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-        assert!(!sent.borrow().iter().any(|s| s.contains("AssistantConfirm")));
-        assert!(acted(&sent).is_empty());
-        // And one open on a grant that stays keeps its field and its grant.
-        let (mut app, sent) = assistants_app(info(&[all[0], ("x", "Extra", true), all[1]]));
-        press_row(&mut app, |r| *r == SharingRow::Assistant("x".into()));
-        app.on_paste("amber otter quiver").unwrap();
-        app.set_control(info(&[("x", "Extra", true), all[1]]));
-        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-        assert!(sent.borrow().iter().any(|s| s.contains(r#"AssistantConfirm { grant: "x""#)));
-        let _ = Switch::Notes;
-    }
-
-    #[test]
-    fn mesophon_enable_and_revoke_use_the_local_control_surface() {
-        let (mut app, sent) = App::for_test_logged(board_three_columns(), theme(), false);
-        app.team.device = shared_team_fixture().device;
-        app.mesophon_available = true;
-        app.teams = false;
-        assert!(!keymap::menu_items(&app.ctx()).iter().any(|row| row.verb == Verb::Mesophon));
-        app.dispatch(Verb::Sharing, Key::Enter, Scope::Menu, &app.ctx()).unwrap();
-        // Sharing held: the row opens Remote Control's own dialog (T-637).
-        assert!(app.mesophon_dialog);
-        assert!(!app.sharing_rows().contains(&SharingRow::Publish));
-        app.teams = true;
-        app.dispatch(Verb::Sharing, Key::Enter, Scope::Menu, &app.ctx()).unwrap();
-        assert!(!app.mesophon_dialog);
-        assert!(app.sharing_rows().contains(&SharingRow::Publish));
-        let opener =
-            app.sharing_rows().iter().position(|r| *r == SharingRow::RemoteControl).unwrap();
-        assert_eq!(app.sharing_words(&SharingRow::RemoteControl, false).0, "Remote Control");
-        app.mode = Mode::Sharing { idx: opener, editing: None, armed: false };
-        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-        assert!(app.mesophon_dialog);
-        assert!(!app.sharing_rows().contains(&SharingRow::RemoteControl));
-        assert_eq!(app.sharing_rows()[0], SharingRow::Heading("THIS BOARD"), "no YOU in here");
-        let idx = app.sharing_rows().iter().position(|r| *r == SharingRow::ControlEnable).unwrap();
-        app.mode = Mode::Sharing { idx, editing: None, armed: false };
-        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-        assert!(sent.borrow().iter().any(|s| s.contains("Mesophon { action: Enable }")));
-        app.control.enabled = true;
-        app.control.devices =
-            vec![mesimon_core::mesophon::Device { grant: "phone".into(), name: "My phone".into() }];
-        let idx = app
-            .sharing_rows()
-            .iter()
-            .position(|r| matches!(r, SharingRow::ControlDevice(_)))
-            .unwrap();
-        app.mode = Mode::Sharing { idx, editing: None, armed: false };
-        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-        assert!(!sent.borrow().iter().any(|s| s.contains("Revoke")));
-        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-        assert!(sent.borrow().iter().any(|s| s.contains("Revoke") && s.contains("phone")));
-        // The relay's copy (T-698): one press turns it off, one on again.
-        app.control.shelf = Some(true);
-        let idx = app.sharing_rows().iter().position(|r| *r == SharingRow::ControlShelf).unwrap();
-        app.mode = Mode::Sharing { idx, editing: None, armed: false };
-        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-        assert!(
-            sent.borrow().iter().any(|s| s.contains("Shelf { on: false }")),
-            "{:?}",
-            sent.borrow()
-        );
-        app.control.shelf = Some(false);
-        app.mode = Mode::Sharing { idx, editing: None, armed: false };
-        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-        assert!(sent.borrow().iter().any(|s| s.contains("Shelf { on: true }")));
-        app.control.shelf = None;
-        app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
-        assert!(!app.mesophon_dialog);
-        assert_eq!(app.mode, Mode::Sharing { idx: opener, editing: None, armed: false });
-        app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
-        assert_eq!(app.mode, Mode::Menu { idx: app.menu_row(Verb::Sharing) });
-        app.mesophon_available = false;
-        assert!(!app.sharing_rows().contains(&SharingRow::RemoteControl));
-        app.mesophon_available = true;
-        app.team.device = None;
-        assert!(!app.sharing_rows().contains(&SharingRow::RemoteControl), "signed out, no door");
-    }
-
-    /// With board sharing held (T-653) the menu row is Remote Control's
-    /// (T-637): it opens Remote Control's dialog at once, signed out on the
-    /// sign-in rows and signed in with the identity above this board's
-    /// rows, and Esc goes back to the menu, not to a sharing dialog.
-    #[test]
-    fn remote_control_is_the_menu_row_when_sharing_is_held() {
-        let (mut app, _sent) = App::for_test_logged(board_three_columns(), theme(), false);
-        app.mesophon_available = true;
-        app.teams = false;
-        let ctx = app.ctx();
-        let row = keymap::menu_items(&ctx).into_iter().find(|m| m.verb == Verb::Sharing).unwrap();
-        assert_eq!((row.label)(&ctx), "Remote Control: not signed in");
-        app.dispatch(Verb::Sharing, Key::Enter, Scope::Menu, &ctx).unwrap();
-        assert!(app.mesophon_dialog, "the row opens Remote Control's dialog");
-        let rows = app.sharing_rows();
-        assert_eq!(rows.last(), Some(&SharingRow::SignIn), "{rows:?}");
-        app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
-        assert!(!app.mesophon_dialog);
-        assert_eq!(app.mode, Mode::Menu { idx: app.menu_row(Verb::Sharing) });
-        app.team.device = shared_team_fixture().device;
-        let ctx = app.ctx();
-        assert_eq!((row.label)(&ctx), "Remote Control");
-        app.dispatch(Verb::Sharing, Key::Enter, Scope::Menu, &ctx).unwrap();
-        assert!(app.mesophon_dialog);
-        let rows = app.sharing_rows();
-        assert_eq!(rows[0], SharingRow::Heading("YOU"), "the identity is in here: {rows:?}");
-        assert_eq!(rows[1], SharingRow::Account);
-        assert!(rows.contains(&SharingRow::ControlEnable), "{rows:?}");
-        assert!(!rows.contains(&SharingRow::RemoteControl), "no door to itself: {rows:?}");
-        assert!(!rows.contains(&SharingRow::Publish));
-        let enable = rows.iter().position(|r| *r == SharingRow::ControlEnable).unwrap();
-        assert_eq!(app.mode, Mode::Sharing { idx: enable, editing: None, armed: false });
-        app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
-        assert_eq!(app.mode, Mode::Menu { idx: app.menu_row(Verb::Sharing) });
-        // With sharing on, the identity stays the sharing dialog's.
-        app.teams = true;
-        app.dispatch(Verb::Mesophon, Key::Enter, Scope::Sharing, &app.ctx()).unwrap();
-        assert_eq!(app.sharing_rows()[0], SharingRow::Heading("THIS BOARD"));
     }
 
     /// Signed in, the YOU section is the one row that says who (T-513):
@@ -41266,8 +40164,7 @@ mod tests {
             }
             assert_eq!(app.header_chip, HeaderChip::Remote);
             app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-            assert!(matches!(app.mode, Mode::Sharing { .. }), "{:?}", app.mode);
-            assert!(app.mesophon_dialog, "Remote Control's own dialog");
+            assert!(app.remote().is_some(), "Remote Control's own page: {:?}", app.mode);
             app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
             assert!(matches!(app.mode, Mode::Normal), "{:?}", app.mode);
             assert_eq!(app.scope(), Scope::Header);
@@ -42609,8 +41506,7 @@ mod tests {
 
     /// Remote Control AC keep-awake (T-1527): Settings flips the global pref,
     /// the header awake chip reflects daemon RemoteAwake::Holding without
-    /// requiring `keep_awake`, and the Remote Control dialog's status row jumps
-    /// straight to Settings.
+    /// requiring `keep_awake`, and Remote Control's own page has the switch.
     #[test]
     fn remote_control_keep_awake_pref_header_chip_and_dialog_row() {
         use mesimon_core::mesophon::RemoteAwake;
@@ -42632,28 +41528,29 @@ mod tests {
         app.control.awake = Some(RemoteAwake::Holding);
         assert!(app.awake_chip_lit());
 
-        // Remote Control dialog lists the status row and Enter opens Behaviour Settings.
-        app.mesophon_dialog = true;
-        app.team.device = Some(mesimon_core::team::TeamDevice {
-            relay: "https://relay.example".into(),
-            display_name: "Me".into(),
-            device: "dev1".into(),
-            registered: true,
-        });
-        let rows = app.sharing_rows();
-        let idx = rows.iter().position(|r| *r == SharingRow::ControlAwake).expect("ControlAwake");
-        let (label, detail, action) = app.sharing_words(&SharingRow::ControlAwake, false);
-        assert!(label.contains("on"), "{label}");
-        assert!(detail.contains("holding awake on AC"), "{detail}");
-        assert_eq!(action, "settings");
-        app.mode = Mode::Sharing { idx, editing: None, armed: false };
-        app.sharing_act().unwrap();
-        assert!(matches!(app.mode, Mode::Settings { .. }));
-
-        // PowerUnknown uses explicit wording rather than blaming battery.
+        // Its page has the switch itself (T-2071), and Enter flips it there.
+        app.mesophon_available = true;
+        app.team.device = shared_team_fixture().device;
+        app.control.devices = vec![mesimon_core::mesophon::Device {
+            grant: "phone".into(),
+            name: "My phone".into(),
+            here: false,
+        }];
+        app.dispatch(Verb::Mesophon, Key::Enter, Scope::Menu, &app.ctx()).unwrap();
+        app.control.enabled = true;
         app.control.awake = Some(RemoteAwake::PowerUnknown);
-        let (_, unknown_detail, _) = app.sharing_words(&SharingRow::ControlAwake, false);
-        assert!(unknown_detail.contains("power source unknown"), "{unknown_detail}");
+        for _ in 0..5 {
+            if app.remote().unwrap().cursor != Some(crate::app::remote::RemoteRow::Awake) {
+                app.handle_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+            }
+        }
+        assert_eq!(app.ctx().remote_enter, "turn off");
+        // An unknown power source is said as one, never as a battery.
+        let foot = format!("{:?}", app.remote_view().foot);
+        assert!(foot.contains("power source is unknown"), "{foot}");
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert!(!app.prefs.keep_awake_remote);
+        assert!(app.remote().is_some(), "still on the page");
     }
 
     /// Two open boards sharing `prefs.json` (T-1894): a period chosen in

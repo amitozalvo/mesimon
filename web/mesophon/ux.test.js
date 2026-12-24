@@ -8731,7 +8731,7 @@ async function pairFormFlow(browser, engineName) {
       await shot("board");
       await page.evaluate(() => { fixture.hold = ""; fixture.expired = true; fixture.release(); });
       await page.locator("#connection[role=alert]").waitFor();
-      assert.match(await page.locator("#connection").textContent(), /expired.*Pair a browser/);
+      assert.match(await page.locator("#connection").textContent(), /expired.*Set up your phone/);
       assert.equal(await name.inputValue(), "טלפון 2");
       await fit();
       await shot("expired");

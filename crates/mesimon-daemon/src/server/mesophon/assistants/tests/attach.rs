@@ -147,7 +147,6 @@ fn one_press_turns_a_connected_assistant_on_for_another_board() {
     let offer = info.assistant_offers[0].clone();
     assert_eq!((offer.name.as_str(), offer.boards.clone()), ("Claude", vec!["alpha".to_string()]));
     assert_eq!(offer.connection, first.grant.to_hex(), "a code's grant is its own connection");
-    assert!(offer.detail(mesimon_core::clock::now_ms()).starts_with("on alpha ∙ "));
     assert!(info.assistants.is_empty() && info.assistant_attaching.is_none());
 
     // The press, twice: one try on the wire, and nothing saved before the
@@ -188,6 +187,8 @@ fn one_press_turns_a_connected_assistant_on_for_another_board() {
     assert_eq!(row.grant, key.grant.to_hex());
     assert_ne!(row.grant, first.grant.to_hex(), "a grant of its own");
     assert!(info.assistant_offers.is_empty(), "held here: offered no more");
+    assert_eq!(row.also, Some(vec!["alpha".to_string()]), "Disconnect here says where it stays");
+    assert_eq!((row.word_lens.len(), row.tries_left, row.until_ms), (0, None, None));
     let (file, first_file) = (b.file(), a.file());
     assert_eq!(file["grants"][0]["connection"], offer.connection, "it inherits the connection");
     assert_eq!(file["grants"][0]["stage"], "active");
@@ -624,9 +625,7 @@ fn an_offer_names_its_board_and_a_broadcast_reads_no_other_boards_file() {
     assert_eq!(offers[0].boards, vec!["Studio".to_string()], "scrubbed as any name is");
     // It asked for its words there: the offer says when.
     let asked = offers[0].last_asked_ms.expect("asked on its first board");
-    assert_eq!(offers[0].detail(asked + 12 * 60_000), "on Studio ∙ last asked 12 min ago");
-    let never = wire::Offer { last_asked_ms: None, ..offers[0].clone() };
-    assert_eq!(never.detail(0), "on Studio ∙ has not asked yet");
+    assert!(asked <= mesimon_core::clock::now_ms());
 
     // The other board's file changes; a broadcast still serves memory.
     let file = a.d.paths.state_dir.join(FILE);
@@ -949,4 +948,36 @@ fn nothing_is_sent_before_the_relay_took_this_boards_list() {
     assert_eq!(b.info().assistant_offers.len(), 1);
     press(&mut b, &offer.connection, notes_only()).unwrap();
     assert_eq!(pressed(&mut b).len(), 1);
+}
+
+/// A page makes no code until it knows there is nothing to turn on with one
+/// press (T-2071): the offers are known once the relay answered this
+/// board's list, or takes no press. Before Remote Control is on here, the
+/// other boards' assistants are named and nothing of them is offered.
+#[test]
+fn offers_are_known_once_the_relay_answered_and_named_while_off() {
+    let mut mac = Mac::new();
+    let mut a = mac.board("alpha");
+    let mut b = mac.board("beta");
+    a.connect_assistant("Claude", all_on());
+    b.d.control.assistants.attach.listed = false;
+    let info = b.info();
+    assert_eq!((info.assistant_offers_known, info.assistant_offers.len()), (Some(false), 0));
+    b.d.control.assistants.attach.listed = true;
+    let info = b.info();
+    assert_eq!((info.assistant_offers_known, info.assistant_offers.len()), (Some(true), 1));
+    assert!(info.assistants_nearby.is_empty(), "on here, the offer says it");
+    b.d.control.attach_relay = false;
+    b.d.control.assistants.attach.listed = false;
+    assert_eq!(b.info().assistant_offers_known, Some(true), "a relay that takes no press");
+    b.d.control.online = false;
+    assert_eq!(b.info().assistant_offers_known, Some(false));
+
+    b.local(LocalAction::Disable).unwrap();
+    let info = b.info();
+    assert!(!info.enabled && info.assistant_offers.is_empty(), "{info:?}");
+    assert_eq!(info.assistants_nearby, ["Claude"]);
+    assert_eq!(a.info().assistants_nearby, Vec::<String>::new(), "its own is no neighbour");
+    shared(&mut b, true);
+    assert!(b.info().assistants_nearby.is_empty(), "a shared board connects none");
 }

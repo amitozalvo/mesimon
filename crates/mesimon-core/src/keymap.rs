@@ -260,6 +260,15 @@ pub enum Scope {
     /// is a text field (the relay, the name, an invite code) makes the
     /// scope `Input` while it is open.
     Sharing,
+    /// Remote Control (T-2071): one page at a time in one frame, from the
+    /// two first choices to a phone's code, an assistant's and what each may
+    /// do. The mode builds the pages, so Enter's and Esc's words, and which
+    /// of the page's own keys stand, come off the page (`Ctx::remote_*`).
+    Remote,
+    /// Its fields: a name, a relay, a license key, an assistant's three
+    /// words. A text barrier like `Input`, with the page's Enter and Esc,
+    /// and on the three words `?` for what they are for.
+    RemoteField,
     /// The agent tiers list (T-443), one level under Settings → Agents: the
     /// machine's tiers, or with `b` this board's view of them, and a row to
     /// make one. Its rows are the tiers, so the mode builds them; a name
@@ -338,7 +347,7 @@ impl Scope {
     /// Every scope, for the validators. Beside the enum so a new variant is
     /// added here in the same edit; `scope_list_is_complete` catches the one
     /// that is not.
-    pub const ALL: [Scope; 50] = [
+    pub const ALL: [Scope; 52] = [
         Scope::Global,
         Scope::Board,
         Scope::Ticket,
@@ -389,6 +398,8 @@ impl Scope {
         Scope::Helpers,
         Scope::HelperEdit,
         Scope::AsideChord,
+        Scope::Remote,
+        Scope::RemoteField,
     ];
 
     /// The scope a key falls through to when this one does not bind it.
@@ -412,6 +423,7 @@ impl Scope {
             | Scope::ColumnSettings
             | Scope::Header
             | Scope::Sharing
+            | Scope::Remote
             | Scope::Tiers
             | Scope::TierEdit
             | Scope::Helpers
@@ -437,6 +449,7 @@ impl Scope {
             | Scope::AsideChord
             | Scope::TagChord
             | Scope::Input
+            | Scope::RemoteField
             | Scope::Clarify
             | Scope::AnswerNote
             | Scope::Editor
@@ -474,6 +487,7 @@ impl Scope {
             Scope::Settings | Scope::Sections => "SETTINGS",
             Scope::Prompts => "PROMPTS",
             Scope::Sharing => "SHARING",
+            Scope::Remote | Scope::RemoteField => "REMOTE CONTROL",
             Scope::Tiers => "TIERS",
             Scope::TierEdit => "TIER",
             Scope::Helpers => "HELPERS",
@@ -1032,6 +1046,12 @@ pub enum Verb {
     /// `b` in `Scope::CrownOffer` / `Scope::CrownPlaybook`: toggle target
     /// between Global and Board.
     CrownOfferScope,
+    /// Remote Control's own keys (T-2071): the other assistant's steps, the
+    /// account page, off for this board, and what the three words are for.
+    RemoteSwap,
+    RemoteAccount,
+    RemoteTurnOff,
+    RemoteWhy,
     /// Re-read the user's shell startup files, so the environment new panes
     /// get is the one their terminal would give them.
     ReloadShellEnv,
@@ -2321,6 +2341,21 @@ pub struct Ctx {
     /// `open`, … — or empty where the row is only read (a heading, your
     /// own member row, this board's own row).
     pub sharing_enter_word: &'static str,
+    /// What Enter does on Remote Control's page (T-2071), empty where there
+    /// is nothing to press, and what Esc does there.
+    pub remote_enter: &'static str,
+    pub remote_esc: &'static str,
+    /// The page has one or two choices: it is walked as any list is, and
+    /// says nothing of it.
+    pub remote_short: bool,
+    /// The page has the two assistants' steps to go between.
+    pub remote_sides: bool,
+    pub remote_account: bool,
+    /// On for this board with nothing connected: `x` turns it off.
+    pub remote_idle: bool,
+    /// The three words are being typed, and whether `?` has them explained.
+    pub remote_words: bool,
+    pub remote_why: bool,
     // ---- a joined board (T-335) ----
     /// This board is a joined team board on a root with no checkout: no
     /// sessions, no worktrees, no git, no merges. `Binding::live` stands
@@ -5636,6 +5671,148 @@ static SHARING: &[Binding] = &[
     },
 ];
 
+/// Remote Control's pages (T-2071). Enter's word is the page's, as the
+/// sharing dialog's is its row's. `x` is named by the line of the page that
+/// says Remote Control is on with nothing connected, not by the frame.
+static REMOTE: &[Binding] = &[
+    Binding {
+        keys: &[Key::Enter],
+        verb: Verb::Act,
+        show: "enter",
+        hint: |c| c.remote_enter,
+        avail: |c| !c.remote_enter.is_empty(),
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: true,
+        prio: 10,
+    },
+    Binding {
+        keys: &[Key::Left, Key::Right, Key::Char('h'), Key::Char('l'), Key::Tab],
+        verb: Verb::RemoteSwap,
+        show: "← →",
+        hint: |_| "assistant",
+        avail: |c| c.remote_sides,
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: false,
+        prio: 12,
+    },
+    Binding {
+        keys: &[Key::Char('j'), Key::Down],
+        verb: Verb::CursorDown,
+        show: "jk",
+        hint: |c| if c.remote_short { "" } else { "select" },
+        avail: always,
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: false,
+        prio: 15,
+    },
+    Binding {
+        keys: &[Key::Char('k'), Key::Up],
+        verb: Verb::CursorUp,
+        show: "jk",
+        hint: |_| "",
+        avail: always,
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: false,
+        prio: 0,
+    },
+    Binding {
+        keys: &[Key::Char('a')],
+        verb: Verb::RemoteAccount,
+        show: "a",
+        hint: |_| "account",
+        avail: |c| c.remote_account,
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: false,
+        prio: 20,
+    },
+    Binding {
+        keys: &[Key::Char('x')],
+        verb: Verb::RemoteTurnOff,
+        show: "x",
+        hint: |_| "turn off",
+        avail: |c| c.remote_idle,
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: true,
+        prio: 0,
+    },
+    Binding {
+        keys: &[Key::Char('q'), Key::Esc],
+        verb: Verb::Back,
+        show: "esc",
+        hint: |c| if c.remote_esc.is_empty() { "close" } else { c.remote_esc },
+        avail: always,
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: false,
+        prio: 250,
+    },
+];
+
+/// A field on one of those pages: every other key is a character of it.
+static REMOTE_FIELD: &[Binding] = &[
+    Binding {
+        keys: &[Key::Char('?')],
+        verb: Verb::RemoteWhy,
+        show: "?",
+        hint: |c| if c.remote_why { "hide" } else { "why three words" },
+        avail: |c| c.remote_words,
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: false,
+        prio: 5,
+    },
+    Binding {
+        keys: &[Key::Enter],
+        verb: Verb::Act,
+        show: "enter",
+        hint: |c| c.remote_enter,
+        avail: |c| !c.remote_enter.is_empty(),
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: true,
+        prio: 10,
+    },
+    Binding {
+        keys: &[Key::Down, Key::Tab],
+        verb: Verb::CursorDown,
+        show: "↑↓",
+        hint: |_| "select",
+        avail: always,
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: false,
+        prio: 0,
+    },
+    Binding {
+        keys: &[Key::Up, Key::BackTab],
+        verb: Verb::CursorUp,
+        show: "↑↓",
+        hint: |_| "",
+        avail: always,
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: false,
+        prio: 0,
+    },
+    Binding {
+        keys: &[Key::Esc],
+        verb: Verb::Back,
+        show: "esc",
+        hint: |c| if c.remote_esc.is_empty() { "back" } else { c.remote_esc },
+        avail: always,
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: false,
+        prio: 250,
+    },
+];
+
 /// The tiers list (T-443): the Sharing list's shapes — a row per tier and
 /// one to make one, Enter's word read off the row under the cursor — plus
 /// the Settings dialog's `b`, because the list has two scopes, and the
@@ -6174,7 +6351,7 @@ static MENU_ITEMS: &[MenuItem] = &[
     // sync; joined it names the owner. Sign-in, publishing, inviting,
     // joining and leaving are all rows of that dialog. With board sharing
     // held (T-653) the row is Remote Control's alone and says so (T-637):
-    // the dialog it opens is Remote Control's, with the identity inside.
+    // the page it opens is Remote Control's, with the account inside.
     MenuItem {
         verb: Verb::Sharing,
         label: |c| {
@@ -6196,9 +6373,9 @@ static MENU_ITEMS: &[MenuItem] = &[
         },
         detail: |c| {
             if !c.teams && !c.team_signed_in {
-                "sign in with a license key to pair your phone".into()
+                "this board on your phone, or in Claude or ChatGPT ∙ needs a license key".into()
             } else if !c.teams {
-                "pair a phone or a browser to this board".into()
+                "pair a phone or connect an assistant to this board".into()
             } else if !c.team_signed_in {
                 "sign in to a relay to share this board or join one".into()
             } else if c.team_shared && !c.team_owner {
@@ -10639,6 +10816,8 @@ pub fn bindings(scope: Scope) -> &'static [Binding] {
         Scope::Settings => SETTING_ROWS,
         Scope::Prompts => SETTINGS,
         Scope::Sharing => SHARING,
+        Scope::Remote => REMOTE,
+        Scope::RemoteField => REMOTE_FIELD,
         Scope::Tiers => TIERS,
         Scope::TierEdit => TIER_EDIT,
         Scope::Helpers | Scope::HelperEdit => HELPERS,
@@ -11222,6 +11401,8 @@ mod tests {
                 Scope::Helpers => 47,
                 Scope::HelperEdit => 48,
                 Scope::AsideChord => 49,
+                Scope::Remote => 50,
+                Scope::RemoteField => 51,
             }
         }
         for (i, s) in Scope::ALL.iter().enumerate() {
@@ -14271,6 +14452,7 @@ mod tests {
             Scope::ColumnSettings,
             Scope::Header,
             Scope::Sharing,
+            Scope::Remote,
             Scope::Tour,
             Scope::Setup,
         ] {
@@ -14282,6 +14464,7 @@ mod tests {
             if matches!(
                 s,
                 Scope::Input
+                    | Scope::RemoteField
                     | Scope::Move
                     | Scope::Search
                     | Scope::Editor

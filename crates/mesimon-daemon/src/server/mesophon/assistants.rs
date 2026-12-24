@@ -562,6 +562,13 @@ impl Daemon {
                     .then_some(g.last_asked_ms),
                 waits_secs: (g.stage == Stage::Waiting)
                     .then(|| (g.paired_ms + ttl).saturating_sub(now) / 1000),
+                until_ms: (g.stage == Stage::Waiting).then_some(g.paired_ms + ttl),
+                // How long each word is, never what it is: the words are
+                // read in the person's own chat and nowhere on this Mac.
+                word_lens: g.words.iter().map(|w| w.len() as u8).collect(),
+                tries_left: (g.stage == Stage::Waiting)
+                    .then(|| wire::CONFIRM_TRIES.saturating_sub(g.tries)),
+                also: (g.stage == Stage::Active).then(|| self.assistant_also(g)).flatten(),
             })
             .collect()
     }
@@ -573,6 +580,10 @@ impl Daemon {
             .as_ref()
             .filter(|c| Instant::now() < c.invite.expires && self.assistants_hold().is_none())
             .map(|c| wire::spell_code(&c.invite.code.encode()))
+    }
+
+    pub(super) fn assistant_code_until_ms(&self) -> Option<u64> {
+        self.assistant_code().and(self.control.assistants.code.as_ref()).map(|c| c.invite.until_ms)
     }
 
     /// What the relay is told beside the phones: the assistants' devices,
@@ -850,10 +861,10 @@ impl Daemon {
                     return Err("identity unavailable".into());
                 };
                 self.control.assistants.code = Some(Code {
-                    invite: Invite {
-                        code: InviteCode::mint(&keys.public()),
-                        expires: Instant::now() + Duration::from_secs(wire::PAIRING_SECS),
-                    },
+                    invite: Invite::new(
+                        InviteCode::mint(&keys.public()),
+                        Duration::from_secs(wire::PAIRING_SECS),
+                    ),
                     switches,
                 });
                 self.control_publish();

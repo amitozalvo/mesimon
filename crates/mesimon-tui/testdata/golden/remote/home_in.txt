@@ -1,0 +1,22 @@
+╭─ REMOTE CONTROL ─────────────────────────────────────────────────────────╮
+│                                                                          │
+│  Reach simbly from anywhere                                              │
+│                                                                          │
+│                                                                          │
+│   Set up your phone                                                  ›   │
+│   See what needs you, approve and answer.                                │
+│                                                                          │
+│                                                                          │
+│   Connect an assistant                                               ›   │
+│   Ask Claude or ChatGPT about this board.                                │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│  Signed in as Sam                                                        │
+╰─────────────────────────────────── enter choose ∙ a account ∙ esc close ─╯

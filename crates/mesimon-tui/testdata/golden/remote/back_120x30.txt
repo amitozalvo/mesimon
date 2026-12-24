@@ -1,0 +1,30 @@
+ BOARD   mesimon › simbly   7 tickets ☾  ∙ remote
+
+   TODO                     2    IN PROGRESS              2    REVIEW                   2    DONE                    1
+
+   Decay treatments   ╭─ REMOTE CONTROL ─────────────────────────────────────────────────────────╮nted accent bar  >1y
+                      │                                                                          │
+   Keymap validator   │  simbly                                                    ● connected   │
+                      │                                                                          │
+                      │                                                                          │
+                      │   Phones                               Dana's iPhone, Office browser ›   │
+                      │   Assistants                                                  Claude ›   │
+                      │                                                                          │
+                      │                                                                          │
+                      │   Phones see simbly while this Mac sleeps                         ● on   │
+                      │   Keep this Mac awake on power, for all boards                    ● on   │
+                      │   Turn off Remote Control for simbly                                     │
+                      │                                                                          │
+                      │                                                                          │
+                      │                                                                          │
+                      │                                                                          │
+                      │                                                                          │
+                      │                                                                          │
+                      │                                                                          │
+                      │                                                                          │
+                      │  Signed in as Sam                                                        │
+                      ╰───────────────────────── enter open ∙ jk select ∙ a account ∙ esc close ─╯
+
+
+
+ REMOTE CONTROL  enter open ∙ jk select ∙ a account ∙ esc close                                                  ? keys

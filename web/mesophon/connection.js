@@ -17,7 +17,7 @@ const DENIED = "denied";
 // A closed socket doesn't tell us a code expired. Even after authentication
 // the computer may be away or waiting for the other computers on the board.
 const CHECK_HOST = "If Remote Control says Waiting, let the linked computers finish syncing.";
-const NEW_CODE = "For a new code on your computer, press Esc, then Sharing › Remote Control › Pair a browser.";
+const NEW_CODE = "For a new code on your computer, press Esc, then Remote Control › Set up your phone, or Phones to add another.";
 
 // A brief interruption costs no wait. Space out consecutive failures, but
 // keep probing even when the phone never reports an "online" transition.

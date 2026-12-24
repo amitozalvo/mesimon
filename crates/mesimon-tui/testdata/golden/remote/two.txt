@@ -1,0 +1,22 @@
+╭─ CONNECT AN ASSISTANT ───────────────────────────────────────────────────╮
+│                                                                          │
+│  Already connected on this Mac                                           │
+│  Pick one to turn on for simbly.                                         │
+│                                                                          │
+│   Claude                                            asked 12 min ago ›   │
+│   mesimon, acme-api                                                      │
+│                                                                          │
+│   ChatGPT                                            asked yesterday ›   │
+│   mesimon                                                                │
+│                                                                          │
+│                                                                          │
+│   Connect a different assistant                          with a code ›   │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+╰──────────────────────────────────── enter choose ∙ jk select ∙ esc back ─╯

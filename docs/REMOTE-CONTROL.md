@@ -4,24 +4,47 @@ Remote Control (Mesophon) lets your own browser **view tickets, read an agent’
 conversation or its screen, send a prompt, answer supported Claude dialogs, file new tickets, move, rename,
 tag and archive tickets, start an agent on a ticket and park an idle one, and read and edit a
 ticket's notes**. It works on desktop and phone.
-Open **Esc → Remote Control**, sign in to your relay, and enable this board.
+Open **Esc → Remote Control** and choose **Set up your phone** or **Connect an assistant**.
+The first time on this Mac it asks you to sign in, and then goes on to what you chose. That
+choice is what turns Remote Control on, for this board only. While nothing is connected, `x` on
+the first page turns it off again; after that, **Turn off Remote Control** is a row there.
 
-Signing in registers this Mac with the relay once; the sign-in rows are the relay's address
-and your display name. The address is prefilled with the hosted relay,
+Signing in registers this Mac with the relay once; **Account & plan** asks for your display
+name and the relay. The address is prefilled with the hosted relay,
 `relay.mesimon.dev:443`, which needs no pin; a self-hosted relay replaces it with its own
-address, a space and the pin that relay printed when it started. On the hosted relay, **Sign in**
-asks for a **license key** next; **Get a license key** under the field opens the page that sells
+address, a space and the pin that relay printed when it started. The hosted relay also asks for
+a **license key** there; **Get a license key** under the field opens the page that sells
 one. A self-hosted relay signs in without one unless it says it wants one. A key lasts as long
 as the subscription behind it, and is used at most as many times as it was issued for. Once
-signed in, **Signed in as …** opens the same dialog: a **New license key** row takes a later
-key, and **Sign out** is there too. When a Mac's
+signed in, `a` opens the same page: **Enter a new license key** takes a later key, and **Sign
+out of this Mac** is there too. When a Mac's
 access runs out it keeps reading every board it belongs to, and a paired phone keeps its live
 view, but edits stay on the Mac (the sharing dialog reads `LAPSED`) and a ticket filed from a
-phone while the Mac is away is refused, until a new key is entered. Choose **Pair a browser** and scan the QR code the
-dialog shows with your phone’s camera: the page opens with the single-use code filled
-in, and **Connect** pairs. Or open the displayed browser address and type the code. The
-code works once, within ten minutes. The QR appears when the terminal has room for it
-(beside the dialog from about 110 columns, under it from about 40 rows).
+phone while the Mac is away is refused, until a new key is entered.
+
+**Set up your phone**, then **Show the QR code**: scan it with your phone’s camera, the page
+opens with the single-use code filled in, and **Connect** pairs. The page in your terminal
+turns to *ready* by itself. For a browser with no camera, **Copy the link** or **Copy the code**
+beside the picture. A code works once, within ten minutes, and the page makes a new one when it
+runs out. The QR shows from 80 columns by 24 rows; a relay with a long address needs a few rows
+more. Once something is connected, the first page lists **Phones** and **Assistants**, and
+**Phones › Add a phone or browser** pairs another.
+
+## Connecting an assistant
+
+**Connect an assistant** shows the steps for Claude or ChatGPT (`←` `→`), your relay’s `/mcp`
+address and a single-use `ASSIST-…` code, live for ten minutes. When the assistant uses the
+code, your terminal asks for the **three words** it shows in your own chat: type them or paste
+them, then Enter. The words show that the assistant which used your code is yours, so never type
+words that someone sent you. Five wrong tries end it, and the page gives a new code.
+
+An assistant already connected to another board on this Mac is offered first: **Turn on** needs
+no code and no words. **Connect a different assistant** below it is the code.
+
+Each assistant has its own switches on each board. **Notes, descriptions and latest lines** starts
+on for a new connection; the offline copy, starting agents, words to the crown and answers to its
+raised hands start off. An assistant connected before keeps the switches it had. **Disconnect**
+takes two presses and ends it on this board alone.
 
 ## Before you pair
 
@@ -90,8 +113,8 @@ browser.
 
 Your terminal writes what changed at most every 30 seconds, and the board every five
 minutes even when nothing changed, so **As of** says when it was last there. A copy
-your terminal has not refreshed for 7 days is deleted. **Keep a copy at the relay** in
-the Remote Control dialog turns it off, and the relay deletes every browser's copy;
+your terminal has not refreshed for 7 days is deleted. **Phones see this board while this Mac
+sleeps**, on Remote Control’s first page, turns it off, and the relay deletes every browser's copy;
 turning it on writes them again. Revoking a browser deletes its copy, and disabling
 Remote Control deletes all of them. Done while the relay is out of reach, each of these
 takes effect as soon as your terminal reaches it again. A relay older than this version
@@ -383,8 +406,8 @@ Older M1 hosts remain usable through capability negotiation.
 
 ## Revoking access
 
-Select a paired device in the Remote Control dialog and press Enter twice to revoke it.
-Disabling Remote Control removes every grant for this board; re-enabling requires new
+Under **Remote Control › Phones**, select a paired device and press Enter twice to revoke it.
+Turning Remote Control off removes every grant for this board; re-enabling requires new
 pairing. **Forget this browser** removes the browser’s local identity and remembered
 boards; revoke on the host to remove the corresponding grants too.
 

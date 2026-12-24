@@ -19,6 +19,7 @@ mod menu;
 mod pick;
 mod prs;
 pub(crate) mod releases;
+mod remote;
 mod search;
 mod settings;
 mod setup;
@@ -469,6 +470,9 @@ fn draw_app_dialogs(f: &mut Frame, app: &App) {
     }
     if matches!(app.mode, Mode::Sharing { .. }) {
         menu::draw_sharing(f, app);
+    }
+    if matches!(app.mode, Mode::Remote(_)) {
+        remote::draw(f, app);
     }
     if matches!(app.mode, Mode::Tiers { .. }) {
         menu::draw_tiers(f, app);

@@ -1,0 +1,22 @@
+╭─ CLAUDE ─────────────────────────────────────────────────────────────────╮
+│                                                                          │
+│  Claude is on for simbly                                 not asked yet   │
+│  Reads the cards and files tickets. The rest is up to you.               │
+│                                                                          │
+│   Notes, descriptions and latest lines                            ● on   │
+│   Offline copy while this Mac is away                            ○ off   │
+│   Starting agents                                                ○ off   │
+│   Words to the crown                                             ○ off   │
+│   Answers to the crown's raised hands                            ○ off   │
+│                                                                          │
+│   Try “What needs me on simbly?”                                  copy   │
+│   Disconnect from simbly                                                 │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+╰────────────────────────────────────── enter copy ∙ jk select ∙ esc done ─╯

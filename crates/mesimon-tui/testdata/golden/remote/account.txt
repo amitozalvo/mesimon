@@ -1,0 +1,22 @@
+╭─ ACCOUNT & PLAN ─────────────────────────────────────────────────────────╮
+│                                                                          │
+│  Signed in on this Mac                                                   │
+│                                                                          │
+│   Display name                                                     Sam   │
+│   Relay                                                 Mesimon hosted   │
+│                                                                          │
+│   Enter a new license key                                                │
+│   Get a license key                                    open in browser   │
+│                                                                          │
+│   Sign out of this Mac                                                   │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+╰────────────────────────────────────── enter edit ∙ jk select ∙ esc back ─╯

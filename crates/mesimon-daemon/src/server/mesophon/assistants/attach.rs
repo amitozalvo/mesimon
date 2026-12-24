@@ -112,6 +112,9 @@ pub(super) struct Attach {
     /// The other boards' connected assistants as last read: what a
     /// broadcast offers, with no file opened for it.
     anchors: Vec<Anchor>,
+    /// With Remote Control off here, the names alone of what the other
+    /// boards hold as last read: nothing is offered before it is on.
+    nearby: Vec<String>,
     /// The pointer as it was at that read.
     stamp: Option<FileStamp>,
     /// This board's entry as the pointer was last left: `None` inside for
@@ -353,9 +356,12 @@ impl Daemon {
     /// Every connected assistant on this Mac's other boards, read from
     /// their own files now, oldest connection first.
     fn assistant_anchors_read(&self) -> Vec<Anchor> {
-        let (Some(root), Some(here)) = (self.paths.boards_root(), self.attach_here()) else {
-            return Vec::new();
-        };
+        self.attach_here().map_or_else(Vec::new, |here| self.assistant_anchors_under(here))
+    }
+
+    /// The same, of the boards enabled under the identity `here`.
+    fn assistant_anchors_under(&self, here: DeviceId) -> Vec<Anchor> {
+        let Some(root) = self.paths.boards_root() else { return Vec::new() };
         let uid = own_uid();
         let Guarded::Bytes(bytes) = read_guarded(&self.paths.assistants_pointer(), uid) else {
             return Vec::new();
@@ -381,9 +387,19 @@ impl Daemon {
     /// no broadcast does.
     pub(in crate::server::mesophon) fn assistant_anchors_refresh(&mut self) -> bool {
         let anchors = self.assistant_anchors_read();
+        let mut nearby: Vec<String> = Vec::new();
+        if self.control.stored.is_none() && self.assistants_hold().is_none() {
+            let here = self.team.device().filter(|d| d.credential.is_some()).and_then(|d| d.keys());
+            for x in here.map_or_else(Vec::new, |k| self.assistant_anchors_under(k.id())) {
+                if !nearby.contains(&x.name) {
+                    nearby.push(x.name);
+                }
+            }
+        }
         let stamp = FileStamp::of_regular(&self.paths.assistants_pointer());
         let t = &mut self.control.assistants.attach;
         t.stamp = stamp;
+        t.nearby = nearby;
         let changed = t.anchors != anchors;
         t.anchors = anchors;
         changed
@@ -418,6 +434,41 @@ impl Daemon {
             }
         }
         out
+    }
+
+    /// Whether `assistant_offers` is this board's answer rather than one it
+    /// cannot give yet: online, and the relay answered this board's list,
+    /// or takes no press at all.
+    pub(in crate::server::mesophon) fn assistant_offers_known(&self) -> bool {
+        self.control.online && (!self.control.attach_relay || self.control.assistants.attach.listed)
+    }
+
+    pub(in crate::server::mesophon) fn assistants_nearby(&self) -> Vec<String> {
+        if self.control.stored.is_some() || self.assistants_hold().is_some() {
+            return Vec::new();
+        }
+        self.control.assistants.attach.nearby.clone()
+    }
+
+    /// The other boards of this Mac `g`'s connection is on, as last read.
+    /// `None` where this board cannot say: no relay to turn one on through,
+    /// or another connection by the same name, which may be the same
+    /// sign-in made with a code of its own.
+    pub(super) fn assistant_also(&self, g: &AssistantGrant) -> Option<Vec<String>> {
+        if !self.attach_live() {
+            return None;
+        }
+        let connection = effective_connection(g);
+        let mut also = Vec::new();
+        let mut namesake = false;
+        for x in &self.control.assistants.attach.anchors {
+            if x.connection != connection {
+                namesake |= x.name == g.name;
+            } else if !also.contains(&x.board_name) {
+                also.push(x.board_name.clone());
+            }
+        }
+        (!also.is_empty() || !namesake).then_some(also)
     }
 
     pub(in crate::server::mesophon) fn assistant_attaching(&self) -> Option<String> {

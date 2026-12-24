@@ -79,7 +79,7 @@ for (const [name, engine] of [
         await page.waitForFunction(() =>
           document
             .querySelector("#connection")
-            .textContent.includes("Enable Remote Control"),
+            .textContent.includes("Open Remote Control"),
         );
         const paired = await command({
           cmd: "mesophon",

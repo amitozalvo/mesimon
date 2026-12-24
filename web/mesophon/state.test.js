@@ -262,7 +262,7 @@ test("pairing distinguishes an unreadable code, a refused request, a lost reply 
       t.mock.timers.tick(1000);
     }
     if (outcome === "unavailable") {
-      assert.match(states.at(-1).message, /may have expired or been used.*\n.*Pair a browser.*\n.*Waiting/);
+      assert.match(states.at(-1).message, /may have expired or been used.*\n.*Set up your phone.*\n.*Waiting/);
     } else assert.doesNotMatch(states.at(-1).message, /expired/);
     assert.equal(states.at(-1).state, "unpaired");
     assert.deepEqual(identity.boards, []);

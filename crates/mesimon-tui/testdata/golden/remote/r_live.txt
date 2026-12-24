@@ -1,0 +1,22 @@
+╭─ CONNECT AN ASSISTANT ───────────────────────────────────────────────────╮
+│                                                                          │
+│  Connect Claude again                                                    │
+│  It was on for mesimon and acme-api.                                     │
+│                                                                          │
+│   Claude's connection is no longer live. Connect it again with a code.   │
+│                                                                          │
+│   Connect Claude with a code                                             │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+╰─────────────────────────────────────────────── enter connect ∙ esc back ─╯

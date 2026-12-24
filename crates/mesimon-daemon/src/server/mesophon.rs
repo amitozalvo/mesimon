@@ -442,8 +442,14 @@ const PERMISSION_PASSED_AFTER: Duration = Duration::from_secs(5);
 struct Invite {
     code: InviteCode,
     expires: Instant,
+    /// The same moment on the wall clock, for the page's countdown.
+    until_ms: u64,
 }
 impl Invite {
+    fn new(code: InviteCode, lasts: Duration) -> Self {
+        let until_ms = mesimon_core::clock::now_ms() + lasts.as_millis() as u64;
+        Invite { code, expires: Instant::now() + lasts, until_ms }
+    }
     fn accepts(&self, public: &DevicePublic, proof: &str, now: Instant) -> bool {
         now < self.expires
             && hex::decode::<32>(proof).is_some_and(|p| self.code.verifies_proof(public, &p))
@@ -1096,17 +1102,15 @@ impl Daemon {
 
     pub(super) fn control_info(&self) -> Info {
         let hold = self.control_pairing_hold();
+        let invite =
+            self.control.invite.as_ref().filter(|i| hold.is_none() && Instant::now() < i.expires);
         Info {
             enabled: self.control.stored.is_some() || self.control.barred,
             connected: self.control.online,
             pairing_hold: hold.map(str::to_owned),
             origin: self.control.origin.clone(),
-            code: self
-                .control
-                .invite
-                .as_ref()
-                .filter(|i| hold.is_none() && Instant::now() < i.expires)
-                .map(|i| i.code.encode()),
+            code: invite.map(|i| i.code.encode()),
+            code_until_ms: invite.map(|i| i.until_ms),
             // A hold says so from its first moment (T-1665), not from the
             // tick that closes its browsers.
             error: self.control.error.clone().or_else(|| hold.map(str::to_owned)),
@@ -1117,7 +1121,11 @@ impl Daemon {
                 .map(|s| {
                     s.grants
                         .iter()
-                        .map(|g| api::Device { grant: g.id.to_hex(), name: g.name.clone() })
+                        .map(|g| api::Device {
+                            grant: g.id.to_hex(),
+                            name: g.name.clone(),
+                            here: self.control.peers.values().any(|p| p.grant == g.id),
+                        })
                         .collect()
                 })
                 .unwrap_or_default(),
@@ -1125,10 +1133,13 @@ impl Daemon {
             awake: self.control.awake,
             assistants: self.assistant_rows(),
             assistant_code: self.assistant_code(),
+            assistant_code_until_ms: self.assistant_code_until_ms(),
             assistant_hold: self.assistants_hold().map(str::to_owned),
             assistant_code_switches: self.assistant_code_switches(),
             assistant_names: self.assistant_names(),
             assistant_offers: self.assistant_offers(),
+            assistant_offers_known: Some(self.assistant_offers_known()),
+            assistants_nearby: self.assistants_nearby(),
             assistant_attaching: self.assistant_attaching(),
             assistant_attach_refusal: self.assistant_attach_refusal(),
         }
@@ -1297,10 +1308,8 @@ impl Daemon {
                 let Some(keys) = self.control.keys.as_ref() else {
                     return fail("identity unavailable");
                 };
-                self.control.invite = Some(Invite {
-                    code: InviteCode::mint(&keys.public()),
-                    expires: Instant::now() + Duration::from_secs(600),
-                });
+                self.control.invite =
+                    Some(Invite::new(InviteCode::mint(&keys.public()), Duration::from_secs(600)));
                 self.control_publish();
             }
             LocalAction::Revoke { grant } => {
@@ -16494,6 +16503,7 @@ Enter to select · ↑/↓ to navigate · Esc to cancel"#;
         let invite = Invite {
             code: InviteCode::mint(&owner.public()),
             expires: now + Duration::from_secs(600),
+            until_ms: 0,
         };
         let proof = hex::encode(&invite.code.proof(&browser.public()));
         assert!(invite.accepts(&browser.public(), &proof, now));
@@ -22350,8 +22360,7 @@ exit 1
         let mut b = bed(&[]);
         let code = InviteCode::mint(&b.host.public());
         let proof = hex::encode(&code.proof(&b.phone.public()));
-        b.d.control.invite =
-            Some(Invite { code, expires: Instant::now() + Duration::from_secs(60) });
+        b.d.control.invite = Some(Invite::new(code, Duration::from_secs(60)));
         let g = b.d.control_accept(b.phone.id(), "Phone".into(), b.phone.public(), Some(proof));
         let g = g.unwrap();
         assert_ne!(g.id, b.grant);
@@ -22458,10 +22467,7 @@ exit 1
     /// A browser pairing through a fresh invite, its frame as it arrives.
     fn pair_on(b: &mut Bed, peer: &str, keys: &DeviceKeys) {
         let host = b.host.public();
-        let invite = Invite {
-            code: InviteCode::mint(&host),
-            expires: Instant::now() + Duration::from_secs(600),
-        };
+        let invite = Invite::new(InviteCode::mint(&host), Duration::from_secs(600));
         let proof = hex::encode(&invite.code.proof(&keys.public()));
         b.d.control.invite = Some(invite);
         b.d.on_control(
@@ -23164,8 +23170,7 @@ exit 1
         assert_eq!(b.d.control.seat.revoked_gen(&phone), barrier, "taken once");
         let code = InviteCode::mint(&b.host.public());
         let proof = hex::encode(&code.proof(&b.phone.public()));
-        b.d.control.invite =
-            Some(Invite { code, expires: Instant::now() + Duration::from_secs(60) });
+        b.d.control.invite = Some(Invite::new(code, Duration::from_secs(60)));
         let g = b.d.control_accept(b.phone.id(), "Phone".into(), b.phone.public(), Some(proof));
         assert!(g.unwrap().revocation_gen > barrier);
         assert!(take(&mut b.d, &legacy));
@@ -23398,10 +23403,7 @@ exit 1
         let generation = b.d.control.generation;
         let pair = |b: &mut Bed, peer: &str, keys: &DeviceKeys| {
             let host = b.host.public();
-            let invite = Invite {
-                code: InviteCode::mint(&host),
-                expires: Instant::now() + Duration::from_secs(600),
-            };
+            let invite = Invite::new(InviteCode::mint(&host), Duration::from_secs(600));
             let proof = hex::encode(&invite.code.proof(&keys.public()));
             b.d.control.invite = Some(invite);
             b.d.on_control(
@@ -23561,8 +23563,7 @@ exit 1
         let code = InviteCode::mint(&b.host.public());
         let laptop = DeviceKeys::generate();
         let proof = hex::encode(&code.proof(&laptop.public()));
-        b.d.control.invite =
-            Some(Invite { code, expires: Instant::now() + Duration::from_secs(60) });
+        b.d.control.invite = Some(Invite::new(code, Duration::from_secs(60)));
         let g = b.d.control_accept(laptop.id(), "Laptop".into(), laptop.public(), Some(proof));
         assert_eq!(g.unwrap().seen.get(&mini.id().to_hex()), Some(&7));
     }
@@ -23937,10 +23938,7 @@ exit 1
         drop(gone);
         b.d.control.jobs = Some(dead);
         let tablet = DeviceKeys::generate();
-        let invite = Invite {
-            code: InviteCode::mint(&b.host.public()),
-            expires: Instant::now() + Duration::from_secs(600),
-        };
+        let invite = Invite::new(InviteCode::mint(&b.host.public()), Duration::from_secs(600));
         let proof = hex::encode(&invite.code.proof(&tablet.public()));
         b.d.control.invite = Some(invite);
         b.d.on_control(
@@ -24361,10 +24359,8 @@ exit 1
         let desk_board = BoardId::random();
         let phone = b.phone.id();
         b.d.control.clearing_withheld.insert(phone);
-        b.d.control.invite = Some(Invite {
-            code: InviteCode::mint(&b.host.public()),
-            expires: Instant::now() + Duration::from_secs(600),
-        });
+        b.d.control.invite =
+            Some(Invite::new(InviteCode::mint(&b.host.public()), Duration::from_secs(600)));
         while b.wires.try_recv().is_ok() {}
         let _ = take(&mut b.d, &older(&desk, desk_board));
         assert!(!b.d.control_serving());
@@ -24908,10 +24904,7 @@ exit 1
     fn tablet_waiting(b: &mut Bed) -> DeviceKeys {
         b.d.control_publish();
         let tablet = DeviceKeys::generate();
-        let invite = Invite {
-            code: InviteCode::mint(&b.host.public()),
-            expires: Instant::now() + Duration::from_secs(600),
-        };
+        let invite = Invite::new(InviteCode::mint(&b.host.public()), Duration::from_secs(600));
         let proof = hex::encode(&invite.code.proof(&tablet.public()));
         b.d.control.invite = Some(invite);
         let generation = b.d.control.generation;

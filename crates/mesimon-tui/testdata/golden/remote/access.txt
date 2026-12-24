@@ -1,0 +1,22 @@
+╭─ CLAUDE ─────────────────────────────────────────────────────────────────╮
+│                                                                          │
+│  Claude                                               asked 12 min ago   │
+│  Reads the cards and files tickets. The rest is up to you.               │
+│                                                                          │
+│   Notes, descriptions and latest lines                            ● on   │
+│   Offline copy while this Mac is away                            ○ off   │
+│   Starting agents                                                ○ off   │
+│   Words to the crown                                             ○ off   │
+│   Answers to the crown's raised hands                            ○ off   │
+│                                                                          │
+│   Try “What needs me on simbly?”                                  copy   │
+│   Disconnect from simbly                                                 │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│  Claude answers the crown for you. Your own answer comes first.          │
+╰─────────────────────────────────── enter turn on ∙ jk select ∙ esc back ─╯

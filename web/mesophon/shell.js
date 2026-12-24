@@ -103,8 +103,8 @@ function Pairing({ store, hidden, phone }) {
 
 function PairForm({ store, phone, hidden, back }) {
   const steps = html`<ol class="steps">
-    <li><span class="step">1</span><span>In mesimon, press <kbd>Esc</kbd>, then <strong>Sharing › Remote Control</strong>.</span></li>
-    <li><span class="step">2</span><span>Choose <strong>Pair a browser</strong>.</span></li>
+    <li><span class="step">1</span><span>In mesimon, press <kbd>Esc</kbd>, then <strong>Remote Control</strong>.</span></li>
+    <li><span class="step">2</span><span>Choose <strong>Set up your phone</strong>, then <strong>Show the QR code</strong>.</span></li>
     <li><span class="step">3</span><span>Scan its QR code with your camera, or type the code. It works once, for ten minutes.</span></li>
   </ol>`;
   const tip = store.install.apple && !store.install.standalone && html`<p class="onboarding-tip" id="install-tip"><${Icon} name="smartphone" size=${phone ? 16 : 14} /><span>On iPhone or iPad, add this page to your Home Screen first (Share, then Add to Home Screen), then pair from there: the Home Screen app keeps its own pairing.</span></p>`;
@@ -113,7 +113,7 @@ function PairForm({ store, phone, hidden, back }) {
   const quiet = phone && (!title || store.status === store.linkStatus);
   const status = !hidden && html`<p id="connection" role=${detail ? "alert" : "status"} dir="auto"
     class=${quiet ? "sr-only" : "onboarding-status"}>
-    ${detail ? html`<strong>${title}</strong> ${detail}` : title || "Enable Remote Control on your computer, then pair with its code."}
+    ${detail ? html`<strong>${title}</strong> ${detail}` : title || "Open Remote Control on your computer, then pair with its code."}
   </p>`;
   return html`
     <p class="onboarding-hero">Your board,<br />in your pocket.</p>

@@ -54,7 +54,10 @@ pub const CROWN_ANSWER_MAX_BYTES: usize = 8 * 1024;
 pub const CROWN_ANSWER_KEPT_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// What the person allowed one assistant, beyond reading the board's cards
-/// and filing tickets, which connecting gives. All off at connect.
+/// and filing tickets, which connecting gives. The default is every switch
+/// off: it is also what a field missing from a saved grant reads as, so no
+/// grant from before is ever allowed more. What the Mac's page starts a new
+/// assistant with is [`Switches::AT_CONNECT`], sent by name.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Switches {
@@ -96,20 +99,15 @@ impl Switch {
             Switch::Hands => "Answers to the crown's raised hands",
         }
     }
-
-    /// The word in the connected line (`Claude ∙ board, filing, notes`).
-    pub fn word(self) -> &'static str {
-        match self {
-            Switch::Notes => "notes",
-            Switch::Offline => "offline copy",
-            Switch::Starts => "starting agents",
-            Switch::Crown => "crown",
-            Switch::Hands => "crown's hands",
-        }
-    }
 }
 
 impl Switches {
+    /// What the Remote Control page starts a new assistant with (T-2071):
+    /// notes on, and the four that do more off. The page sends it with the
+    /// code or the press; the daemon has no default of its own.
+    pub const AT_CONNECT: Switches =
+        Switches { notes: true, offline: false, starts: false, crown: false, hands: false };
+
     pub fn get(&self, switch: Switch) -> bool {
         match switch {
             Switch::Notes => self.notes,
@@ -128,14 +126,6 @@ impl Switches {
             Switch::Crown => self.crown = on,
             Switch::Hands => self.hands = on,
         }
-    }
-
-    /// What the assistant may do, in the connected line's words: the two
-    /// every connection has, then each switch that is on.
-    pub fn words(&self) -> String {
-        let mut words = vec!["board", "filing"];
-        words.extend(Switch::ALL.into_iter().filter(|s| self.get(*s)).map(Switch::word));
-        words.join(", ")
     }
 }
 
@@ -163,20 +153,40 @@ pub struct Row {
     /// Seconds left to type a waiting assistant's words.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub waits_secs: Option<u64>,
+    /// When that wait ends, epoch ms, so a page counts down by itself.
+    /// This and the three below are `None` or empty from a daemon from
+    /// before them (T-2071).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until_ms: Option<u64>,
+    /// The length of each of a waiting assistant's words, never the words:
+    /// the page draws that many places. Words made before every word was
+    /// five letters long have other lengths and are typed in a plain field.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub word_lens: Vec<u8>,
+    /// Wrong words a waiting assistant may still take before it is dropped.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tries_left: Option<u8>,
+    /// The other boards of this Mac a connected assistant is on, where this
+    /// Mac knows; empty where this is its only one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub also: Option<Vec<String>>,
 }
 
-impl Row {
-    /// `Claude ∙ board, filing ∙ last asked 12 min ago`.
-    pub fn line(&self, now_ms: u64) -> String {
-        format!("{} ∙ {} ∙ {}", self.name, self.switches.words(), self.asked(now_ms))
-    }
+/// Whether words of these lengths fill the page's fifteen places.
+pub fn word_places(lens: &[u8]) -> bool {
+    lens == [WORD_LEN as u8; 3]
+}
 
-    /// `last asked 12 min ago`, or that it has not asked yet.
-    pub fn asked(&self, now_ms: u64) -> String {
-        match self.last_asked_ms {
-            Some(at) => format!("last asked {}", age(now_ms.saturating_sub(at))),
-            None => "has not asked yet".into(),
-        }
+/// The length of every confirmation word.
+pub const WORD_LEN: usize = 5;
+
+/// `asked 12 min ago`, `asked yesterday`, or `not asked yet`.
+pub fn asked(last_asked_ms: Option<u64>, now_ms: u64) -> String {
+    const DAY: u64 = 24 * 60 * 60 * 1000;
+    match last_asked_ms.map(|at| now_ms.saturating_sub(at)) {
+        Some(ms) if (DAY..2 * DAY).contains(&ms) => "asked yesterday".into(),
+        Some(ms) => format!("asked {}", age(ms)),
+        None => "not asked yet".into(),
     }
 }
 
@@ -198,22 +208,7 @@ pub struct Offer {
     pub last_asked_ms: Option<u64>,
 }
 
-impl Offer {
-    /// `on mesimon, simbly`.
-    pub fn on(&self) -> String {
-        format!("on {}", self.boards.join(", "))
-    }
-
-    /// `on mesimon ∙ last asked 12 min ago`.
-    pub fn detail(&self, now_ms: u64) -> String {
-        match self.last_asked_ms {
-            Some(at) => format!("{} ∙ last asked {}", self.on(), age(now_ms.saturating_sub(at))),
-            None => format!("{} ∙ has not asked yet", self.on()),
-        }
-    }
-}
-
-/// An age in the connected line's words.
+/// An age in the page's words.
 pub fn age(ms: u64) -> String {
     let secs = ms / 1000;
     match secs {
@@ -828,34 +823,32 @@ pub fn phone_request_samples() -> Vec<serde_json::Value> {
 /// 256 short, plain words, none a prefix of another's sound-alike: one byte
 /// each.
 pub const WORDS: [&str; 256] = [
-    "acorn", "amber", "anchor", "apple", "april", "arrow", "atlas", "autumn", "badge", "baker",
-    "bamboo", "banjo", "barley", "basil", "beacon", "berry", "birch", "bishop", "blanket", "bloom",
-    "bottle", "branch", "brick", "bridge", "bronze", "brook", "bucket", "butter", "cabin",
-    "cactus", "camel", "candle", "canyon", "carbon", "carpet", "castle", "cedar", "chalk",
-    "cherry", "chess", "circle", "citrus", "clover", "cobalt", "comet", "copper", "coral",
-    "cotton", "cradle", "crane", "crayon", "cricket", "crystal", "curtain", "daisy", "dawn",
-    "delta", "desert", "diamond", "dolphin", "domino", "donkey", "dragon", "drum", "eagle", "echo",
-    "elbow", "ember", "engine", "fabric", "falcon", "feather", "fern", "fiddle", "finch", "flame",
-    "flint", "forest", "fossil", "fountain", "fox", "garden", "garlic", "ginger", "glacier",
-    "globe", "goblet", "granite", "grape", "gravel", "guitar", "hammer", "harbor", "harvest",
-    "hazel", "helmet", "heron", "hollow", "honey", "horizon", "hornet", "island", "ivory",
-    "jacket", "jasmine", "jungle", "juniper", "kettle", "kitten", "ladder", "lagoon", "lantern",
-    "lemon", "lilac", "linen", "lizard", "lotus", "lumber", "magnet", "mango", "maple", "marble",
-    "meadow", "melon", "mirror", "mitten", "monsoon", "mosaic", "mountain", "muffin", "mustard",
-    "napkin", "nectar", "needle", "nickel", "nutmeg", "oasis", "ocean", "olive", "onion", "opal",
-    "orbit", "orchid", "otter", "oyster", "paddle", "palm", "panda", "parrot", "pebble", "pencil",
-    "pepper", "piano", "pigeon", "pillow", "pine", "planet", "plum", "pocket", "poppy", "prairie",
-    "pumpkin", "puzzle", "quartz", "quill", "rabbit", "radish", "rainbow", "raven", "ribbon",
-    "river", "rocket", "saddle", "saffron", "salmon", "sandal", "sapphire", "satin", "scarf",
-    "shadow", "shell", "silver", "sketch", "slate", "sparrow", "spider", "spruce", "stable",
-    "starling", "stone", "summer", "sunset", "syrup", "table", "tango", "teapot", "thimble",
-    "thistle", "thunder", "ticket", "tiger", "timber", "toast", "tomato", "topaz", "torch",
-    "tractor", "trumpet", "tulip", "tunnel", "turtle", "umbrella", "valley", "vanilla", "velvet",
-    "violet", "violin", "voyage", "waffle", "walnut", "walrus", "water", "weasel", "whale",
-    "wheat", "whistle", "willow", "window", "winter", "wizard", "wombat", "yarn", "yellow",
-    "zebra", "zipper", "anvil", "badger", "candy", "dune", "easel", "ferry", "gazelle", "hatchet",
-    "igloo", "jigsaw", "kayak", "locket", "mallet", "noodle", "ostrich", "pastry", "quiver",
-    "raft", "sickle", "trowel", "urchin",
+    "acorn", "album", "alley", "amber", "angle", "anvil", "apple", "apron", "arena", "aroma",
+    "arrow", "aspen", "atlas", "attic", "award", "bacon", "badge", "bagel", "baker", "banjo",
+    "basil", "beach", "beard", "berry", "birch", "bison", "blaze", "bloom", "brick", "brook",
+    "brush", "bugle", "bunny", "cabin", "camel", "candy", "canoe", "cargo", "cedar", "chain",
+    "chalk", "chart", "chess", "chief", "choir", "cider", "cliff", "clock", "cloth", "cloud",
+    "clown", "coach", "cobra", "cocoa", "comet", "coral", "craft", "crane", "curry", "daisy",
+    "dance", "delta", "diary", "disco", "dough", "dozen", "dream", "dress", "drift", "drill",
+    "eagle", "earth", "easel", "elbow", "entry", "envoy", "extra", "fancy", "feast", "fence",
+    "field", "finch", "flame", "flint", "flute", "focus", "forge", "forum", "fresh", "frost",
+    "fruit", "fudge", "gecko", "genie", "ghost", "giant", "glass", "globe", "grape", "gravy",
+    "green", "guava", "guest", "guide", "habit", "happy", "haste", "hazel", "hedge", "heron",
+    "hippo", "hobby", "honey", "horse", "hotel", "igloo", "index", "inlet", "ivory", "jelly",
+    "jewel", "juice", "jumbo", "karma", "kayak", "kiosk", "knife", "koala", "label", "laser",
+    "latch", "laugh", "leash", "legal", "lemon", "lemur", "level", "lilac", "limbo", "linen",
+    "llama", "local", "logic", "lotus", "lucky", "lunar", "lunch", "lyric", "magic", "major",
+    "mamba", "mango", "maple", "march", "medal", "minor", "model", "moose", "motor", "mural",
+    "music", "nacho", "nerve", "ninja", "noble", "north", "novel", "nurse", "nylon", "oasis",
+    "ocean", "olive", "onion", "opera", "orbit", "organ", "otter", "ounce", "owner", "oxide",
+    "ozone", "paint", "panda", "paper", "pasta", "patio", "pearl", "pecan", "penny", "perch",
+    "petal", "photo", "piano", "pilot", "pixel", "pizza", "plaza", "polka", "poppy", "pouch",
+    "prism", "proud", "pulse", "queen", "quick", "quiet", "quill", "radar", "radio", "ranch",
+    "raven", "relay", "ridge", "river", "robin", "robot", "rodeo", "royal", "ruler", "rumba",
+    "salad", "salsa", "satin", "sauna", "scarf", "scout", "shark", "sheep", "shell", "shirt",
+    "sigma", "siren", "skunk", "slate", "slide", "smile", "snail", "snake", "snowy", "solar",
+    "south", "space", "spoon", "sport", "stone", "syrup", "table", "tiger", "toast", "topaz",
+    "torch", "tulip", "water", "whale", "wheat", "zebra",
 ];
 
 #[cfg(test)]
@@ -868,43 +861,59 @@ mod tests {
         let unique: std::collections::BTreeSet<&str> = WORDS.iter().copied().collect();
         assert_eq!(unique.len(), 256);
         for w in WORDS {
-            assert!(w.bytes().all(|b| b.is_ascii_lowercase()) && w.len() >= 3, "{w}");
+            assert!(w.bytes().all(|b| b.is_ascii_lowercase()) && w.len() == WORD_LEN, "{w}");
         }
     }
 
     #[test]
     fn typed_words_match_in_any_case_and_spacing_only() {
         let words = confirmation_words([0, 1, 2]);
-        assert_eq!(words, ["acorn", "amber", "anchor"]);
-        assert!(words_match("acorn amber anchor", &words));
-        assert!(words_match("  Acorn-AMBER,  anchor ", &words));
-        assert!(!words_match("amber acorn anchor", &words));
-        assert!(!words_match("acorn amber", &words));
-        assert!(!words_match("acorn amber anchor apple", &words));
+        assert_eq!(words, WORDS[..3]);
+        let [a, b, c] = [0, 1, 2].map(|i| WORDS[i]);
+        assert!(words_match(&format!("{a} {b} {c}"), &words));
+        assert!(words_match(&format!("  {a}-{},  {c} ", b.to_uppercase()), &words));
+        assert!(!words_match(&format!("{b} {a} {c}"), &words));
+        assert!(!words_match(&format!("{a} {b}"), &words));
+        assert!(!words_match(&format!("{a} {b} {c} {a}"), &words));
         assert!(!words_match("", &words));
         // A grant with no words never matches, whatever is typed.
         assert!(!words_match("", &[]));
     }
 
+    /// The default is what a grant saved before a switch existed reads as,
+    /// so it stays every switch off: nothing already connected is allowed
+    /// more by an update. What a new one starts with has its own name.
     #[test]
-    fn switches_start_off_and_read_in_the_connected_lines_words() {
+    fn a_saved_grant_reads_off_and_a_new_one_starts_with_notes() {
+        assert!(Switch::ALL.iter().all(|s| !Switches::default().get(*s)));
+        assert_eq!(serde_json::from_str::<Switches>("{}").unwrap(), Switches::default());
+        let on: Vec<Switch> =
+            Switch::ALL.into_iter().filter(|s| Switches::AT_CONNECT.get(*s)).collect();
+        assert_eq!(on, [Switch::Notes], "the other four do more, and start off");
         let mut s = Switches::default();
-        assert_eq!(s.words(), "board, filing");
-        s.set(Switch::Notes, true);
-        s.set(Switch::Starts, true);
-        assert_eq!(s.words(), "board, filing, notes, starting agents");
         s.set(Switch::Hands, true);
-        assert_eq!(s.words(), "board, filing, notes, starting agents, crown's hands");
         assert!(s.hands && !s.crown, "the fifth switch is its own");
-        let row = Row {
-            name: "Claude".into(),
-            switches: Switches::default(),
-            last_asked_ms: Some(1_000),
-            ..Default::default()
-        };
-        assert_eq!(row.line(1_000 + 12 * 60_000), "Claude ∙ board, filing ∙ last asked 12 min ago");
-        let never = Row { name: "Claude".into(), ..Default::default() };
-        assert_eq!(never.line(5), "Claude ∙ board, filing ∙ has not asked yet");
+    }
+
+    /// A row from a daemon before the page's fields (T-2071) reads, with
+    /// nothing said for them: its words go in a plain field.
+    #[test]
+    fn a_row_from_before_reads_without_the_pages_fields() {
+        let row: Row =
+            serde_json::from_str(r#"{"grant":"g","name":"Claude","waits_secs":300}"#).unwrap();
+        assert_eq!((row.until_ms, row.tries_left, row.also), (None, None, None));
+        assert!(!word_places(&row.word_lens));
+        assert!(word_places(&[5, 5, 5]));
+        assert!(!word_places(&[5, 6, 5]) && !word_places(&[5, 5]));
+    }
+
+    #[test]
+    fn when_an_assistant_last_asked_reads_in_plain_words() {
+        let min = 60_000;
+        assert_eq!(asked(None, 5), "not asked yet");
+        assert_eq!(asked(Some(1_000), 1_000 + 12 * min), "asked 12 min ago");
+        assert_eq!(asked(Some(0), 30 * 60 * min), "asked yesterday");
+        assert_eq!(asked(Some(0), 72 * 60 * min), "asked 3 d ago");
     }
 
     /// Which phone request this is. Exhaustive, so a new phone request does

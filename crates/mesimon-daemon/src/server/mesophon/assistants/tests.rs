@@ -272,6 +272,12 @@ fn a_code_pairs_and_only_the_typed_words_turn_the_assistant_on() {
         (Stage::Waiting, "Claude")
     );
     assert!(info.assistants[0].waits_secs.is_some_and(|s| s > 590 && s <= 600));
+    // What the page draws the field from: how long each word is, how many
+    // tries stand, when the wait ends, and nothing of the words.
+    assert!(wire::word_places(&info.assistants[0].word_lens), "{info:?}");
+    assert_eq!(info.assistants[0].tries_left, Some(wire::CONFIRM_TRIES));
+    let left = info.assistants[0].until_ms.unwrap() - mesimon_core::clock::now_ms();
+    assert!(left > 590_000 && left <= 600_000, "{left}");
     assert!(info.devices.is_empty(), "no phone was paired");
 
     // Waiting, it reads nothing.
@@ -292,6 +298,8 @@ fn a_code_pairs_and_only_the_typed_words_turn_the_assistant_on() {
         panic!("its words")
     };
     assert_eq!(words.len(), 3);
+    let row = serde_json::to_string(&info.assistants[0]).unwrap();
+    assert!(words.iter().all(|w| !row.contains(w.as_str())), "a word is in the row: {row}");
     assert!(expires_secs <= 600 && expires_secs > 590);
     assert_eq!(board_name.as_deref(), Some("Studio"));
 
@@ -300,6 +308,7 @@ fn a_code_pairs_and_only_the_typed_words_turn_the_assistant_on() {
     let wrong =
         b.local(LocalAction::AssistantConfirm { grant: grant.clone(), words: "a b c".into() });
     assert!(wrong.unwrap_err().contains("not the words"));
+    assert_eq!(b.info().assistants[0].tries_left, Some(wire::CONFIRM_TRIES - 1));
     assert!(matches!(
         b.ask(&mut seat, wire::Request::Board {}),
         wire::Reply::Refused { reason: Refusal::Waiting, .. }
@@ -1690,4 +1699,32 @@ fn a_latest_line_is_cut_after_its_attachments_are_gone() {
         assert!(latest.len() <= mesimon_core::mesophon::LINE_MAX_BYTES);
         assert!(latest.ends_with("in.") || latest.len() > 180, "cut at the cap: {latest:?}");
     }
+}
+
+/// Remote Control on with nothing paired keeps no copy of the board at the
+/// relay (T-2071): turning it on by picking a choice stores nothing.
+#[test]
+fn a_board_with_no_phone_keeps_no_copy_at_the_relay() {
+    let shelved = |b: &mut Bed| {
+        b.d.control.shelf_relay = true;
+        b.log.clear();
+        for _ in 0..40 {
+            b.d.shelf_tick();
+            b.d.assistants_tick();
+        }
+        b.take(|w| matches!(w, Wire::Shelve { item: Some(_), .. }).then_some(())).len()
+    };
+    let mut b = bed();
+    b.ticket("Fix the parser", "the description");
+    assert_eq!(b.info().shelf, Some(true), "the switch starts on");
+    assert_eq!(shelved(&mut b), 0);
+    // An assistant connected with the switches it starts with keeps none.
+    b.connect_assistant("Claude", Switches::AT_CONNECT);
+    assert_eq!(shelved(&mut b), 0);
+    let phone = b.pair_phone();
+    assert!(shelved(&mut b) > 0, "the first phone's copy");
+    let info = b.info();
+    assert!(info.devices[0].here, "connected now");
+    b.frame(Wire::Gone { peer: phone.peer.clone() });
+    assert!(!b.info().devices[0].here);
 }

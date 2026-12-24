@@ -1,0 +1,24 @@
+ BOARD   mesimon › simbly   7 tickets ☾  ∙ remote
+  ╭─ CONNECT AN ASSISTANT ───────────────────────────────────────────────────╮
+  │                                                                          │
+  │  Claude is already connected on this Mac                                 │
+  │  On mesimon and acme-api. Nothing to redo in Claude.                     │
+  │                                                                          │
+  │   Turn on for simbly                                                     │
+  │                                                                          │
+  │   Notes, descriptions and latest lines                            ● on   │
+  │   Offline copy while this Mac is away                            ○ off   │
+  │   Starting agents                                                ○ off   │
+  │   Words to the crown                                             ○ off   │
+  │   Answers to the crown's raised hands                            ○ off   │
+  │                                                                          │
+  │   Connect a different assistant                          with a code ›   │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  ╰─────────────────────────────────── enter turn on ∙ jk select ∙ esc back ─╯
+ REMOTE CONTROL  enter turn on ∙ jk select ∙ esc back                    ? keys

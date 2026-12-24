@@ -17,7 +17,7 @@
                            │ OTHER BOARDS                                                   │
                            │   Join a board with a code                                     │
                            │                                                                │
-                           │     browser access to this board ∙ pair and revoke             │
+                           │     this board on your phone, or in Claude or ChatGPT          │
                            ╰─────────────────────────── jk select ∙ enter open ∙ esc close ─╯
 
 

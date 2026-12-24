@@ -1,0 +1,22 @@
+╭─ CONNECT AN ASSISTANT ───────────────────────────────────────────────────╮
+│                                                                          │
+│ ! Claude wants to join simbly                                            │
+│                                                                          │
+│   This opened because Claude used your code.                             │
+│   Type its three words here to let it in.                                │
+│                                                                          │
+│                                                                          │
+│                  _ _ _ _ _  -  _ _ _ _ _  -  _ _ _ _ _                   │
+│                                                                          │
+│   Those aren't Claude's words for simbly. 4 tries left.                  │
+│                                                                          │
+│   No words yet? In your own Claude chat, ask:                            │
+│   “Show me the three words from mesimon”                        ↑ copy   │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│  Lets Claude read cards and notes, and file tickets.        8 min left   │
+╰────────────────────── ? why three words ∙ enter let it in ∙ esc not now ─╯

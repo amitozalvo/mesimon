@@ -1,0 +1,22 @@
+╭─ CONNECT AN ASSISTANT ───────────────────────────────────────────────────╮
+│                                                                          │
+│ ! Claude wants to join simbly                                            │
+│                                                                          │
+│   This opened because Claude used your code.                             │
+│   Type its three words here to let it in.                                │
+│                                                                          │
+│                                                                          │
+│                  a m b e r  -  o t _ _ _  -  _ _ _ _ _                   │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│   Someone else could try to use your code. The words show only in your   │
+│   own chat, so they prove this Claude is yours. Never type words that    │
+│   someone sent you.                                                      │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│  Lets Claude read cards and notes, and file tickets.        8 min left   │
+╰───────────────────────────────── ? hide ∙ enter let it in ∙ esc not now ─╯

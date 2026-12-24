@@ -1,0 +1,22 @@
+╭─ SET UP YOUR PHONE ──────────────────────────────────────────────────────╮
+│                                                                          │
+│  Open simbly on your phone                                               │
+│                                                                          │
+│   1  Scan the QR code on the next screen with your camera.               │
+│   2  Open the page it finds and press Connect.                           │
+│                                                                          │
+│                                                                          │
+│   Show the QR code                                                   ›   │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│                                                                          │
+│  End-to-end encrypted, with a 7-day relay copy for when this Mac sleeps. │
+╰────────────────────────────────────────── enter show QR code ∙ esc back ─╯

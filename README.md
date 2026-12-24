@@ -73,7 +73,8 @@ while it keeps working.
 ## Your agents, on your phone
 
 Approve a permission, answer a raised hand or send a prompt from a paired phone, end-to-end
-encrypted. [Remote Control](https://mesimon.dev/relay/) is optional.
+encrypted. [Remote Control](https://mesimon.dev/relay/) is optional. While your Mac is away, the
+phone reads a copy that the relay keeps for up to 7 days and cannot open.
 
 <p align="center">
 <img src="assets/demo/remote.png" width="300" alt="Remote Control on a phone: the Inbox, a permission request on a card with Deny and Approve once under it, and two working agents below">
@@ -84,13 +85,13 @@ encrypted. [Remote Control](https://mesimon.dev/relay/) is optional.
 ## Your board, from your assistant
 
 Connect an AI assistant you already chat with, and it can read the board's cards and file
-tickets. Five more things are switches, off until you turn them on: reading descriptions, notes
-and agents' latest lines, keeping an offline copy, starting agents, sending words to the
-board's crown and reading its replies, and reading the crown's raised hands and answering them
-for you. A ticket it files carries its name. *Remote Control › Connect an assistant* makes the code, and *Disconnect* there
-revokes it. An assistant you connected to one board on this Mac can be turned on for another
-board there with one press on that board, with no new code. Every board is yours to allow, and
-has its own switches and its own *Disconnect*.
+tickets. Five more things are switches. Reading descriptions, notes and agents' latest lines
+starts on, and you can turn it off. The other four are off until you turn them on: keeping an
+offline copy, starting agents, sending words to the board's crown and reading its replies, and
+reading the crown's raised hands and answering them for you. A ticket it files carries its name.
+*Remote Control › Connect an assistant* connects it with a code and three words, or with one
+press when it is already on another board on this Mac. Each board has its own switches and its
+own *Disconnect*.
 
 This connection is separate from the phone's and is not end-to-end encrypted. The Remote Control
 service can read that assistant's requests and the replies while it handles them, and the

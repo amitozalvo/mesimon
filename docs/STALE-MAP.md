@@ -71440,3 +71440,48 @@ gains it in 4,424. All are `delivery_unknown`; no phone column moved.
 
 **Known limit.** After an asker withdraws one hand of a shared send, the phone offers no Resend on
 the others: `sole_open_answer` counts only the person's lowering as proof. The board still does.
+## Remote Control is one mode of small pages: a phone, an assistant, or one press (T-2071, 2026-12-24)
+
+The person found the settings of T-637, T-2047 and T-2072 unclear: one list held the sign-in, the
+switches, the codes and every connected thing, and nothing said what to do inside Claude or why
+three words. They approved a set of 76 by 22 pages (note `01MAJS6HAHB728NNB2NZKDVR27` on the
+ticket), and the build is held to them page by page.
+
+**What changed.**
+
+- **`Mode::Remote(Box<Remote>)`** (`tui/src/app/remote.rs`, drawn by `ui/remote.rs`) replaces
+  `mesophon_dialog`, `assistant_dialog` and their `SharingRow`s. `Mode::Sharing` is the Teams dialog
+  alone, with a door row. A page is derived whole each frame (`remote_view`): lines, the row each
+  belongs to, a value, a foot. The cursor is a row's identity, never an index.
+- **Picking a choice is the consent.** *Set up your phone* or *Connect an assistant* goes through
+  *Account & plan* where this Mac is not signed in, sends `Enable` for this board and goes on.
+  There is no *Enable* row. While nothing is connected `x` turns it off again.
+- **Pages follow by themselves** (`remote_tick`): sign-in to what was picked, QR to the phone it
+  brought, code to the three words, words to the assistant's page, one press to the same page. A
+  page that opened by itself takes no Enter for 500 ms. A row gone from under the cursor hands it
+  to its neighbour disarmed, and the next Enter is swallowed.
+- **No code before the offers are known.** `Info.assistant_offers_known` says whether the relay
+  answered the probe, so the one press never comes after a flash of the code page;
+  `Info.assistants_nearby` names what this Mac holds while Remote Control is off here.
+- **The three words are 256 words of five letters**, and `assistant::Row.word_lens` says so to the
+  dialog, never the words. Fifteen places fill as you type or paste. A paste is exactly three
+  words or it changes nothing; Enter sends only a full field; nothing sends itself. Any other
+  `word_lens`, or none (an older daemon), draws a plain field. `Row.tries_left` counts the five.
+- **Notes start on for a new connection** (`Switches::AT_CONNECT`), by code and by one press. This
+  is the person's decision and changes promise 3's wording and the README's. `Switches::default()`
+  stays all off, so a grant saved before keeps what it had.
+- **The QR shows from 80 by 24**, beside its words at every size. It needed about 110 columns.
+- `Row.also` names the assistant's other boards on this Mac, for the disconnect's own line. `None`
+  claims nothing: two codes under one sign-in read as two connections (T-2072's known limit).
+- The phone page, the site's two setup pages and `mesimon mesophon setup` named *Pair a browser*
+  and *Enable*, which are gone; they say *Set up your phone*.
+
+**Refuted.** (1) Example boxes, a *what you get* page and a *Turn on Remote Control* page: each was
+one more Enter that decided nothing. (2) Sending the words by themselves at the fifteenth letter: a
+slip would cost one of five tries. (3) The cursor on the first switch after connecting: an Enter
+too many would turn notes off. It opens on *Try*. (4) *Its last board, so it signs out* whenever no
+other board is known: it is said only where the daemon can say it. (5) An offline line that always
+promised the phone's copy: it follows the shelf and the assistant's own offline switch.
+
+**Laws kept.** The one amber is the `!` of a waiting assistant, swept on every page and flavour. A
+license key is stars. No page cuts a sentence, down to 60 by 20.

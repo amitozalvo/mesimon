@@ -10,7 +10,7 @@
 //! that would do nothing. Framed (`dialog`): its name in the top edge, its
 //! keys in the bottom one.
 
-use ratatui::layout::{Alignment, Rect};
+use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
@@ -20,7 +20,6 @@ use unicode_width::UnicodeWidthStr;
 use mesimon_core::keymap::{self, MenuItem, Scope};
 
 use crate::app::{App, ColumnSubject, Mode, SharingRow, TierField, TierRow};
-use crate::qr::Qr;
 use crate::text::truncate;
 
 use super::dialog::{self, ListRow};
@@ -307,26 +306,9 @@ pub(super) fn draw_sharing(f: &mut Frame, app: &App) {
             (label, detail)
         })
         .collect();
-    let headings: Vec<bool> =
-        rows.iter().map(|r| matches!(r, SharingRow::Heading(_) | SharingRow::Note(_))).collect();
+    let headings: Vec<bool> = rows.iter().map(|r| matches!(r, SharingRow::Heading(_))).collect();
     let title = if app.key_dialog {
         "LICENSE KEY".to_string()
-    } else if app.assistant_dialog {
-        "CONNECT AN ASSISTANT".to_string()
-    } else if app.mesophon_dialog {
-        let signed = app.team.device.as_ref().is_some_and(|d| d.registered);
-        let state = if !signed {
-            "NOT SIGNED IN"
-        } else if !app.control.enabled {
-            "OFF"
-        } else if app.control.pairing_hold.is_some() {
-            "WAITING"
-        } else if app.control.connected {
-            "CONNECTED"
-        } else {
-            "DISCONNECTED"
-        };
-        format!("REMOTE CONTROL ∙ {state}")
     } else {
         match &app.team.board {
             Some(b) => {
@@ -347,60 +329,12 @@ pub(super) fn draw_sharing(f: &mut Frame, app: &App) {
         Some(SharingRow::ClaimLink) => "Link code: ",
         _ => "",
     };
-    // The field says whose words it takes: two may wait at once (T-2047).
-    let whose = match rows.get(*idx) {
-        Some(SharingRow::Assistant(grant)) => {
-            Some(match app.control.assistants.iter().find(|a| a.grant == *grant) {
-                Some(a) if a.name.width() <= 24 => format!("{}'s three words: ", a.name),
-                _ => "Three words: ".to_string(),
-            })
-        }
-        _ => None,
-    };
-    let lead = whose.as_deref().unwrap_or(lead);
     let field = editing.as_ref().map(|b| (lead, b));
     // The empty license key field shows what goes there (T-647).
     let placeholder =
         if matches!(rows.get(*idx), Some(SharingRow::LicenseKey)) { KEY_PLACEHOLDER } else { "" };
-    // The pairing code as a QR a phone's camera opens (T-497), while a code
-    // is live and the theme draws pictures. The code row still says it all.
-    let qr = app
-        .control
-        .code
-        .as_deref()
-        .filter(|_| app.mesophon_dialog && !app.assistant_dialog && !app.control.origin.is_empty())
-        .and_then(|code| Qr::encode(&mesimon_core::mesophon::pair_link(&app.control.origin, code)))
-        .zip(app.theme.qr_inks());
-    let paint = |f: &mut Frame, at: Rect| {
-        let Some((qr, (dark, light))) = &qr else { return };
-        let (w, h) = qr.cells();
-        qr.paint(f.buffer_mut(), (at.x, at.y), *dark, *light);
-        *app.qr.borrow_mut() = Some(Rect { width: w, height: h, ..at });
-        let caption = Line::from(Span::styled(QR_CAPTION, app.theme.dim3()));
-        let below = Rect { y: at.y + h, height: 1, ..at };
-        f.render_widget(Paragraph::new(caption).alignment(Alignment::Center), below);
-    };
-    let picture = qr.as_ref().map(|(qr, _)| {
-        let (w, h) = qr.cells();
-        Picture { w, h: h + 1, paint: &paint }
-    });
-    draw_rows_with(
-        f,
-        app,
-        *idx,
-        &title,
-        &words,
-        &headings,
-        field,
-        placeholder,
-        picture,
-        dialog::MAX_W,
-        &[],
-    );
+    draw_rows_with(f, app, *idx, &title, &words, &headings, field, placeholder, dialog::MAX_W, &[]);
 }
-
-/// Under the pairing QR: what to do with it.
-const QR_CAPTION: &str = "scan with your phone's camera";
 
 /// In the empty license key field: what to put there. Not a mask, because
 /// the merchant's keys and a relay's own are not one shape.
@@ -435,7 +369,7 @@ pub(super) fn draw_tiers(f: &mut Frame, app: &App) {
     // The frame, the blank and the detail line, and `dialog::centred`'s
     // margins: what a dialog of `lines` rows needs to show them all.
     if lines == words.len() || lines + 6 > f.area().height as usize {
-        draw_rows_with(f, app, *idx, &title, &words, &[], field, "", None, dialog::MAX_W, &marked);
+        draw_rows_with(f, app, *idx, &title, &words, &[], field, "", dialog::MAX_W, &marked);
         return;
     }
     let (mut items, mut quiet, mut tags, mut at) = (Vec::new(), Vec::new(), Vec::new(), 0);
@@ -452,7 +386,7 @@ pub(super) fn draw_tiers(f: &mut Frame, app: &App) {
             tags.push(false);
         }
     }
-    draw_rows_with(f, app, at, &title, &items, &quiet, field, "", None, dialog::MAX_W, &tags);
+    draw_rows_with(f, app, at, &title, &items, &quiet, field, "", dialog::MAX_W, &tags);
 }
 
 /// One tier's page (T-443): the column dialog's shape — a row a setting,
@@ -488,7 +422,7 @@ pub(super) fn draw_helpers(f: &mut Frame, app: &App) {
         app.board.helpers.iter().map(|h| targets.helpers.contains(&h.id)).collect();
     let rows = app.helper_rows();
     let field = naming.as_ref().map(|b| ("Name: ", b));
-    draw_rows_with(f, app, *idx, "HELPERS", &rows, &[], field, "", None, dialog::MAX_W, &marked);
+    draw_rows_with(f, app, *idx, "HELPERS", &rows, &[], field, "", dialog::MAX_W, &marked);
 }
 
 /// One helper's page (T-2039), a tier page's shape.
@@ -525,7 +459,7 @@ pub(super) fn draw_import(f: &mut Frame, app: &App) {
     let Mode::Import { idx, .. } = &app.mode else { return };
     let (title, rows, gaps) = app.import_view();
     // Wider than a row dialog: each row carries its own facts on its line.
-    draw_rows_with(f, app, *idx, &title, &rows, &gaps, None, "", None, IMPORT_W, &[]);
+    draw_rows_with(f, app, *idx, &title, &rows, &gaps, None, "", IMPORT_W, &[]);
 }
 
 fn draw_dense(
@@ -554,49 +488,11 @@ fn draw_rows(
     headings: &[bool],
     field: Option<(&str, &crate::text::EditBuffer)>,
 ) {
-    draw_rows_with(f, app, idx, name, items, headings, field, "", None, dialog::MAX_W, &[]);
+    draw_rows_with(f, app, idx, name, items, headings, field, "", dialog::MAX_W, &[]);
 }
 
-/// A picture a row dialog draws with its rows (the pairing QR, T-497): `w`
-/// by `h` cells, painted by `paint` into the rect it is given.
-struct Picture<'a> {
-    w: u16,
-    h: u16,
-    paint: &'a dyn Fn(&mut Frame, Rect),
-}
-
-/// Where a picture goes: beside the rows where the screen is wide enough,
-/// else under them where it is tall enough.
-#[derive(Clone, Copy)]
-enum Place {
-    Beside,
-    Below,
-}
-
-/// Cells between the rows and a picture beside them.
-const PICTURE_GAP: u16 = 2;
-
-/// Where `picture` fits beside or under `rows` inner rows on `screen`, if
-/// anywhere: the room is what `dialog::centred` can give, the screen less
-/// its margins and the frame.
-fn place(screen: Rect, rows: u16, picture: &Picture) -> Option<Place> {
-    let (room_w, room_h) = (screen.width.saturating_sub(6), screen.height.saturating_sub(4));
-    if dialog::MAX_W + PICTURE_GAP + picture.w <= room_w && rows.max(picture.h) <= room_h {
-        Some(Place::Beside)
-    } else if picture.w <= dialog::MAX_W.min(room_w) && rows + 1 + picture.h <= room_h {
-        Some(Place::Below)
-    } else {
-        None
-    }
-}
-
-/// `draw_rows`, with a picture beside or under the rows when one fits. One
-/// that does not is left out: the rows still say everything it does. An
-/// empty field shows `placeholder` dimmed after the cursor.
-///
-/// A detail with a line break is two lines (T-2066: what an assistant may
-/// do, whole at rest), and the dialog keeps the second row for as long as
-/// any row has such a detail, so it never changes height under the cursor.
+/// `draw_rows` with everything it can be told: an empty field shows
+/// `placeholder` dimmed after the cursor.
 #[allow(clippy::too_many_arguments)]
 fn draw_rows_with(
     f: &mut Frame,
@@ -607,7 +503,6 @@ fn draw_rows_with(
     headings: &[bool],
     field: Option<(&str, &crate::text::EditBuffer)>,
     placeholder: &str,
-    picture: Option<Picture>,
     max_w: u16,
     tags: &[bool],
 ) {
@@ -616,15 +511,8 @@ fn draw_rows_with(
         return;
     }
     let idx = idx.min(items.len() - 1);
-    let second = items.iter().any(|(_, detail)| detail.contains('\n'));
-    let rows_h = items.len() as u16 + 2 + second as u16;
-    let placed = picture.and_then(|p| Some((place(f.area(), rows_h, &p)?, p)));
-    let (inner_h, inner_max) = match &placed {
-        Some((Place::Beside, p)) => (rows_h.max(p.h), max_w + PICTURE_GAP + p.w),
-        Some((Place::Below, p)) => (rows_h + 1 + p.h, max_w),
-        None => (rows_h, max_w),
-    };
-    let area = dialog::centred(f.area(), inner_h, inner_max);
+    let rows_h = items.len() as u16 + 2;
+    let area = dialog::centred(f.area(), rows_h, max_w);
     let frame_w = area.width.saturating_sub(2) as usize;
     let inner = dialog::frame(
         f,
@@ -639,19 +527,12 @@ fn draw_rows_with(
             tail: dialog::keys(app, app.scope(), &theme.rest, frame_w.saturating_sub(4)),
         },
     );
-    let rows_area = match &placed {
-        Some((Place::Beside, p)) => {
-            Rect { width: inner.width.saturating_sub(PICTURE_GAP + p.w), ..inner }
-        }
-        Some((Place::Below, _)) => Rect { height: rows_h.min(inner.height), ..inner },
-        None => inner,
-    };
-    let inner_w = rows_area.width as usize;
+    let inner_w = inner.width as usize;
     let mut lines: Vec<Line<'static>> = Vec::new();
     let mut cursor_at: Option<(u16, u16)> = None;
     // More rows than the screen has room for: a window that holds the
     // selected one, over the blank and the detail line (T-2039).
-    let window = (rows_area.height as usize).saturating_sub(2 + second as usize).max(1);
+    let window = (inner.height as usize).saturating_sub(2).max(1);
     let first = (idx + 1).saturating_sub(window);
     for (i, item) in items.iter().enumerate().skip(first).take(window) {
         let y = (i - first) as u16;
@@ -691,11 +572,10 @@ fn draw_rows_with(
         // A heading sits one cell in, its rows three: the indent is the
         // section, the way the settings groups read.
         // Each row is the mouse's to pick (T-716); a heading is a label.
-        if !heading && y < rows_area.height {
-            app.hits.borrow_mut().record(
-                Rect { y: rows_area.y + y, height: 1, ..rows_area },
-                crate::mouse::Target::Row(i),
-            );
+        if !heading && y < inner.height {
+            app.hits
+                .borrow_mut()
+                .record(Rect { y: inner.y + y, height: 1, ..inner }, crate::mouse::Target::Row(i));
         }
         let lead = if heading { " " } else { "   " };
         let tag_w = tag.map_or(0, |t| t.width() + 1);
@@ -715,32 +595,13 @@ fn draw_rows_with(
     lines.push(Line::default());
     // The selected row's detail, marquee-revealed when it overflows — the
     // same clock `dialog::list` runs.
-    for part in items[idx].1.split('\n') {
-        let body = dialog::reveal(app, part, inner_w.saturating_sub(6));
-        lines.push(Line::from(Span::styled(format!("     {body}"), theme.dim3())));
-    }
-    f.render_widget(Paragraph::new(lines), rows_area);
+    let body = dialog::reveal(app, &items[idx].1, inner_w.saturating_sub(6));
+    lines.push(Line::from(Span::styled(format!("     {body}"), theme.dim3())));
+    f.render_widget(Paragraph::new(lines), inner);
     if let Some((x, y)) = cursor_at {
-        let at = (x.min(rows_area.x + rows_area.width.saturating_sub(1)), y);
+        let at = (x.min(inner.x + inner.width.saturating_sub(1)), y);
         f.set_cursor_position(at);
-        super::field_spot(app, rows_area, at);
-    }
-    if let Some((place, p)) = placed {
-        let at = match place {
-            Place::Beside => Rect {
-                x: inner.x + inner.width.saturating_sub(p.w),
-                y: inner.y + inner.height.saturating_sub(p.h) / 2,
-                width: p.w,
-                height: p.h,
-            },
-            Place::Below => Rect {
-                x: inner.x + inner.width.saturating_sub(p.w) / 2,
-                y: inner.y + rows_h + 1,
-                width: p.w,
-                height: p.h,
-            },
-        };
-        (p.paint)(f, at.intersection(inner));
+        super::field_spot(app, inner, at);
     }
 }
 
