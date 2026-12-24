@@ -88,7 +88,9 @@ tickets. Five more things are switches, off until you turn them on: reading desc
 and agents' latest lines, keeping an offline copy, starting agents, sending words to the
 board's crown and reading its replies, and reading the crown's raised hands and answering them
 for you. A ticket it files carries its name. *Remote Control › Connect an assistant* makes the code, and *Disconnect* there
-revokes it.
+revokes it. An assistant you connected to one board on this Mac can be turned on for another
+board there with one press on that board, with no new code. Every board is yours to allow, and
+has its own switches and its own *Disconnect*.
 
 This connection is separate from the phone's and is not end-to-end encrypted. The Remote Control
 service can read that assistant's requests and the replies while it handles them, and the

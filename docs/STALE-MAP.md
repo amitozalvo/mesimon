@@ -71339,3 +71339,69 @@ of them were).
 against whole ones key by key, words landing between; each red with its guard taken out.
 `slow_tmux_e2e::` 4 of 4. The timing harness is there too, `time_tab_on_a_transcript`, ignored.
 Not run: a hand-driven board; the person drives the TUI. A TUI-only diff: no suite after merge.
+## An assistant connected on one board is one press on another board of the same Mac (T-2072, 2026-12-24)
+
+- **Decided by the person** on a proposal (two revisions, the second after a cold cross-family
+  stress-test): three words once per sign-in on a Mac, then one press per further board. Each
+  board is still allowed at the Mac and keeps its own grant, switches and *Disconnect*. The
+  README and promise 3 carry the approved wording; the `team/` row of *What mesimon writes* names
+  the new file. The dialog's starting switch values are unchanged (T-2071 owns them).
+- **Discovery is this Mac's own files, never the relay's word.** `<state root>/team/assistants.json`
+  (`0600`, no key, `assistants.lock` beside it) lists the state folders of boards that hold a
+  connected assistant, written by `assistants_save` and at start, and only once a board holds
+  one. A board reads each listed folder's `mesophon.json` and `assistants.json`
+  (`attach::anchors_of`) and offers an Active grant only where both name this Mac's device key
+  now and the same board. Reads are guarded (`read_guarded`: no link followed, no pipe waited on,
+  this user's regular file, 256 KiB at most; a listed folder is a direct, 16-hex child of the
+  state root and a real folder of this user), and a folder with anything at `team.json` is
+  skipped. `control_info()` serves the rows from memory (`Info.assistant_offers`); the files are
+  read on `LocalAction::Status`, on a press and when the list's stamp changes on the tick.
+- **One row a connection.** `AssistantGrant.connection` (`#[serde(default)]`; a grant made by a
+  code is its own connection, `effective_connection`) is copied by every attach, so the boards one
+  sign-in holds draw one row, oldest first, and a board that already holds it is offered nothing.
+- **The press** (`LocalAction::AssistantAttach { connection, switches }`): the Mac makes a device
+  key and a grant for this board, seals the key to the assistant's device on the other board
+  (`mesimon_team::control::seal_attach`, `Way::Attach`, bound to that board, that grant and this
+  Mac's key) and sends `Wire::Attach` on this board's own connection. The secret half is kept
+  nowhere on the Mac. Nothing is saved until `Wire::Attached` names the try's device; then the
+  grant is saved Active with the switches of the press, and the board publishes its list.
+  `AttachRefused { device, code }` (`control::attach`: `gone`, `unsettled` and `unlisted` pass to
+  the next board that holds the connection; `full`, `busy`, `invalid`, `unavailable` end the
+  press) is said in the dialog (`Info.assistant_attach_refusal`), and the code flow below it is
+  untouched. A press unanswered for 15 s, a dropped connection, a late answer and a board that
+  stopped being one Mac's before the answer all save nothing.
+- **Forgetting is said, not inferred.** A relay that answers the `ControlAttach` probe is told
+  `Wire::Forget { devices }` (64 a frame) for every assistant disconnected from this board, a
+  press it may have taken unanswered included, and `owed` is cleared by `Forgotten` alone. On a
+  relay without the probe the offer is not drawn, `owed` is cleared by `Published` as before, and
+  a press answers that the relay takes a code only. `Attach` and `Forget` are sent only after the
+  relay answered this board's list on the connection (`attach_live`).
+- **The dialog**: `ALREADY ON THIS MAC` above `NEW ASSISTANT`. One offer whose question fits is
+  `Claude is already connected on this Mac. Turn it on here?` over `on mesimon ∙ last asked 12
+  min ago`; several are a line each (`Claude ∙ on mesimon, simbly ∙ last asked …`). Enter reads
+  `turn on` and sends the switches on screen. Opening the dialog asks `Status` once.
+- **The relay's half** is in `mesimon-relay` (its own T-2072 block). This repository's
+  `fake_relay.py` answers the probe and the three frames as the public wire describes them.
+
+**Refuted.** (1) A relay-side list of "this sign-in's Macs": the relay cannot tell two boards are
+one Mac's, and the Mac's files can. (2) Copying the first board's switches: each board's are
+chosen on that board. (3) `mesimon_core::assistant::Switches` in `Wire::Attach`: `mesimon-team`
+does not depend on core, so the frame carries them as JSON and each end decodes. (4) A blocking
+lock on the list: the writer never waits on another daemon; it looks three times a millisecond
+apart (a child being spawned holds a copy of a just-released lock until it execs, which read as
+busy about once in eight parallel test runs) and otherwise retries on the tick. (5) Two checks in
+`attach_here` (this board's own two files name this Mac's key) are covered by other guards as
+well; they stay, and their cases are tested by behaviour.
+
+**Known limit.** Two boards connected by two separate codes under one sign-in are two
+connections on the Mac (two rows on a third board): the Mac cannot tell they are one sign-in.
+
+**Checks.** Guards taken out one at a time against the thirteen `assistants::tests::attach`
+tests, on the final tree: 23 of 26 red; the three green are the two `attach_here` checks of (5),
+each alone and both together. The lock test: 60 runs green after (4). `mesimon-team` 44, `mesimon-tui` 2486 with two new 80×24 goldens
+(`assistant_offer`, `assistant_offers`). E2e `assistant_e2e::` 5 of 5 on hooks, the new one with
+two real daemons under one home: offered from the first board's files, one press, the sealed key
+opened by the first board's device alone and by no other, no file under the home holding the
+seed, the assistant reading its new board with the switches of the press, and each *Disconnect*
+its own. `server/mesophon.rs` and `assistants.json`'s schema changed, so the suite after merge is
+owed. Not run: the mod road, Clippy on all targets, a live assistant against a deployed relay.

@@ -106,6 +106,14 @@ still waits for you. Only you can
 crown a ticket; an agent that asks for it is told to ask you.
 `mesimon doctor --mcp` prints the current tool registry verbatim.
 
+An assistant reaches a board only after you allow it on that board, at this Mac. The first
+board takes a code and the three words the assistant shows in your own chat. After that,
+*Connect an assistant* on another board of this Mac offers the same assistant, and Enter allows
+it there with no new code or words. The Mac hands that board to the sign-in you already proved
+and to no other. Nothing is offered from another Mac or another sign-in. Each board has its own
+switches, chosen on that board when you turn it on, and *Disconnect* on one board leaves the
+others as they are.
+
 Where you turn on *Words to the crown* for a connected assistant, its words reach the crown's
 agent through the board's *Assistant ask* text, and the crown's reply goes back to it. An
 assistant reaches no other agent.
@@ -154,7 +162,7 @@ What the tools can and cannot do is in
 | `~/.local/state/mesimon/tiers.toml` | The agent tiers you made for every board on the machine, and the machine's default tier: written only when you save one in Settings or apply a change your crown proposed. |
 | `~/.local/state/mesimon/agy-models.tsv` | The model list `agy models` last printed, cached across boards when agy is enabled. |
 | `~/.local/state/mesimon/notifications/` | Notification mascot images and signed Mesimon copies of the installed macOS notification helper. |
-| `~/.local/state/mesimon/team/` | Board sharing: this machine's identity on the relay (`device.toml`), and the roots of team boards you joined without a checkout, under `boards/`. Only after you sign in. |
+| `~/.local/state/mesimon/team/` | Board sharing: this machine's identity on the relay (`device.toml`), and the roots of team boards you joined without a checkout, under `boards/`. Only after you sign in. And, once an assistant is connected, the list of this Mac's boards that hold one (`assistants.json`, with an empty `assistants.lock` beside it), which holds no key. |
 | `~/.local/state/mesimon/update-check.json` | When the release check last answered, and what it heard. One per machine, not per repo. |
 | `~/.local/state/mesimon/prefs.json` | Your theme picks, one for a dark terminal and one for a light one, and whether the board follows the OS's appearance. One per machine, not per repo. |
 | `~/.local/state/mesimon/usage.json` | Your plan's quota as Claude Code, Codex and agy last reported it: each window's percentage and reset time, and the plan's name. Shared by every board on the machine, written only while a board is open. |
