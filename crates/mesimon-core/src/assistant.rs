@@ -99,6 +99,17 @@ impl Switch {
             Switch::Hands => "Answers to the crown's raised hands",
         }
     }
+
+    /// Its word in `Switches::words`, which `mesimon-relay` uses.
+    pub fn word(self) -> &'static str {
+        match self {
+            Switch::Notes => "notes",
+            Switch::Offline => "offline copy",
+            Switch::Starts => "starting agents",
+            Switch::Crown => "crown",
+            Switch::Hands => "crown's hands",
+        }
+    }
 }
 
 impl Switches {
@@ -126,6 +137,14 @@ impl Switches {
             Switch::Crown => self.crown = on,
             Switch::Hands => self.hands = on,
         }
+    }
+
+    /// What the assistant may do: the two every connection has, then each
+    /// switch that is on. `mesimon-relay` uses it, in `list_boards`.
+    pub fn words(&self) -> String {
+        let mut words = vec!["board", "filing"];
+        words.extend(Switch::ALL.into_iter().filter(|s| self.get(*s)).map(Switch::word));
+        words.join(", ")
     }
 }
 
@@ -855,6 +874,17 @@ pub const WORDS: [&str; 256] = [
 mod tests {
     use super::*;
     use crate::mesophon as phone;
+
+    /// Nothing in this repository calls it: `mesimon-relay` does.
+    #[test]
+    fn what_an_assistant_may_do_is_said_for_the_relay() {
+        let mut s = Switches::default();
+        assert_eq!(s.words(), "board, filing");
+        s.set(Switch::Notes, true);
+        s.set(Switch::Starts, true);
+        s.set(Switch::Hands, true);
+        assert_eq!(s.words(), "board, filing, notes, starting agents, crown's hands");
+    }
 
     #[test]
     fn the_confirmation_words_are_256_distinct_plain_words() {
