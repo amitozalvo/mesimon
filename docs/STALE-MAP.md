@@ -71701,3 +71701,59 @@ worktree, tools on and off, start and wake, and a rule already saved. It and the
 `every_seat_may_read_only_its_session_folders_git_and_keeps_its_allow_list` fail on the old code.
 `cargo ut` passed 6,455 tests and `agy_e2e` passed 82, each on its first run. No live model turn was
 run: what changed is a list in a file, and agy's reading of it is the `/config` print above.
+
+## A dim *Add a crown* card, a first page for a new crown, and Enter that stays on the page (T-2079, 2026-12-24)
+
+Three proposal rounds with the person, then built as approved.
+
+**Shipped.**
+
+- **The card.** `♛ Add a crown` stands where a crown made there would go (`Board::crown_spot`): a
+  CROWN place stacked under the column new tickets land in, that column's own foot where its place
+  is already two columns, or a CROWN column the board has. It is no ticket and is not saved: the
+  cursor stands on it as one row past the column's last ticket, so every other cursor move is off
+  it. Hidden in the table, in a column with under 6 rows left for tickets, with the board's tools
+  off, on the practice board, for a viewer, and for good once the board has worn a crown
+  (`columns.toml` `had_crown`) or a person deletes it (`prefs.json` `crown_card`, every board on
+  the machine). `d` `d` is a ticket's delete, with two differences: `d` is hinted in the footer,
+  and there is no undo. The card says "You can crown any ticket later with ^o." for 2.5 s and
+  fades in 0.4 s; any key or click ends that, and a third `d` ends it and does nothing else, or it
+  would arm the ticket the cursor falls to. Esc is the board's own.
+- **The shimmer** is the crown's tint (`pip(5)`), 2.4 s across and 0.8 s at rest, until the person
+  walks or clicks onto the card. A board that opened with its cursor there keeps shimmering.
+  `the_crown_shimmer_stays_clear_of_needs_you` reads every step in every theme: at least 25 from
+  needs-you and less saturated. Ice's needs-you is the crown's own hue, so its crest stops at the
+  plain tint.
+- **`Command::NewCrown`** makes the ticket (`Crown`), its column and the crown in one act; Enter on
+  the card and `^o` with no ticket under the cursor both send it, and it refuses while a crown is
+  worn. The first-crown dialog follows, with what the agent can now do, and then the ticket page.
+- **START HERE** stands for PREVIEW on the page of a crowned ticket with no agent: two lines, and
+  three examples that differ on an empty board and one with tickets. `↑` `↓` in the box and a click
+  write one in it; only Enter sends. Nothing is saved: it goes when an agent has the seat. A new
+  crown's box opens at `now` even over a busy checkout, where another ticket's opens at `queued`.
+- **Enter on `+ agent session` starts the agent and stays on the page**, on every ticket; Enter on
+  the session's row goes in. The board's Enter and `c` start and go in as before.
+- **The greeting.** A crown still named `Crown` with no note (`Ticket::wants_greeting`) is started
+  with its title sent, by Enter as by an empty Shift+Enter, and its rules end with
+  `mcp::CROWN_TITLE_ALONE`: that the word is the board's, and what a greeting says. Any other
+  ticket's title still waits unsent on Enter. `docs/PROMISES.md` 3 says both.
+
+**Measured live** (rig `CN1`, Claude Code 2.1.358, Opus 5.6, hook set, twice): both replies said it
+is the board's crown, listed what it can do and asked what the person wants, about 12 s after the
+start, with nothing changed. The first run failed the case's own check, which had allowed no `Bash`:
+the call was this repository's AGENTS.md asking for `git status`. The check now fails on a write, a
+board tool that changes something or a moved checkout.
+
+**Refuted.**
+
+- Esc, or a notice, to dismiss the card (the person): Esc opens the menu everywhere on the board.
+- A title field for the new crown, and words on renaming it (the person): it is made at once.
+- Opening the page with the box focused (the person): START HERE is read first.
+- `had_crown` read only from the file: a board whose crown was set in memory then differed from its
+  own `columns.toml`, and every proposal apply was refused as drift (42 unit tests). It is written
+  as `had_crown || crown` and read the same way.
+- A second `d` binding, and a second `↑`, for the card and the examples: a key is bound once in a
+  scope, so each is one binding whose footer place and word follow the context.
+
+**Known limits.** A board that wore a crown before this build and wears none now shows the card
+once more: nothing recorded it. While the card shimmers, a board at rest redraws ten times a second.

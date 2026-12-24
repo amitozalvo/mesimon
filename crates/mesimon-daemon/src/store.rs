@@ -341,6 +341,11 @@ struct ColumnsFile {
     /// it takes authority away from an agent, never hands any out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     crown: Option<ulid::Ulid>,
+    /// A ticket here has worn the crown (`Board::had_crown`, T-2079). A
+    /// scalar, before the tables. No bump: a build that drops it shows the
+    /// board's *Add a crown* card once more.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    had_crown: bool,
     /// The board's default agent tier (`Board::default_tier`, v6), a tier
     /// id. A scalar, so it sits here before the tables.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1177,6 +1182,7 @@ fn board_of(cf: ColumnsFile) -> Board {
             assistant_ask: cf.prompt_assistant_ask,
         },
         crown: cf.crown,
+        had_crown: cf.had_crown || cf.crown.is_some(),
         tiers: cf.tiers,
         default_tier: cf.default_tier,
         helpers: cf.helpers,
@@ -1445,6 +1451,8 @@ fn columns_text(board: &Board) -> Result<String> {
         prompt_board_reply: board.prompts.board_reply.clone(),
         prompt_assistant_ask: board.prompts.assistant_ask.clone(),
         crown: board.crown,
+        // As `board_of` reads it, so a board that wears one is never drift.
+        had_crown: board.had_crown || board.crown.is_some(),
         default_tier: board.default_tier.clone(),
         columns: board.columns.clone(),
         tags: board.tags.clone(),
@@ -4464,6 +4472,7 @@ order = "a0"
             prompt_board_reply: None,
             prompt_assistant_ask: None,
             crown: Some(ulid::Ulid(7)),
+            had_crown: true,
             default_tier: Some("01TIER".into()),
             columns: vec![Column {
                 name: "TODO".into(),

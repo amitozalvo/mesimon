@@ -406,6 +406,8 @@ pub(crate) fn ask_placeholder(
     } else if starts {
         if tier_picked {
             "enter sets tier"
+        } else if !app.open_examples().is_empty() {
+            "what should it do?"
         } else {
             "start on the title"
         }

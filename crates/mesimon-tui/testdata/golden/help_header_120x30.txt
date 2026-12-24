@@ -12,11 +12,11 @@
              │   { }       column ends          HJKL      move column          P         show every reply │
              │   enter     column settings      O         new column           $         show costs       │
              │   /         search               r         rename column                                   │
-             │                                  d         delete column      APP                          │
-             │                                                                 ,         settings         │
-             │                                SESSIONS                         esc       menu             │
-             │                                  alt+enter ask every agent      q         quit             │
-             │                                                                 ?         keys             │
+             │                                  ^o        new crown          APP                          │
+             │                                  d         delete column        ,         settings         │
+             │                                                                 esc       menu             │
+             │                                SESSIONS                         q         quit             │
+             │                                  alt+enter ask every agent      ?         keys             │
              │                                                                 ^L        redraw           │
              │                                                                 ^Z        suspend mesimon  │
              ╰──────────────────────────────────────────────────────────────────────────────── esc close ─╯

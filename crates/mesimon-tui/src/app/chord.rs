@@ -9,6 +9,8 @@ use ulid::Ulid;
 pub(super) enum Chord {
     DeleteTicket(Ulid),
     DeleteColumn(String),
+    /// The board's *Add a crown* card (T-2079).
+    DeleteCrownCard,
     DeleteNote {
         ticket: Ulid,
         id: Ulid,
@@ -25,9 +27,10 @@ pub(super) enum Chord {
 impl Chord {
     pub(super) fn scope(&self) -> Scope {
         match self {
-            Self::DeleteTicket(_) | Self::DeleteColumn(_) | Self::DeleteNote { .. } => {
-                Scope::DeleteChord
-            }
+            Self::DeleteTicket(_)
+            | Self::DeleteColumn(_)
+            | Self::DeleteCrownCard
+            | Self::DeleteNote { .. } => Scope::DeleteChord,
             Self::Archive(_) => Scope::ArchiveChord,
             Self::Snooze(..) => Scope::SnoozeChord,
             Self::PrAside(..) => Scope::AsideChord,
@@ -37,7 +40,9 @@ impl Chord {
     fn cancellation(&self) -> &'static str {
         match self {
             Self::DeleteNote { .. } => "",
-            Self::DeleteTicket(_) | Self::DeleteColumn(_) => "delete cancelled",
+            Self::DeleteTicket(_) | Self::DeleteColumn(_) | Self::DeleteCrownCard => {
+                "delete cancelled"
+            }
             Self::Archive(_) => "archive cancelled",
             Self::Snooze(..) => "snooze cancelled",
             Self::PrAside(..) => "set aside cancelled",
@@ -52,6 +57,7 @@ impl Chord {
                 })
             }
             Self::DeleteColumn(name) => board.column(name).is_some(),
+            Self::DeleteCrownCard => board.crown.is_none() && !board.had_crown,
             // The row says it, off the forge's half of a snapshot (`selected`).
             Self::PrAside(..) => true,
             Self::DeleteTicket(id) | Self::Archive(id) | Self::Snooze(id, _) => {
@@ -70,6 +76,7 @@ impl Chord {
                     && app.on_column_header()
                     && app.cursor_column().is_some_and(|c| c.name == *name)
             }
+            Self::DeleteCrownCard => app.on_crown_card(),
             Self::PrAside(ticket, url) => {
                 matches!(app.mode, Mode::PullRequests { ticket: t, .. } if t == *ticket)
                     && app.pr_cursor().is_some_and(|p| p.url == *url && !p.set_aside)

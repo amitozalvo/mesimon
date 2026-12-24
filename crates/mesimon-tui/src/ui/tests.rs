@@ -23,6 +23,8 @@ mod ask_menu;
 #[path = "tests/companion.rs"]
 mod companion;
 mod cost;
+#[path = "tests/crown_card.rs"]
+mod crown_card;
 mod duplicate;
 #[path = "tests/helper_defs.rs"]
 mod helper_defs;
@@ -21524,7 +21526,8 @@ fn crowning_without_crown_md_offers_starter_and_respects_scopes_and_decline() {
     assert!(
         step1_wide
             .iter()
-            .any(|l| l.contains("Add default CROWN.md (recommended)") && l.contains("all boards")),
+            .any(|l| l.contains("Add the starter playbook (recommended)")
+                && l.contains("all boards")),
         "{step1_wide:#?}"
     );
     assert!(
@@ -21543,7 +21546,7 @@ fn crowning_without_crown_md_offers_starter_and_respects_scopes_and_decline() {
 
     let step1_narrow = render(&app, 60, 20);
     for row_label in [
-        "Add default CROWN.md (recommended)",
+        "Add the starter playbook (recommended)",
         "View or edit playbook…",
         "Skip for now",
         "Don't ask again",
@@ -21767,7 +21770,7 @@ fn crowning_without_crown_md_offers_starter_and_respects_scopes_and_decline() {
     app.handle_key(KeyCode::Char('o'), KeyModifiers::CONTROL).unwrap();
     assert_eq!(app.mode, Mode::Normal, "session skip prevents repeat modal nag");
 
-    // Step 1 Row 1 (`Add default CROWN.md (recommended)`) sends `Command::CreateCrownDoc`.
+    // Step 1 Row 1 (`Add the starter playbook (recommended)`) sends `Command::CreateCrownDoc`.
     let (mut accept_app, accept_sent) =
         App::for_test_with(b.clone(), Theme::new(Flavor::Graphite, Profile::TrueColor), |_| {});
     accept_app.open_page(ulid_n(3));

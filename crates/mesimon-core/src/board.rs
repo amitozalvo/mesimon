@@ -3519,6 +3519,12 @@ impl WorkCounts {
 }
 
 impl Ticket {
+    /// Made as a crown from the board and nothing written on it since
+    /// (T-2079): the title is the board's word, not the person's.
+    pub fn wants_greeting(&self) -> bool {
+        self.title == CROWN_TITLE && self.notes.is_empty()
+    }
+
     /// This ticket as a client is sent it, in the snapshot or the archive's
     /// list: its hands without their detail (T-1884), which stays with the
     /// daemon; the open hand reads it by `ReadHandText`, and `detail_bytes`
@@ -4177,6 +4183,12 @@ pub struct Board {
     /// starts the ticket itself, and nothing about the authority changes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crown: Option<ulid::Ulid>,
+    /// A ticket here has worn the crown (T-2079): set by every crowning and
+    /// never taken back, so the board's *Add a crown* card goes for good. A
+    /// board with a crown on disk counts as one. A build that drops it shows
+    /// the card once more.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub had_crown: bool,
     /// A live snapshot field. The columns file never carries a hold across handover.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crown_wake_notice: Option<CrownWakeNotice>,
@@ -4322,6 +4334,7 @@ impl Default for Board {
             follow_up_mode: FollowUpMode::default(),
             prompts: crate::prompts::PromptSet::default(),
             crown: None,
+            had_crown: false,
             crown_wake_notice: None,
             tiers: Vec::new(),
             default_tier: None,
@@ -4378,6 +4391,21 @@ pub fn template_settings(name: &str) -> Option<ColumnSettings> {
         },
         _ => return None,
     })
+}
+
+/// The name of a crown made from the board (T-2079), and of the column made
+/// for it: the board's own words, like the template columns' above. Both are
+/// the person's from then on, to rename as any other.
+pub const CROWN_TITLE: &str = "Crown";
+pub const CROWN_COLUMN: &str = "CROWN";
+
+/// Where `Board::crown_spot` puts a crown made from the board.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CrownSpot {
+    /// In a `CROWN_COLUMN` of its own, not there yet, stacked under this one.
+    Under(String),
+    /// In this column.
+    In(String),
 }
 
 /// The boards Setup offers (T-816): each its columns and their rules, so a
@@ -4640,6 +4668,45 @@ impl Board {
 
     pub fn column_mut(&mut self, name: &str) -> Option<&mut Column> {
         self.columns.iter_mut().find(|c| c.name == name)
+    }
+
+    /// Where a crown made on this board goes (T-2079), and so where the board
+    /// offers one: a column of its own under the one new tickets go to. A
+    /// board that has that column already keeps it, and one whose filing
+    /// column shares its place with another (T-1465: a place is two columns
+    /// at most) takes the crown in the filing column itself.
+    pub fn crown_spot(&self) -> Option<CrownSpot> {
+        if let Some(own) = self.columns.iter().find(|c| c.name.eq_ignore_ascii_case(CROWN_COLUMN)) {
+            if self.filing_refusal(&own.name).is_none() {
+                return Some(CrownSpot::In(own.name.clone()));
+            }
+        }
+        let filing = self.landing_column()?;
+        let sorted = self.sorted_columns();
+        let i = sorted.iter().position(|c| c.name == filing)?;
+        let alone = self.places().iter().any(|p| p.as_slice() == [i]);
+        Some(if alone && !self.column_name_taken(CROWN_COLUMN) {
+            CrownSpot::Under(filing)
+        } else {
+            CrownSpot::In(filing)
+        })
+    }
+
+    /// The column a crown made here goes to, added where `crown_spot` says it
+    /// is not there yet; the name, and whether this call added it.
+    pub fn open_crown_spot(&mut self) -> Result<(String, bool), String> {
+        match self.crown_spot() {
+            None => Err("this board has no column to file a crown in".into()),
+            Some(CrownSpot::In(name)) => Ok((name, false)),
+            Some(CrownSpot::Under(above)) => {
+                self.add_column(CROWN_COLUMN.into(), Some(&above))?;
+                let mut settings =
+                    self.column(CROWN_COLUMN).map(|c| c.settings.clone()).unwrap_or_default();
+                settings.stacked = true;
+                self.set_column_settings(CROWN_COLUMN, settings)?;
+                Ok((CROWN_COLUMN.into(), true))
+            }
+        }
     }
 
     /// A name already on the board, letter case aside: the header uppercases
@@ -5776,6 +5843,7 @@ impl Board {
             follow_up_mode: self.follow_up_mode,
             prompts: self.prompts.clone(),
             crown: self.crown,
+            had_crown: self.had_crown,
             crown_wake_notice: self.crown_wake_notice,
             tiers: self.tiers.clone(),
             default_tier: self.default_tier.clone(),
@@ -8127,6 +8195,33 @@ mod tests {
         assert!(b.place_pinned(&[0, 1]));
         b.tickets.push(ticket(1, "B", "a"));
         assert!(!b.place_pinned(&[0, 1]), "a card in the lower one keeps the pair open");
+    }
+
+    /// A crown made from the board goes to a CROWN column under the one new
+    /// tickets go to, to the column of that name where there is one, and in
+    /// the filing column where its place is already two (T-2079).
+    #[test]
+    fn a_new_crowns_place_is_under_the_filing_column() {
+        let mut b = Board::default();
+        for name in ["TODO", "DOING"] {
+            b.add_column(name.into(), None).unwrap();
+        }
+        assert_eq!(b.crown_spot(), Some(CrownSpot::Under("TODO".into())));
+        assert_eq!(b.open_crown_spot(), Ok((CROWN_COLUMN.to_string(), true)));
+        let sorted: Vec<_> = b.sorted_columns().iter().map(|c| c.name.clone()).collect();
+        assert_eq!(sorted, ["TODO", "CROWN", "DOING"]);
+        assert!(b.column("CROWN").unwrap().settings.stacked);
+        assert_eq!(b.landing_column().as_deref(), Some("TODO"), "tickets still go to TODO");
+        assert_eq!(b.open_crown_spot(), Ok((CROWN_COLUMN.to_string(), false)), "once");
+
+        let mut b = Board::default();
+        for name in ["TODO", "LATER"] {
+            b.add_column(name.into(), None).unwrap();
+        }
+        let settings = ColumnSettings { stacked: true, ..Default::default() };
+        b.set_column_settings("LATER", settings).unwrap();
+        assert_eq!(b.crown_spot(), Some(CrownSpot::In("TODO".into())));
+        assert_eq!(Board::default().crown_spot(), None);
     }
 
     /// The flag reaches disk only when set and reads back as written.

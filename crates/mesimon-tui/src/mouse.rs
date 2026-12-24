@@ -45,6 +45,10 @@ pub(crate) enum Target {
     Subtask(ulid::Ulid),
     /// A board card.
     Card(ulid::Ulid),
+    /// The board's *Add a crown* card (T-2079).
+    CrownCard,
+    /// An example on a new crown's page, by its place in the list (T-2079).
+    Example(usize),
     /// A ticket's pull requests — the card's brief, the page's rows
     /// (T-759): a click is that ticket's `^h`.
     Prs(ulid::Ulid),

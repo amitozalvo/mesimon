@@ -70,6 +70,18 @@ python3 -B ci/rig.py --only HL3,HL4,HL5 --crown-model claude-opus-5-6
 python3 -B ci/rig.py --provider codex --live --only crown-helper,crown-propose-helper --model gpt-6.3-astra --effort high
 ```
 
+## A new crown's greeting
+
+CN1 makes a crown from the board, as *Add a crown* does, and starts it with
+nothing written to it (T-2079): its one prompt is its title, and the first
+reply must say it is the crown and ask what the person wants, with no tool
+used that changes the board. Read the reply in the verdict; the check only
+knows its shape.
+
+```sh
+MESIMON_CLAUDE_ROAD=hooks python3 -B ci/rig.py --only CN1
+```
+
 ## Merge notices
 
 Run `python3 -B ci/rig.py --only MN2` and `python3 -B ci/rig.py --only MN3`

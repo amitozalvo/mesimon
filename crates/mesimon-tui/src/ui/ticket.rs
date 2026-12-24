@@ -2617,12 +2617,15 @@ fn draw_preview(
         doc_tip_area(app, area, lines.len(), budget, page_keys(app));
         lines.extend(shown);
     } else if let Some(ticket) = seat.and_then(|id| app.board.ticket(id)) {
-        word = Some("PREVIEW");
+        let new_crown =
+            matches!(app.rail_row(), Some(RailRow::NewAgent) | None) && app.start_here(ticket.id);
+        word = Some(if new_crown { "START HERE" } else { "PREVIEW" });
         lines.push(Line::default());
         // Hands no conversation here holds (phase 1) above the empty seat:
         // the page shows what its lower key acts on.
         let seat_rows = match app.rail_row() {
             Some(RailRow::HelperOffer(h)) => helper_seat(app, ticket, h, area),
+            _ if new_crown => start_here(app, ticket.id, area),
             _ => empty_seat(app, ticket, area),
         };
         let room = (area.height as usize).saturating_sub(lines.len() + seat_rows.len() + 2);
@@ -2632,6 +2635,9 @@ fn draw_preview(
             doc_tip_area(app, area, lines.len(), held.len(), page_keys(app));
             lines.extend(held);
             lines.push(Line::default());
+        }
+        if new_crown {
+            example_spots(app, ticket.id, area, lines.len(), &seat_rows);
         }
         lines.extend(seat_rows);
         foot = Some(ticket.id);
@@ -3208,6 +3214,62 @@ fn empty_seat(app: &App, ticket: &mesimon_core::board::Ticket, area: Rect) -> Ve
         ]));
     }
     lines
+}
+
+/// A new crown's page before its first words (T-2079): what the agent does
+/// for the board, and what might be written to it. The one in the box is
+/// marked, whether the arrows or a click put it there.
+fn start_here(app: &App, ticket: ulid::Ulid, area: Rect) -> Vec<Line<'static>> {
+    let theme = &app.theme;
+    let w = (area.width as usize).saturating_sub(5);
+    let mut lines = vec![Line::default()];
+    let mut say = |words: &str, ink: Style| {
+        for row in crate::peek::wrap(words, w, 3) {
+            lines.push(Line::from(Span::styled(format!("   {row}"), ink)));
+        }
+    };
+    say("This agent runs the board for you. Tell it what you want.", theme.base());
+    let changes = if app.board.crown_proposes { " proposes changes to the board," } else { "" };
+    say(
+        &format!("It files tickets, starts agents,{changes} and asks you to decide."),
+        theme.dim2(),
+    );
+    lines.push(Line::default());
+    lines.push(Line::from(Span::styled("   For example:", theme.dim2())));
+    let typed = match &app.mode {
+        Mode::Input { purpose: InputPurpose::Prompt { .. }, buffer } => Some(buffer.as_str()),
+        _ => None,
+    };
+    let mark = glyphs::prompt_mark(theme.glyph_tier());
+    for example in app.crown_examples(ticket) {
+        lines.push(Line::default());
+        let on = typed == Some(example.as_str());
+        let words =
+            if example == crate::app::crown_card::GOAL { format!("{example}…") } else { example };
+        let words = truncate(&words, w.saturating_sub(2));
+        let lead = if on { format!("   {mark} ") } else { "     ".to_string() };
+        lines.push(if on {
+            let ink = Style::default().fg(theme.sel.base).add_modifier(Modifier::BOLD);
+            Line::from(vec![Span::styled(lead, ink), Span::styled(words, ink)])
+                .style(theme.selected_row())
+        } else {
+            Line::from(vec![Span::raw(lead), Span::styled(words, theme.dim1())])
+        });
+    }
+    lines
+}
+
+/// Each example's row is a click's (T-2079), wherever the rows landed.
+fn example_spots(app: &App, ticket: ulid::Ulid, area: Rect, above: usize, rows: &[Line<'_>]) {
+    let n = app.crown_examples(ticket).len();
+    for i in 0..n {
+        // They are the last rows, a blank over each.
+        let y = above + rows.len() - 1 - 2 * (n - 1 - i);
+        if y < area.height as usize {
+            let rect = Rect { y: area.y + y as u16, height: 1, ..area };
+            app.hits.borrow_mut().record(rect, crate::mouse::Target::Example(i));
+        }
+    }
 }
 
 /// What a helper's offer would start (T-2034): its name and tier, the

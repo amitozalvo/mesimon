@@ -50,9 +50,27 @@ pub(super) fn draw_columns(f: &mut Frame, area: Rect, app: &App) {
         match geom.slots[ci] {
             Slot::Expanded { x, width } => {
                 let place = Rect { x: area.x + x, y: area.y, width, height: area.height };
+                // The *Add a crown* card (T-2079) takes its rows at the foot
+                // of what is under its column's last ticket.
+                let card = app.crown_card().filter(|(at, _)| *at == ci || Some(*at) == lower);
+                let room = area.height.saturating_sub(FOOTER_CLEAR);
+                let card = card.and_then(|(at, own)| {
+                    super::crown_card::rows(app, own, room).map(|rows| (at, own, rows))
+                });
+                let foot = |at: usize| card.filter(|c| c.0 == at).map(|(_, own, rows)| (own, rows));
                 let Some(lo) = lower else {
                     open_spots(app, ci, name, place);
-                    draw_column(f, place, app, ci, name);
+                    let Some((own, rows)) = foot(ci) else {
+                        draw_column(f, place, app, ci, name);
+                        continue;
+                    };
+                    let flat = flatten(app, ci, name, width);
+                    let h = flat.need(app.cursor_col == ci).min(room - rows);
+                    // The blank row over the card is where the last ticket's
+                    // second tag hangs (T-1592).
+                    draw_flat(f, Rect { height: h + 1, ..place }, app, ci, name, flat, 1);
+                    let under = Rect { y: place.y + h, height: rows, ..place };
+                    super::crown_card::draw(f, under, app, own);
                     continue;
                 };
                 // One place, two columns: the footer's clearance is kept once,
@@ -60,19 +78,35 @@ pub(super) fn draw_columns(f: &mut Frame, area: Rect, app: &App) {
                 let (top, bottom) =
                     (flatten(app, ci, name, width), flatten(app, lo, &cols[lo], width));
                 let h = area.height.saturating_sub(FOOTER_CLEAR);
-                let need = |flat: &Flat, c: usize| flat.need(app.cursor_col == c);
+                let need = |flat: &Flat, c: usize| {
+                    flat.need(app.cursor_col == c) + foot(c).map_or(0, |(_, rows)| rows)
+                };
                 let (th, bh) = layout::stack_split(h, need(&top, ci), 1 + need(&bottom, lo));
                 let upper = Rect { height: th, ..place };
                 let under = Rect { y: place.y + th + 1, height: bh.saturating_sub(1), ..place };
                 open_spots(app, ci, name, upper);
                 // The blank row under each member is where its last card's second
                 // tag hangs (T-1592): draw into it, the body staying as tall.
+                let member = |f: &mut Frame,
+                              c: usize,
+                              name: &str,
+                              at: Rect,
+                              flat: Flat,
+                              clear: u16| {
+                    let Some((own, rows)) = foot(c).filter(|(_, rows)| at.height > *rows + clear)
+                    else {
+                        return draw_flat(f, at, app, c, name, flat, clear);
+                    };
+                    let h = flat.need(app.cursor_col == c).min(at.height - clear - rows);
+                    draw_flat(f, Rect { height: h + 1, ..at }, app, c, name, flat, 1);
+                    super::crown_card::draw(f, Rect { y: at.y + h, height: rows, ..at }, app, own);
+                };
                 let upper_draw = Rect { height: th + 1, ..upper };
-                draw_flat(f, upper_draw, app, ci, name, top, 1);
+                member(f, ci, name, upper_draw, top, 1);
                 if under.height > 0 {
                     open_spots(app, lo, &cols[lo], under);
                     let under_draw = Rect { height: under.height + FOOTER_CLEAR, ..under };
-                    draw_flat(f, under_draw, app, lo, &cols[lo], bottom, FOOTER_CLEAR);
+                    member(f, lo, &cols[lo], under_draw, bottom, FOOTER_CLEAR);
                 }
             }
             Slot::Spine { x } => {

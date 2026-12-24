@@ -45,7 +45,10 @@ system prompt, never appends a reminder, never rewrites what you typed. When you
 an agent on a ticket and submit (Shift+Enter, or Start agent in Remote Control), what it submits
 is the ticket's title followed by its description, exactly as they stand on the ticket, and
 nothing of mesimon's. You usually wrote them; on a ticket an assistant or an agent filed, it did,
-and the ticket says so.
+and the ticket says so. A crown you make from the board, with *Add a crown* or `^o`, is a ticket
+mesimon names `Crown`: until you write on it, Enter or an empty Shift+Enter there submits that one
+word, and its agent greets you. A new crown's page offers example prompts; picking one writes it in
+your box, and only your Enter sends it.
 
 A *helper*, one more agent on a ticket, starts on a prompt you wrote in *Settings › Agents ›
 Helpers*. mesimon ships no helper and no helper prompt. What it submits is the helper's prompt,

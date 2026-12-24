@@ -7,20 +7,20 @@
     ● working                                                                             ⠋ ✻ claude               >1y
     nothing said yet ∙ the ╭─ ♛ CROWN ──────────────────────────────────────────────────────╮ bash                 >1y
                            │                                                                │sleep
-                           │ This ticket can now coordinate other tickets across            │
-                           │ the board as you.                                              │TES                     0
+                           │ This ticket's agent can now:                                   │
+                           │ ∙ file tickets, run agents on them, merge their work           │TES                     0
+                           │ ∙ propose work and board changes for you to approve            │
+                           │ ∙ ask you when something needs your decision                   │global CROWN.md  none yet
+                           │                                                                │board CROWN.md   none yet
+                           │ A starter playbook tells it how to do this well.               │new note
                            │                                                                │
-                           │ Add a starter playbook so it delegates, reviews,               │global CROWN.md  none yet
-                           │ and escalates well.                                            │board CROWN.md   none yet
-                           │                                                                │new note
-                           │ › Add default CROWN.md (recommended)               all boards  │
+                           │ › Add the starter playbook (recommended)           all boards  │
                            │   View or edit playbook…                        inspect first  │
                            │   Skip for now                               basic rules only  │
                            │   Don't ask again                            basic rules only  │
                            │                                                                │
                            │ ~/.local/state/mesimon/CROWN.md ∙ b this board                 │
                            ╰────────────────────────── ↑↓ choose ∙ enter select ∙ esc skip ─╯
-
                                                                                              ▀▀ ▄▀▀   ▀▀
                                                                                             ▄▀█▀▄▄▄▄▄▀▀▄ █▀▀▀▀█
                                                                                             ███▀▀████▀▀█ █▀████

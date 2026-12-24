@@ -352,6 +352,59 @@ fn coronation_defaults_an_unstarted_ticket_to_the_checkout() {
     assert_eq!(c.board().session(sid).unwrap().cwd, h.repo.display().to_string());
 }
 
+/// `NewCrown` (T-2079): the ticket, its column and the crown in one command,
+/// kept across a restart; refused while a crown is worn, never an agent's to
+/// send, and the title alone told to its session as a greeting's cue.
+#[test]
+fn a_new_crown_is_made_in_one_command_and_only_once() {
+    let Some(h) = Harness::boot("new_crown", Some("#!/bin/sh\ncat >/dev/null\n")) else {
+        return;
+    };
+    let mut c = h.client("new_crown");
+    let other = c.create_ticket("other work");
+    let before = c.board();
+    assert!(!before.had_crown);
+    let Response::Created { id } = c.request(Command::NewCrown) else { panic!("no crown") };
+    let board = c.board();
+    let ticket = board.ticket(id).unwrap();
+    assert_eq!((ticket.title.as_str(), ticket.column.as_str()), ("Crown", "CROWN"));
+    assert_eq!(ticket.workspace_strategy(), WorkspaceStrategy::SharedCheckout);
+    assert_eq!((board.crown, board.had_crown), (Some(id), true));
+    assert_eq!(board.columns.len(), before.columns.len() + 1);
+    assert!(board.agent_or_corpse(id).is_none(), "no agent starts");
+    match c.request(Command::NewCrown) {
+        Response::Err { message } => assert!(message.contains("wears the crown"), "{message}"),
+        other => panic!("a second crown: {other:?}"),
+    }
+
+    let session = c.spawn_claude(id);
+    let rules = |c: &mut TestClient| match c
+        .send_raw(Principal::Agent { session }, Command::AgentGetTicket { full: true })
+    {
+        Response::AgentTicket { ticket } => ticket.crown.expect("the crown's rules"),
+        other => panic!("the crown's own read: {other:?}"),
+    };
+    let greet = mesimon_core::mcp::CROWN_TITLE_ALONE;
+    assert!(rules(&mut c).ends_with(greet));
+    assert!(matches!(
+        c.send_raw(Principal::Agent { session }, Command::NewCrown),
+        Response::Err { .. }
+    ));
+    let rename = Command::RenameTicket { id, title: "Ship the beta".into() };
+    assert!(matches!(c.request(rename), Response::Ok));
+    assert!(!rules(&mut c).contains(greet), "the person's words now");
+
+    // Uncrowned, the board still remembers it wore one, and a second new
+    // crown goes to the same column.
+    assert!(matches!(c.request(Command::Uncrown), Response::Ok));
+    assert!(c.board().had_crown && c.board().crown.is_none());
+    let Response::Created { id: second } = c.request(Command::NewCrown) else { panic!("none") };
+    let board = c.board();
+    assert_eq!(board.ticket(second).unwrap().column, "CROWN");
+    assert_eq!(board.columns.len(), before.columns.len() + 1);
+    assert!(board.ticket(other).is_some());
+}
+
 // Every fixed sleep in this file, a poll's own interval aside, is one of the
 // three below, named for what it waits for (T-1196). None waits for a state
 // the board shows: that wait is `wait_until` or `await_state`, never a sleep.
@@ -1427,7 +1480,7 @@ fn the_crown_lets_one_agent_edit_the_others() {
     ));
     assert!(c.board().crown.is_none(), "the crown left with its ticket");
     let file = std::fs::read_to_string(h.paths.board_dir.join("board/columns.toml")).unwrap();
-    assert!(!file.contains("crown ="), "{file}");
+    assert!(!file.lines().any(|l| l.starts_with("crown =")), "{file}");
 
     // ---- the header's archive offer drops it too, like `a a` ------------------
     // A sessionless ticket in the template's DONE column (reclaim on) is what
@@ -1447,7 +1500,7 @@ fn the_crown_lets_one_agent_edit_the_others() {
     assert!(c.is_archived(e));
     assert!(c.board().crown.is_none(), "the offer's archive drops the crown");
     let file = std::fs::read_to_string(h.paths.board_dir.join("board/columns.toml")).unwrap();
-    assert!(!file.contains("crown ="), "{file}");
+    assert!(!file.lines().any(|l| l.starts_with("crown =")), "{file}");
 }
 
 /// `a`'s claude, crowned and walked through one turn to idle.

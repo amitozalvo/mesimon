@@ -35,7 +35,7 @@ BOARD_STEPS = set("""
     peer_board peer_stop hold_branch free_branch train_on train_off binary_moved
     block_train binary_back restart restart_old_claude restart_mods_off restart_dead_launch
     async_review restart_plain gate_pipeline gate_off ticked_on ticked_off doctor_mcp doctor forge_lab forge_off
-    seat_hold seat_free codex_refusal_fixture
+    seat_hold seat_free codex_refusal_fixture new_crown
 """.split())
 
 
@@ -130,7 +130,9 @@ def validate_case(case):
         seen_steps.add(action)
         if "starts" in step:
             fail("a rig action determines its own producer")
-        if action in ("person_start", "rebase"):
+        if action == "new_crown" and not uncrowned:
+            fail("new_crown needs a board with no crown")
+        if action in ("person_start", "rebase", "new_crown"):
             if action == "person_start":
                 check_worker_base()
             if "key" in owners:

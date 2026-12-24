@@ -81,6 +81,10 @@ pub enum PrefKey {
     /// `CROWN.md` present yet (T-1554). On by default; `i` in the offer or
     /// Settings › Crown turns it off for the machine (or per board with `b`).
     CrownOffer,
+    /// The board's *Add a crown* card (T-2079). On by default; `d d` on the
+    /// card turns it off, on every board of the machine, and nothing in
+    /// mesimon turns it on again.
+    CrownCard,
     /// The crown's actions strike their tickets with a bolt (T-544). On by
     /// default; off keeps the board still and the card's word alone says
     /// what the crown did.
@@ -162,7 +166,7 @@ pub enum PrefKey {
 }
 
 impl PrefKey {
-    pub const ALL: [PrefKey; 56] = [
+    pub const ALL: [PrefKey; 57] = [
         PrefKey::Dark,
         PrefKey::Light,
         PrefKey::Theme,
@@ -196,6 +200,7 @@ impl PrefKey {
         PrefKey::NotifyVia,
         PrefKey::Peek,
         PrefKey::CrownOffer,
+        PrefKey::CrownCard,
         PrefKey::CrownLightning,
         PrefKey::ShinDetail,
         PrefKey::CardMoves,
@@ -257,6 +262,7 @@ impl PrefKey {
             PrefKey::NotifyVia => "notify_via",
             PrefKey::Peek => "peek",
             PrefKey::CrownOffer => "crown_offer",
+            PrefKey::CrownCard => "crown_card",
             PrefKey::CrownLightning => "crown_lightning",
             PrefKey::ShinDetail => "shin_detail",
             PrefKey::CardMoves => "card_moves",
@@ -316,6 +322,7 @@ impl PrefKey {
                 | PrefKey::NotifyVia
                 | PrefKey::WeekStart
                 | PrefKey::Peek
+                | PrefKey::CrownCard
                 | PrefKey::CrownLightning
                 | PrefKey::ShinDetail
                 | PrefKey::CardMoves
@@ -381,6 +388,7 @@ impl PrefKey {
             PrefKey::Summary => "summary on cards",
             PrefKey::NewReplies => "new replies on cards",
             PrefKey::CrownOffer => "crown starter offer",
+            PrefKey::CrownCard => "add a crown card",
             PrefKey::CrownLightning => "crown lightning",
             PrefKey::ShinDetail => "mascot detail",
             PrefKey::CardMoves => "card moves",
@@ -471,6 +479,7 @@ mod tests {
                 PrefKey::EnterTicketPage,
                 PrefKey::NotifyVia,
                 PrefKey::Peek,
+                PrefKey::CrownCard,
                 PrefKey::CrownLightning,
                 PrefKey::ShinDetail,
                 PrefKey::CardMoves,

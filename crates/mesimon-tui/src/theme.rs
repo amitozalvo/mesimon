@@ -1542,6 +1542,15 @@ const PR_SHIMMER_PEAK: f32 = 0.7;
 /// How much of the crown's tint a crown message's line keeps over the
 /// ground (T-783): the colour reads as the crown's, the weight as a note's.
 const CROWN_QUIET: f32 = 0.7;
+
+/// The *Add a crown* card's crest (T-2079): how long it takes to cross, how
+/// long it rests, its half-width in cells, how far past the tint it lifts
+/// toward the brightest ink, and how much of the tint it lays on the ground.
+pub(crate) const CROWN_SHIMMER_MS: u64 = 2_400;
+pub(crate) const CROWN_SHIMMER_REST_MS: u64 = 800;
+const CROWN_SHIMMER_BAND: f32 = 6.0;
+const CROWN_SHIMMER_LIFT: f32 = 0.35;
+const CROWN_SHIMMER_WASH: f32 = 0.12;
 /// The landing's front crosses the struck title in this long (T-544),
 /// whatever the title's length, like the crowning's.
 pub(crate) const LAND_SWEEP_MS: u64 = 600;
@@ -2616,6 +2625,44 @@ impl Theme {
         }
     }
 
+    /// Whether the *Add a crown* card has a shimmer to run: a tint and a
+    /// ground to mix it over.
+    pub fn crown_shimmers(&self) -> bool {
+        self.tints().is_some() && matches!(self.bg, Some(Color::Rgb(..)))
+    }
+
+    /// One cell of the *Add a crown* card (T-2079) at `now_ms`: the crown's
+    /// quiet tint, lifted past the whole tint under a soft crest that crosses
+    /// the card left to right and rests, a faint wash of the tint under it.
+    /// `on` is the cursor's surface. Ice's needs-you colour is the crown's
+    /// own hue, so its crest stops at the tint: lifted, it would come within
+    /// `the_crown_shimmer_stays_clear_of_needs_you`'s distance.
+    pub fn crown_shimmer(&self, now_ms: u64, cells: usize, cell: usize, on: bool) -> Style {
+        let tint = self.pip(5);
+        if !self.crown_shimmers() {
+            return Style::default().fg(tint);
+        }
+        let ground = self.selected_bg.filter(|_| on).or(self.bg).unwrap_or_default();
+        let quiet = mix(tint, ground, CROWN_QUIET);
+        let at = now_ms % (CROWN_SHIMMER_MS + CROWN_SHIMMER_REST_MS);
+        let k = if at < CROWN_SHIMMER_MS && cells > 0 {
+            let span = cells as f32 + 2.0 * CROWN_SHIMMER_BAND;
+            let front = -CROWN_SHIMMER_BAND + span * at as f32 / CROWN_SHIMMER_MS as f32;
+            crest(front, cell, CROWN_SHIMMER_BAND, 1.0)
+        } else {
+            0.0
+        };
+        if k <= 0.0 {
+            return Style::default().fg(quiet);
+        }
+        let lift = if self.flavor == Flavor::Ice { 0.0 } else { CROWN_SHIMMER_LIFT };
+        Style::default().fg(mix(mix(self.rest.base, tint, lift), quiet, k)).bg(mix(
+            tint,
+            ground,
+            CROWN_SHIMMER_WASH * k,
+        ))
+    }
+
     /// A cell's colour with the board receded behind a card's dialog
     /// (T-817): most of the way to the ground, so the cards the dialog is
     /// not about step back and the one it is about stands. An ink the
@@ -3144,6 +3191,40 @@ mod tests {
         let (_, cc) = lch(t.calm);
         assert!(ca >= ce + 12.0, "{f:?}: C*(attn) {ca:.1} < C*(err) {ce:.1} + 12");
         assert!(ca >= cc + 20.0, "{f:?}: C*(attn) {ca:.1} < C*(calm) {cc:.1} + 20");
+    }
+
+    /// The *Add a crown* card's shimmer (T-2079) is never the needs-you
+    /// colour nor as saturated as it, at any step of its crest in any theme,
+    /// at rest and under the cursor.
+    #[test]
+    fn the_crown_shimmer_stays_clear_of_needs_you() {
+        let hex = |c: Color| match c {
+            Color::Rgb(r, g, b) => u32::from_be_bytes([0, r, g, b]),
+            other => panic!("a colour, not {other:?}"),
+        };
+        for f in Flavor::ALL {
+            let theme = Theme::new(f, Profile::TrueColor);
+            let attn = tc(f).attn;
+            if !theme.crown_shimmers() {
+                continue;
+            }
+            for on in [false, true] {
+                let mut inks = std::collections::BTreeSet::new();
+                for now in (0..CROWN_SHIMMER_MS + CROWN_SHIMMER_REST_MS).step_by(50) {
+                    for cell in 0..30 {
+                        let style = theme.crown_shimmer(now, 30, cell, on);
+                        inks.extend([style.fg, style.bg].into_iter().flatten().map(hex));
+                    }
+                }
+                assert!(inks.len() > 4, "{f:?}: it moves");
+                for ink in inks {
+                    let far = delta_e(ink, attn);
+                    assert!(far >= 25.0, "{f:?}: {ink:06X} is {far:.1} from needs-you");
+                    let (c, loud) = (lch(ink).1, lch(attn).1);
+                    assert!(c < loud, "{f:?}: {ink:06X} has C* {c:.1}, needs-you {loud:.1}");
+                }
+            }
+        }
     }
 
     /// L2 (06 §0), stated per kind. Paper: exactly three chromatic tokens;

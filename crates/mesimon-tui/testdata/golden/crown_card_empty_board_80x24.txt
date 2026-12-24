@@ -1,0 +1,24 @@
+ BOARD   mesimon › kanban-tui   0 tickets
+
+   TODO                           0    IN PROGRESS                   0   0   0
+
+   o  new ticket                                                         R   D
+                                                                         E   O
+   CROWN                                                                 V   N
+                                                                         I   E
+ ┆ ♛ Add a crown                 ^o                                      E
+ ┆   one agent runs the rest                                             W
+
+
+
+
+
+
+
+
+
+
+
+
+ a crown is one agent that starts the others and asks you to decide
+ enter make a crown ∙ d delete ∙ o new ticket                 esc menu ∙ ? keys

@@ -2,19 +2,19 @@
 
   ╭─ ♛ CROWN ────────────────────────────────────────────╮
   │                                                      │
-  │ This ticket can now coordinate other tickets across  │
-  │ the board as you.                                    │
- ⠋│                                                      │
- ◦│ Add a starter playbook so it delegates, reviews,     │
-  │ and escalates well.                                  │
+  │ This ticket's agent can now:                         │
+  │ ∙ file tickets, run agents on them, merge their work │
+ ⠋│ ∙ propose work and board changes for you to approve  │
+ ◦│ ∙ ask you when something needs your decision         │
   │                                                      │
-  │ › Add default CROWN.md (recommended)     all boards  │
+  │ A starter playbook tells it how to do this well.     │
+  │                                                      │
+  │ › Add the starter playbook (recommended) all boards  │
   │   View or edit playbook…              inspect first  │
   │   Skip for now                     basic rules only  │
   │   Don't ask again                  basic rules only  │
   │                                                      │
   │ ~/.local/state/mesimon/CROWN.md ∙ b this board       │
   ╰──────────────── ↑↓ choose ∙ enter select ∙ esc skip ─╯
-
 
  T-3 wears the crown ∙ its agent may edit every ticket ∙ ^o

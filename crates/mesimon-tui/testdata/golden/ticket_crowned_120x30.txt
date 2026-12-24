@@ -2,19 +2,19 @@
 
  TODO for >1y ∙ created >1y ago
 
-  PREVIEW                                                               tab full screen    SESSIONS                  0
+  START HERE                                                            tab full screen    SESSIONS                  0
 
-    no agent yet                                                                           + agent session   on claude
-                                                                                           ^r agent/tier
-    enter start agent            ∙ the title waits in its box, unsent
-    alt+enter start + ask agent  ∙ your words go as its first prompt                       NOTES                     0
-
-    starts in the checkout                                                                 ♛ global CROWN.md  none yet
-    another agent is already writing in this checkout                                      ♛ board CROWN.md   none yet
+    This agent runs the board for you. Tell it what you want.                              + agent session   on claude
+    It files tickets, starts agents, proposes changes to the board, and asks you to        ^r agent/tier
+    decide.
+                                                                                           NOTES                     0
+    For example:
+                                                                                           ♛ global CROWN.md  none yet
+      Look through TODO and tell me what to start first.                                   ♛ board CROWN.md   none yet
                                                                                            N new note
+      Work through TODO. Ask me only when you need a decision.
 
-
-
+      Suggest columns, merge rules and helpers for this project.
 
 
 

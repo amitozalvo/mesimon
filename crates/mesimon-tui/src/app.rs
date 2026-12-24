@@ -8,6 +8,7 @@ mod background;
 pub(crate) mod boards;
 pub(crate) mod change_sheet;
 mod chord;
+pub(crate) mod crown_card;
 pub(crate) mod duplicate;
 pub(crate) mod full_page;
 pub(crate) mod hand_answers;
@@ -2864,6 +2865,8 @@ pub struct App {
     /// `esc` or `Skip for now` in `Mode::CrownOffer` silenced the automatic
     /// offer for the rest of this TUI session (T-1554).
     pub(crate) crown_offer_skipped_session: bool,
+    /// The board's *Add a crown* card (T-2079).
+    pub(crate) crown_card: crown_card::CrownCard,
     /// The wrapped preview's max scroll offset in `Mode::CrownPlaybook` on its
     /// last draw; above zero when it overflowed (T-1554).
     pub(crate) crown_playbook_max_scroll: std::cell::Cell<usize>,
@@ -3972,6 +3975,7 @@ impl App {
             ghost_drawn: std::cell::Cell::new(None),
             crown_create_uncertain: None,
             crown_offer_skipped_session: false,
+            crown_card: Default::default(),
             crown_playbook_max_scroll: std::cell::Cell::new(0),
             link_strikes: Vec::new(),
             link_lit: None,
@@ -5813,6 +5817,7 @@ impl App {
         }
         self.laid = unshown;
         let was = self.cursor_column().map(|c| c.name.clone());
+        let on_crown_card = self.at_crown_card();
         // The cursor holds its TICKET across the pass (T-335): a card that
         // a teammate moved or reordered keeps the selection on it, and one
         // that left the board lands the cursor where it was.
@@ -6034,6 +6039,9 @@ impl App {
             }
         }
         self.clamp_cursor();
+        if on_crown_card {
+            self.to_crown_card();
+        }
         self.settle_header();
         self.watch_join();
         // A member who left (or was removed while the dialog was up): the
@@ -6565,7 +6573,8 @@ impl App {
             return false;
         }
         let Some(col) = self.cursor_column() else { return false };
-        self.cursor_row.is_none() || self.board.column_tickets(&col.name).is_empty()
+        (self.cursor_row.is_none() || self.board.column_tickets(&col.name).is_empty())
+            && !self.at_crown_card()
     }
 
     /// Is the cursor column standing at its header — with the cursor there or
@@ -7112,6 +7121,8 @@ impl App {
         // thread that never waited for it.
         dirty |= self.poll_snapshot()?;
         dirty |= self.poll_created();
+        dirty |= self.tick_crown_card();
+        dirty |= self.open_new_crown_page();
         dirty |= self.remote_tick();
         if matches!(self.mode, Mode::Normal) {
             if let Some(mode) = self.write_recovery.take() {
@@ -7252,6 +7263,15 @@ impl App {
         // opens again only when the pointer moves again.
         self.hover.set(None);
         self.peeked.set(None);
+        // Any key ends the crown card's goodbye and does its own work, but
+        // for a third `d` (T-2079): that one was meant for the card, and
+        // must not arm the ticket the cursor falls to.
+        if self.end_crown_card_bye()
+            && matches!(keys.as_slice(), [(KeyCode::Char('d'), KeyModifiers::NONE)])
+        {
+            self.status.clear();
+            return Ok(true);
+        }
         self.person(|app| {
             for (code, mods) in keys {
                 app.handle_key(code, mods)?;
@@ -7285,7 +7305,10 @@ impl App {
         self.status.clear();
         self.merge_note.clear();
         // The page a raised hand may be standing on, before the key moves us.
+        let was_on = self.on_crown_card();
         let result = act(self);
+        self.met_crown_card(was_on);
+        self.open_new_crown_page();
         // Dispatch with the saving card still under the cursor. Opening a
         // dialog or starting another draft gives up the follow, but a key
         // aimed at the saving card must not fall through to the old row.
@@ -7393,6 +7416,9 @@ impl App {
         }
         if self.prefs.mouse && self.chord_mouse(ev)? {
             return Ok(true);
+        }
+        if matches!(ev.kind, MouseEventKind::Down(_)) {
+            self.end_crown_card_bye();
         }
         let acted = self.on_mouse_event(ev);
         // A click that moved the cursor off an open hand folds it (T-1884).
@@ -7623,6 +7649,8 @@ impl App {
             Target::Card(id) => self.point_card(id),
             Target::Prs(id) => self.point_prs(id),
             Target::Column(ci) => self.point_column(ci),
+            Target::CrownCard => self.point_crown_card(),
+            Target::Example(i) => self.point_example(i),
             Target::Chip(chip) => self.point_chip(chip),
             Target::NeedsYou => self.point_needs_you(),
             Target::Rail(i) => self.point_rail(i),
@@ -7921,6 +7949,22 @@ impl App {
             app.leave_pending_create();
             app.header_focus = false;
             app.select_ticket(id);
+            Ok(())
+        })
+    }
+
+    /// A click on the *Add a crown* card (T-2079): the cursor, then its Enter.
+    fn point_crown_card(&mut self) -> Result<bool> {
+        if !self.board_at_rest() {
+            return Ok(false);
+        }
+        if self.on_crown_card() {
+            return self.press(&[Key::Enter]);
+        }
+        self.person(|app| {
+            app.leave_pending_create();
+            app.header_focus = false;
+            app.to_crown_card();
             Ok(())
         })
     }
@@ -13266,6 +13310,9 @@ impl App {
                 matches!(e.purpose, EditorPurpose::CrownDoc { .. } | EditorPurpose::Helper { .. })
             }),
             crown_offer: self.prefs.crown_offer,
+            crown_card: self.on_crown_card(),
+            crown_examples: !self.open_examples().is_empty(),
+            new_crown: self.can_new_crown(),
             crown_playbook_word: self.crown_playbook_word(),
             crown_offer_board: matches!(
                 self.mode,
@@ -14224,6 +14271,10 @@ impl App {
                     });
                 }
             }
+            Verb::DeletePrefix if ctx.crown_card => {
+                self.arm_chord(Chord::DeleteCrownCard);
+                self.status = "d again deletes".into();
+            }
             Verb::DeletePrefix => {
                 if ctx.col_header {
                     // The column (T-117). The daemon refuses one that holds
@@ -14270,6 +14321,7 @@ impl App {
                     }
                 }
                 Some(Chord::DeleteTicket(id)) => self.delete_gated(id, verb == Verb::DeleteDiscard)?,
+                Some(Chord::DeleteCrownCard) => self.delete_crown_card(),
                 Some(Chord::DeleteColumn(name)) => {
                     self.send(Command::DeleteColumn { name })?;
                     self.clamp_cursor();
@@ -14547,6 +14599,7 @@ impl App {
                     }
                 }
             }
+            Verb::Crown if ctx.new_crown => self.new_crown()?,
             Verb::Crown => {
                 if !self.catch_up()? {
                     return Ok(());
@@ -14566,16 +14619,8 @@ impl App {
                             } else {
                                 format!("{key} no longer wears the crown")
                             };
-                            if on
-                                && !self.is_practice()
-                                && self.crown_docs.is_empty()
-                                && self.prefs.crown_offer
-                                && !self.crown_offer_skipped_session
-                            {
-                                self.mode = Mode::CrownOffer {
-                                    idx: 0,
-                                    scope: mesimon_core::command::CrownScope::Global,
-                                };
+                            if on {
+                                self.offer_crown_playbook();
                             }
                         }
                     }
@@ -15420,6 +15465,8 @@ impl App {
                         // same checkout (T-294) and at `now` otherwise, and
                         // Shift+Tab flips it either way on a shared
                         // checkout. Nothing spawns until Enter.
+                        // A new crown's first words go now (T-2079): it
+                        // coordinates the agents that keep the checkout busy.
                         self.mode = Mode::Input {
                             purpose: InputPurpose::Prompt {
                                 draft_id: ulid::Ulid::new(),
@@ -15427,7 +15474,9 @@ impl App {
                                 images: Vec::new(),
                                 target: target.clone(),
                                 walk: None,
-                                queued: ctx.checkout_busy && seat.is_some(),
+                                queued: ctx.checkout_busy
+                                    && seat.is_some()
+                                    && !target.ticket().is_some_and(|t| self.start_here(t)),
                                 immediately: false,
                                 accept_plan: false,
                                 plan: false,
@@ -16127,15 +16176,24 @@ impl App {
             app.columns().get(c).map_or(0, |name| app.board.column_tickets(name).len())
         };
         let n = len(self, self.cursor_col);
+        let on_card = self.at_crown_card();
         let far = if down { n.checked_sub(1) } else { (n > 0).then_some(0) };
-        let at_far = match (self.cursor_row, far) {
-            (_, None) => true,
-            (Some(r), Some(f)) => r == f,
-            // A header is above every card: `}` still has the last to reach.
-            (None, Some(_)) => !down,
-        };
+        if on_card && !down {
+            self.cursor_row = far;
+            return;
+        }
+        let at_far = on_card
+            || match (self.cursor_row, far) {
+                (_, None) => true,
+                (Some(r), Some(f)) => r == f,
+                // A header is above every card: `}` still has the last to reach.
+                (None, Some(_)) => !down,
+            };
         if !at_far {
             self.cursor_row = far;
+            return;
+        }
+        if down && !on_card && self.down_to_crown_card() {
             return;
         }
         let to = if self.table_view() {
@@ -16242,6 +16300,9 @@ impl App {
                         return;
                     }
                     self.leave_pending_create();
+                    if self.down_to_crown_card() {
+                        return;
+                    }
                     let n = self
                         .columns()
                         .get(self.cursor_col)
@@ -16567,10 +16628,10 @@ impl App {
                         return self.open_note_editor(ticket, Some(note));
                     }
                     // The `+ agent session` row (T-300): the offer IS the
-                    // press. Same road `c` takes on an empty seat — spawn,
-                    // then focus — so the two cannot drift.
+                    // press. It starts the agent and stays here (T-2079);
+                    // `c` is the road that starts it and goes in.
                     if matches!(self.rail_row(), Some(RailRow::NewAgent)) {
-                        return self.spawn_and_focus(ticket, self.agent_kind_for(ticket));
+                        return self.spawn_on_page(ticket);
                     }
                     if let Some(RailRow::HelperOffer(h)) = self.rail_row() {
                         let (name, tier) = (h.name.clone(), self.offer_tier(ticket, h).id);
@@ -18102,6 +18163,9 @@ impl App {
 
     /// Board Enter follows Settings › Behaviour › Enter on a card.
     fn board_enter(&mut self) -> Result<()> {
+        if self.on_crown_card() {
+            return self.new_crown();
+        }
         if self.on_column_header() {
             return self.open_column_settings();
         }
@@ -18824,6 +18888,9 @@ impl App {
             // the step past the newest is the draft again, walk over. The
             // keymap only binds these while prompting with history, so the
             // `Prompt` arm is the only one that can be reached.
+            // Under a new crown's examples the arrows walk those (T-2079).
+            Some(v @ (Verb::HistoryPrev | Verb::HistoryNext))
+                if self.walk_examples(&mut purpose, &mut buffer, v == Verb::HistoryPrev) => {}
             Some(Verb::HistoryPrev) => {
                 if let InputPurpose::Prompt { walk, .. } = &mut purpose {
                     let newest = self.prompt_history.len().checked_sub(1);
@@ -24844,6 +24911,15 @@ pub(crate) mod test_support {
                     self.notes.insert(id, text);
                     return Ok(Response::NoteWritten { note: Some(id) });
                 }
+                Command::NewCrown => {
+                    let (column, _) = self.board.open_crown_spot().expect("a place for a crown");
+                    let title = mesimon_core::board::CROWN_TITLE.to_string();
+                    let ticket = fake_ticket(column, title, None);
+                    let id = ticket.id;
+                    self.board.tickets.push(ticket);
+                    (self.board.crown, self.board.had_crown) = (Some(id), true);
+                    return Ok(Response::Created { id });
+                }
                 Command::CrownTicket { id } => {
                     self.board.crown = Some(id);
                     return Ok(Response::Ok);
@@ -25818,9 +25894,11 @@ pub(crate) mod test_support {
                 cap_readback: false,
                 mesophon: None,
             };
-            App::new(Box::new(fake), PathBuf::from("/repo/kanban-tui"), theme)
+            let mut app = App::new(Box::new(fake), PathBuf::from("/repo/kanban-tui"), theme)
                 .expect("fake transport snapshot")
-                .with_spin_held()
+                .with_spin_held();
+            app.seed_pref(|p| p.crown_card = false);
+            app
         }
 
         /// The working spinner held on frame 0 (T-926): a test that renders
@@ -25903,6 +25981,7 @@ pub(crate) mod test_support {
                 .expect("fake transport snapshot")
                 .with_spin_held();
             app.send_hold_ms = 0;
+            app.seed_pref(|p| p.crown_card = false);
             (app, sent)
         }
     }

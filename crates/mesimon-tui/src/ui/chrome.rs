@@ -802,6 +802,10 @@ pub(super) fn hover_line(app: &App, width: usize) -> Option<Line<'static>> {
     if let Some(line) = collect_line(app, width) {
         return Some(line);
     }
+    if app.on_crown_card() {
+        let words = truncate(super::crown_card::DETAIL, width.saturating_sub(2));
+        return Some(Line::from(Span::styled(format!(" {words}"), app.theme.dim2())));
+    }
     let ticket = app.selected_ticket()?;
     let theme = &app.theme;
     let key = format!(" {} ", ticket.short_key);

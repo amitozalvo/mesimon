@@ -943,6 +943,12 @@ pub enum Command {
     },
     /// Take the crown off whichever ticket wears it.
     Uncrown,
+    /// Make a crown (T-2079): a ticket named `board::CROWN_TITLE` where
+    /// `Board::crown_spot` says, on the default tier and in the board's
+    /// checkout, crowned in the same step. No agent starts. A person's
+    /// gesture (`enter` on the board's *Add a crown*, or `^o` with no ticket
+    /// under the cursor), and never-tier with `CrownTicket`.
+    NewCrown,
     /// Link this board with the board at `path` (T-733): both crowns may
     /// then ask each other through `ask_board`. A person's gesture, from
     /// Settings → Crown → Reaches boards; the pair goes in the machine's
@@ -2236,6 +2242,7 @@ impl Command {
             // crowned T-12" with.
             CrownTicket { id } => m(Mutate, true, Some(*id)),
             Uncrown => m(Mutate, true, None),
+            NewCrown => m(Mutate, true, None),
             // Linking two boards (T-733) is a person's gesture the feed
             // keeps; a peer's words are logged by their handler with the
             // road they took, as the crown's asks are.

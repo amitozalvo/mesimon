@@ -9,6 +9,7 @@ mod board;
 mod brief;
 pub(crate) mod card;
 mod chrome;
+pub(crate) mod crown_card;
 mod crown_offer;
 mod detail_copy;
 mod dialog;
@@ -222,6 +223,7 @@ fn draw_screen(f: &mut Frame, app: &App) {
 
     // Live-resize floor (07 §2.4): a notice, never a broken layout.
     let area = f.area();
+    app.crown_card.width.set(area.width);
     let too_small = !app.is_practice() && (area.width < MIN_W || area.height < MIN_H);
     app.too_small.set(too_small);
     if too_small {
@@ -380,6 +382,11 @@ fn draw_screen(f: &mut Frame, app: &App) {
     if app.help {
         help::draw(f, app);
     }
+}
+
+/// The ticket page this wide has no rail beside its reading.
+pub(crate) fn page_is_narrow(width: u16) -> bool {
+    width < ticket::TWO_ZONE_MIN_W
 }
 
 fn draw_board_view(f: &mut Frame, app: &App, area: Rect, table: bool) {

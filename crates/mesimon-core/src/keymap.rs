@@ -2213,6 +2213,14 @@ pub struct Ctx {
     pub crown_ghost_refused: bool,
     /// `PrefKey::CrownOffer` resolved value (T-1554).
     pub crown_offer: bool,
+    /// The board cursor is on the *Add a crown* card (T-2079): Enter makes
+    /// one, `d d` deletes the card.
+    pub crown_card: bool,
+    /// The open field stands under a new crown's examples (T-2079).
+    pub crown_examples: bool,
+    /// On the board with no ticket under the cursor, and this board has no
+    /// crown and could have one: `^o` makes it (T-2079).
+    pub new_crown: bool,
     /// Summary word for present `CROWN.md` files in Settings › Crown › Playbook:
     /// `""`/`"none"`, `"global"`, `"board"`, or `"global + board"` (T-1554).
     pub crown_playbook_word: &'static str,
@@ -2390,6 +2398,8 @@ impl Ctx {
     pub fn spell(&self, key: &'static str) -> &'static str {
         if key == "shift+enter" && !(self.rich_keys || self.shift_enter_native) {
             "alt+enter"
+        } else if key == "↑" && self.crown_examples && !self.ask_menu_walk {
+            "↑↓"
         } else {
             key
         }
@@ -3013,7 +3023,7 @@ static BOARD: &[Binding] = &[
         verb: Verb::ColumnEndDown,
         show: "{ }",
         hint: |_| "column ends",
-        avail: |c| c.has_ticket || c.col_header,
+        avail: |c| c.has_ticket || c.col_header || c.crown_card,
         class: Class::Plain,
         group: Group::Navigate,
         mutates: false,
@@ -3025,7 +3035,9 @@ static BOARD: &[Binding] = &[
         show: "enter",
         // The board setting chooses Enter's destination for every card.
         hint: |c| {
-            if c.col_header {
+            if c.crown_card {
+                "make a crown"
+            } else if c.col_header {
                 "column settings"
             } else if c.enter_ticket_page || c.content_only {
                 "ticket"
@@ -3033,7 +3045,7 @@ static BOARD: &[Binding] = &[
                 "agent"
             }
         },
-        avail: |c| c.has_ticket || c.col_header,
+        avail: |c| c.has_ticket || c.col_header || c.crown_card,
         class: Class::Plain,
         group: Group::Navigate,
         mutates: false,
@@ -3356,8 +3368,18 @@ static BOARD: &[Binding] = &[
         keys: &[Key::Ctrl('o')],
         verb: Verb::Crown,
         show: "^o",
-        hint: |c| if c.crowned { "uncrown" } else { "crown" },
-        avail: |c| c.has_ticket && !c.ticket_archived && c.mcp_tools,
+        // With no ticket under the cursor it makes one (T-2079): a ticket
+        // named Crown, crowned as it is filed.
+        hint: |c| {
+            if c.new_crown {
+                "new crown"
+            } else if c.crowned {
+                "uncrown"
+            } else {
+                "crown"
+            }
+        },
+        avail: |c| (c.has_ticket && !c.ticket_archived && c.mcp_tools) || c.new_crown,
         class: Class::Plain,
         group: Group::Ticket,
         mutates: true,
@@ -3661,7 +3683,8 @@ static BOARD: &[Binding] = &[
         verb: Verb::DeletePrefix,
         show: "d",
         hint: |c| if c.col_header { "delete column" } else { "delete" },
-        avail: |c| c.has_ticket || c.col_header,
+        // The *Add a crown* card goes the same way (T-2079).
+        avail: |c| c.has_ticket || c.col_header || c.crown_card,
         class: Class::Plain,
         group: Group::Ticket,
         mutates: false,
@@ -10128,9 +10151,19 @@ static INPUT: &[Binding] = &[
         keys: &[Key::Up],
         verb: Verb::HistoryPrev,
         show: "↑",
-        // With the command list open the arrows walk its rows (T-1761).
-        hint: |c| if c.ask_menu_walk { "select" } else { "earlier asks" },
-        avail: |c| c.prompting && (c.prompt_history || c.ask_menu_walk),
+        // With the command list open the arrows walk its rows (T-1761), and
+        // over a new crown's box its examples (T-2079): each fills the
+        // field, to edit or send, and a step past them is the draft again.
+        hint: |c| {
+            if c.ask_menu_walk {
+                "select"
+            } else if c.crown_examples {
+                "examples"
+            } else {
+                "earlier asks"
+            }
+        },
+        avail: |c| c.prompting && (c.prompt_history || c.ask_menu_walk || c.crown_examples),
         class: Class::Plain,
         group: Group::Navigate,
         mutates: false,
@@ -10143,7 +10176,7 @@ static INPUT: &[Binding] = &[
         verb: Verb::HistoryNext,
         show: "↓",
         hint: |_| "",
-        avail: |c| c.prompting && (c.prompt_history || c.ask_menu_walk),
+        avail: |c| c.prompting && (c.prompt_history || c.ask_menu_walk || c.crown_examples),
         class: Class::Plain,
         group: Group::Navigate,
         mutates: false,
@@ -10966,10 +10999,16 @@ pub fn footer_items(scope: Scope, ctx: &Ctx) -> Vec<&'static Binding> {
     let board = scope == Scope::Board;
     for s in chain(scope) {
         for b in bindings(s) {
-            let prio = if board && b.prio == 0 {
+            let prio = if board && b.verb == Verb::DeletePrefix && ctx.crown_card {
+                // Hinted, where a ticket's is not (T-2079): the card has no
+                // page to find the key on.
+                12
+            } else if board && b.prio == 0 {
                 ticket_fact(b, ctx).unwrap_or(0)
             } else if b.verb == Verb::FullPage && (ctx.page_full || !ctx.page_narrow) {
                 0
+            } else if b.verb == Verb::HistoryPrev && ctx.crown_examples {
+                5
             } else if scope == Scope::Ticket && ctx.sel_note {
                 // Keep the note actions together at 80 columns, even with
                 // undo, links or a queued prompt. Only artifacts need n.

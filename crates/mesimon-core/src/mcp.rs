@@ -377,6 +377,20 @@ pub const CROWN_ROLE: &str = "This session wears the board's crown: it coordinat
      keyed tool's receipt, and create_ticket's for the ticket it files, carries that \
      ticket's seen, which the next keyed call takes in place of a read.";
 
+/// What a crown made from the board, its ticket still named `Crown` with
+/// nothing written on it (`Ticket::wants_greeting`), is told after its rules
+/// (T-2079). Starting it sends that one word, which is the board's and not
+/// the person's.
+/// The owner: "a crown started with only its title greets the user: it knows
+/// it is the crown, says what it can do, asks what they want." It says what
+/// the title is as a prompt and what the person is waiting to read, and
+/// stands down by its own first clause where they wrote something.
+pub const CROWN_TITLE_ALONE: &str = "The board named this ticket Crown and nobody has written on \
+     it. A prompt of that one word is the board's, not a task: the person has just made their crown, \
+     and its first reply is its greeting to them. A greeting says in plain words that this is the \
+     board's crown and what it can do for them here, and asks what they want. The board waits for \
+     their answer as it is.";
+
 /// Inline cap per user-authored `CROWN.md` file in [`crown_view_with`]
 /// (T-1515): 16 KiB each (at most 32 KiB when both global and board exist),
 /// UTF-8 char-boundary safe, naming the resolved path when truncated.
@@ -2682,6 +2696,7 @@ pub fn agent_allows(cmd: &Command) -> bool {
         // writing its own tier — the one thing this match exists to stop.
         | Command::CrownTicket { .. }
         | Command::Uncrown
+        | Command::NewCrown
         | Command::ArchiveAll
         // The environment every future pane gets, board-wide and shared by
         // every session. An agent asking to re-read the user's rc files would
@@ -5766,6 +5781,7 @@ mod tests {
             // The crown is the person's to give (T-411).
             Command::CrownTicket { id: t },
             Command::Uncrown,
+            Command::NewCrown,
             Command::ArchiveAll,
             Command::AddColumn { name: "QA".into(), after: None },
             Command::RenameColumn { name: "QA".into(), to: "QC".into() },

@@ -5402,6 +5402,7 @@ impl Daemon {
             Command::SetPrAside { ticket, url, aside } => self.set_pr_aside(ticket, &url, aside),
             Command::CrownTicket { id } => self.crown_ticket(id),
             Command::Uncrown => self.uncrown(),
+            Command::NewCrown => self.new_crown(),
             Command::LinkBoard { path } => self.link_board(path),
             Command::UnlinkBoard { path } => self.unlink_board(path),
             // Answered above, as a peer's, and the settle on its connection;
@@ -12153,7 +12154,7 @@ impl Daemon {
                     ticket.board_helpers = self.board_helper_views();
                 }
                 if full || delivery.is_some() {
-                    ticket.crown = Some(self.crown_docs.crown_view());
+                    ticket.crown = Some(self.crown_rules_text(crown_ticket));
                     return (resp, delivery);
                 }
             }
@@ -12166,11 +12167,22 @@ impl Daemon {
                 .flat_map(|t| &t.notes)
                 .map(|n| mesimon_core::command::CrownNoteView { id: n.id, name: n.name.clone() })
                 .collect();
-            (self.crown_docs.crown_view(), notes)
+            (self.crown_rules_text(crown_ticket), notes)
         } else {
             (mcp::CROWN_RULES_AT.into(), Vec::new())
         };
         (Response::CrownRules { rules, notes, inner: Box::new(resp) }, delivery)
+    }
+
+    /// The crown's rules as its session reads them, and on one made from the
+    /// board with nothing written on it, what its title is as a prompt (T-2079).
+    fn crown_rules_text(&self, crown: ulid::Ulid) -> String {
+        let mut rules = self.crown_docs.crown_view();
+        if self.board.ticket(crown).is_some_and(|t| t.wants_greeting()) {
+            rules.push_str("\n\n");
+            rules.push_str(mcp::CROWN_TITLE_ALONE);
+        }
+        rules
     }
 
     /// `with_crown_rules` for a reply whose caller is a session, where it is.
@@ -14354,11 +14366,53 @@ impl Daemon {
         // crown's from here (T-927): their next news wakes it.
         self.crown_leaves();
         self.board.crown = Some(id);
+        self.board.had_crown = true;
         self.held.moved(id);
         self.forge.deferred.remove(&id);
         self.persist_columns();
         self.broadcast();
         Response::Ok
+    }
+
+    /// `Command::NewCrown` (T-2079): the ticket, its column where the board
+    /// has none for it, and the crown, or none of the three. The person's own
+    /// default tier; `crown_ticket` keeps its first launch in the checkout.
+    /// Nothing is started, so nothing is sent.
+    fn new_crown(&mut self) -> Response {
+        let refused = |message: String| Response::Err { message };
+        if let Some(t) = self.board.crown_holder() {
+            return refused(format!("{} wears the crown", t.short_key));
+        }
+        if !self.board.mcp_tools {
+            return refused("agents have no board tools here, so none can run the board".into());
+        }
+        if self.team_content_only() {
+            return refused("this board has no repository on this machine".into());
+        }
+        if self.columns_barred {
+            return refused(self.barred_message("columns"));
+        }
+        let before = self.board.columns.clone();
+        let column = match self.board.open_crown_spot() {
+            Ok((name, _)) => name,
+            Err(message) => return refused(message),
+        };
+        let title = mesimon_core::board::CROWN_TITLE.to_string();
+        let mint = Mint { tier: self.new_ticket_pick(None), ..Mint::bare(column, title, None) };
+        let id = match self.mint_full(&Principal::Local, mint) {
+            Ok(id) => id,
+            Err(message) => {
+                if self.board.columns.len() != before.len() {
+                    self.board.columns = before;
+                    self.persist_and_notify();
+                }
+                return refused(format!("could not create ticket: {message}"));
+            }
+        };
+        match self.crown_ticket(id) {
+            Response::Ok => Response::Created { id },
+            other => other,
+        }
     }
 
     fn uncrown(&mut self) -> Response {

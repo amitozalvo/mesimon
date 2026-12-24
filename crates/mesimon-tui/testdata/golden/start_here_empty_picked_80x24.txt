@@ -1,0 +1,24 @@
+ TICKET (T-999) - ♛ Crown  mesimon › kanban-tui
+
+ CROWN for >1y ∙ created >1y ago
+
+  START HERE
+
+    This agent runs the board for you. Tell it what you want.
+    It files tickets, starts agents, proposes changes to the board, and asks
+    you to decide.
+
+    For example:
+
+      Break this goal into tickets: …
+
+    › Look at this project and propose the first five tickets.
+
+      Suggest columns, merge rules and helpers for this project.
+
+
+
+   --------------------------------------------------------------------------
+   › Look at this project and propose the first five tickets.
+ --- now  shift+tab -----------------------------------------------------------
+ ASK  ↑↓ examples ∙ enter send ∙ esc cancel ∙ ^o attach file ∙ ^] keep draft

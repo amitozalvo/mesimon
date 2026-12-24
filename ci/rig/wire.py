@@ -214,6 +214,10 @@ class Wire:
     def crown(self, ticket):
         return self.request({"cmd": "crown_ticket", "id": ticket})
 
+    def new_crown(self):
+        """The crown the board's *Add a crown* makes: its ticket's id (T-2079)."""
+        return self.request({"cmd": "new_crown"})["id"]
+
     # ---- Board settings.
 
     def save_tier(self, scope, tier):

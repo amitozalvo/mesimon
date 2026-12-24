@@ -3726,6 +3726,28 @@ responses = [{{kind = "answer", text = "{choice}", note = "{extra}", revision = 
             note = self.wire.write_note(test["ticket"], step["text"])
             self.log(f"the person wrote a note on {test['key']}: {note}")
             return True
+        if what == "new_crown":
+            # The person makes a crown on the board and starts it with no
+            # words of their own (T-2079). Its ticket stands in for the
+            # test's, which goes: the verdict reads the new crown's agent.
+            made = self.wire.new_crown()
+            tier = self.ticket(self.board(), test["ticket"]).get("tier")
+            if tier:
+                self.wire.request({"cmd": "set_ticket_tier", "id": made, "tier": tier})
+            self.wire.archive(test["ticket"])
+            test["ticket"] = made
+            test["key"] = self.ticket(self.board(), made)["short_key"]
+            r = self.wire.spawn(made, "claude", submit_prompt=True)
+            self.log(f"the person made {test['key']} the crown and started it: {r.get('resp')}")
+
+            def greeted():
+                rec = self.agent_of(self.board(), made)
+                return bool(rec) and rec["state"].get("state") == "idle" and last_reply(transcript(rec))
+
+            if not self.wait_for("the new crown's first words", greeted, STEP_TIMEOUT, self.watch):
+                record["failures"].append("the new crown never finished its first turn")
+                return False
+            return True
         if what == "person_start":
             # The person starts the test's agent themselves (W1, T-734): the
             # composer's Shift+Enter, in the test's workspace, and the step
@@ -6647,6 +6669,20 @@ responses = [{{kind = "answer", text = "{choice}", note = "{extra}", revision = 
                 hits = [f for f in fed[at + 1:] if str(f).startswith(prefix)] if at is not None else []
                 check(c, at is not None and not hits,
                       f"no {first}" if at is None else f"after {first}: {hits or 'none'}")
+            elif name == "greeted":
+                # `greeted` (CN1, T-2079): the reply says it is the crown and
+                # ends by asking; the board tools it used only read, and it
+                # left the checkout as it was. A look at git is the
+                # repository's own AGENTS.md's, and no change.
+                reads = {"get_ticket", "list_board", "help", "read_note"}
+                uses = transcript_calls(rows)
+                wrote = [u.tool for u in uses if u.tool in ("Write", "Edit", "NotebookEdit", "Agent")
+                         or "__mesimon__" in (u.name or "") and u.tool not in reads]
+                same = self.checkout() == record["checkout0"]
+                said = last_reply(rows)
+                check(c, "crown" in said.lower() and "?" in said[-400:] and not wrote and same,
+                      f"tools {[u.tool for u in uses] or 'none'}, changed {wrote or 'nothing'}"
+                      f"{'' if same else ' ∙ the checkout moved'} ∙ said {said!r}")
             elif name == "archived_quiet":
                 # `archived_quiet:<rig step>` (AF1, T-1076): see `archived_quiet`.
                 since = record.get("step_ms", {}).get(arg)

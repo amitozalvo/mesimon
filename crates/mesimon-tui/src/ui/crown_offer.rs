@@ -58,8 +58,9 @@ fn draw_offer(f: &mut Frame, app: &App, idx: usize, scope: CrownScope) {
     let tier = theme.glyph_tier();
     let idx = idx.min(3);
 
-    // 1 top air + 2 intro + 1 air + 2 sub-intro + 1 air + 4 options + 1 air + 1 detail = 13 inner rows.
-    let inner_rows = 13u16;
+    // 1 top air + 4 what it can do + 1 air + 1 the playbook + 1 air + 4 options + 1 air + 1
+    // detail = 14 inner rows, 16 with the frame: whole at 60×20 (T-2079).
+    let inner_rows = 14u16;
     let screen = f.area();
     let mut area = dialog::centred(screen, inner_rows, dialog::MAX_W);
     let whole_y = screen.bottom().saturating_sub(2);
@@ -88,7 +89,7 @@ fn draw_offer(f: &mut Frame, app: &App, idx: usize, scope: CrownScope) {
         CrownScope::Board => "this board",
     };
     let options: [(&str, &str); 4] = [
-        ("Add default CROWN.md (recommended)", scope_right),
+        ("Add the starter playbook (recommended)", scope_right),
         (
             if tier == Tier::Ascii {
                 "View or edit playbook..."
@@ -101,25 +102,23 @@ fn draw_offer(f: &mut Frame, app: &App, idx: usize, scope: CrownScope) {
         ("Don't ask again", "basic rules only"),
     ];
 
+    let say = |words: &str, ink: Style| {
+        Line::from(Span::styled(format!(" {}", truncate(&ascii_safe(tier, words), text_w)), ink))
+    };
+    // What the board lets it propose is the person's switch (T-1573).
+    let proposes = if app.board.crown_proposes {
+        "∙ propose work and board changes for you to approve"
+    } else {
+        "∙ propose work for you to approve"
+    };
     let mut lines: Vec<Line<'static>> = vec![
         Line::default(),
-        Line::from(Span::styled(
-            format!(" {}", truncate("This ticket can now coordinate other tickets across", text_w)),
-            theme.dim1(),
-        )),
-        Line::from(Span::styled(
-            format!(" {}", truncate("the board as you.", text_w)),
-            theme.dim1(),
-        )),
+        say("This ticket's agent can now:", theme.base()),
+        say("∙ file tickets, run agents on them, merge their work", theme.dim1()),
+        say(proposes, theme.dim1()),
+        say("∙ ask you when something needs your decision", theme.dim1()),
         Line::default(),
-        Line::from(Span::styled(
-            format!(" {}", truncate("Add a starter playbook so it delegates, reviews,", text_w)),
-            theme.dim2(),
-        )),
-        Line::from(Span::styled(
-            format!(" {}", truncate("and escalates well.", text_w)),
-            theme.dim2(),
-        )),
+        say("A starter playbook tells it how to do this well.", theme.dim2()),
         Line::default(),
     ];
 

@@ -512,6 +512,10 @@ pub(crate) struct Prefs {
     /// `CROWN.md` present yet (T-1554). ON by default; `i` in the offer or
     /// Settings › Crown turns it off (machine-wide, or per board with `b`).
     pub crown_offer: bool,
+    /// The board's *Add a crown* card (T-2079). ON until `d d` deletes it,
+    /// and then off on every board of this machine for good. No Settings row:
+    /// `^o` with no ticket under the cursor makes a crown either way.
+    pub crown_card: bool,
     /// The crown's actions strike their tickets with a bolt and land on
     /// their titles (T-544). ON by default: it is how a person follows the
     /// crowned agent without opening its pane. Per machine — motion on a
@@ -614,6 +618,7 @@ impl Default for Prefs {
             notify_via: NotifyVia::Mesimon,
             peek: PeekLevel::Cursor,
             crown_offer: true,
+            crown_card: true,
             crown_lightning: true,
             shin_detail: true,
             card_moves: true,
@@ -675,6 +680,7 @@ const NOTIFY_SOUND_NEEDS_YOU_KEY: &str = PrefKey::NotifySoundNeedsYou.name();
 const NOTIFY_SOUND_DONE_KEY: &str = PrefKey::NotifySoundDone.name();
 const PEEK_KEY: &str = PrefKey::Peek.name();
 const CROWN_OFFER_KEY: &str = PrefKey::CrownOffer.name();
+const CROWN_CARD_KEY: &str = PrefKey::CrownCard.name();
 const CROWN_LIGHTNING_KEY: &str = PrefKey::CrownLightning.name();
 const SHIN_DETAIL_KEY: &str = PrefKey::ShinDetail.name();
 const CARD_MOVES_KEY: &str = PrefKey::CardMoves.name();
@@ -951,6 +957,7 @@ impl Prefs {
             PrefKey::NotifyVia => self.notify_via.key(),
             PrefKey::Peek => self.peek.key(),
             PrefKey::CrownOffer => onoff(self.crown_offer),
+            PrefKey::CrownCard => onoff(self.crown_card),
             PrefKey::CrownLightning => onoff(self.crown_lightning),
             PrefKey::ShinDetail => onoff(self.shin_detail),
             PrefKey::CardMoves => onoff(self.card_moves),
@@ -1042,6 +1049,7 @@ impl Prefs {
         doc.insert(NOTIFY_CROWN_KEY.into(), Value::from(self.notify_crown));
         doc.insert(NOTIFY_WORDS_KEY.into(), Value::from(self.notify_words));
         doc.insert(CROWN_OFFER_KEY.into(), Value::from(self.crown_offer));
+        doc.insert(CROWN_CARD_KEY.into(), Value::from(self.crown_card));
         doc.insert(CROWN_LIGHTNING_KEY.into(), Value::from(self.crown_lightning));
         doc.insert(SHIN_DETAIL_KEY.into(), Value::from(self.shin_detail));
         doc.insert(CARD_MOVES_KEY.into(), Value::from(self.card_moves));
@@ -1625,6 +1633,7 @@ pub(crate) fn load(path: &Path) -> Loaded {
     let tab_icon = flag(TAB_ICON_KEY, true);
     let notify_dock_bounce = flag(NOTIFY_DOCK_BOUNCE_KEY, false);
     let crown_offer = flag(CROWN_OFFER_KEY, true);
+    let crown_card = flag(CROWN_CARD_KEY, true);
     let crown_lightning = flag(CROWN_LIGHTNING_KEY, true);
     let shin_detail = flag(SHIN_DETAIL_KEY, true);
     let card_moves = flag(CARD_MOVES_KEY, true);
@@ -1737,6 +1746,7 @@ pub(crate) fn load(path: &Path) -> Loaded {
         notify_via,
         peek,
         crown_offer,
+        crown_card,
         crown_lightning,
         shin_detail,
         card_moves,
@@ -2667,6 +2677,23 @@ mod tests {
         let mut board = BoardPrefs::default();
         board.doc.insert("crown_offer".into(), Value::from(true));
         assert!(l.prefs.overlay(&board).crown_offer, "board override re-enables offer");
+    }
+
+    /// The board's *Add a crown* card (T-2079): absent is on, and deleting it
+    /// is kept for the machine, never for one board.
+    #[test]
+    fn the_crown_card_is_shown_until_deleted_on_the_machine() {
+        let p = scratch("crowncard");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, r#"{"schema_version":1,"dark":"blue","light":"chalk"}"#).unwrap();
+        let mut l = load(&p);
+        assert!(l.prefs.crown_card, "absent is on");
+        l.prefs.crown_card = false;
+        save(&p, &l.prefs).unwrap();
+        let l = load(&p);
+        assert!(!l.prefs.crown_card);
+        assert_eq!(l.prefs.word(PrefKey::CrownCard), "off");
+        assert!(!PrefKey::CrownCard.board_overridable());
     }
 
     /// The terminal integrations (T-492): absent is off — a file written

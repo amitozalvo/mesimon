@@ -6,20 +6,20 @@
 
    Keymap validator       >1y    ⠋ Adopt drawer import  >1y    x Flaky e2e on runner  >1y
 
-             ╭─ KEYS ∙ board ─────────────────────────────────────────────────────────────────────────────╮
-             │ MOVE AROUND                    TICKETS                         APP                         │
-             │   hjkl      move around          o         new ticket            ,         settings        │
-             │   { }       column ends          HJKL      move column           esc       menu            │
-             │   enter     column settings      O         new column            q         quit            │
-             │   /         search               r         rename column         ?         keys            │
-             │                                  d         delete column         ^L        redraw          │
-             │                                                                  ^Z        suspend mesimon │
-             │                                VIEW                                                        │
-             │                                  !         terminal                                        │
-             │                                  P         show every reply                                │
-             │                                  $         show costs                                      │
-             ╰──────────────────────────────────────────────────────────────────────────────── esc close ─╯
-
+              ╭─ KEYS ∙ board ───────────────────────────────────────────────────────────────────────────╮
+              │ MOVE AROUND                    TICKETS                      VIEW                         │
+              │   hjkl      move around          o         new ticket         !         terminal         │
+              │   { }       column ends          HJKL      move column        P         show every reply │
+              │   enter     column settings      O         new column         $         show costs       │
+              │   /         search               r         rename column                                 │
+              │                                  ^o        new crown        APP                          │
+              │                                  d         delete column      ,         settings         │
+              │                                                               esc       menu             │
+              │                                                               q         quit             │
+              │                                                               ?         keys             │
+              │                                                               ^L        redraw           │
+              │                                                               ^Z        suspend mesimon  │
+              ╰────────────────────────────────────────────────────────────────────────────── esc close ─╯
 
 
 

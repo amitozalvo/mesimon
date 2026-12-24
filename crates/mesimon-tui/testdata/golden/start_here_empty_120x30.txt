@@ -1,0 +1,30 @@
+ TICKET (T-999) - ♛ Crown  mesimon › kanban-tui
+
+ CROWN for >1y ∙ created >1y ago
+
+  START HERE                                                            tab full screen    SESSIONS                  0
+
+    This agent runs the board for you. Tell it what you want.                              + agent session   on claude
+    It files tickets, starts agents, proposes changes to the board, and asks you to        ^r agent/tier
+    decide.
+                                                                                           NOTES                     0
+    For example:
+                                                                                           ♛ global CROWN.md  none yet
+      Break this goal into tickets: …                                                      ♛ board CROWN.md   none yet
+                                                                                           N new note
+      Look at this project and propose the first five tickets.
+
+      Suggest columns, merge rules and helpers for this project.
+
+
+
+
+
+
+                                                                                               ▄▀▀▀▀▄
+                                                                                              ██▀███▀█
+                                                                                             ██████████
+   -- shift+enter  start + ask agent -------------------------------------------------       ▀█████▀███
+                                                                                              ▀▀▀█▀▀▀▀
+
+ jk select row ∙ enter start agent ∙ shift+enter start + ask agent ∙ shift+tab own worktree          esc board ∙ ? keys
