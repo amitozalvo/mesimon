@@ -304,6 +304,8 @@ mod hand_open;
 
 #[path = "full_page.rs"]
 mod full_page;
+#[path = "full_page_speed.rs"]
+mod full_page_speed;
 
 #[path = "message_walk.rs"]
 mod message_walk;

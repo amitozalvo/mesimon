@@ -19,7 +19,8 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket: ulid::Ulid, rail_idx: usize
     app.drop_stale_slide(ticket);
     let Some((off, leaving)) = app.full_slide() else {
         full.shot.take();
-        return draw_page(f, app, ticket, rail_idx);
+        draw_laid(f, app, ticket, rail_idx);
+        return lay_ahead(app);
     };
     // The layout being left is drawn once, under the first frame, where the
     // conversation is still laid at its width. Nothing of it takes the
@@ -32,7 +33,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket: ulid::Ulid, rail_idx: usize
             full.under.set(Some(!leaving));
             app.ctx_dirty();
             let mark = app.hits.borrow().mark();
-            draw_page(f, app, ticket, rail_idx);
+            draw_laid(f, app, ticket, rail_idx);
             app.hits.borrow_mut().rewind(mark);
             full.under.set(None);
             app.ctx_dirty();
@@ -44,7 +45,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket: ulid::Ulid, rail_idx: usize
             Shot { page, mascot, pane_key: app.pane_of(ticket) }
         })
     });
-    draw_page(f, app, ticket, rail_idx);
+    draw_laid(f, app, ticket, rail_idx);
     let by = slide(f.buffer_mut(), app, shot.as_ref().map(|s| &s.page), off, leaving);
     // The shin goes with the rail it stands on.
     let shin = if leaving {
@@ -55,6 +56,28 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket: ulid::Ulid, rail_idx: usize
     *app.mascot.borrow_mut() = shin.map(|s| s.moved(by));
     full.shot.replace(shot);
     app.slide_drawn();
+}
+
+/// `draw_page`, once more where its window came on messages still standing
+/// in at another width (T-2073): each pass lays those out, so the page seen
+/// has none. A window that moves on every pass is the next frame's.
+fn draw_laid(f: &mut Frame, app: &App, ticket: ulid::Ulid, rail_idx: usize) {
+    let mark = app.hits.borrow().mark();
+    draw_page(f, app, ticket, rail_idx);
+    for _ in 0..4 {
+        if app.page_wants.borrow().is_empty() {
+            return;
+        }
+        app.hits.borrow_mut().rewind(mark);
+        app.full_page.pills.take();
+        app.answers.open.rows.borrow_mut().clear();
+        app.tip_area.replace(None);
+        app.mascot.borrow_mut().take();
+        f.buffer_mut().reset();
+        draw_page(f, app, ticket, rail_idx);
+    }
+    // Asked again by the next frame, if it still shows them.
+    app.page_wants.take();
 }
 
 /// One frame of the slide over the layout it is going to, in `buf`; how

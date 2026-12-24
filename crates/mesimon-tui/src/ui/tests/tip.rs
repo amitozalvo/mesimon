@@ -1193,10 +1193,10 @@ fn a_found_key_lays_out_only_the_messages_naming_it() {
     let _ = render(&app, 120, 30);
     let rows_of = |app: &App, words: &str| {
         let cache = app.page_messages.borrow();
-        let mut hits = cache
-            .values()
-            .filter(|e| e.rows.iter().any(|l| l.spans.iter().any(|s| s.content.contains(words))));
-        let rows = std::rc::Rc::clone(&hits.next().expect("a laid-out message").rows);
+        let mut hits = cache.values().filter(|e| {
+            e.laid[0].rows.iter().any(|l| l.spans.iter().any(|s| s.content.contains(words)))
+        });
+        let rows = std::rc::Rc::clone(&hits.next().expect("a laid-out message").laid[0].rows);
         assert!(hits.next().is_none(), "one message says {words}");
         rows
     };
@@ -1207,7 +1207,7 @@ fn a_found_key_lays_out_only_the_messages_naming_it() {
     let _ = render(&app, 120, 30);
     assert!(std::rc::Rc::ptr_eq(&plain, &rows_of(&app, "Nothing to look up")), "kept");
     assert!(
-        !app.page_messages.borrow().values().any(|e| std::rc::Rc::ptr_eq(&e.rows, &named)),
+        !app.page_messages.borrow().values().any(|e| std::rc::Rc::ptr_eq(&e.laid[0].rows, &named)),
         "the message naming T-7 is laid out again"
     );
     let text = point(&app, "T-7,", 0).join("\n");

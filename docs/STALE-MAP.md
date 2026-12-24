@@ -71293,3 +71293,49 @@ it at 120×30 and 80×24. Rig `TK1`, one live run, crown on `claude-opus-5-6`: P
 moves T-1 to DONE"). Walk on a disposable board, frames in `walk-frames/T-2065/`. Not run: the
 mod road, Clippy on all targets. `command.rs` and `server.rs` changed, so the suite after merge
 is owed.
+
+## Tab full screen lays out what its window reaches (T-2073, 2026-12-24)
+
+The person: `tab` on the ticket page "takes about a second before it actually does it".
+
+**What cost it.** The first frame after the press, all of it: `conversation_body` laid out every
+message of the conversation again at the new width, before anything was drawn. A message held one
+layout, so the way back laid them all out again too. On a real 3,393-message transcript (27,261
+rows) in the debug build the board runs, 3,158 of 3,161 profiler samples of a toggle were there:
+two thirds markdown, one third finding and resolving links, which no width changes.
+
+**What changed.**
+- `PageMessage` keeps its links once and its rows at the last two widths (`laid`), so the page
+  and its full screen are both held.
+- On a new width only the messages the next window can reach are laid out (`Laying::lay_in_reach`:
+  the reader's place, the hand they are on, the foot). The rest stand in with the rows they have
+  (`Composed.loose`), off screen. The page at rest lays them out 8 ms a frame (`lay_ahead`), so a
+  key waits for one slice at most.
+- A window that comes on one is drawn again with it laid out, before the frame is seen
+  (`want_loose`, `full::draw_laid`), and so is a window to each side: `PageUp` counts rows, and
+  rows of the other width landed it a few lines off.
+- The place is kept as when earlier history lands (`restore_window`); `visit_reads` moves with it.
+- A resize goes the same road. The slide, its 180 ms and every golden are as they were.
+
+| First frame after `tab`, ms | before | after |
+|---|---|---|
+| idle, in / out | 734 / 737 | 17 / 14 |
+| agent working, in / out | 750–830 / 764–808 | 30 / 15–16 |
+
+"Working" is a live pane and words landing before every frame, which joins the document twice on
+the way in. Later frames of the slide were 2 ms and are. Written through `quiet.rs` (46 KB for the
+first three frames) a frame is 3–5 ms more. What is left is joining 27,261 rows, ~14 ms.
+
+**Refuted.** The double `draw_page` of the first frame, the `shot` clone, the per-cell ink mix, the
+event loop's wait, the slide's late clock and the live pane's resize (its reader's thread): 2 ms
+together. Laying out the other width in advance on a thread: it pays for every page opened, and a
+`tab` soon after opening still waits.
+
+**Not changed.** The page's first frame lays out every message held by then (0.7 s here if all
+of them were).
+
+**Checks.** `cargo ut` green, then the TUI suite again after the last code change. New tests in
+`ui/tests/full_page_speed.rs`: a count of what one toggle lays out, and pages half laid out read
+against whole ones key by key, words landing between; each red with its guard taken out.
+`slow_tmux_e2e::` 4 of 4. The timing harness is there too, `time_tab_on_a_transcript`, ignored.
+Not run: a hand-driven board; the person drives the TUI. A TUI-only diff: no suite after merge.

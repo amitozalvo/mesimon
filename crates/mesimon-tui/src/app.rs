@@ -2169,6 +2169,11 @@ pub(crate) struct Composed {
     /// (T-1837): never a cache hit, and the stand-in for its message once
     /// the conversation is laid out.
     pub pending: Option<String>,
+    /// The messages, by their place in `starts`, whose rows are another
+    /// width's (T-2073): out of the window, laid out as the page rests.
+    pub loose: Vec<usize>,
+    /// How many of `loose`, from its first, are still to lay out.
+    pub loose_left: usize,
 }
 
 /// What a conversation's first read came to on the page (T-1837).
@@ -2271,21 +2276,52 @@ impl Composed {
 /// to end, so a conversation of hundreds re-renders only the one message
 /// that grew.
 pub(crate) struct PageMessage {
-    /// What it was laid out from: its words' size or hash, the width, the
+    /// What it says, whatever its width: its words' size or hash, the
     /// flavor, and which conversation it is (`Transcript::generation`).
-    pub stamp: (usize, usize, crate::theme::Flavor, u64),
-    pub rows: std::rc::Rc<Vec<ratatui::text::Line<'static>>>,
+    pub stamp: (usize, crate::theme::Flavor, u64),
     pub links: std::rc::Rc<TranscriptLinks>,
-    /// Each link's row within `rows` (`None` when on `message_head`).
-    pub link_rows: Vec<Option<usize>>,
     /// Optional worker ticket scope for each link (for bare PR/MR refs in crown wakes).
     pub link_scopes: Vec<Option<ulid::Ulid>>,
-    /// The keys `rows`' ticket marks name, by place (T-1576).
-    pub keys: std::rc::Rc<Vec<crate::rich::MarkedLink>>,
+    /// Its rows at the last two widths it was laid out at, the latest
+    /// first, never empty: the page and its full screen (T-2073).
+    pub laid: Vec<LaidMessage>,
     /// Every ticket key the message was laid out against (`want_key` saw
     /// them): a key found or moved since lays out these messages again,
     /// and only these (T-1837).
     pub names: Vec<String>,
+}
+
+/// What a message's rows depend on besides its words: the conversation's
+/// width, its own words' and how much of a raised hand is shown.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct LaidAt {
+    pub width: usize,
+    pub body_width: usize,
+    pub fold: Option<crate::ui::Fold>,
+}
+
+/// A message's rows at one width.
+pub(crate) struct LaidMessage {
+    pub at: LaidAt,
+    pub rows: std::rc::Rc<Vec<ratatui::text::Line<'static>>>,
+    /// Each link's row within `rows` (`None` when on `message_head`).
+    pub link_rows: Vec<Option<usize>>,
+    /// The keys `rows`' ticket marks name, by place (T-1576).
+    pub keys: std::rc::Rc<Vec<crate::rich::MarkedLink>>,
+}
+
+impl PageMessage {
+    /// Whether its rows at `at` are held; they are the latest from here.
+    pub(crate) fn turn_to(&mut self, at: LaidAt) -> bool {
+        let Some(i) = self.laid.iter().position(|l| l.at == at) else { return false };
+        self.laid.swap(0, i);
+        true
+    }
+
+    pub(crate) fn hold(&mut self, laid: LaidMessage) {
+        self.laid.insert(0, laid);
+        self.laid.truncate(2);
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3309,6 +3345,12 @@ pub struct App {
     pub(crate) page_open_gate: Option<std::sync::Arc<std::sync::RwLock<()>>>,
     /// Each held message's rendered rows and links, by its session and key.
     pub page_messages: std::cell::RefCell<PageMessages>,
+    /// The messages the window just drawn found `loose` (T-2073): the page
+    /// is drawn again with them laid out, before anyone sees it.
+    pub(crate) page_wants: std::cell::RefCell<std::collections::HashSet<(u64, usize)>>,
+    /// How long one frame at rest lays out `loose` messages ahead of the
+    /// reader: a key pressed meanwhile waits for no more than this.
+    pub(crate) page_ahead: Duration,
     /// Each session's conversation as last laid out, whole: a draw that
     /// changes nothing it depends on takes it as it is.
     pub page_composed: std::cell::RefCell<std::collections::HashMap<uuid::Uuid, Composed>>,
@@ -4016,6 +4058,8 @@ impl App {
             #[cfg(test)]
             page_open_gate: None,
             page_messages: std::cell::RefCell::new(std::collections::HashMap::new()),
+            page_wants: std::cell::RefCell::default(),
+            page_ahead: Duration::from_millis(8),
             page_composed: std::cell::RefCell::new(std::collections::HashMap::new()),
             page_arrive: std::cell::RefCell::new(crate::arrive::Arrive::default()),
             page_doc: std::cell::RefCell::new(None),

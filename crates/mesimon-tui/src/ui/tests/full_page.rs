@@ -6,14 +6,19 @@ use super::phase2_answers::*;
 use super::*;
 use ratatui::crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 
-const WIDE: (u16, u16) = (150, 40);
-const LONG: &str = "The spring sheet came back with the margins one millimetre short on the left, so I moved every plate and measured the whole signature again before writing this down for the printer.";
+pub(super) const WIDE: (u16, u16) = (150, 40);
+pub(super) const LONG: &str = "The spring sheet came back with the margins one millimetre short on the left, so I moved every plate and measured the whole signature again before writing this down for the printer.";
 const URL: &str = "https://portal.example.com/vendors/forms/submissions/quarterly/2026/spring-portfolio/plates/left-margin/measurements/second-pass/signature-04";
 const THIRD: &str = "Which cover stock?";
 
 /// One conversation with three hands waiting, `gap` lines of talk between
 /// them, and a hand another session of the ticket raised.
 fn talk(name: &str, gap: usize) -> Board {
+    talk_of(name, gap, "is on the wall.").0
+}
+
+/// `talk` with each line of talk ending in `tail`, and its transcript.
+pub(super) fn talk_of(name: &str, gap: usize, tail: &str) -> (Board, std::path::PathBuf) {
     let mut lines = vec![agy_prompt(0, T1 - 9000, "Print the winter catalogue")];
     let say = |lines: &mut Vec<serde_json::Value>, words: String| {
         let i = lines.len();
@@ -24,7 +29,7 @@ fn talk(name: &str, gap: usize) -> Board {
     for (n, reason) in [PAPER, RUN, THIRD].into_iter().enumerate() {
         say(&mut lines, format!("Part {n}. {LONG}"));
         for i in 0..gap {
-            say(&mut lines, format!("Proof {n}-{i} is on the wall."));
+            say(&mut lines, format!("Proof {n}-{i} {tail}"));
         }
         let i = lines.len();
         raised.push(T1 + 1000 * i as u64);
@@ -32,7 +37,7 @@ fn talk(name: &str, gap: usize) -> Board {
     }
     say(&mut lines, format!("Last part. {LONG}"));
     for i in 0..gap {
-        say(&mut lines, format!("Proof 3-{i} is on the wall."));
+        say(&mut lines, format!("Proof 3-{i} {tail}"));
     }
     say(&mut lines, format!("The sheet: {URL}"));
     let jsonl: String = lines.iter().map(|l| format!("{l}\n")).collect();
@@ -49,7 +54,7 @@ fn talk(name: &str, gap: usize) -> Board {
     let rec = board.sessions.iter_mut().find(|s| s.id == uuid_n(51)).unwrap();
     rec.transcript_path = Some(path.display().to_string());
     board.sessions.push(session(52, ulid_n(5), SessionKind::Claude, SessionState::Running));
-    board
+    (board, path)
 }
 
 fn page(name: &str, gap: usize, size: (u16, u16)) -> Page {
@@ -61,7 +66,7 @@ fn page(name: &str, gap: usize, size: (u16, u16)) -> Page {
 }
 
 /// A frame past every motion.
-fn rest(p: &mut Page) -> Vec<String> {
+pub(super) fn rest(p: &mut Page) -> Vec<String> {
     // A slide's clock starts with its first frame.
     p.frame();
     settle_preview(&mut p.app);
@@ -73,7 +78,7 @@ fn lit(p: &Page) -> Option<String> {
 }
 
 /// The cursor on the session whose conversation has the hands.
-fn on_session(p: &mut Page) {
+pub(super) fn on_session(p: &mut Page) {
     select_first_session(&mut p.app);
     p.frame();
 }

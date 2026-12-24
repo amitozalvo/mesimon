@@ -3913,105 +3913,145 @@ fn shift_doc(app: &App, key: u64, sp: crate::app::hand_answers::Spliced) {
     }
 }
 
-/// The conversation's messages, laid out: `conversation` without the
-/// thinking block. `None` while no message is held.
-fn conversation_body(
-    app: &App,
-    rec: &mesimon_core::board::SessionRecord,
+/// Lays out a conversation's messages at one width, for `conversation_body`
+/// and, ahead of the reader, `lay_ahead`.
+struct Laying<'a> {
+    app: &'a App,
+    rec: &'a mesimon_core::board::SessionRecord,
+    t: &'a crate::transcript::Transcript,
     width: usize,
-) -> Option<(u64, Rc<Vec<Line<'static>>>)> {
-    use mesimon_core::mesophon::RowKind;
-    let t = app.page_transcripts.get(&rec.id)?;
-    if width < 8 {
-        return None;
+    prompt_width: usize,
+    /// The hand the person is on: selected, or lit.
+    picked: Option<String>,
+    reading: Option<String>,
+}
+
+impl<'a> Laying<'a> {
+    fn new(
+        app: &'a App,
+        rec: &'a mesimon_core::board::SessionRecord,
+        width: usize,
+    ) -> Option<Self> {
+        let t = app.page_transcripts.get(&rec.id)?;
+        // The side-by-side preview already budgets a spare cell after the text
+        // and gutter. Reserve that cell before wrapping prompts under the rail.
+        let prompt_width = width - usize::from(!app.page_zone.get());
+        // The lit hand (T-1607, T-1633): the cursor's open hand, whatever its
+        // shape, or the one closed under the person's words.
+        let picked = app.selected_hand(rec.ticket).map(str::to_string);
+        let picked = picked.or_else(|| app.lit_hand().map(|h| h.id.clone()));
+        let reading = app.reading_hand(rec.ticket);
+        Some(Laying { app, rec, t, width, prompt_width, picked, reading })
     }
-    let messages = t.messages();
-    let first = messages.first()?;
-    let theme = &app.theme;
-    let flavor = theme.flavor;
-    // The side-by-side preview already budgets a spare cell after the text
-    // and gutter. Reserve that cell before wrapping prompts under the rail.
-    let prompt_width = width - usize::from(!app.page_zone.get());
-    // The pager's key: the session — steady while messages land at the end
-    // and while the transcript's earlier pages land at the top, so a page
-    // back into the conversation is neither thrown to its foot nor
-    // restarted (T-1143: a long conversation's earlier pages land one by
-    // one for seconds after the page opens).
-    let key = conversation_key(rec.id);
-    let owner = app.page_link_owner();
-    let selected = app
-        .page_link
-        .borrow()
-        .as_ref()
-        .filter(|(of, _)| Some(*of) == owner && *of == rec.id)
-        .map(|(_, at)| *at);
-    // The draw cache's key: everything a row depends on, and the minute,
-    // for the heads' clocks.
-    let now = mesimon_core::clock::now_ms();
-    let last = messages.last().map(|m| (m.key, t.text(m).len(), m.steps));
-    let picked = app.selected_hand(rec.ticket).map(str::to_string);
-    // The lit hand (T-1607, T-1633): the cursor's open hand, whatever its
-    // shape, or the one closed under the person's words.
-    let lit = app.lit_hand().cloned();
-    let picked = picked.or_else(|| lit.as_ref().map(|h| h.id.clone()));
-    let reading = app.reading_hand(rec.ticket);
-    // How much of each typed ask is laid (T-1786): the reason alone, or the
-    // rows the room leaves the one the person is on.
-    let conv_rows = |s: &str| {
-        crate::rich::render_all(&crate::peek::reply_source(s), width, theme, Newline::Break)
-    };
-    let fold_of = |h: &crate::transcript::PersonHand| {
-        let on = [&picked, &reading].into_iter().any(|id| id.as_deref() == Some(h.id.as_str()));
-        hand_fold(app, h, on, width, &conv_rows)
-    };
-    let folds: Vec<_> = t.person_hands().iter().map(fold_of).collect();
-    let stamp = crate::text::hash64((
-        (key, &folds, t.generation()),
-        prompt_width,
-        messages.len(),
-        last,
-        t.hand(),
-        t.person_hands(),
-        &picked,
-        answers::lit_stamp(app, picked.as_deref()),
-        app.board.ticket(rec.ticket).map(|t| {
-            t.open_hands.iter().map(|h| (h.id.as_str(), h.status.as_str())).collect::<Vec<_>>()
-        }),
-        t.acts_stamp(),
-        // A proposal's closing line names where it is applied (T-1573 S3).
-        {
-            let mut e: Vec<&String> = app.proposals.elsewhere.iter().collect();
-            e.sort();
-            e
-        },
-        now / 60_000,
-    ));
-    // Laid out already for all of that: as it is (the session's own
-    // entry, so a note read in between evicts nothing).
-    if let Some(c) = app.page_composed.borrow().get(&rec.id) {
-        if c.pending.is_none()
-            && c.stamp == stamp
-            && c.width == width
-            && c.flavor == flavor
-            && c.selected == selected
-        {
-            *app.page_doc.borrow_mut() = Some(c.doc.clone());
-            if !c.lit_tail.is_empty() {
-                app.answers.tail.replace(Rc::clone(&c.lit_tail));
-            }
-            return Some((key, Rc::clone(&c.rows)));
+
+    fn on(&self, h: &crate::transcript::PersonHand) -> bool {
+        [&self.picked, &self.reading].into_iter().any(|id| id.as_deref() == Some(h.id.as_str()))
+    }
+
+    /// How much of each typed ask is laid (T-1786): the reason alone, or the
+    /// rows the room leaves the one the person is on.
+    fn fold(&self, h: &crate::transcript::PersonHand) -> Option<hand_words::Fold> {
+        let conv_rows = |s: &str| {
+            let clean = crate::peek::reply_source(s);
+            crate::rich::render_all(&clean, self.width, &self.app.theme, Newline::Break)
+        };
+        hand_fold(self.app, h, self.on(h), self.width, &conv_rows)
+    }
+
+    fn at(&self, m: &crate::transcript::Message) -> crate::app::LaidAt {
+        crate::app::LaidAt {
+            width: self.width,
+            body_width: if m.by_person() { self.prompt_width } else { self.width },
+            fold: self.t.person_hand(m).and_then(|h| self.fold(h)),
         }
     }
-    // A message's body rows and cause line as the zone draws them: in the
-    // message's ink, behind the gutter, a person's on the raised surface,
-    // marked together under one `MarkedLink` table.
-    let finish = |m: &crate::transcript::Message,
-                  text: &str,
-                  body_width: usize,
-                  newline: Newline,
-                  fold: Option<hand_words::Fold>,
-                  selected_found: Option<&mesimon_core::links::Found>|
-     -> (Vec<Line<'static>>, Vec<crate::rich::MarkedLink>) {
+
+    /// `m` held for its words, and whether its rows are this width's. Held
+    /// at another width alone it is laid out again only if `now`; else
+    /// those rows stand in for it. Its links are read once, for any width.
+    fn hold(
+        &self,
+        cache: &mut crate::app::PageMessages,
+        m: &crate::transcript::Message,
+        now: bool,
+    ) -> bool {
+        let text = self.t.text(m);
+        // A hand's words change in place when it is raised again, and a
+        // prompt's head when the crown's act that carried it lands. A typed
+        // ask's fields are stamped apart: a line moved from its `why` to its
+        // link joins to the same text and draws differently (T-1786).
+        let parts = self.t.person_hand(m).and_then(|h| h.parts.as_ref());
+        let size = match (m.hand, &m.crown) {
+            (Some(raise), _) => crate::text::hash64((text, parts, raise)) as usize,
+            (None, Some(c)) => crate::text::hash64((text, c)) as usize,
+            (None, None) => text.len(),
+        };
+        let stamp = (size, self.app.theme.flavor, self.t.generation());
+        let at = self.at(m);
+        let id = (self.rec.id, m.key);
+        if let Some(e) = cache.get_mut(&id).filter(|e| e.stamp == stamp) {
+            if e.turn_to(at) {
+                return true;
+            }
+            if now {
+                let laid = self.lay(m, at, &e.links);
+                e.hold(laid);
+            }
+            return now;
+        }
+        let ((laid, links, link_scopes), names) = self.app.noting_keys(|| {
+            let scoped = crate::transcript::message_scoped_links(self.t, m);
+            let is_file = std::path::Path::is_file;
+            let (links, scopes) = self.app.resolve_scoped_links(self.rec.ticket, &scoped, is_file);
+            (self.lay(m, at, &links), links, scopes)
+        });
+        let links = Rc::new(links);
+        cache.insert(
+            id,
+            crate::app::PageMessage { stamp, links, link_scopes, laid: vec![laid], names },
+        );
+        true
+    }
+
+    fn lay(
+        &self,
+        m: &crate::transcript::Message,
+        at: crate::app::LaidAt,
+        links: &crate::app::TranscriptLinks,
+    ) -> crate::app::LaidMessage {
+        let (rows, keys) = self.rows(m, at, None);
+        let head_target = m.crown.as_ref().and_then(|c| c.target_key.as_deref());
+        let on_head = |source: &mesimon_core::links::Found| {
+            head_target
+                .is_some_and(|k| *source == mesimon_core::links::Found::Ticket(k.to_string()))
+        };
+        let link_rows = links
+            .iter()
+            .enumerate()
+            .map(|(j, (source, _))| {
+                (j > 0 || !on_head(source)).then(|| row_of(&rows, &source.spelling()))
+            })
+            .collect();
+        crate::app::LaidMessage { at, rows: Rc::new(rows), link_rows, keys: Rc::new(keys) }
+    }
+
+    /// A message's body rows and cause line as the zone draws them: in the
+    /// message's ink, behind the gutter, a person's on the raised surface,
+    /// marked together under one `MarkedLink` table.
+    fn rows(
+        &self,
+        m: &crate::transcript::Message,
+        at: crate::app::LaidAt,
+        selected_found: Option<&mesimon_core::links::Found>,
+    ) -> (Vec<Line<'static>>, Vec<crate::rich::MarkedLink>) {
+        use mesimon_core::mesophon::RowKind;
+        let Laying { app, t, .. } = *self;
+        let crate::app::LaidAt { width, body_width, fold } = at;
+        let (theme, text) = (&app.theme, t.text(m));
+        // A typed ask's question, reason and link are a line each (T-1607).
+        let typed = t.person_hand(m).is_some_and(|h| h.typed);
+        let newline =
+            if m.kind == RowKind::Prompt || typed { Newline::Break } else { Newline::Space };
         crate::rich::with_marking(|| {
             // A typed ask lays its own words and inks (T-1786).
             let gone_parts = t.person_hand(m).and_then(|h| gone_parts(app, h));
@@ -4068,7 +4108,179 @@ fn conversation_body(
                 .chain(cause.map(guttered))
                 .collect()
         })
+    }
+
+    /// The messages whose rows the next window can show, laid out: around
+    /// the reader's place, the hand they are on, the foot (whose words the
+    /// live pane's are read against) and whatever the last window wanted.
+    fn lay_in_reach(&self, cache: &mut crate::app::PageMessages, key: u64) {
+        let messages = self.t.messages();
+        let pager = &self.app.preview;
+        let mut anchors = self.app.page_wants.take();
+        if let Some(c) = self.app.page_composed.borrow().get(&self.rec.id) {
+            let head = |id: &Option<String>| {
+                let id = id.as_deref()?;
+                c.heads.iter().find(|(h, _)| h == id).map(|(_, run)| run.start)
+            };
+            let window = pager.request.get().filter(|(k, _)| *k == key).map(|(_, at)| at);
+            let rows = [window, head(&self.picked), head(&self.reading)];
+            anchors.extend(rows.into_iter().flatten().filter_map(|row| Some(c.place(row)?.0)));
+        }
+        // The window and one more on each side (`want_loose`), wherever in it
+        // the anchor stands.
+        let window = pager.drawn_rows(key).map_or(0, |rows| rows.len()).max(WINDOW_ROWS);
+        let side = 2 * window + 10;
+        let mut reach = |among: &mut dyn Iterator<Item = &crate::transcript::Message>, rows| {
+            let mut laid = 0;
+            for m in among {
+                if laid >= rows {
+                    break;
+                }
+                self.hold(cache, m, true);
+                laid += cache[&(self.rec.id, m.key)].laid[0].rows.len() + 2;
+            }
+        };
+        reach(&mut messages.iter().rev(), side.max(SAID_ROWS));
+        if anchors.is_empty() {
+            return;
+        }
+        for (i, _) in messages.iter().enumerate().filter(|(_, m)| anchors.contains(&m.key)) {
+            reach(&mut messages[i..].iter(), side);
+            reach(&mut messages[..i].iter().rev(), side);
+        }
+    }
+}
+
+/// The least rows a window is taken to have.
+const WINDOW_ROWS: usize = 40;
+
+/// The page at rest lays out a slice of the messages that stand in the
+/// conversation at another width (T-2073), the newest first, and books the
+/// next frame for the rest. Nothing on screen depends on them.
+pub(super) fn lay_ahead(app: &App) {
+    let Some(rec) = app.preview_session().filter(|_| !app.fast_frames()) else { return };
+    let next = || {
+        let mut composed = app.page_composed.borrow_mut();
+        let c = composed.get_mut(&rec.id).filter(|c| c.loose_left > 0)?;
+        c.loose_left -= 1;
+        if c.loose_left == 0 {
+            c.stamp = 0;
+        }
+        let i = c.loose[c.loose_left];
+        Some((i, c.starts[i].0))
     };
+    let left = || app.page_composed.borrow().get(&rec.id).map(|c| (c.width, c.loose_left));
+    let Some((width, 1..)) = left() else { return };
+    let Some(laying) = Laying::new(app, rec, width) else { return };
+    let since = std::time::Instant::now();
+    while since.elapsed() < app.page_ahead {
+        let Some((i, key)) = next() else { break };
+        if let Some(m) = laying.t.messages().get(i).filter(|m| m.key == key) {
+            laying.hold(&mut app.page_messages.borrow_mut(), m, true);
+        }
+    }
+    crate::frame_clock::after_ms(1);
+}
+
+/// The window drew `visible` rows of the document under `key`: the messages
+/// that stand in at another width are wanted (T-2073), there and a window
+/// to each side, so a page turn counts the rows it will show.
+fn want_loose(app: &App, key: Option<u64>, visible: &std::ops::Range<usize>) {
+    let mut composed = app.page_composed.borrow_mut();
+    let shown = |c: &&mut crate::app::Composed| Some(c.doc.key) == key && !c.loose.is_empty();
+    let Some(c) = composed.values_mut().find(shown) else { return };
+    // The open hand's rows push the conversation's down.
+    let sp = app.answers.spliced.get().filter(|sp| Some(sp.key) == key);
+    let own = |row: usize| match sp {
+        Some(sp) if row >= sp.at + sp.inserted => row - sp.inserted + sp.removed,
+        Some(sp) => row.min(sp.at),
+        None => row,
+    };
+    let (from, to) = (own(visible.start), own(visible.end));
+    let (from, to) = (from.saturating_sub(visible.len()), to + visible.len());
+    let first = c.starts.partition_point(|(_, start)| *start <= from).saturating_sub(1);
+    let end = c.starts.partition_point(|(_, start)| *start < to);
+    let within = c.loose.iter().filter(|i| (first..end).contains(i));
+    let wanted: Vec<_> = within.map(|i| c.starts[*i].0).collect();
+    if !wanted.is_empty() {
+        c.stamp = 0;
+        app.page_wants.borrow_mut().extend(wanted);
+    }
+}
+
+/// The conversation's messages, laid out: `conversation` without the
+/// thinking block. `None` while no message is held.
+fn conversation_body(
+    app: &App,
+    rec: &mesimon_core::board::SessionRecord,
+    width: usize,
+) -> Option<(u64, Rc<Vec<Line<'static>>>)> {
+    if width < 8 {
+        return None;
+    }
+    let laying = Laying::new(app, rec, width)?;
+    let t = laying.t;
+    let messages = t.messages();
+    let first = messages.first()?;
+    let theme = &app.theme;
+    let flavor = theme.flavor;
+    // The pager's key: the session — steady while messages land at the end
+    // and while the transcript's earlier pages land at the top, so a page
+    // back into the conversation is neither thrown to its foot nor
+    // restarted (T-1143: a long conversation's earlier pages land one by
+    // one for seconds after the page opens).
+    let key = conversation_key(rec.id);
+    let owner = app.page_link_owner();
+    let selected = app
+        .page_link
+        .borrow()
+        .as_ref()
+        .filter(|(of, _)| Some(*of) == owner && *of == rec.id)
+        .map(|(_, at)| *at);
+    // The draw cache's key: everything a row depends on, and the minute,
+    // for the heads' clocks.
+    let now = mesimon_core::clock::now_ms();
+    let last = messages.last().map(|m| (m.key, t.text(m).len(), m.steps));
+    let picked = laying.picked.clone();
+    let lit = app.lit_hand().cloned();
+    let folds: Vec<_> = t.person_hands().iter().map(|h| laying.fold(h)).collect();
+    let stamp = crate::text::hash64((
+        (key, &folds, t.generation()),
+        laying.prompt_width,
+        messages.len(),
+        last,
+        t.hand(),
+        t.person_hands(),
+        &picked,
+        answers::lit_stamp(app, picked.as_deref()),
+        app.board.ticket(rec.ticket).map(|t| {
+            t.open_hands.iter().map(|h| (h.id.as_str(), h.status.as_str())).collect::<Vec<_>>()
+        }),
+        t.acts_stamp(),
+        // A proposal's closing line names where it is applied (T-1573 S3).
+        {
+            let mut e: Vec<&String> = app.proposals.elsewhere.iter().collect();
+            e.sort();
+            e
+        },
+        now / 60_000,
+    ));
+    // Laid out already for all of that: as it is (the session's own
+    // entry, so a note read in between evicts nothing).
+    if let Some(c) = app.page_composed.borrow().get(&rec.id) {
+        if c.pending.is_none()
+            && c.stamp == stamp
+            && c.width == width
+            && c.flavor == flavor
+            && c.selected == selected
+        {
+            *app.page_doc.borrow_mut() = Some(c.doc.clone());
+            if !c.lit_tail.is_empty() {
+                app.answers.tail.replace(Rc::clone(&c.lit_tail));
+            }
+            return Some((key, Rc::clone(&c.rows)));
+        }
+    }
     let mut rows: Vec<Line<'static>> = Vec::new();
     let mut links: Vec<crate::app::PageLink> = Vec::new();
     let mut tables: Vec<Rc<Vec<crate::rich::MarkedLink>>> = Vec::new();
@@ -4078,64 +4290,26 @@ fn conversation_body(
     let mut focus: Option<std::ops::Range<usize>> = None;
     let mut lit_tail = Rc::new(Vec::new());
     let mut cache = app.page_messages.borrow_mut();
+    laying.lay_in_reach(&mut cache, key);
+    let mut loose = Vec::new();
     let mut selected = selected;
-    for m in messages {
-        // A typed ask's question, reason and link are a line each (T-1607).
-        let typed = t.person_hand(m).is_some_and(|h| h.typed);
-        let newline =
-            if m.kind == RowKind::Prompt || typed { Newline::Break } else { Newline::Space };
-        let text = t.text(m);
-        let fold = t.person_hand(m).and_then(fold_of);
-        // A hand's words change in place when it is raised again, and a
-        // prompt's head when the crown's act that carried it lands. A typed
-        // ask's fields are stamped apart: a line moved from its `why` to its
-        // link joins to the same text and draws differently (T-1786).
-        let parts = t.person_hand(m).and_then(|h| h.parts.as_ref());
-        let size = match (m.hand, &m.crown) {
-            (Some(raise), _) => crate::text::hash64((text, parts, raise, fold)) as usize,
-            (None, Some(c)) => crate::text::hash64((text, c)) as usize,
-            (None, None) => text.len(),
-        };
-        let body_width = if m.by_person() { prompt_width } else { width };
-        let stamp = (size, body_width, flavor, t.generation());
-        if !cache.get(&(rec.id, m.key)).is_some_and(|e| e.stamp == stamp) {
-            let (((finished, keys), (found, link_scopes)), names) = app.noting_keys(|| {
-                let laid = finish(m, text, body_width, newline, fold, None);
-                let scoped = crate::transcript::message_scoped_links(t, m);
-                (laid, app.resolve_scoped_links(rec.ticket, &scoped, std::path::Path::is_file))
-            });
-            let head_target = m.crown.as_ref().and_then(|c| c.target_key.as_deref());
-            let link_rows = found
-                .iter()
-                .enumerate()
-                .map(|(j, (source, _))| {
-                    if j == 0
-                        && head_target.is_some_and(|k| {
-                            *source == mesimon_core::links::Found::Ticket(k.to_string())
-                        })
-                    {
-                        None
-                    } else {
-                        Some(row_of(&finished, &source.spelling()))
-                    }
-                })
-                .collect();
-            cache.insert(
-                (rec.id, m.key),
-                crate::app::PageMessage {
-                    stamp,
-                    rows: Rc::new(finished),
-                    links: Rc::new(found),
-                    link_rows,
-                    link_scopes,
-                    keys: Rc::new(keys),
-                    names,
-                },
-            );
+    for (i, m) in messages.iter().enumerate() {
+        let hand = t.person_hand(m);
+        let fold = hand.and_then(|h| laying.fold(h));
+        let parts = hand.and_then(|h| h.parts.as_ref());
+        let mut fits = laying.hold(&mut cache, m, hand.is_some_and(|h| laying.on(h)));
+        if selected.is_none() {
+            let links = Rc::clone(&cache[&(rec.id, m.key)].links);
+            selected = app.restore_page_pr_pick(rec.id, m.key, &links);
+        }
+        if !fits && selected.is_some_and(|(of, _)| of == m.key) {
+            fits = laying.hold(&mut cache, m, true);
+        }
+        if !fits {
+            loose.push(i);
         }
         let entry = &cache[&(rec.id, m.key)];
-        selected = selected.or_else(|| app.restore_page_pr_pick(rec.id, m.key, &entry.links));
-        let hand = t.person_hand(m);
+        let laid = &entry.laid[0];
         if let Some(h) = hand {
             heads.push((h.id.clone(), rows.len()..rows.len()));
         }
@@ -4198,7 +4372,7 @@ fn conversation_body(
             if !is_page_stop(source) {
                 continue;
             }
-            let row = match entry.link_rows.get(j).copied().flatten() {
+            let row = match laid.link_rows.get(j).copied().flatten() {
                 Some(r) => body_at + r,
                 None => head_at,
             };
@@ -4216,13 +4390,13 @@ fn conversation_body(
         let table = tables.len() as u32;
         match source {
             Some(sel) => {
-                let (finished, marked) = finish(m, text, body_width, newline, fold, Some(sel));
+                let (finished, marked) = laying.rows(m, laid.at, Some(sel));
                 tables.push(Rc::new(marked));
                 rows.extend(finished);
             }
             None => {
-                tables.push(Rc::clone(&entry.keys));
-                rows.extend(entry.rows.iter().cloned());
+                tables.push(Rc::clone(&laid.keys));
+                rows.extend(laid.rows.iter().cloned());
             }
         }
         // A folded setup proposal's closing line (T-1573 S3).
@@ -4304,6 +4478,8 @@ fn conversation_body(
         starts: Rc::new(starts),
         lit_tail: Rc::clone(&lit_tail),
         pending: None,
+        loose_left: loose.len(),
+        loose,
     };
     let mut composed = app.page_composed.borrow_mut();
     // The hand drawn alone while this conversation was read (T-1837)
@@ -4332,6 +4508,8 @@ fn conversation_body(
                 heads: Rc::clone(&old.heads),
                 lit_tail: Rc::clone(&old.lit_tail),
                 pending: None,
+                loose: Vec::new(),
+                loose_left: 0,
             }
         },
     );
@@ -4346,6 +4524,12 @@ fn conversation_body(
                 |row| layout.restored_row(old, row),
             );
             layout.restore_window(old, &app.preview);
+            // Where the hands read this visit were left moves with it.
+            for (of, at, _) in app.visit_reads.borrow_mut().values_mut() {
+                if *of == key {
+                    *at = layout.restored_row(old, *at).unwrap_or(*at);
+                }
+            }
         } else if old.width != width {
             // Wrapped again: the words the window began on stay on its top
             // row (T-2029).
@@ -4862,6 +5046,8 @@ fn due_hand_rows(
             starts: Rc::new(vec![(message, 0)]),
             lit_tail: Rc::default(),
             pending: Some(hand.id.clone()),
+            loose: Vec::new(),
+            loose_left: 0,
         },
     );
     rows
@@ -5990,6 +6176,7 @@ fn shown_rows(
     rows: &[Line<'static>],
     visible: std::ops::Range<usize>,
 ) -> Vec<Line<'static>> {
+    want_loose(app, key, &visible);
     let at = visible.start;
     let mut shown = rows[visible].to_vec();
     // The page's conversation: the rows shown, and only they, gathered into

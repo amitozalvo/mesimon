@@ -637,12 +637,10 @@ mod tests {
         app.page_messages.borrow_mut().insert(
             (session, message),
             super::super::PageMessage {
-                stamp: (1, 1, Flavor::Graphite, 0),
-                rows: Rc::default(),
+                stamp: (1, Flavor::Graphite, 0),
                 links: Rc::default(),
-                link_rows: Vec::new(),
                 link_scopes: Vec::new(),
-                keys: Rc::default(),
+                laid: Vec::new(),
                 names: Vec::new(),
             },
         );
