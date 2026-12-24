@@ -71339,6 +71339,8 @@ of them were).
 against whole ones key by key, words landing between; each red with its guard taken out.
 `slow_tmux_e2e::` 4 of 4. The timing harness is there too, `time_tab_on_a_transcript`, ignored.
 Not run: a hand-driven board; the person drives the TUI. A TUI-only diff: no suite after merge.
+Its three page tests then failed under a parallel run: a fixture drew its first frame before or
+after the transcript's thread was done, and a hand keeps the row it was first seen on. Now after.
 ## An assistant connected on one board is one press on another board of the same Mac (T-2072, 2026-12-24)
 
 - **Decided by the person** on a proposal (two revisions, the second after a cold cross-family

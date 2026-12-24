@@ -118,6 +118,8 @@ fn qa_page(size: (u16, u16)) -> (Page, Proposal) {
 }
 
 fn golden_of(name: &str, p: &Page) {
+    // The shin in its first pose, however long the keys before this took.
+    p.app.creature_clock.set(None);
     golden(&format!("person_hands/change_{name}_{}x{}", p.size.0, p.size.1), &p.lines());
 }
 

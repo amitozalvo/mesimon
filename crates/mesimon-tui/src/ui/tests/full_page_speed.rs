@@ -12,16 +12,24 @@ use std::time::{Duration, Instant};
 fn long(name: &str, size: (u16, u16), ahead: bool) -> (Page, std::path::PathBuf) {
     set_clock(0);
     let (board, path) = talk_of(&format!("speed-{name}-{}-{ahead}", size.0), 90, LONG);
-    let mut p = Page::new(board, size);
+    // Its earlier pages are read on a thread, and a hand stays on the row it
+    // was first seen on as they land above it: a frame drawn before the
+    // thread is done leaves the page elsewhere than one drawn after. So the
+    // page has no conversation until all 369 messages of it are held.
+    let mut unread = board.clone();
+    unread.sessions.iter_mut().for_each(|s| s.transcript_path = None);
+    let mut p = Page::new(unread, size);
     p.app.now = now;
     p.app.page_ahead = if ahead { Duration::from_secs(60) } else { Duration::ZERO };
-    // Its earlier pages land first: 369 messages.
+    p.refresh(board);
     let since = Instant::now();
     while said(&p) < 369 {
         assert!(since.elapsed() < Duration::from_secs(10), "all of it is read");
         p.app.poll_page_transcript();
         std::thread::sleep(Duration::from_millis(1));
     }
+    on_session(&mut p);
+    select_hand_from_top(&mut p.app, 0);
     p.frame();
     (p, path)
 }
@@ -102,6 +110,7 @@ fn reads_as_one_laid_out_whole(size: (u16, u16)) {
                 let (mut p, file) = long(&name, size, false);
                 let (mut whole, whole_file) = long(&name, size, true);
                 let mut stood_in = false;
+                assert_eq!(rest(&mut p), rest(&mut whole), "{size:?} walk {n}: as opened");
                 for (i, key) in [Tab].iter().chain(keys.iter()).enumerate() {
                     for q in [&mut p, &mut whole] {
                         if i == 0 && !hand {
