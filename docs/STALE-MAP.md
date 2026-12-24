@@ -71672,3 +71672,32 @@ the asker's pane, or a draft in its box, holds the answer as before, and the tic
 `sending to …` meanwhile; no card word was added. A `submit` the bridge had already taken when
 Claude Code's own queue began a turn is still held to that turn's end and reads
 `delivery_unknown` after 30 s (lowered or resent since T-2074); late credit for it is not built.
+
+## Every agy seat carries the person's saved allow rules (T-2081, 2026-12-24)
+
+**What changed.** `render_settings` in `agents/agy.rs` starts every session allow list with the
+person's saved `permissions.allow`, then adds mesimon's rules that are not already there. Before,
+a shared-checkout seat with the board's tools got mesimon's rules alone, so nothing the person had
+answered "always allow" held there. `ask` and `deny` are still never written, so agy inherits its
+own, and `~/.gemini/antigravity-cli/settings.json` is only read. A seat that gets no rule at all
+still supplies no list and inherits the saved one.
+
+**Why it was so.** It was not a boundary. T-1232 wrote its one rule without knowing that a session
+list replaces the saved one. T-1759 measured the replacement and carried the list for managed
+worktrees only. T-1848 carried it for seats without the tools and left this case as "a decision of
+its own", which the person has now made.
+
+**Measured on agy 1.6.4, no model turn.** `agy --settings '{"permissions":{"allow":
+["mcp(mesimon/*)"]}}' -p "/config"` lists that one rule and none of the saved ones, so the
+replacement still stands. The same print reads `agentMode auto` with the key unset in the person's
+settings: on such an account a column's `inherit` and `auto` launch the same mode.
+
+**What it does not do.** It reaches shared checkouts only. In a day of agy permission stops on
+another board, every stop was in a worktree, which already carried the list. "Always allow" there
+had mostly saved whole one-off commands, which no later command matches.
+
+**Checks.** `every_seat_carries_the_persons_saved_allow_rules` covers a shared checkout and a
+worktree, tools on and off, start and wake, and a rule already saved. It and the updated
+`every_seat_may_read_only_its_session_folders_git_and_keeps_its_allow_list` fail on the old code.
+`cargo ut` passed 6,455 tests and `agy_e2e` passed 82, each on its first run. No live model turn was
+run: what changed is a list in a file, and agy's reading of it is the `/config` print above.

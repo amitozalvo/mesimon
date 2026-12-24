@@ -485,17 +485,10 @@ fn render_settings(context: &LaunchContext<'_>, dir: &Path, bin: &Path, person: 
     added.extend(worktree_git_read_rules(context).into_iter().flatten().map(Value::String));
     added.extend(session_git_read_rule(dir).map(Value::String));
     if !added.is_empty() {
-        // agy replaces the saved allow list when the session supplies one.
-        // Ask and deny are inherited from agy's own settings. A managed
-        // worktree carries the saved list (T-1759), and so does a seat
-        // without the board's tools, which supplied no list before T-1848
-        // and so inherited it whole; a shared seat with them keeps T-1232's.
-        let carry = context.managed_git_worktree || context.tools.is_off();
-        let mut allow = if carry {
-            person["permissions"]["allow"].as_array().cloned().unwrap_or_default()
-        } else {
-            Vec::new()
-        };
+        // agy replaces the saved allow list when the session supplies one,
+        // so every seat's list starts with the person's own (T-2081). Ask
+        // and deny are left out: agy inherits them from its own settings.
+        let mut allow = person["permissions"]["allow"].as_array().cloned().unwrap_or_default();
         for rule in added {
             if !allow.contains(&rule) {
                 allow.push(rule);
@@ -2952,9 +2945,8 @@ mod tests {
     }
 
     /// T-1848: every seat may read its session folder's `.git` by that exact
-    /// path, the folder agy's shell starts in, while nothing is there. A seat without the board's
-    /// tools, which inherited the person's saved allow list whole, carries it
-    /// beside the rule; a shared seat with them keeps T-1232's list.
+    /// path, the folder agy's shell starts in, while nothing is there. The
+    /// person's saved allow list rides beside it, tools or none (T-2081).
     #[test]
     fn every_seat_may_read_only_its_session_folders_git_and_keeps_its_allow_list() {
         let (root, paths, tree) = bed();
@@ -2983,8 +2975,9 @@ mod tests {
             tools: AgentTools::Full.into(),
             ..context(&paths, &tree, Tier::builtin(AgentProvider::Agy))
         };
+        let with_tools = json!({"allow": ["mcp(other/*)", "command(ls)", allow_rule(), session]});
         launch_with(&tools, Some(ID), &person).unwrap();
-        assert_eq!(read_json(&settings)["permissions"], json!({"allow": [allow_rule(), session]}));
+        assert_eq!(read_json(&settings)["permissions"], with_tools);
 
         // Anything at that path, put there by the seat, gets no rule at
         // the next start or wake: a file, a folder, a link out, a dangling link.
@@ -3010,7 +3003,7 @@ mod tests {
                 launch_with(&tools, conversation, &person).unwrap();
                 assert_eq!(
                     read_json(&settings)["permissions"],
-                    json!({"allow": [allow_rule()]}),
+                    json!({"allow": ["mcp(other/*)", "command(ls)", allow_rule()]}),
                     "{shape} on {when}"
                 );
                 // No rule and no tools: no list, so the person's is inherited.
@@ -3026,13 +3019,72 @@ mod tests {
         }
         // Once the path is empty again, the rule comes back.
         launch_with(&tools, Some(ID), &person).unwrap();
-        assert_eq!(read_json(&settings)["permissions"], json!({"allow": [allow_rule(), session]}));
+        assert_eq!(read_json(&settings)["permissions"], with_tools);
 
         // Nothing but the session folder's own `.git` is named: not the
         // folder, not the seat's folder.
         let file = std::fs::read_to_string(&settings).unwrap();
         assert!(!file.contains(&format!("read_file({})\"", dir.display())), "{file}");
         assert!(!file.contains(&format!("read_file({}", tree.display())), "{file}");
+    }
+
+    /// T-2081: a session's allow list replaces the saved one, so every seat
+    /// carries the person's rules first and in order: a shared checkout or a
+    /// worktree, the board's tools on or off, a start or a wake. A rule they
+    /// already saved is not doubled, and `ask` and `deny` are never written,
+    /// which leaves agy its own.
+    #[test]
+    fn every_seat_carries_the_persons_saved_allow_rules() {
+        use crate::testrepo::{init, run};
+
+        let (_root, paths, tree) = bed();
+        init(&paths.repo_root, "file", "fixture\n");
+        run(&paths.repo_root, &["worktree", "add", "-qb", "seat", tree.to_str().unwrap()]);
+        let checkout = paths.repo_root.clone();
+        let git = format!("read_file({}/.git)", checkout.display());
+        let own = format!("read_file({}/.git)", tree.display());
+        for (managed, cwd) in [(false, &checkout), (true, &tree)] {
+            for tools in [AgentTools::Off, AgentTools::Full] {
+                let ctx = LaunchContext {
+                    managed_git_worktree: managed,
+                    tools: tools.into(),
+                    ..context(&paths, cwd, Tier::builtin(AgentProvider::Agy))
+                };
+                let mut added = Vec::new();
+                if tools != AgentTools::Off {
+                    added.push(allow_rule());
+                }
+                if managed {
+                    added.extend([git.clone(), own.clone()]);
+                }
+                added.push(session_git(&paths, ctx.session));
+                let saved = ["command(cargo test)", "mcp(other/*)", "read_file(/notes)"];
+                let carried: Vec<String> =
+                    saved.iter().map(|s| s.to_string()).chain(added.iter().cloned()).collect();
+                // The last of ours, saved by the person already, keeps their place.
+                let last = added.pop().unwrap();
+                let held: Vec<String> =
+                    [last.clone(), saved[0].into()].into_iter().chain(added).collect();
+                for conversation in [None, Some(ID)] {
+                    for (allow, want) in
+                        [(json!(saved), &carried), (json!([last, saved[0]]), &held)]
+                    {
+                        let person = json!({"permissions": {
+                            "allow": allow,
+                            "ask": ["command(git push)"],
+                            "deny": ["read_file(/protected)"],
+                        }});
+                        launch_with(&ctx, conversation, &person).unwrap();
+                        assert_eq!(
+                            read_json(&settings_file(&paths, ctx.session))["permissions"],
+                            json!({"allow": want}),
+                            "worktree {managed}, tools {tools:?}, wake {}",
+                            conversation.is_some()
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// T-1235: `ask_question` enters `Reason::Question` on `PreToolUse`, holds
