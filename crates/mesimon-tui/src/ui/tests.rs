@@ -5651,6 +5651,7 @@ fn golden_queued_start_open_120() {
         entry: 0,
         helper: None,
         boards: false,
+        delivery: None,
     }];
     app.cursor_col = 0;
     app.cursor_row = Some(0);
@@ -5679,6 +5680,7 @@ fn pending_ask(ticket: u128, waits_on: &[&str]) -> mesimon_core::command::Pendin
         entry: 0,
         helper: None,
         boards: false,
+        delivery: None,
     }
 }
 
@@ -5897,6 +5899,50 @@ fn golden_unsent_open_120() {
     );
     assert_eq!(app.board.needs_you_count(), 1, "the header counts it");
     golden("board_unsent_open_120x30", &lines);
+}
+
+/// What became of a person's words, said in three ways (T-2077): held by the
+/// agent behind its turn, sent with nothing to confirm it, and never sent.
+/// Only the last needs the person, so only it is counted and lit.
+#[test]
+fn golden_sent_words_say_which_state_they_are_in() {
+    use mesimon_core::command::{Pending, DELIVERY_IN_TURN, DELIVERY_UNCONFIRMED};
+    for (delivery, says, name, needs) in [
+        (Some(DELIVERY_IN_TURN), "sent ∙ after its turn", "board_sent_in_turn_120x30", 0),
+        (Some(DELIVERY_UNCONFIRMED), "prompt unconfirmed", "board_sent_unconfirmed_120x30", 0),
+        (None, "prompt not sent", "board_prompt_unsent_120x30", 1),
+    ] {
+        let mut app = unsent_app();
+        let rec = app.board_mut().sessions.last_mut().unwrap();
+        rec.unsent = None;
+        match delivery {
+            Some(word) => {
+                app.pending = vec![Pending {
+                    text: None,
+                    in_flight: true,
+                    delivery: Some(word.into()),
+                    ..pending_ask(1, &[])
+                }]
+            }
+            None => {
+                rec.unsent =
+                    Some(mesimon_core::board::Unsent { text: "go".into(), ..Default::default() })
+            }
+        }
+        app.cursor_col = 0;
+        app.cursor_row = Some(0);
+        let lines = render(&app, 120, 30);
+        assert!(lines.iter().any(|l| l.contains(says)), "{says}:\n{}", lines.join("\n"));
+        assert_eq!(app.board.needs_you_count(), needs, "{says}");
+        assert_eq!(
+            app.pending_row(mesimon_core::seat::SeatKey::primary(ulid_n(1))).as_deref(),
+            Some(says)
+        );
+        golden(name, &lines);
+        // Nothing is going in now, so the row holds no shared checkout.
+        app.board_mut().sessions.clear();
+        assert!(!app.checkout_busy(ulid_n(1)), "{says}");
+    }
 }
 
 #[test]
@@ -6142,6 +6188,7 @@ fn golden_train_120() {
             entry: 0,
             helper: None,
             boards: false,
+            delivery: None,
         },
         mesimon_core::command::Pending {
             ticket: ulid_n(6),
@@ -6162,6 +6209,7 @@ fn golden_train_120() {
             entry: 0,
             helper: None,
             boards: false,
+            delivery: None,
         },
     ];
     app.cursor_col = 2;
@@ -6221,6 +6269,7 @@ fn golden_train_blocked_120() {
         entry: 0,
         helper: None,
         boards: false,
+        delivery: None,
     }];
     app.cursor_col = 2;
     app.cursor_row = Some(0);
@@ -6979,6 +7028,7 @@ fn train_manual_in_reach_shows_the_hold() {
         entry: 0,
         helper: None,
         boards: false,
+        delivery: None,
     };
     app.pending = vec![candidate.clone()];
     let lines = render(&app, 120, 30);
@@ -7226,6 +7276,7 @@ fn test_an_emptied_queued_ask_says_enter_drops() {
         entry: 0,
         helper: None,
         boards: false,
+        delivery: None,
     }];
     ask_field_on(&mut app, ulid_n(3), "", true, false);
     // The narrowest board there is: every column at MIN_COL.
@@ -17790,6 +17841,7 @@ fn the_crown_s_page_counts_what_is_still_to_arrive() {
         entry: 0,
         helper: None,
         boards: false,
+        delivery: None,
         ..pending_ask(3, &[])
     };
     app.pending = vec![news(&["T-12"])];
@@ -23092,6 +23144,7 @@ fn wake_board(mut b: Board) -> App {
             entry: 0,
             helper: None,
             boards: false,
+            delivery: None,
             ..pending_ask(3, &[])
         },
     ];

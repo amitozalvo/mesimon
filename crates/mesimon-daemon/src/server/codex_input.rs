@@ -585,7 +585,12 @@ impl Daemon {
                 let owed = self.drop_owed(id);
                 if unwritten {
                     if let Some(o) = owed {
-                        self.mark_unsent(id, o.unsent_source(), o.parked.or(o.sent));
+                        self.mark_unsent(
+                            id,
+                            o.unsent_source(),
+                            o.parked.or(o.sent),
+                            "its box never took it",
+                        );
                     }
                     self.wake_not_entered(id);
                     if owned {

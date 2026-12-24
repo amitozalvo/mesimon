@@ -118,6 +118,9 @@ where the check is off.
   brief again once the board is back. If it had already been given a prompt, its card says
   `brief not sent` instead, and its Shift+Enter sends it. A Codex agent's words still waiting
   for it are sent when it is next idle at its prompt.
+- A card says what became of words you sent: `sent ∙ after its turn` while the agent holds them
+  behind its running turn, `prompt unconfirmed` when they were sent and nothing says the agent
+  took them, and `prompt not sent` when they never went in. Only the last needs you.
 
 An agent's Mesimon tools can keep running across an update. The daemon keeps
 compatible replies for older tools where possible. If a call requires newer tools,

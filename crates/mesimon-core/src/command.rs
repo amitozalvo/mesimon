@@ -4836,7 +4836,18 @@ pub struct Pending {
     /// words that were not the person's. Never the person's to edit.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub boards: bool,
+    /// What is known of words already sent (T-2077), on a row that is
+    /// `in_flight`: [`DELIVERY_IN_TURN`] or [`DELIVERY_UNCONFIRMED`]. Absent
+    /// while the send is under way, and from an older daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<String>,
 }
+
+/// `Pending::delivery`: the agent's Claude Code holds the words behind the
+/// running turn.
+pub const DELIVERY_IN_TURN: &str = "in_turn";
+/// `Pending::delivery`: sent, and nothing says whether the agent took them.
+pub const DELIVERY_UNCONFIRMED: &str = "unconfirmed";
 
 fn is_zero_u64(n: &u64) -> bool {
     *n == 0

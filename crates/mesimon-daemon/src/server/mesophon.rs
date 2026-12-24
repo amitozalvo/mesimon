@@ -28386,7 +28386,7 @@ exit 1
                 if occupied {
                     assert!(b
                         .d
-                        .mark_unsent(id, UnsentSource::Person, Some(words(PERSON_X)))
+                        .mark_unsent(id, UnsentSource::Person, Some(words(PERSON_X)), "refused")
                         .is_some());
                 }
                 b.d.park(id, ticket, words(CROWN_Y), Ack::QUEUED);

@@ -118,6 +118,7 @@ impl Mint {
     }
 }
 
+mod aftermath;
 mod agy_startup;
 #[cfg(test)]
 mod arrival_tests;
@@ -234,6 +235,7 @@ fn pending_row(ticket: ulid::Ulid, action: PendingAction) -> Pending {
         news_from: Vec::new(),
         entry: 0,
         boards: false,
+        delivery: None,
     }
 }
 
@@ -929,6 +931,9 @@ pub struct Daemon {
     /// (`quiet::working_tickets`), which is what keeps a second paste out of
     /// the same checkout in the same pass.
     owed: HashMap<uuid::Uuid, Owed>,
+    /// Deliveries past their owed entry whose outcome may still be told
+    /// (T-2077, `aftermath`). Memory alone, as `owed` is.
+    aftermath: HashMap<uuid::Uuid, Vec<aftermath::Aftermath>>,
     /// A plain agy start's title, waiting for its box (T-1233): typed, never
     /// submitted, once the pane's box reads empty on a screen sampled after
     /// the epoch ms beside it (`prefill_agy_titles`). In memory only: a
@@ -2923,6 +2928,7 @@ impl Daemon {
             machines,
             async_hooks: Default::default(),
             owed: HashMap::new(),
+            aftermath: HashMap::new(),
             agy_prefills: HashMap::new(),
             queued,
             plan_accept: HashMap::new(),
@@ -3691,6 +3697,9 @@ struct Owed {
     /// withheld): until then the words are in flight to the box, and no
     /// other send takes this seat (`fill_pending`, T-1148 review).
     filled: bool,
+    /// When the fill's key went in, epoch ms: a box read empty after it has
+    /// given the words to Claude Code (`fill_left_box`, T-2077).
+    keyed_at: Option<u64>,
     ack: Ack,
     /// Why these words were sent, when that matters to the crown (T-469):
     /// its ack marks the turn that took them (`Daemon::turn_asks`). A
@@ -3956,6 +3965,7 @@ impl Owed {
             taken: false,
             fill: None,
             filled: false,
+            keyed_at: None,
             ack,
             asked: None,
             notice: false,
@@ -8630,6 +8640,7 @@ impl Daemon {
                     let words = frame.payload["prompt"]
                         .as_str()
                         .or(frame.payload["lastUserInput"].as_str());
+                    dirty |= self.aftermath_prompted(id, words);
                     let agy_wake = self.ack_agy_crown_wake(id, &frame);
                     if agy_wake.is_some() {
                         self.frame_words = words.map(str::to_owned);
@@ -9001,6 +9012,7 @@ impl Daemon {
         id: uuid::Uuid,
         source: UnsentSource,
         words: Option<Parked>,
+        why: &'static str,
     ) -> Option<&mut SessionRecord> {
         // An assistant's words (T-2062) are the ask's to settle, on every
         // road that gives up on a delivery, a timeout and a shutdown's
@@ -9016,12 +9028,20 @@ impl Daemon {
             let can_replace =
                 source == UnsentSource::Person && !text.is_empty() && saved.superseded_by_person();
             if !can_replace {
+                self.journal.line(&format!(
+                    "session {id}: words not sent ({why}) and not kept: its card holds others"
+                ));
                 return None;
             }
         }
         if !rec.state.has_pane() {
             return None;
         }
+        // Every card that says it has its line, whichever road gave up
+        // (T-2077): a stopping daemon's hand-over left none.
+        let word = if brief { "brief" } else { "prompt" };
+        self.journal.line(&format!("session {id}: {word} not sent, kept on its card: {why}"));
+        self.feed.board_outcome("daemon", "prompt_unsent", Some(rec.ticket), why);
         rec.unsent_handed_over = false;
         rec.unsent = Some(mesimon_core::board::Unsent {
             text,
@@ -9061,7 +9081,8 @@ impl Daemon {
             .collect();
         let mut changed = false;
         for (id, source, words) in owed {
-            if let Some(rec) = self.mark_unsent(id, source, Some(words)) {
+            if let Some(rec) = self.mark_unsent(id, source, Some(words), "the daemon stopped first")
+            {
                 rec.unsent_handed_over = true;
                 changed = true;
             }
@@ -9528,6 +9549,9 @@ impl Daemon {
             }
             match sent {
                 Ok(()) => {
+                    if let Some(o) = self.owed.get_mut(&id) {
+                        o.keyed_at = Some(now_ms());
+                    }
                     if let Some(o) = self.owed.get(&id).filter(|o| o.ack.board_authored) {
                         if let Some(words) = o.sent.as_ref() {
                             self.remember_board_prompt(
@@ -9805,12 +9829,20 @@ impl Daemon {
         let Some(fid) = frame.reason.as_deref() else { return };
         let delivery =
             self.owed.get(&id).filter(|o| o.frame.as_deref() == Some(fid)).map(|o| o.receipt_id);
-        let dropped = self.apply_mod_submit(id, fid, frame);
+        let after = self.take_aftermath(id, fid);
+        let dropped = self.apply_mod_submit(id, fid, frame, after);
         self.control_finish_submit(id, fid, delivery, dropped);
     }
 
     /// True only when the refusal is final and no fallback wrote any words.
-    fn apply_mod_submit(&mut self, id: uuid::Uuid, fid: &str, frame: &HookFrame) -> bool {
+    /// `after` is the delivery's record where its owed entry is over (T-2077).
+    fn apply_mod_submit(
+        &mut self,
+        id: uuid::Uuid,
+        fid: &str,
+        frame: &HookFrame,
+        after: Option<aftermath::Aftermath>,
+    ) -> bool {
         let outcome = frame.payload["outcome"].as_str().unwrap_or("");
         let refused = matches!(outcome, "dropped" | "rejected");
         if outcome == "entered" {
@@ -9889,9 +9921,13 @@ impl Daemon {
                         self.persist_and_notify();
                     }
                 }
-                SubmitOwner::Nobody => self
+                SubmitOwner::Nobody if after.is_none() => self
                     .journal
                     .line(&format!("mod submit {fid} for session {id}: entered, no owner")),
+                SubmitOwner::Nobody => {}
+            }
+            if let Some(a) = after {
+                self.aftermath_entered(a);
             }
             return false;
         }
@@ -9956,8 +9992,14 @@ impl Daemon {
         }
         let ours = self.owed.get(&id).is_some_and(|o| o.frame.as_deref() == Some(fid));
         if !ours {
-            self.journal
-                .line(&format!("mod submit {fid} for session {id}: {outcome}, nothing owed"));
+            let late = after.is_some();
+            self.journal.line(&format!(
+                "mod submit {fid} for session {id}: {outcome}, {}",
+                if late { "after its window" } else { "nothing owed" }
+            ));
+            if let Some(a) = after.filter(|_| refused) {
+                self.aftermath_refused(id, a, outcome);
+            }
             // A crown ask's frame outlives its owed window (T-938): a
             // refusal after it is still that ask's, found by seat, frame
             // and pane, and a report the board cannot read leaves it
@@ -9968,7 +10010,7 @@ impl Daemon {
                 }
                 _ => self.crown_ask_unread(id, fid, SUBMIT_UNREAD),
             };
-            if changed {
+            if changed || late {
                 self.persist_and_notify();
             }
             return refused;
@@ -10138,7 +10180,7 @@ impl Daemon {
         if owned {
             self.control_settle_refused(id, dropped);
         }
-        self.mark_unsent(id, owed.unsent_source(), owed.sent);
+        self.mark_unsent(id, owed.unsent_source(), owed.sent, "refused");
         if owed.notice {
             self.notice_told(owed.receipt_id, false);
         }
@@ -10501,6 +10543,11 @@ impl Daemon {
             if let Some(ask) = owed.assistant.filter(|_| owed.parked.is_none() && words.is_none()) {
                 self.assistant_ask_confirmed(ask);
             }
+            // The mod's own report on a `submit` follows its prompt hook by
+            // some 10 ms (T-2077): it is this delivery's, not no one's.
+            if owed.frame.is_some() && owed.fill.is_none() {
+                self.outlive(id, owed, aftermath::After::Acked);
+            }
             changed = true;
         }
         // A durable staged message has its own native word receipt. A
@@ -10615,6 +10662,12 @@ impl Daemon {
                     && (!o.mod_road || o.bridge_by.is_some_and(|by| by <= now + 1_000))
             })
             .filter_map(|(id, _)| self.board.session(*id))
+            // A fill's box (`fill_left_box`, T-2077): at once on the native
+            // road, at the window's end where a hook is the ack.
+            .chain(self.owed.iter().filter(|(_, o)| o.keyed_at.is_some()).filter_map(|(id, o)| {
+                let ends = o.expires.is_some_and(|at| at <= now + 3_000);
+                self.board.session(*id).filter(|r| r.native || ends)
+            }))
             .chain(self.agy_prefills.keys().filter_map(|id| self.board.session(*id)))
             .filter(|r| crate::agents::pastes(r.kind) && r.state.has_pane());
         for r in due {
@@ -10799,9 +10852,20 @@ impl Daemon {
     fn settle_owed(&mut self, now: u64) -> bool {
         let mut changed = self.expire_agy_crown_wakes(now);
         changed |= self.watch_agy_wake_boxes(now);
+        changed |= self.sweep_aftermath();
         self.mod_hand_withheld();
         if self.owed.is_empty() {
             return changed;
+        }
+        // Ahead of the turn's end, which is what wakes the crown for its ask.
+        let native: Vec<uuid::Uuid> = self
+            .owed
+            .iter()
+            .filter(|(_, o)| o.keyed_at.is_some())
+            .filter_map(|(id, _)| self.board.session(*id).filter(|r| r.native).map(|r| r.id))
+            .collect();
+        for id in native {
+            changed |= self.fill_left_box(id);
         }
         let expired: Vec<uuid::Uuid> = self
             .owed
@@ -10810,6 +10874,10 @@ impl Daemon {
             .map(|(id, _)| *id)
             .collect();
         for id in expired {
+            if self.fill_left_box(id) {
+                changed = true;
+                continue;
+            }
             // A notice already sent to a live input can wait behind a turn.
             // Allow the same absolute window as its board prompt receipt.
             let o = &self.owed[&id];
@@ -10885,7 +10953,12 @@ impl Daemon {
                             frame,
                             "its mod did not acknowledge the words in time; they may still arrive",
                         );
-                        self.mark_unsent(id, owed.unsent_source(), owed.sent.clone());
+                        self.mark_unsent(
+                            id,
+                            owed.unsent_source(),
+                            owed.sent.clone(),
+                            "its mod never took it",
+                        );
                         self.feed.board("daemon", "prompt_submit_unreceived", Some(owed.ticket));
                     }
                     // A fill the mod took and never reported in time
@@ -10898,11 +10971,27 @@ impl Daemon {
                             self.control_unconfirmed(id);
                         }
                         self.feed.board("automation", "submit_unacked", Some(owed.ticket));
+                        self.outlive(id, owed, aftermath::After::Unconfirmed);
                     }
-                    // Taken and queued behind a turn that is still running:
-                    // the checkout stops counting it, as a paste's does.
-                    Some(_) => self.feed.board("automation", "submit_unacked", Some(owed.ticket)),
-                    None => self.feed.board("automation", "paste_unacked", Some(owed.ticket)),
+                    // Taken and queued behind a turn that is still running
+                    // (T-2077): Claude Code has the words, and its mod says
+                    // when they go in. The checkout stops counting them, as
+                    // a paste's.
+                    Some(_) if owed.fill.is_none() && !self.session_idle(id) => {
+                        self.feed.board("automation", "submit_queued", Some(owed.ticket));
+                        self.outlive(id, owed, aftermath::After::InTurn);
+                    }
+                    Some(_) => {
+                        self.feed.board("automation", "submit_unacked", Some(owed.ticket));
+                        self.outlive(id, owed, aftermath::After::Unconfirmed);
+                    }
+                    None => {
+                        self.feed.board("automation", "paste_unacked", Some(owed.ticket));
+                        // A command's receipt is the box, not a prompt hook.
+                        if self.session_kind(id) == SessionKind::Claude && !owed.screen_acked {
+                            self.outlive(id, owed, aftermath::After::Unconfirmed);
+                        }
+                    }
                 }
                 changed = true;
             }
@@ -11031,7 +11120,7 @@ impl Daemon {
                 // to resend into once the dialog is answered (T-570). A
                 // shell line or command already in the box is not resent.
                 if claude && !pasted_command && !wake {
-                    self.mark_unsent(id, source, words);
+                    self.mark_unsent(id, source, words, "its pane takes no prompt");
                 }
                 self.feed.board("daemon", "prompt_submit_abandoned", Some(ticket));
                 changed = true;
@@ -11194,7 +11283,7 @@ impl Daemon {
                         // A crown wake is owed again instead (T-936,
                         // `lose_entering`), never kept as a second copy.
                         if !wake {
-                            self.mark_unsent(id, source, words);
+                            self.mark_unsent(id, source, words, "its box was not ready");
                         }
                         // A phone waiting on these words gets its last word
                         // (T-961): they never went in.
@@ -11349,7 +11438,7 @@ impl Daemon {
                 // called unsent — the ack that never came is said, as a
                 // paste's.
                 if claude && !command {
-                    self.mark_unsent(id, source, words);
+                    self.mark_unsent(id, source, words, "its box never took it");
                 }
                 let word = if command { "paste_unacked" } else { "prompt_submit_gave_up" };
                 self.feed.board("daemon", word, Some(ticket));
@@ -17259,6 +17348,7 @@ impl Daemon {
                 news_from: Vec::new(),
                 entry: q.queued_order,
                 boards: q.board_relaunch,
+                delivery: None,
             })
             .collect();
         for o in self.owed.values() {
@@ -17270,6 +17360,7 @@ impl Daemon {
                 });
             }
         }
+        out.extend(self.aftermath_rows());
         // The wake the crown is owed (T-414), after the queue's rows so a
         // person's own ask on the crown ticket is the card's row. The text
         // is the sentence as it would go out now, for the ticket page.

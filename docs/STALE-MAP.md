@@ -71547,3 +71547,40 @@ board (T-1305).
 **Left as it is.** The send's own forks are still on the writer, as every edge action's are
 (T-857), so that board is still slow for their length. A Codex crown can still read `sent_now` for
 a paste that then fails.
+## What became of words sent into a running turn (T-2077, 2026-12-24)
+
+A work Mac's logs held 60 `submit_unacked` for 73 `prompt_sent_by_mod_fill` in a day, 46
+`mod submit … entered, no owner`, and cards reading `prompt not sent` with no line for it.
+
+**Three causes.**
+
+- **`entered, no owner` was the healthy order.** A submit's `UserPromptSubmit` reaches the daemon
+  4 to 25 ms before its `ModSubmit entered`. The prompt acked the words and took the owed entry,
+  so the report found none. The same line was fed by a submit held behind a turn for longer than
+  its ten seconds.
+- **`submit_unacked` for a `now` was the native road's.** Its `UserPromptSubmit` is built from
+  `turn.start`, and words Claude Code reads at a running turn's tool step start no turn. The words
+  arrived; no frame said so. The hook set and the classic mod road send the frame at the Enter.
+- **`prompt not sent` with no trace** was a stopping daemon's `hand_over_owed`.
+
+**What changed.** `server/aftermath.rs` keeps a delivery past its owed entry, by seat, frame and
+pane, so a late report has its owner: `entered` is quiet, a refusal puts the words on the card.
+A fill whose key went in and whose box then reads empty is taken; one whose box still holds the
+words is not. A native seat's box is read as soon as it has drawn again, the others' at the end of
+the ten seconds. A submit held behind a running turn feeds `submit_queued`, and
+`submit_unacked` is left for sends with nothing to confirm them. `mark_unsent` alone writes
+`prompt_unsent` and a journal line, for every road. `Pending.delivery` gives the card its words:
+`sent ∙ after its turn`, `prompt unconfirmed`, and the old `prompt not sent`, the one that is
+amber and counted. A row with a `delivery` holds no shared checkout and no
+idle Mac awake.
+
+**Refuted.** (1) *Claude Code fires no prompt hook mid-turn*: it does at the Enter, on both other
+roads. (2) *Hook `prompt.submit` in the mod*: it carries the running turn's id at the Enter and
+worked, and it is on promise 3's never-list, as T-691 found; the hook was taken out. (3) *Read
+the native box at the window's end too*: the rig's NX3 found it. The worker read the words, replied
+and ended its turn in 4.5 s; the ack came at 10 s, to a turn that was over, and the crown was never
+woken. (4) *Read every road's box at once*: a hook that is only slow would count the prompt twice.
+On the native road a prompt that begins its own turn after the box was read is known by its receipt.
+
+**Known limits.** The records are memory alone, so a daemon restart forgets them. On the hooks road
+a paste's entry keeps no words: its late hook clears the row and feeds nothing.

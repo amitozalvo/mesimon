@@ -351,7 +351,7 @@ impl Daemon {
             }
             if !types || !drawn {
                 let words = self.owed[&id].sent.clone();
-                self.mark_unsent(id, UnsentSource::Other, words);
+                self.mark_unsent(id, UnsentSource::Other, words, "its box was not ready");
                 let word =
                     if types { "prompt_submit_not_ready" } else { "prompt_submit_abandoned" };
                 self.feed.board("daemon", word, Some(ticket));

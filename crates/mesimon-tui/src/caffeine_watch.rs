@@ -30,18 +30,20 @@ const RELEASE_GRACE: Duration = Duration::from_secs(60);
 fn mid_turn(board: &Board, pending: &[Pending]) -> bool {
     board.sessions.iter().any(mesimon_core::quiet::is_mid_turn)
         || pending.iter().any(|p| {
-            p.in_flight
-                || match p.action {
-                    // Owed wakes can sit after failed delivery, and timed-out
-                    // sends can remain visible as "unconfirmed" indefinitely.
-                    PendingAction::CrownWake => p.held.as_deref() == Some("sending"),
-                    _ => {
-                        p.is_queued_ask()
-                            && !p.is_held()
-                            && p.person.is_none()
-                            && p.waits_on.is_empty()
-                    }
-                }
+            // A row with a `delivery` was sent already (T-2077): nothing is going in.
+            p.delivery.is_none()
+                && (p.in_flight
+                    || match p.action {
+                        // Owed wakes can sit after failed delivery, and timed-out
+                        // sends can remain visible as "unconfirmed" indefinitely.
+                        PendingAction::CrownWake => p.held.as_deref() == Some("sending"),
+                        _ => {
+                            p.is_queued_ask()
+                                && !p.is_held()
+                                && p.person.is_none()
+                                && p.waits_on.is_empty()
+                        }
+                    })
         })
 }
 
@@ -323,6 +325,18 @@ mod tests {
             entry: 0,
             helper: None,
             boards: false,
+            delivery: None,
+        }
+    }
+
+    #[test]
+    fn words_already_sent_hold_no_idle_board_awake() {
+        use mesimon_core::command::{DELIVERY_IN_TURN, DELIVERY_UNCONFIRMED};
+        let board = Board::default();
+        assert!(mid_turn(&board, &[pending_ask(true)]), "going in now");
+        for delivery in [DELIVERY_IN_TURN, DELIVERY_UNCONFIRMED] {
+            let row = Pending { delivery: Some(delivery.into()), ..pending_ask(true) };
+            assert!(!mid_turn(&board, &[row]), "{delivery}");
         }
     }
 

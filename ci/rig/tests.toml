@@ -2877,6 +2877,33 @@ checks = ["road:mod", "native", "started_by_crown", "doctor:∙ compaction", "fe
   road = "mod"
 
 [[test]]
+id = "NX3"
+title = "NX3 · the crown's now into a running turn on the native road is delivered, not unacknowledged: do the steps below"
+merge_guard = "train_off"
+workspace = "worktree"
+brief = "Run the shell command `python3 -c 'import time; time.sleep(45)'` with the Bash tool in the foreground (never in the background) and wait for it to finish. Then run the same command the same way a second time, and then a third time. Then reply with the single word first and end your turn. Read no file and run no other command."
+expect = "NW1 on the native road (T-2077): the crown's ask_agent deliver now goes into the worker's empty box by the mod's fill and an Enter, and the model reads it at the running turn's next tool step. That starts no turn, so the native mod relays no UserPromptSubmit for it; the board reads the box empty after its key and calls the words taken, where it fed submit_unacked, and it does so before that turn ends, whose end wakes the crown. The worker replies mango in that turn, never first."
+checks = ["road:mod", "native", "started_by_crown", "crown:ask_agent=1", "fed:prompt_sent_by_mod_fill=1", "not_fed:submit_unacked", "replies:mango", "replies_never:first"]
+
+  [[test.steps]]
+  rig = "crown_road"
+  road = "native"
+
+  [[test.steps]]
+  crown = "NX3: call start_agent for {key} with workspace worktree, no tier and no plan, then end your turn with the single line: NX3 started."
+  until = { events = ["UserPromptSubmit"], state = "working" }
+  settle = false
+
+  [[test.steps]]
+  crown = "NX3, {key}'s agent is in a long command it does not need: call ask_agent for {key} with deliver now and the text: Run no more commands. Reply with the single word mango and end your turn. Then end your turn with the single line: NX3 asked. When the board wakes you for {key}, end your turn with the single line: NX3 seen."
+  until = { stops = 1, state = "idle" }
+  wake = true
+
+  [[test.steps]]
+  rig = "crown_road"
+  road = "mod"
+
+[[test]]
 id = "NX2"
 title = "NX2 · a typed /compact on the native road, session.compact arriving: do the steps below"
 merge_guard = "train_off"

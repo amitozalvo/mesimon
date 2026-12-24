@@ -211,7 +211,8 @@ pub const MOD_PONG: &str = "ModPong";
 /// (T-938). `"dropped"` with the engine's `reason` when a
 /// hook beneath refused it, `"rejected"` with the `error` when the call
 /// threw. The ack is still `UserPromptSubmit`, which a mod's submit fires as
-/// a typed prompt does (T-573 row 2).
+/// a typed prompt does (T-573 row 2), and reaches the daemon some 10 ms
+/// before this report (T-2077).
 pub const MOD_SUBMIT: &str = "ModSubmit";
 
 /// The event the mod reports a [`ModCommand::Fill`]'s end with (T-601),
@@ -220,7 +221,9 @@ pub const MOD_SUBMIT: &str = "ModSubmit";
 /// send-now keys; `"refused"` with the `reason` when they do not: `draft`,
 /// the person's own words were in the box, which a fill would replace;
 /// `dialog` or `no_composer`, the engine's refusals; or the `error` the call
-/// threw. The ack is still `UserPromptSubmit`.
+/// threw. The ack is still `UserPromptSubmit`; the native road relays none for
+/// words read inside a running turn, and there the box read empty after the
+/// key is the ack (T-2077).
 pub const MOD_FILL: &str = "ModFill";
 
 /// The event the mod reports a held question's end with (T-576), its

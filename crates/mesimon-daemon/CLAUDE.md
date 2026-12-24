@@ -121,7 +121,12 @@ the file's. Classic-road, native-road and Codex sessions have no such report.
 - **A `$.prompt.submit` made mid-turn resolves only when its words are consumed** (2.1.309,
   T-934): held to the running turn's end and run as a turn of its own, its `entered` is that
   turn starting, an hour later in T-930's case. A crown ask down the mod reads `sent` until then
-  (`crownask`, T-938); a composer Enter's `UserPromptSubmit` is its enqueue, not its absorption.
+  (`crownask`, T-938), and any other's record outlives its owed entry (`server/aftermath.rs`,
+  T-2077): a healthy submit's `entered` lands some 10 ms AFTER its `UserPromptSubmit`; a composer Enter's `UserPromptSubmit` is its enqueue, not its absorption.
+- **The native road relays no `UserPromptSubmit` for words entered over a running turn** (T-2077,
+  2.1.358): its frame is built from `turn.start`, and words read at a tool step start no turn. The
+  event that says so is `prompt.submit`, on the never-list. The ack there is the box read empty
+  after the key (`fill_left_box`), read before the turn can end: a later ack wakes no crown.
 - **Claude's `prompt_id` names the turn, not the words** (2.1.310, T-983): it is on every hook
   frame and is every `user` record's `promptId`. Words typed mid-turn fire `UserPromptSubmit`
   under the running turn's id, and a prompt's own record lands 80–180 ms after its hook.

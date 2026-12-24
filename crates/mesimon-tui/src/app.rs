@@ -10707,7 +10707,10 @@ impl App {
             .sessions
             .iter()
             .any(|s| mesimon_core::quiet::is_working(s) && self.shared_checkout(s.ticket))
-            || self.pending.iter().any(|p| p.in_flight && self.shared_checkout(p.ticket))
+            || self.pending.iter().any(|p| {
+                // Sent, its outcome pending (T-2077): nothing is going in now.
+                p.in_flight && p.delivery.is_none() && self.shared_checkout(p.ticket)
+            })
     }
 
     /// Whether the header draws the awake chip (`☕️` / `☾ `).
@@ -11579,7 +11582,15 @@ impl App {
             return Some(format!("queued{sep}{why}"));
         }
         Some(match (p.action, after) {
-            (A::Ask, _) if p.in_flight => "queued ∙ sending".into(),
+            // Sent already (T-2077): held by the agent's own queue, or with
+            // nothing to say it was taken. The third state, words that never
+            // went, is `unsent_of`'s row above, `prompt not sent`.
+            (A::Ask, _) if p.in_flight => match p.delivery.as_deref() {
+                Some(mesimon_core::command::DELIVERY_IN_TURN) => "sent ∙ after its turn",
+                Some(mesimon_core::command::DELIVERY_UNCONFIRMED) => "prompt unconfirmed",
+                _ => "queued ∙ sending",
+            }
+            .into(),
             (A::Ask, None) => "queued ∙ sends next".into(),
             (A::Ask, Some(a)) => format!("queued ∙ {a}"),
             // A queued ask whose seat is empty or parked says what will
@@ -25116,6 +25127,7 @@ pub(crate) mod test_support {
                             entry: 0,
                             helper: None,
                             boards: false,
+                            delivery: None,
                         });
                         return Ok(Response::Queued { behind: waits_on, asking, held });
                     }
@@ -34926,6 +34938,7 @@ mod tests {
             entry: 0,
             helper: None,
             boards: false,
+            delivery: None,
         }];
         app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
         assert_eq!(field_text(&app), "", "the crown's words are not the field's");
@@ -35627,6 +35640,7 @@ mod tests {
                 entry: 0,
                 helper: None,
                 boards: false,
+                delivery: None,
             }];
             app.pending_row(SeatKey::primary(ulid::Ulid(1)))
         };
@@ -36263,6 +36277,7 @@ mod tests {
             entry: 0,
             helper: None,
             boards: false,
+            delivery: None,
         });
 
         // Open review field (does NOT reopen the queued ask), cycle to `send plan back`.
@@ -36481,6 +36496,7 @@ mod tests {
             entry: 0,
             helper: None,
             boards: false,
+            delivery: None,
         }];
         assert_eq!(
             app.pending_row(SeatKey::primary(ulid::Ulid(1))).as_deref(),
@@ -36516,6 +36532,7 @@ mod tests {
             entry: 0,
             helper: None,
             boards: false,
+            delivery: None,
         }];
         app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
         let ed = editor(&app);
@@ -36558,6 +36575,7 @@ mod tests {
             entry: 0,
             helper: None,
             boards: false,
+            delivery: None,
         }];
         assert!(app.ctx().ticket_queued);
         app.handle_key(KeyCode::Char('u'), KeyModifiers::CONTROL).unwrap();
@@ -36596,6 +36614,7 @@ mod tests {
                 entry: 7,
                 helper: None,
                 boards: false,
+                delivery: None,
             };
         for (by, board) in [(Some("T-2"), None), (None, Some("simbly"))] {
             // Held for the person's send: the field opens blank, the same
@@ -36661,6 +36680,7 @@ mod tests {
             entry: 0,
             helper: None,
             boards: false,
+            delivery: None,
         }];
         assert!(app.ctx().ticket_queued);
         assert_eq!(
@@ -36813,6 +36833,7 @@ mod tests {
             entry: 0,
             helper: None,
             boards: false,
+            delivery: None,
         };
         let news = |held: Option<&str>| Pending {
             waits_on: vec![own.clone()],
@@ -36821,6 +36842,7 @@ mod tests {
             entry: 0,
             helper: None,
             boards: false,
+            delivery: None,
             ..pend(CrownWake)
         };
         let crowns = |sends: bool| Pending {
@@ -36975,6 +36997,7 @@ mod tests {
                 entry: 0,
                 helper: None,
                 boards: false,
+                delivery: None,
             }];
             app.pending_row(SeatKey::primary(ulid::Ulid(1))).unwrap()
         };
@@ -37006,6 +37029,7 @@ mod tests {
                 entry: 0,
                 helper: None,
                 boards: false,
+                delivery: None,
             }];
             app.pending_row(SeatKey::primary(ulid::Ulid(1))).unwrap()
         };
@@ -37038,6 +37062,7 @@ mod tests {
             entry: 0,
             helper: None,
             boards: false,
+            delivery: None,
         }];
         assert_eq!(
             app.pending_row(SeatKey::primary(ulid::Ulid(1))).as_deref(),
@@ -37182,6 +37207,7 @@ mod tests {
                 entry: 0,
                 helper: None,
                 boards: false,
+                delivery: None,
             }];
             app.pending_row(SeatKey::primary(ulid::Ulid(1))).unwrap()
         };
