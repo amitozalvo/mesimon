@@ -752,7 +752,7 @@ impl Daemon {
             q.iter().position(|f| {
                 !(held && phone.as_ref() == Some(&f.frame.id))
                     && f.hand.is_none_or(|(ticket, op)| {
-                        self.submits_here(session) && self.hand_input_allowed(ticket, op)
+                        self.answers_by_submit(session) && self.hand_input_allowed(ticket, op)
                     })
             })
         });

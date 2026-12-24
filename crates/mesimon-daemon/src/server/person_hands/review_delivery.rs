@@ -1948,3 +1948,265 @@ fn an_answer_waits_only_for_words_queued_at_its_own_asker() {
         d.queued.clear();
     }
 }
+
+/// T-2076's seat: a Claude asker in a turn, on the hook set, under a mod,
+/// under a mod beside a permission-only hook set (`native`), or under a mod
+/// beside the whole hook set, whose frames the hook set still sends.
+fn busy_seat(
+    dir: &std::path::Path,
+    road: &str,
+) -> (Daemon, Ulid, Uuid, std::sync::mpsc::Receiver<Msg>) {
+    let (mut d, _, rx) = daemon(dir);
+    let rec = &mut d.board.sessions[0];
+    let (ticket, sid) = (rec.ticket, rec.id);
+    let key = Some("100:%1".to_owned());
+    rec.pane_key = key.clone();
+    rec.confidence = Confidence::High;
+    rec.claude_session_id = Some(Uuid::new_v4());
+    rec.set_state(SessionState::Running);
+    if road != "hooks" {
+        rec.road = Road::Mod;
+        rec.native = road == "native";
+        if road != "mod" {
+            rec.argv.push("--settings".into());
+        }
+        d.mod_next(sid, None, key, vec!["submit".into(), "fill".into()]);
+    }
+    d.board.tickets.push(worker_ticket(ticket, "REVIEW", "a"));
+    d.queued.clear();
+    (d, ticket, sid, rx)
+}
+
+/// The asker's own report of a prompt, by the road its frames come on.
+fn hear_prompt(d: &mut Daemon, sid: Uuid, words: &str) {
+    let by_mod = d.board.session(sid).unwrap().frames_by_mod();
+    let road = if by_mod { Road::Mod } else { Road::Hooks };
+    let mut frame = crate::server::queued_person_push_tests::prompt_frame(sid, road, words);
+    frame.pane = d.pane_of(sid);
+    if by_mod {
+        d.on_mod_hook(frame);
+    } else {
+        d.on_hook(frame);
+    }
+}
+
+/// The next report of an answer's probe or paste. A prompt heard at an
+/// idle seat starts readers of its own, whose reports are not this test's.
+fn next_answer_job(rx: &std::sync::mpsc::Receiver<Msg>) -> Msg {
+    loop {
+        let msg = rx.recv_timeout(Duration::from_secs(3)).expect("an answer's worker reports");
+        if matches!(msg, Msg::AnswerProbed(..) | Msg::AnswerPasted(..)) {
+            return msg;
+        }
+    }
+}
+
+fn closed_status(d: &Daemon, ticket: Ulid, hand: &str) -> Option<String> {
+    let t = d.board.ticket(ticket).unwrap();
+    t.closed_hands.iter().find(|c| c.hand.id == hand).map(|c| c.hand.status.to_string())
+}
+
+/// T-2076: twelve answers sat `queued` for half an hour at a crown that
+/// never idled: its Stop was held for async hooks, peer asks went into the
+/// running turn, and Claude Code began the next turn from its own queue. An
+/// answer now goes into the running turn by the pane, one after another in
+/// the person's order, on every Claude road, and the seat's `queued` counts
+/// them while they wait.
+#[test]
+fn every_queued_answer_reaches_an_asker_that_never_idles() {
+    for road in ["hooks", "mod", "native", "mod beside the hook set"] {
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let (mut d, ticket, sid, rx) = busy_seat(dir.path(), road);
+        let key = SeatKey::primary(ticket);
+        // The turn's Stop is held for async hooks: the board reads the turn
+        // still running, with the agent at its composer.
+        let stop = Signal::Stop {
+            stop_hook_active: false,
+            has_agent_id: false,
+            blocking_tasks: false,
+            monitoring_tasks: false,
+            teammates: 0,
+        };
+        let frame = HookFrame {
+            session: sid.to_string(),
+            event: "Stop".into(),
+            reason: None,
+            pane: d.pane_of(sid),
+            road: Road::Hooks,
+            payload: json!({}),
+        };
+        d.hold_async_stop(sid, stop, &frame, None, now_ms());
+        assert!(d.async_stop_pending(sid), "{road}");
+        let mut sent = Vec::new();
+        for (i, reason) in ["Which stock?", "Which printer?", "Which ink?"].into_iter().enumerate()
+        {
+            let hand =
+                open_ask(&mut d, sid, ticket, reason, json!({"kind":"question","why":"Quote."}));
+            let op = Uuid::new_v4();
+            let reply = d.send_hand_answers(
+                ticket,
+                op,
+                vec![answer(&hand, "answer", &format!("Answer {i}"), None)],
+            );
+            assert!(matches!(reply, Response::HandReceipt { .. }), "{road}: {reply:?}");
+            sent.push((hand, op));
+            // The drain reads `queued_ms`: the person's order is the clock's.
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // A linked board's ask waits for this seat's idle beside them.
+        d.park_ask(key, QueuedSeat::Pane(sid), "peer words".into(), Asker::Person, false, false)
+            .unwrap();
+        d.queued[0].from_board = Some(peer::FromBoard {
+            name: "peer".into(),
+            path: "/peer".into(),
+            words: "peer words".into(),
+            reply: false,
+            assistant: None,
+        });
+        assert_eq!(d.seat_before(key).unwrap().queued, 4, "{road}: three answers and one ask");
+        let mut delivered = Vec::new();
+        for (n, (hand, op)) in sent.iter().enumerate() {
+            let words = d.batch(ticket, *op).unwrap().words;
+            // The second answer meets a brief idle another prompt takes.
+            let idle_race = n == 1;
+            if idle_race {
+                d.board.sessions[0]
+                    .set_state(SessionState::Idle { stop_reason: StopReason::EndTurn });
+                // The peer's ask is the idle queue's, and this pass is the
+                // answer's alone.
+                d.queued[0].held = Some("agent asked");
+            }
+            d.drain_hand_answers();
+            assert_eq!(
+                d.hand_workers.get(&sid),
+                Some(&HandWorker::Probe(*op)),
+                "{road}: answer {n} is probed in the person's order"
+            );
+            let Msg::AnswerProbed(batch, pane, probe) = next_answer_job(&rx) else {
+                panic!("{road}: expected the probe of answer {n}");
+            };
+            let submits = idle_race && road != "hooks";
+            assert_eq!(matches!(probe, Probe::Native), submits, "{road}: answer {n}");
+            if submits {
+                // Its `submit` is queued, and a turn begins before the
+                // bridge takes it: Claude Code's own queued prompt.
+                d.finish_answer_probe(batch, pane.clone(), probe);
+                assert_eq!(member_stamps(&d, ticket, *op)[0].2, "sending", "{road}");
+                d.board.sessions[0].set_state(SessionState::Running);
+                assert!(
+                    !matches!(d.mod_next(sid, None, pane, vec!["submit".into(), "fill".into()]),
+                        Response::ModFrames { frames } if !frames.is_empty()),
+                    "{road}: a submit into a running turn is held to its end, so none is handed"
+                );
+                d.drain_hand_answers();
+                assert_eq!(
+                    member_stamps(&d, ticket, *op)[0],
+                    (None, None, "queued".into()),
+                    "{road}: taken back whole"
+                );
+                assert!(d.mod_unhanded(sid).is_empty(), "{road}: and its frame with it");
+                let Msg::AnswerProbed(batch, pane, probe) = next_answer_job(&rx) else {
+                    panic!("{road}: expected the pane probe of answer {n}");
+                };
+                assert!(!matches!(probe, Probe::Native), "{road}");
+                d.finish_answer_probe(batch, pane, Probe::Pane("%1".into()));
+            } else {
+                d.board.sessions[0].set_state(SessionState::Running);
+                d.finish_answer_probe(batch, pane, Probe::Pane("%1".into()));
+            }
+            assert_eq!(member_stamps(&d, ticket, *op)[0].2, "sending", "{road}: answer {n}");
+            assert_eq!(d.seat_before(key).unwrap().queued, 4 - n, "{road}: answer {n} going in");
+            // No later answer goes while this one is out.
+            d.drain_hand_answers();
+            assert_eq!(d.hand_workers.get(&sid), Some(&HandWorker::Paste(*op)), "{road}");
+            hear_prompt(&mut d, sid, &words);
+            assert_eq!(closed_status(&d, ticket, hand).as_deref(), Some("delivered"), "{road}");
+            delivered.push(words);
+            let Msg::AnswerPasted(b, pasted) = next_answer_job(&rx) else {
+                panic!("{road}: missing the paste's completion of answer {n}");
+            };
+            d.answer_pasted(b, pasted);
+            d.board.sessions[0].set_state(SessionState::Running);
+            if idle_race {
+                d.queued[0].held = None;
+            }
+        }
+        assert_eq!(delivered.len(), 3, "{road}");
+        for (i, words) in delivered.iter().enumerate() {
+            assert!(words.ends_with(&format!("Answer {i}")), "{road}: {words}");
+        }
+        assert!(d.board.ticket(ticket).unwrap().open_hands.is_empty(), "{road}");
+        assert_eq!(d.queued.len(), 1, "{road}: the peer's ask still waits for the idle");
+        assert_eq!(d.seat_before(key).unwrap().queued, 1, "{road}");
+    }
+}
+
+/// T-2076: what an answer into a running turn never does. A dialog or a
+/// question takes the Enter as its answer, Codex and agy give such words no
+/// receipt, and a limit holds them as it always did.
+#[test]
+fn an_answer_waits_where_a_running_turn_cannot_take_its_keys() {
+    for case in ["dialog", "question", "codex", "agy", "limit", "running"] {
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let (mut d, ticket, sid, _rx) = busy_seat(dir.path(), "hooks");
+        let rec = &mut d.board.sessions[0];
+        match case {
+            "dialog" => {
+                rec.set_state(SessionState::RequiresAction { reason: Reason::Permission });
+            }
+            "question" => rec.set_state(SessionState::RequiresAction { reason: Reason::Question }),
+            "codex" => {
+                rec.kind = SessionKind::Codex;
+                rec.codex_thread_id = Some("original".into());
+            }
+            "agy" => {
+                rec.kind = SessionKind::Agy;
+                rec.agy_conversation_id = Some("a111".into());
+            }
+            "limit" => rec.set_state(SessionState::Throttled),
+            _ => {}
+        }
+        let hand =
+            open_ask(&mut d, sid, ticket, "Which stock?", json!({"kind":"question","why":"w"}));
+        let op = Uuid::new_v4();
+        let reply = d.send_hand_answers(ticket, op, vec![answer(&hand, "answer", "Matte", None)]);
+        assert!(matches!(reply, Response::HandReceipt { .. }), "{case}: {reply:?}");
+        let b = d.batch(ticket, op).unwrap();
+        assert_eq!(d.ready_for_answer(&b), case == "running", "{case}");
+        d.drain_hand_answers();
+        assert_eq!(d.hand_workers.contains_key(&sid), case == "running", "{case}");
+        assert_eq!(member_stamps(&d, ticket, op)[0].2, "queued", "{case}");
+        assert_eq!(d.seat_before(SeatKey::primary(ticket)).unwrap().queued, 1, "{case}");
+    }
+}
+
+/// T-2076: the crown's reads count an answer its seat has not got. The
+/// board's row, the ticket's own read and a refusal's seat facts agree.
+#[test]
+fn the_crowns_reads_count_an_answer_still_waiting() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let (mut d, ticket, sid, _rx) = busy_seat(dir.path(), "hooks");
+    d.board.sessions[0].set_state(SessionState::RequiresAction { reason: Reason::Permission });
+    let key = SeatKey::primary(ticket);
+    let row = |d: &Daemon| {
+        let board = d.agent_board_view(ticket, true);
+        board
+            .tickets
+            .iter()
+            .find(|t| t.key == d.board.ticket(ticket).unwrap().short_key)
+            .unwrap()
+            .queued
+    };
+    assert_eq!((row(&d), d.seat_before(key).unwrap().queued), (None, 0));
+    let hand = open_ask(&mut d, sid, ticket, "Which stock?", json!({"kind":"question","why":"w"}));
+    let op = Uuid::new_v4();
+    d.send_hand_answers(ticket, op, vec![answer(&hand, "answer", "Matte", None)]);
+    assert_eq!((row(&d), d.seat_before(key).unwrap().queued), (Some(1), 1));
+    let mut view = d.agent_ticket_view(ticket).unwrap();
+    d.crown_reads(&mut view, ticket, false);
+    assert_eq!(view.queued, Some(1));
+    // Lowered by the person, it waits no longer.
+    let b = d.batch(ticket, op).unwrap();
+    assert!(d.set_batch(&b, HandStatus::Queued, HandStatus::DeliveryUnknown, None));
+    assert_eq!((row(&d), d.seat_before(key).unwrap().queued), (None, 0));
+}

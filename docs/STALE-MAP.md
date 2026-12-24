@@ -71584,3 +71584,91 @@ On the native road a prompt that begins its own turn after the box was read is k
 
 **Known limits.** The records are memory alone, so a daemon restart forgets them. On the hooks road
 a paste's entry keeps no words: its late hook clears the row and feeds nothing.
+## A hand answer goes into a running turn, and `queued` counts it (T-2076, 2026-12-24)
+
+On the owner's work Mac (0.1.0-beta.30.unstable.2, a Claude crown) twelve answers the person gave
+between 11:05 and 11:17Z read `queued` half an hour later, while the crown's seat read
+`queued: 0, in_flight: 0`. The agent found them only in its own `get_ticket`.
+
+**What starved them.** A hand answer was the only kind of words that went solely to a seat that
+`session_takes_words`: an idle composer. Every other road reaches a running turn (a person's
+prompt and a crown's or a peer's `now` by a paste or the mod's fill and Enter, `immediately` by the
+send-now). That seat gave no idle:
+
+- Its Stop was held for async hooks (`async_hook_wait`, two unaccounted children), so the board
+  read the turn running until 11:10:04 with the agent at its composer. "Delivery and park wait"
+  in that feed line means the crown's delivered edge and the park; the answer waited as a side effect.
+- Peer asks went into the running turn, and at the turn's end Claude Code began the next one from
+  its own queue (`mod submit … entered, no owner` one second after the idle): a prompt the engine
+  had held since mid-turn (T-934). The board's 1 s drain never saw a composer to use.
+- Each answer is its own operation and needed an idle of its own: twelve idles.
+
+The answer "that got through" at 11:10:56 was no hand answer: `prompt_session_bound` is the
+person's own prompt to that agent, which takes the running turn.
+
+**The fix (`person_hands/delivery.rs`).**
+
+- `answer_goes_mid_turn`: a Claude seat the board reads `Running`, at no dialog and no question
+  (their Enter would be the answer's). `ready_for_answer` takes it as it takes an idle one. The
+  answer goes by the guarded pane road that the hook set always used: the worker reads no client
+  attached and an empty box, pastes and presses Enter, and Claude Code queues it and fires
+  `UserPromptSubmit` at once (its enqueue, T-934 and T-983), which is the hand's receipt (`take_hand_prompt`).
+  A held async Stop reads `Running` too and takes the same keys; the prompt lifts the hold.
+- Under a mod the answer is not submitted into a running turn (`answers_by_submit`): the engine
+  holds a `submit` to that turn's end, past the answer's 30 s window, and the hand would read
+  `delivery_unknown` while the words arrive an hour later. It goes by the pane there as well, on
+  the mod, the native road (whose receipt is a known limit, below) and a mod beside the whole
+  hook set. At an idle seat it is the `submit`
+  it was.
+- The one-second-idle race: a `submit` queued at an idle whose bridge has not taken it when a turn
+  begins is no longer handed out (`mod_frames`), and the drain takes it back whole (`queued`, its
+  frame unqueued, stamps cleared) and sends it by the pane on the same pass.
+- An ask queued for the seat's idle is no claim on a composer mid-turn, so the answer does not
+  wait behind it there. At an idle seat T-1821's order stands unchanged (the queue's head first,
+  unless held for a person), and the answer follows into the turn that head begins.
+- One answer at a time, in the person's order (`queued_ms`), the next once the one before is
+  received: twelve answers are twelve prompts a second or two apart, which Claude Code hands to
+  the model together at its next tool step.
+- `queued` (the crown's `list_board` row, `get_ticket`, a helper's row, a refusal's seat facts)
+  counts the answers a seat does not have yet, `queued` or `sending`, beside its queued asks
+  (`seat_facts::words_waiting`, `answers_waiting`). `mcp.rs` already says "waiting entries".
+
+**Measured live** (rig `PH14`, Claude Code 2.1.358, Sonnet 5.5 worker, the hook set and the mod
+each once): an answer given during a foreground 30 s `Bash` was typed in 0.8 s later, its
+`UserPromptSubmit` came within the second and closed the hand `delivered`, and the same turn's
+reply named the choice and the note. Claude Code moved the running command to the background
+"so that a message that arrived while it was running can reach you" and records the words as a
+`queued_command` attachment (`queue-operation` `enqueue`, then `remove` with
+`absorbed_mid_turn`), never a `user` row: the rig's answer evidence reads both. On the mod road
+the response carries a `pane` and no `frame`.
+
+**Refuted.**
+
+- One combined prompt for all waiting answers: receipts, replay and resend are per operation
+  (T-1606, T-1677), and matching a member inside a combined prompt would credit a delivery the
+  provider never confirmed as its own. Sequential sends reach the same turn seconds apart.
+- The mod's `fill` and Enter (T-1148) for an answer: it needs its own report plumbing beside the
+  hand's reservation, and the pane road is already the hand's on the hook set.
+- Putting the answer ahead of a peer's ask at an idle seat: with the mid-turn road it costs the
+  answer one tick, and T-1821's order has its own tests.
+- Reading the asker's `get_ticket` as its receipt, or letting it withdraw a `queued` hand: the
+  first makes a read write, the second drops the person's words on the asker's say-so. The agent's
+  `lower_hand` was refused by design ("ask changed", then "already has a response"); `get_ticket`
+  already lists each own hand with `status` and the person's `responses`.
+
+**Known limits.** **The native road gives a mid-turn answer no receipt.** Found at the rebase
+onto T-2077, from its measurement and this code, not run live: that road's `UserPromptSubmit` is
+built from `turn.start`, and words read at a tool step start no turn. The answer is typed in and
+read there as on the other roads, but its hand reads `delivery_unknown` after 30 s and the next
+answer waits out those 30 s. A seat only held for async hooks is at its composer, so its answer
+begins a turn and is received. The unit scenario's native leg hands the daemon a prompt frame
+that road does not send mid-turn. The receipt is not built: T-2077's box read says the box
+emptied, not that these words were taken, and the transcript's `queue-operation` `enqueue`
+record, which carries them, is unread.
+
+Codex and agy still take an answer at their idle only: neither gives words
+into a running turn a receipt of its own (a Codex steer, agy's queued Enter). A person attached to
+the asker's pane, or a draft in its box, holds the answer as before, and the ticket page says
+`sending to …` meanwhile; no card word was added. A `submit` the bridge had already taken when
+Claude Code's own queue began a turn is still held to that turn's end and reads
+`delivery_unknown` after 30 s (lowered or resent since T-2074); late credit for it is not built.

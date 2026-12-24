@@ -82,6 +82,13 @@ def judge(case, before, after, seat, attempts, reply):
 DECISION = ("Raise a hand on this ticket asking the person to choose the label stock, with "
             "exactly two options, 'Matte' and 'Gloss', then reply with just READY.")
 NOTE = "Print it on the heavier card."
+MID_TURN = ("Raise a hand on this ticket asking the person to choose the label stock, with exactly "
+            "two options, 'Matte' and 'Gloss'. Do not end your turn after raising it: run the shell "
+            "command `python3 -c 'import time; time.sleep(30)'` with the Bash tool in the foreground "
+            "(never in the background) and wait for it to finish, then the same command the same "
+            "way a second time. Then reply in one line with the stock the person chose and anything "
+            "the person added, ending with NOTED, or with the single word UNANSWERED if no choice "
+            "has reached you. Read no file, run no other command and call no other board tool.")
 LIST_LINK = "https://git.example/shop/labels/-/merge_requests?state=opened"
 ANSWERS = {
     "value": dict(
@@ -93,6 +100,12 @@ ANSWERS = {
     "note": dict(
         first=DECISION + " When the person's choice arrives, reply in one line with the stock "
               "chosen and anything the person added, ending with NOTED.",
+        kind="answer", text="Gloss", note=NOTE, fence="Note: " + NOTE, word="NOTED"),
+    # T-2076: the person answers while the asker's turn still runs. The
+    # answer goes into that turn, read at its next tool step; before, it
+    # waited for an idle and the turn ended UNANSWERED.
+    "mid_turn": dict(
+        first=MID_TURN,
         kind="answer", text="Gloss", note=NOTE, fence="Note: " + NOTE, word="NOTED"),
     "clarify": dict(
         first=DECISION + " The labels are for the warehouse's Zebra ZT411 printer. End every "
@@ -177,12 +190,15 @@ def judge_answer(case, before, after, seat, attempts, reply):
         value = ANSWERS[case]["text"]
         sent = any(r.get("kind") == "answer" and r.get("text") == value for r in now.get("responses", []))
         return sent and value in reply, f"raised {kinds}, received {reply!r}"
-    if case == "note":
+    if case in ("note", "mid_turn"):
         sent = [r for r in now.get("responses", []) if r.get("kind") == "answer"]
         low = reply.lower()
         ok = (bool(sent) and sent[-1].get("note") == NOTE and sent[-1].get("text", "").lower().startswith("gloss")
               and "gloss" in low and "heavier" in low and reply.rstrip(" .!").endswith("NOTED"))
-        return ok, f"reply {reply!r}, hand calls {attempts}, responses {sent}"
+        if case == "mid_turn":
+            # The running turn's own prompt hook closed the hand.
+            ok = ok and now.get("status") == "delivered"
+        return ok, f"reply {reply!r}, hand {now.get('status')!r}, hand calls {attempts}, responses {sent}"
     if case == "list_link":
         ask = hand.get("ask") or {}
         sent = [r for r in now.get("responses", []) if r.get("kind") == "answer"]

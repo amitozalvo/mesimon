@@ -524,17 +524,45 @@ impl Daemon {
             })
     }
 
+    /// The asker is inside a turn that reads typed words at its next step
+    /// (T-2076): a Claude seat the board reads running, at no dialog or
+    /// question, whose Enter would answer it. Claude Code queues an Enter
+    /// there and fires the prompt's hook at once, on the hook set and under
+    /// a mod alike. A Stop held for async hooks reads running too, its
+    /// agent at the composer, and takes the same keys. Codex and agy give
+    /// words into a running turn no receipt of their own, and take an
+    /// answer at their idle as before.
+    pub(in crate::server) fn answer_goes_mid_turn(&self, id: Uuid) -> bool {
+        self.board
+            .session(id)
+            .is_some_and(|s| s.kind == SessionKind::Claude && s.state == SessionState::Running)
+            && !self.pane_waits_on_you(id)
+    }
+
+    /// An answer for this seat goes down its mod's `submit`: only at a seat
+    /// that takes words as a turn of its own. Into a running turn the
+    /// engine holds a `submit` to that turn's end (T-934), past the
+    /// answer's window, so there it goes by the pane (T-2076).
+    pub(in crate::server) fn answers_by_submit(&self, id: Uuid) -> bool {
+        self.submits_here(id) && !self.answer_goes_mid_turn(id)
+    }
+
     /// The asker takes these words now, by the wider test a queued ask and
     /// the crown's wake read (`session_takes_words`, T-599): idle at its
     /// composer while background tasks run counts (T-1659), a limit does
-    /// not, and the mod's bridge is waited for.
+    /// not, and the mod's bridge is waited for. Or it is inside a turn that
+    /// reads them at its next step (`answer_goes_mid_turn`, T-2076): an
+    /// answer waited for an idle a busy seat never gave, behind words that
+    /// went into the turn. An ask queued for that seat's idle is no claim
+    /// on a composer mid-turn, and the answer does not wait behind it.
     fn ready_for_answer(&self, b: &Batch) -> bool {
         let id = b.dest.session;
+        let mid_turn = self.answer_goes_mid_turn(id);
         self.asker_available(b)
             && !self.hand_input_reserved(id)
             && !(self.wake_sample == Some(id) && !self.crown_wakes.is_empty())
             && !self.crown_review_pending(id)
-            && self.session_takes_words(id)
+            && (mid_turn || self.session_takes_words(id))
             && !self.owed.contains_key(&id)
             && self.board.session(id).is_some_and(|s| {
                 !s.pending_submit
@@ -546,10 +574,29 @@ impl Daemon {
                     && !s.agy_starting()
                     && !s.on_agy_sign_in()
             })
-            && self.queued.iter().find(|q| q.key() == self.seat_key_of(id, b.ticket)).is_none_or(
-                |head| (head.by.is_some() || head.from_board.is_some()) && head.held_for_person(),
-            )
+            && (mid_turn
+                || self
+                    .queued
+                    .iter()
+                    .find(|q| q.key() == self.seat_key_of(id, b.ticket))
+                    .is_none_or(|head| {
+                        (head.by.is_some() || head.from_board.is_some()) && head.held_for_person()
+                    }))
             && self.control_dialog_request(id).is_none()
+    }
+
+    /// The answers a person gave this seat's hands that it does not have
+    /// yet (T-2076): queued or going in. Counted with the seat's waiting
+    /// words wherever the board says how many wait.
+    pub(in crate::server) fn answers_waiting(&self, seat: SeatKey) -> usize {
+        self.board.ticket(seat.ticket).map_or(0, |t| {
+            t.open_hands
+                .iter()
+                .filter(|h| matches!(h.status, HandStatus::Queued | HandStatus::Sending))
+                .filter_map(|h| h.responses.last()?.recipient.as_ref())
+                .filter(|to| self.seat_on(seat.ticket, to.session) == Some(seat))
+                .count()
+        })
     }
 
     pub(in crate::server) fn drain_hand_answers(&mut self) {
@@ -576,17 +623,17 @@ impl Daemon {
                 }
                 continue;
             }
+            let frame = self
+                .board
+                .ticket(t)
+                .and_then(|t| {
+                    t.open_hands
+                        .iter()
+                        .filter_map(|h| h.responses.last())
+                        .find(|r| r.operation == op)
+                })
+                .and_then(|r| r.frame.clone());
             if authority == HandAuthority::Revoked {
-                let frame = self
-                    .board
-                    .ticket(t)
-                    .and_then(|t| {
-                        t.open_hands
-                            .iter()
-                            .filter_map(|h| h.responses.last())
-                            .find(|r| r.operation == op)
-                    })
-                    .and_then(|r| r.frame.clone());
                 if let Some(frame) = frame {
                     self.mod_unqueue(b.dest.session, &frame);
                 }
@@ -596,6 +643,16 @@ impl Daemon {
                 } else {
                     self.set_batch(&b, HandStatus::Sending, HandStatus::DeliveryUnknown, None);
                 }
+                self.answer_attempts.remove(&op);
+                continue;
+            }
+            // A `submit` its bridge has not taken, at a seat that began a
+            // turn since (T-2076): the engine would hold it to that turn's
+            // end. It is taken back whole and goes by the pane below.
+            if frame.is_some_and(|f| !self.mod_frame_handed(b.dest.session, &f))
+                && self.answer_goes_mid_turn(b.dest.session)
+                && self.set_batch(&b, HandStatus::Sending, HandStatus::Queued, None)
+            {
                 self.answer_attempts.remove(&op);
                 continue;
             }
@@ -744,7 +801,7 @@ impl Daemon {
         let crown = (kind == SessionKind::Agy
             && self.board.crown_holder().is_some_and(|t| t.id == b.ticket))
         .then(|| rec.clone());
-        let native = self.submits_here(rec.id);
+        let native = self.answers_by_submit(rec.id);
         let tx = self.tx.clone();
         let backend = self.backend.clone();
         self.hand_workers.insert(b.dest.session, HandWorker::Probe(b.operation));
@@ -793,8 +850,9 @@ impl Daemon {
             return;
         }
         self.hand_workers.remove(&id);
-        // A bridge can appear, refuse Submit or be interrupted while probing.
-        if matches!(probe, Probe::Native) == self.submits_here(id) {
+        // A bridge can appear, refuse Submit or be interrupted while probing,
+        // and a turn can begin or end.
+        if matches!(probe, Probe::Native) == self.answers_by_submit(id) {
             self.answer_probed(b, key, probe);
         }
         if !self.crown_wakes.is_empty() && !self.hand_input_reserved(id) {

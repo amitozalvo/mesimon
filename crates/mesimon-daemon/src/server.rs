@@ -16339,8 +16339,7 @@ impl Daemon {
         let rec = self.board.agent_or_corpse(ticket);
         view.provider = rec.map(|s| s.kind.word().into());
         view.tier = rec.and_then(Self::seat_tier);
-        view.queued =
-            Some(self.queued.iter().filter(|q| q.key() == SeatKey::primary(ticket)).count());
+        view.queued = Some(self.words_waiting(SeatKey::primary(ticket)));
         view.in_flight = Some(self.blocking_asks(SeatKey::primary(ticket)));
         view.work_notice = self.untold_work_notice(ticket);
         if let Some(t) = self.board.ticket(ticket).filter(|_| view.work_notice.is_some()) {
@@ -16516,6 +16515,14 @@ impl Daemon {
             for ask in &self.queued {
                 if ask.key().is_primary() {
                     *waiting.entry(ask.ticket).or_default() += 1;
+                }
+            }
+            // And the person's answers its hands still wait to hand over
+            // (T-2076), as `words_waiting` counts them.
+            for t in self.board.tickets.iter().filter(|t| !t.open_hands.is_empty()) {
+                let answers = self.answers_waiting(SeatKey::primary(t.id));
+                if answers > 0 {
+                    *waiting.entry(t.id).or_default() += answers;
                 }
             }
         }

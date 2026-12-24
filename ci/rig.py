@@ -1077,10 +1077,18 @@ def person_hand_evidence(case, rows):
 
 def person_answer_evidence(case, rows):
     """T-1606: the turn the person's answer opened, fenced by the delivered
-    prompt's own words (the daemon composes the rest)."""
+    prompt's own words (the daemon composes the rest). An answer taken inside
+    a running turn (T-2076) is no user row: Claude Code 2.1.358 records it
+    as a `queued_command` attachment at the tool step that read it."""
     fence = person_hands.ANSWERS[case]["fence"]
-    starts = [i for i, row in enumerate(rows)
-              if row.get("type") == "user" and any(fence in p for p in user_prompts([row]))]
+
+    def carries(row):
+        if row.get("type") == "attachment":
+            took = row.get("attachment") or {}
+            return took.get("type") == "queued_command" and fence in str(took.get("prompt", ""))
+        return row.get("type") == "user" and any(fence in p for p in user_prompts([row]))
+
+    starts = [i for i, row in enumerate(rows) if carries(row)]
     if len(starts) != 1:
         return [], ""
     turn = rows[starts[0] + 1:]
@@ -3726,6 +3734,20 @@ responses = [{{kind = "answer", text = "{choice}", note = "{extra}", revision = 
             mark = len(self.feed_lines)
             r = self.wire.spawn(test["ticket"], "claude", submit_prompt=True)
             self.log(f"the person started {test['key']}: {r.get('resp')}")
+
+            def asking_mid_turn():
+                board = self.board()
+                rec = self.agent_of(board, test["ticket"])
+                return (bool(rec) and word_of(rec["state"]) == "working"
+                        and person_hands.typed_decision(self.ticket(board, test["ticket"]), rec["id"]) is not None)
+
+            # T-2076: the step ends inside the first turn, once its typed
+            # decision is up and the agent works on.
+            if step.get("until_hand"):
+                if not self.wait_for("the agent's hand inside its turn", asking_mid_turn, STEP_TIMEOUT, self.watch):
+                    record["failures"].append("the person's agent raised no decision inside its turn")
+                    return False
+                return True
 
             def turns_ended():
                 rec = self.agent_of(self.board(), test["ticket"])

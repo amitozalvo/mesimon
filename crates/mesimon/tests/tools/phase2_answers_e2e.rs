@@ -121,11 +121,24 @@ fn retry_across_restart_before_and_after_pane_io_needs_correlated_evidence_or_ex
         .unwrap()
         .success());
     h.prompt_turn(&mut c, sid);
+    // The turn stands at a permission dialog, whose Enter an answer's keys
+    // would be: there it waits. Into a turn that only runs it is typed at
+    // once (T-2076), and this stage is the one before any pane I/O.
+    hook_send(
+        &h.paths.hook_sock(),
+        &sid.to_string(),
+        "PermissionRequest",
+        r#"{"tool_name":"Bash","tool_input":{"command":"npm test"},"prompt_id":"p1"}"#,
+    );
+    c.await_state(sid, "at its dialog", |s| {
+        matches!(s, mesimon_core::board::SessionState::RequiresAction { .. })
+    });
     let words = "Which destinations are private?";
     let op = uuid::Uuid::new_v4();
     let queued = serde_json::to_value(c.request(submit(t, &id, op, words))).unwrap();
     assert_eq!(queued["status"], "queued");
     assert_eq!(status(&mut s, &id)["responses"][0]["text"], words);
+    std::thread::sleep(Duration::from_millis(1500));
     assert!(!h.got().contains(words));
     drop(s);
     drop(c);
@@ -445,4 +458,74 @@ fn a_prose_reply_then_clear_allows_a_fresh_proposal_question_and_renewal() {
     assert_eq!(h.got().matches("Why QA?").count(), 1);
     assert_eq!(h.got().matches("Could we call it VERIFY?").count(), 1);
     assert!(c.board().column("VERIFY").is_none());
+}
+
+/// T-2076: answers given while their asker is inside a turn reach its real
+/// pane without waiting for an idle, one after another in the person's
+/// order, each closed by its own prompt receipt. The road is the test
+/// pass's: the hook set, or the mod under `MESIMON_TEST_ROAD=mod`.
+#[test]
+fn answers_reach_a_running_asker_through_its_pane_one_after_another() {
+    let Some(h) = Harness::boot_with_env(
+        "answer-mid-turn",
+        Some(RECORDING_STUB),
+        &[("MESIMON_NOTIFY", "off"), ("MESIMON_SOUND", "off")],
+    ) else {
+        return;
+    };
+    let mut c = h.client("answer-mid-turn");
+    c.open_to_new("TODO");
+    let t = c.create_ticket("Export destination");
+    let sid = c.spawn_claude(t);
+    let mut s = shim(&h, sid);
+    let asks = [("Where should the CSV go?", "north-2076"), ("Which delimiter?", "comma-2076")];
+    let ids: Vec<String> = asks.iter().map(|(reason, _)| typed(&mut s, reason)).collect();
+    h.submit_stub_line(sid);
+    h.prompt_turn(&mut c, sid);
+    for (id, (_, words)) in ids.iter().zip(asks) {
+        let answer: Command = serde_json::from_value(json!({"cmd":"send_hand_answers","ticket":t,
+            "operation":uuid::Uuid::new_v4(),
+            "answers":[{"id":id,"revision":1,"kind":"answer","text":words}]}))
+        .expect("valid send_hand_answers command");
+        assert_eq!(serde_json::to_value(c.request(answer)).unwrap()["status"], "queued");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let pane = c.board().session(sid).unwrap().pane_key.clone().expect("the seat's pane");
+    let typed_in = |words: &str| h.got().lines().filter(|l| *l == words).count();
+    let closed = |c: &mut TestClient, id: &str| {
+        let ticket = serde_json::to_value(c.board().ticket(t).unwrap()).unwrap();
+        ticket["closed_hands"]
+            .as_array()
+            .is_some_and(|hands| hands.iter().any(|h| h["id"] == id && h["status"] == "delivered"))
+    };
+    for (n, (id, (reason, words))) in ids.iter().zip(asks).enumerate() {
+        wait_until(Duration::from_secs(12), "the answer typed into the running pane", || {
+            typed_in(words) == 1
+        });
+        if n == 0 {
+            // The second waits for the first one's receipt, however long.
+            std::thread::sleep(Duration::from_millis(1500));
+            assert_eq!(typed_in(asks[1].1), 0, "one answer at a time");
+            assert_eq!(status(&mut s, &ids[1])["status"], "queued");
+        }
+        let sent = format!("question hand {id}\n> {reason}\n\nThe person answers:\n{words}");
+        hook_send_from_pane(
+            &h.paths.hook_sock(),
+            &sid.to_string(),
+            "UserPromptSubmit",
+            None,
+            Some(&pane),
+            &json!({"prompt":format!("<pasted_content id=1>\n{sent}\n</pasted_content>")})
+                .to_string(),
+        );
+        wait_until(Duration::from_secs(8), "its own prompt closes the answered hand", || {
+            closed(&mut c, id)
+        });
+    }
+    assert_eq!(
+        c.board().session(sid).unwrap().state,
+        mesimon_core::board::SessionState::Running,
+        "the asker never idled"
+    );
+    assert_eq!((typed_in(asks[0].1), typed_in(asks[1].1)), (1, 1), "each went in once");
 }

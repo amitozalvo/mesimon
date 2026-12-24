@@ -257,8 +257,7 @@ impl Daemon {
                     needs_you: self.agent_needs_you(seat, plan),
                     asked: self.crown_asked_view(seat),
                     asks_sent: asks.map(|a| a.len()).filter(|n| *n > 0),
-                    queued: Some(self.queued.iter().filter(|q| q.key() == seat).count())
-                        .filter(|n| *n > 0),
+                    queued: Some(self.words_waiting(seat)).filter(|n| *n > 0),
                     in_flight: Some(self.blocking_asks(seat)).filter(|n| *n > 0),
                     background: self.agent_background(seat),
                     turn_secs: began.map(|at| now.saturating_sub(at) / 1000),
