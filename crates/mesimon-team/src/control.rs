@@ -193,7 +193,66 @@ pub enum Wire {
         items: Vec<Envelope>,
         last: bool,
     },
+    // ---- an assistant on one more board of its Mac (T-2072) --------------
+    /// Host → relay: the board this connection published joins the sign-in
+    /// that holds `anchor_device` on `anchor_board`, another board of this
+    /// same host. `public` is the device the host granted here, `switches`
+    /// what it allowed it (the core's `assistant::Switches`, as it spells
+    /// itself: this crate reads none of it), and `envelope` that device's
+    /// key, sealed to the anchor's device (`seal_attach`). Sent, like every
+    /// frame below, only to a relay whose `ControlAttach` answered.
+    Attach {
+        anchor_board: BoardId,
+        anchor_device: DeviceId,
+        public: DevicePublic,
+        #[serde(default)]
+        switches: Value,
+        envelope: Box<Envelope>,
+    },
+    /// Relay → host: the attach that named this device was taken.
+    Attached {
+        device: DeviceId,
+    },
+    /// Relay → host: the attach that named this device was not, and why
+    /// (an `attach` word).
+    AttachRefused {
+        device: DeviceId,
+        code: String,
+    },
+    /// Host → relay: these devices hold nothing on the board this
+    /// connection published any more; the person disconnected them.
+    Forget {
+        devices: Vec<DeviceId>,
+    },
+    /// Relay → host: every device asked about is forgotten there, known
+    /// or not.
+    Forgotten {
+        devices: Vec<DeviceId>,
+    },
 }
+
+/// Why an `Attach` was not taken (T-2072).
+pub mod attach {
+    /// No open sign-in holds the anchor under this host.
+    pub const GONE: &str = "gone";
+    /// The anchor is itself a board attached since its sign-in last renewed.
+    pub const UNSETTLED: &str = "unsettled";
+    /// The anchor's host is connected and does not list the anchor device.
+    pub const UNLISTED: &str = "unlisted";
+    /// The sign-in holds as many other boards as one can.
+    pub const FULL: &str = "full";
+    /// Too many attaches on this connection for now.
+    pub const BUSY: &str = "busy";
+    /// The frame is not one the relay takes.
+    pub const INVALID: &str = "invalid";
+    pub const UNAVAILABLE: &str = "unavailable";
+}
+
+/// The longest attach envelope the relay takes, serialized (T-2072): one
+/// device seed and two ids, sealed.
+pub const ATTACH_BYTES: usize = 4096;
+/// The most devices one `Forget` names.
+pub const FORGET_MAX: usize = 64;
 
 fn is_zero_u32(n: &u32) -> bool {
     *n == 0
@@ -272,6 +331,8 @@ enum Way {
     ToHost,
     ToBrowser,
     Shelf,
+    /// A host's key for one more board (T-2072), to an assistant's device.
+    Attach,
 }
 impl Way {
     fn word(self) -> &'static str {
@@ -279,6 +340,7 @@ impl Way {
             Way::ToHost => "browser",
             Way::ToBrowser => "host",
             Way::Shelf => "shelf",
+            Way::Attach => "attach",
         }
     }
     fn revision(self) -> u64 {
@@ -286,6 +348,7 @@ impl Way {
             Way::ToHost => 1,
             Way::ToBrowser => 2,
             Way::Shelf => 3,
+            Way::Attach => 4,
         }
     }
 }
@@ -415,6 +478,60 @@ pub fn open_shelf(
     host: &DevicePublic,
 ) -> Result<Value, crypto::CryptoError> {
     open_letter(Way::Shelf, (board, grant), item, browser, host)
+}
+/// The device an assistant is on one more board of its Mac (T-2072): the
+/// key's seed, and the board and grant it was made for. The Mac makes it,
+/// seals it and forgets the seed.
+#[derive(Clone, PartialEq, Eq)]
+pub struct AttachKey {
+    pub seed: [u8; 32],
+    pub board: BoardId,
+    pub grant: BoardId,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AttachBody {
+    v: u32,
+    seed: String,
+    board: BoardId,
+    grant: BoardId,
+}
+/// The host seals a new board's device key to the device the same
+/// assistant holds on `anchor_board`, under that board's grant: only the
+/// holder of the anchor's key opens it, and only as this host's.
+pub fn seal_attach(
+    anchor_board: BoardId,
+    anchor_grant: BoardId,
+    host: &DeviceKeys,
+    anchor: &DevicePublic,
+    key: &AttachKey,
+) -> Result<Envelope, crypto::CryptoError> {
+    let body = AttachBody {
+        v: VERSION,
+        seed: crate::hex::encode(&key.seed),
+        board: key.board,
+        grant: key.grant,
+    };
+    let body = serde_json::to_value(body).map_err(|_| crypto::CryptoError::BadCiphertext)?;
+    seal_letter(Way::Attach, (anchor_board, anchor_grant, ObjectId::random()), host, anchor, body)
+}
+/// The anchor's device opens what its host sealed for one more board;
+/// `host` is the key it pinned at pairing.
+pub fn open_attach(
+    anchor_board: BoardId,
+    anchor_grant: BoardId,
+    envelope: &Envelope,
+    anchor: &DeviceKeys,
+    host: &DevicePublic,
+) -> Result<AttachKey, crypto::CryptoError> {
+    let body = open_letter(Way::Attach, (anchor_board, anchor_grant), envelope, anchor, host)?;
+    let body: AttachBody =
+        serde_json::from_value(body).map_err(|_| crypto::CryptoError::BadCiphertext)?;
+    let seed = crate::hex::decode::<32>(&body.seed).ok_or(crypto::CryptoError::BadCiphertext)?;
+    if body.v != VERSION {
+        return Err(crypto::CryptoError::BadCiphertext);
+    }
+    Ok(AttachKey { seed, board: body.board, grant: body.grant })
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Welcome {
@@ -790,6 +907,85 @@ mod tests {
             item: Some(Box::new(item)),
         };
         assert!(serde_json::to_vec(&frame).unwrap().len() < MAX_BYTES - 16 * 1024);
+    }
+
+    /// An attach (T-2072): only the anchor's device opens the new board's
+    /// key, only as its own host sealed it, only for the anchor's board and
+    /// grant, and it opens as no other letter, nor they as it. It fits its
+    /// cap, and its frames read back.
+    #[test]
+    fn an_attach_opens_only_for_its_anchor_from_its_host_and_only_as_one() {
+        let host = DeviceKeys::generate();
+        let anchor = DeviceKeys::generate();
+        let stranger = DeviceKeys::generate();
+        let (board, grant) = (BoardId::random(), BoardId::random());
+        let new = DeviceKeys::generate();
+        let key =
+            AttachKey { seed: *new.seed(), board: BoardId::random(), grant: BoardId::random() };
+        let sealed = seal_attach(board, grant, &host, &anchor.public(), &key).unwrap();
+        let text = serde_json::to_string(&sealed).unwrap();
+        assert!(!text.contains(&crate::hex::encode(&key.seed)), "the seed is not on the wire");
+        assert!(text.len() <= ATTACH_BYTES, "{}", text.len());
+        let opened = open_attach(board, grant, &sealed, &anchor, &host.public()).unwrap();
+        assert!(opened == key);
+        assert_eq!(DeviceKeys::from_seed(opened.seed).id(), new.id());
+        assert!(open_attach(board, grant, &sealed, &stranger, &host.public()).is_err());
+        // Another Mac's key, or the relay's own, seals nothing that opens.
+        assert!(open_attach(board, grant, &sealed, &anchor, &stranger.public()).is_err());
+        let forged = seal_attach(board, grant, &stranger, &anchor.public(), &key).unwrap();
+        assert!(open_attach(board, grant, &forged, &anchor, &host.public()).is_err());
+        assert!(open_attach(BoardId::random(), grant, &sealed, &anchor, &host.public()).is_err());
+        assert!(open_attach(board, BoardId::random(), &sealed, &anchor, &host.public()).is_err());
+        let mut moved = sealed.clone();
+        moved.id = ObjectId::random();
+        assert!(open_attach(board, grant, &moved, &anchor, &host.public()).is_err());
+        // Not a shelf item, a receipt or a ticket, and none of them an attach.
+        assert!(open_shelf(board, grant, &sealed, &anchor, &host.public()).is_err());
+        assert!(open_receipt(board, grant, &sealed, &anchor, &host.public()).is_err());
+        let shelf =
+            seal_shelf(board, grant, sealed.id, &host, &anchor.public(), Value::Null).unwrap();
+        assert!(open_attach(board, grant, &shelf, &anchor, &host.public()).is_err());
+        // A body that is not a key is no attach.
+        let other = seal_letter(
+            Way::Attach,
+            (board, grant, ObjectId::random()),
+            &host,
+            &anchor.public(),
+            serde_json::json!({"v": 1, "seed": "00", "board": board, "grant": grant}),
+        )
+        .unwrap();
+        assert!(open_attach(board, grant, &other, &anchor, &host.public()).is_err());
+
+        let switches = mesimon_core::assistant::Switches { notes: true, ..Default::default() };
+        let frame = Wire::Attach {
+            anchor_board: board,
+            anchor_device: anchor.id(),
+            public: new.public(),
+            switches: serde_json::to_value(switches).unwrap(),
+            envelope: Box::new(sealed),
+        };
+        let text = serde_json::to_string(&frame).unwrap();
+        assert!(text.starts_with(r#"{"kind":"attach","#), "{text}");
+        let Ok(Wire::Attach { anchor_device, switches: said, .. }) = serde_json::from_str(&text)
+        else {
+            panic!("{text}")
+        };
+        assert_eq!(anchor_device, anchor.id());
+        assert_eq!(
+            serde_json::from_value::<mesimon_core::assistant::Switches>(said).unwrap(),
+            switches
+        );
+        let device = new.id();
+        for (frame, kind) in [
+            (Wire::Attached { device }, "attached"),
+            (Wire::AttachRefused { device, code: attach::GONE.into() }, "attach_refused"),
+            (Wire::Forget { devices: vec![device] }, "forget"),
+            (Wire::Forgotten { devices: vec![device] }, "forgotten"),
+        ] {
+            let text = serde_json::to_string(&frame).unwrap();
+            assert!(text.starts_with(&format!(r#"{{"kind":"{kind}","#)), "{text}");
+            assert!(serde_json::from_str::<Wire>(&text).is_ok(), "{text}");
+        }
     }
 
     /// T-1755: proposal decision requests and 48 KiB diff/sheet replies ride

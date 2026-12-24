@@ -265,6 +265,11 @@ pub enum Request {
     /// its conversations, sealed to each browser. A relay from before
     /// answers `InvalidRequest` and the host shelves nothing.
     ControlShelf,
+    /// Whether the relay attaches one more board of a Mac to an assistant's
+    /// sign-in and forgets a board its Mac disconnected (T-2072). A relay
+    /// from before, or one that serves no assistant, answers
+    /// `InvalidRequest`, and the host sends neither frame.
+    ControlAttach,
     Whoami,
     Boards,
     CreateBoard,
@@ -379,6 +384,7 @@ impl Request {
             | Request::ControlInfo
             | Request::ControlMail
             | Request::ControlShelf
+            | Request::ControlAttach
             | Request::Whoami
             | Request::Boards
             | Request::CreateBoard
@@ -410,6 +416,7 @@ impl Request {
             Request::ControlInfo => "control_info",
             Request::ControlMail => "control_mail",
             Request::ControlShelf => "control_shelf",
+            Request::ControlAttach => "control_attach",
             Request::Whoami => "whoami",
             Request::Boards => "boards",
             Request::CreateBoard => "create_board",
@@ -457,6 +464,9 @@ pub enum Response {
         version: u32,
     },
     ControlShelf {
+        version: u32,
+    },
+    ControlAttach {
         version: u32,
     },
     Grant {
@@ -537,6 +547,7 @@ impl Response {
             Response::ControlInfo { .. } => "control_info",
             Response::ControlMail { .. } => "control_mail",
             Response::ControlShelf { .. } => "control_shelf",
+            Response::ControlAttach { .. } => "control_attach",
             Response::Grant { .. } => "grant",
             Response::Registered { .. } => "registered",
             Response::Device { .. } => "device",
