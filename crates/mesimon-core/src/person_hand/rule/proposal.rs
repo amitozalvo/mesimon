@@ -305,9 +305,11 @@ impl Proposal {
         (!asks).then_some(Why::Mismatch)
     }
 
-    /// Why the writer refuses Lower, once the body lets the hand go.
-    pub fn lower_refusal(&self) -> Option<Why> {
-        (!(self.held && self.stranded())).then_some(Why::NeedsTyped)
+    /// Why the writer refuses Lower, once the body lets the hand go. Only
+    /// the computer that holds the ticket has the body to ask.
+    pub fn lower_refusal(&self, caller: Caller) -> Option<Why> {
+        let lowers = self.stranded() || super::lets_go(&self.status, caller);
+        (!(self.held && lowers)).then_some(Why::NeedsTyped)
     }
 
     /// Whether the phone's page shows Lower. `decides` is the page that
@@ -372,7 +374,7 @@ impl Proposal {
             return Acts::NONE;
         }
         let mut acts = Acts::NONE;
-        if self.released() && self.lower_refusal().is_none() {
+        if self.released() && self.lower_refusal(caller).is_none() {
             acts = acts.with(Act::Lower);
         }
         // The older page's one road takes no proposal.

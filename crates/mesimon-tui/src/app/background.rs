@@ -383,7 +383,10 @@ impl App {
             match result {
                 Ok(Response::Err { message }) => {
                     self.acknowledgements.sent.remove(&key);
-                    self.status = message;
+                    self.status = match key {
+                        Ack::Hand(..) => format!("the hand was not lowered ∙ {message}"),
+                        Ack::Woke(_) => message,
+                    };
                 }
                 Err(e) => {
                     self.acknowledgements.sent.remove(&key);

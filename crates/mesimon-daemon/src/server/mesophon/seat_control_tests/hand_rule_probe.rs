@@ -1090,6 +1090,40 @@ fn an_uncrowned_proposal_with_nothing_written_offers_reject_alone() {
     assert_eq!(among(bare[change::PHONE_OFFER], &decide), Acts::of(&[Act::Reject]));
 }
 
+// The person's decision of T-2074: at the board, words whose delivery is
+// unknown are always theirs to let go. The phone keeps its Resend.
+#[test]
+fn the_board_alone_lowers_an_unknown_delivery_of_a_seated_asker() {
+    let mut p = Probe::new();
+    let sent = |status| Facts {
+        last: Last::Answer,
+        sent: Sent::Current,
+        crown: true,
+        ..an_ask(Kind::Question, status)
+    };
+    let waiting = p.probe(&sent("waiting"));
+    assert!(!waiting[ask::BOARD].has(Act::Lower), "the asker has these words");
+    let unknown = p.probe(&sent("delivery_unknown"));
+    assert!(!unknown[ask::PHONE].has(Act::Lower) && !unknown[ask::PHONE_OFFER].has(Act::Lower));
+    assert!(unknown[ask::PHONE_OFFER].has(Act::Resend));
+    assert!(unknown[ask::BOARD].has(Act::Lower) && unknown[ask::BOARD].has(Act::Resend));
+}
+
+// The same of a setup proposal: the crown's question and an outcome alike.
+// One partly written is still the release check's to hold.
+#[test]
+fn the_board_alone_lowers_a_proposal_whose_words_have_unknown_delivery() {
+    let mut p = Probe::new();
+    let question = |body| a_proposal("delivery_unknown", Said::Clarify, body);
+    let partial = p.probe_proposal(&question(Body::Partial));
+    assert!(!partial[change::BOARD].has(Act::Lower));
+    let clean = p.probe_proposal(&question(Body::Clean));
+    assert!(clean[change::BOARD].has(Act::Lower) && !clean[change::PHONE].has(Act::Lower));
+    let applied = a_proposal("delivery_unknown", Said::Applied, Body::Decided);
+    let applied = p.probe_proposal(&applied);
+    assert!(applied[change::BOARD].has(Act::Lower) && !applied[change::PHONE].has(Act::Lower));
+}
+
 /// The board's client is told which hand tickets this computer does not
 /// hold, a sibling that lists more tickets than it names included: it
 /// offers Lower by the same fact the writer admits it by.

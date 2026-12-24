@@ -882,8 +882,10 @@ fn a_proposal_question_always_has_an_exit_without_unlocking_a_decision() {
             let seen = b.d.setup_stamp();
             assert_eq!(b.propose_seen(qa(), Some(seen), Some(id.clone()))["resp"], "err");
             if matches!(loss, "clear" | "second clear") {
-                assert_eq!(b.lower(&id, 2)["resp"], "err");
                 if state == "waiting" {
+                    // The crown has the question. One of unknown delivery is
+                    // the person's to let go (T-2074), or to send again.
+                    assert_eq!(b.lower(&id, 2)["resp"], "err");
                     assert!(sheet_of(&mut b, &id).1.can_clarify);
                     b.clarify(&id);
                 } else {
@@ -1363,6 +1365,41 @@ fn completed_receipts_close_only_after_delivery_or_explicit_terminal_dismissal()
             assert_eq!(b.d.board.column("QA").is_some(), outcome == "applied");
             err(&b.undo(&id), "no open proposal");
         }
+    }
+}
+
+/// T-2074: the crown lets go of an outcome it may have, but never of an
+/// applied one, whose Undo is the person's; they may let go of either, and
+/// what was applied stays.
+#[test]
+fn an_outcome_of_unknown_delivery_is_let_go_and_only_the_person_ends_undo() {
+    for approve in [true, false] {
+        let mut b = bed();
+        let id = b.propose(qa())["id"].as_str().unwrap().to_owned();
+        let said = if approve { b.apply(&id, None) } else { b.reject(&id, 1, None) };
+        assert_eq!(said["resp"], "hand_receipt", "{said}");
+        b.set_status(&id, "delivery_unknown");
+        let revision = b.hand(&id).revision;
+        let withdrawn = b.d.typed_hand(
+            b.session,
+            b.crown,
+            Some(id.clone()),
+            "The crown has it.".into(),
+            person_hand::HandEdit {
+                revision: Some(revision),
+                operation: Some(Uuid::new_v4()),
+                ..Default::default()
+            },
+        );
+        if approve {
+            assert!(matches!(&withdrawn, Response::Err { message }
+                if message == "this revision already has a response"));
+            assert_eq!(b.lower(&id, revision)["resp"], "ok");
+        } else {
+            assert!(matches!(withdrawn, Response::HandReceipt { .. }), "{withdrawn:?}");
+        }
+        assert!(b.d.board.ticket(b.crown).unwrap().open_hands.is_empty());
+        assert_eq!(b.d.board.column("QA").is_some(), approve);
     }
 }
 

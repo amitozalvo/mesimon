@@ -227,6 +227,7 @@ impl Transport for Tap {
                 Command::SendHandAnswers { .. }
                     | Command::ResendHandAnswers { .. }
                     | Command::CancelUndeliveredHandAnswers { .. }
+                    | Command::LowerHandById { .. }
             ) {
                 if let Some(message) = self.refuse.borrow().clone() {
                     return Ok(Response::Err { message });
@@ -1195,6 +1196,43 @@ fn recovery_states_offer_only_what_they_can() {
     let mut p = Page::new(snapshot(vec![recovering("unsafe_input")]), (120, 30));
     p.enter();
     assert!(p.text().contains(&format!("Your answer ❯ {SILK}")), "the held words, to edit");
+}
+
+/// T-2074: a seated asker's hand, a crown's too, is lowered from its unknown
+/// delivery without a resend; leaving it up is a row that says so, and a
+/// refused lower says why.
+#[test]
+fn an_unknown_delivery_is_lowered_or_left_up_and_a_refusal_shows() {
+    for crowned in [false, true] {
+        let mut b = snapshot(vec![recovering("delivery_unknown")]);
+        b.crown = crowned.then(|| ulid_n(5));
+        let mut p = Page::new(b, (120, 30));
+        p.enter();
+        let text = p.text();
+        assert!(text.contains("Lower the hand  nothing is sent again"), "{text}");
+        assert!(text.contains("Leave it up") && !text.contains("  Close"), "{text}");
+        super::to_lower_row(&mut p.app);
+        p.press(KeyCode::Down);
+        p.enter();
+        p.untouched();
+        assert!(p.app.answers.sheet.is_none() && p.app.lit_ask().is_some(), "left up");
+
+        *p.refuse.borrow_mut() = Some("ask changed; current revision 3".into());
+        super::lower_from_sheet(&mut p.app);
+        let lower =
+            json!({"cmd":"lower_hand_by_id","ticket":ulid_n(5),"hand":"paper","revision":1});
+        assert_eq!(p.writes(), std::slice::from_ref(&lower));
+        let text = p.text();
+        assert!(
+            text.contains("the hand was not lowered ∙ ask changed; current revision 3"),
+            "{text}"
+        );
+
+        // A refused one can be tried again.
+        *p.refuse.borrow_mut() = None;
+        super::lower_from_sheet(&mut p.app);
+        assert_eq!(p.writes(), [lower.clone(), lower]);
+    }
 }
 
 /// A written answer and a question back wrap like the ask field (T-2020).

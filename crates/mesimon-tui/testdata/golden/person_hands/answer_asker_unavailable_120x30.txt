@@ -13,7 +13,7 @@
  ▎
  ▎ ❯ Cancel the undelivered answer
  ▎   Lower the hand
- ▎   Close                                                                         esc
+ ▎   Leave it up                                                                   esc
  ▎
  ▎   c copy your words
 

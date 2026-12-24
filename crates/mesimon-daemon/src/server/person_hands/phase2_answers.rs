@@ -754,12 +754,11 @@ fn earlier_crown_unknown_edit_requires_the_current_recipient_and_a_dispatched_qu
 
         d.board.crown = Some(t);
         let original = d.board.ticket(t).unwrap().person_hands();
-        for case in ["unsent", "final", "older", "queued", "sending"] {
+        for case in ["unsent", "older", "queued", "sending"] {
             let mut hands = original.clone();
             let h = hands.open_hands.iter_mut().find(|h| h.id == id).unwrap();
             match case {
                 "unsent" => h.details.responses[0].sent_ms = None,
-                "final" => h.details.responses[0].kind = "answer".into(),
                 "older" => h.details.responses[0].revision = 0,
                 _ => h.details.status = case.into(),
             }
@@ -768,5 +767,139 @@ fn earlier_crown_unknown_edit_requires_the_current_recipient_and_a_dispatched_qu
             failed(lower(d, 2), "neither raised");
             assert_eq!(disk(d, t), before, "{case}");
         }
+
+        // A final answer sent to this conversation is as good evidence for a
+        // withdrawal (T-2074), and none for an ask laid over it.
+        let mut hands = original.clone();
+        let h = hands.open_hands.iter_mut().find(|h| h.id == id).unwrap();
+        h.details.responses[0].kind = "answer".into();
+        d.save_person_hands(t, hands).unwrap();
+        let edit = json!({"cmd":"agent_hand","id":id,"revision":2,"operation":uuid::Uuid::new_v4(),
+            "reason":"Ship tomorrow?","ask":{"kind":"question","why":"Deferred."}});
+        failed(call(d, Principal::Agent { session: s }, edit), "neither raised");
+        assert_eq!(lower(d, 2)["status"], "withdrawn");
     });
+}
+
+// ---- T-2074: a hand stuck at an unknown delivery is let go, nothing resent --
+
+/// One send answering `Stock?` and `Ink?`, dispatched and never confirmed,
+/// as an older daemon saved it: the board is read back from disk.
+fn with_unknown_answers(f: impl FnOnce(&mut Daemon, ulid::Ulid, uuid::Uuid, [Value; 2], Value)) {
+    with_hand(|d, t, s| {
+        d.board.sessions[0].claude_session_id = Some(uuid::Uuid::new_v4());
+        d.board.sessions[0].state = SessionState::Running;
+        let ids = ["Stock?", "Ink?"].map(|q| raise(d, s, q)["id"].clone());
+        let sent = send(t, json!([words(&ids[0], 1, "matte"), words(&ids[1], 1, "black")]));
+        assert_eq!(call(d, Principal::Local, sent.clone())["status"], "queued");
+        let mut hands = d.board.ticket(t).unwrap().person_hands();
+        for h in hands.open_hands.iter_mut().filter(|h| ids.contains(&json!(h.id))) {
+            h.details.responses[0].sent_ms = Some(1);
+            h.details.status = "sending".into();
+        }
+        d.save_person_hands(t, hands).unwrap();
+        d.board.tickets = store::load(&d.paths).unwrap().board.tickets;
+        d.recover_answers();
+        for id in &ids {
+            assert_eq!(row(&disk(d, t), id)["status"], "delivery_unknown");
+        }
+        f(d, t, s, ids, sent["operation"].clone());
+    });
+}
+
+fn person_lowers(d: &mut Daemon, t: ulid::Ulid, id: &Value, revision: u64) -> Value {
+    let lower = json!({"cmd":"lower_hand_by_id","ticket":t,"hand":id,"revision":revision});
+    call(d, Principal::Local, lower)
+}
+
+fn closed<'a>(ticket: &'a Value, id: &Value) -> &'a Value {
+    ticket["closed_hands"].as_array().unwrap().iter().find(|h| h["id"] == *id).expect("closed")
+}
+
+#[test]
+fn the_person_lowers_an_unknown_delivery_whatever_the_seat_and_nothing_goes_again() {
+    for seat in ["working", "asleep", "crown", "cleared crown", "cleared worker"] {
+        with_unknown_answers(|d, t, _, [stock, ink], op| {
+            if seat == "asleep" {
+                d.board.sessions[0].state = SessionState::Sleeping;
+            }
+            if seat.contains("crown") {
+                d.board.crown = Some(t);
+            }
+            if seat.starts_with("cleared") {
+                d.board.sessions[0].claude_session_id = Some(uuid::Uuid::new_v4());
+            }
+            failed(person_lowers(d, t, &stock, 1), "current revision 2");
+            assert_eq!(person_lowers(d, t, &stock, 2)["resp"], "ok", "{seat}");
+            let saved = disk(d, t);
+            let gone = closed(&saved, &stock);
+            assert_eq!(gone["closed_by"], "local", "{seat}");
+            assert_eq!(gone["status"], "delivery_unknown", "the record claims no delivery");
+            assert_eq!(gone["responses"][0]["text"], "matte");
+            // The other answer of that send is as it was, and still alone
+            // the person's to send again or let go.
+            assert_eq!(row(&saved, &ink)["status"], "delivery_unknown");
+            assert_eq!(person_lowers(d, t, &ink, 2)["resp"], "ok", "{seat}");
+
+            // Nothing is left to go: not on the drain, not after a restart,
+            // not by a Resend pressed on an older page.
+            d.board.tickets = store::load(&d.paths).unwrap().board.tickets;
+            d.recover_answers();
+            d.drain_hand_answers();
+            let saved = disk(d, t);
+            let resend = json!({"cmd":"resend_hand_answers","ticket":t,"previous_operation":op,
+                "operation":uuid::Uuid::new_v4(),"accept_duplicate":true});
+            failed(call(d, Principal::Local, resend), "previous operation unavailable");
+            assert!(d.hand_workers.is_empty() && d.answer_attempts.is_empty(), "{seat}");
+            assert_eq!(disk(d, t), saved, "{seat}");
+        });
+    }
+}
+
+#[test]
+fn a_lower_refused_on_a_seated_ask_says_why() {
+    with_unknown_answers(|d, t, _, [stock, _], _| {
+        for status in ["open", "queued", "sending"] {
+            let mut hands = d.board.ticket(t).unwrap().person_hands();
+            let h = hands.open_hands.iter_mut().find(|h| json!(h.id) == stock).unwrap();
+            h.details.status = status.into();
+            d.save_person_hands(t, hands).unwrap();
+            let before = disk(d, t);
+            failed(person_lowers(d, t, &stock, 2), "only an answer or its agent");
+            assert_eq!(disk(d, t), before, "{status}");
+        }
+    });
+}
+
+#[test]
+fn an_asker_withdraws_its_own_unknown_delivery_and_never_rewrites_it() {
+    for crowned in [false, true] {
+        with_unknown_answers(|d, t, s, [stock, ink], _| {
+            d.board.crown = crowned.then_some(t);
+            let agent = Principal::Agent { session: s };
+            let before = disk(d, t);
+            let edit = json!({"cmd":"agent_hand","id":stock,"revision":2,
+                "operation":uuid::Uuid::new_v4(),"reason":"Which stock, again?",
+                "ask":{"kind":"question","why":"The printer needs it."}});
+            failed(call(d, agent.clone(), edit), "already has a response");
+            assert_eq!(disk(d, t), before, "the person's words stand");
+
+            let lower = |revision: u64| {
+                json!({"cmd":"agent_lower_hand","id":stock,"revision":revision,
+                    "operation":uuid::Uuid::new_v4(),"reason":"Got the answer: matte."})
+            };
+            failed(call(d, agent.clone(), lower(1)), "current revision 2");
+            let once = lower(2);
+            let receipt = call(d, agent.clone(), once.clone());
+            assert_eq!(receipt["status"], "withdrawn", "{receipt}");
+            let saved = disk(d, t);
+            let gone = closed(&saved, &stock);
+            assert_eq!(gone["withdrawal_reason"], "Got the answer: matte.");
+            assert_eq!(gone["responses"][0]["text"], "matte");
+            assert_eq!(row(&saved, &ink)["status"], "delivery_unknown");
+            assert_eq!(call(d, agent, once), receipt, "a retry is the same receipt");
+            d.drain_hand_answers();
+            assert_eq!(disk(d, t), saved);
+        });
+    }
 }

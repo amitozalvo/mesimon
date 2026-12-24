@@ -71405,3 +71405,38 @@ opened by the first board's device alone and by no other, no file under the home
 seed, the assistant reading its new board with the switches of the press, and each *Disconnect*
 its own. `server/mesophon.rs` and `assistants.json`'s schema changed, so the suite after merge is
 owed. Not run: the mod road, Clippy on all targets, a live assistant against a deployed relay.
+
+## A hand stuck at an unknown delivery is lowered, by the person or its asker (T-2074, 2026-12-24)
+
+The person could not lower hands marked `delivery unknown`. "Close" on the sheet only folded it,
+"Lower the hand" was offered only where no asker was seated, and the asker's own `lower_hand` was
+refused with "this revision already has a response". Resend was the only way out. The person
+decided to widen both.
+
+- **The person, at the board:** `rule::lets_go`. A `delivery_unknown` hand is always lowered,
+  whatever the seat, crown included, and on a ticket another of their computers holds (either
+  copy's closure wins the merge, as a hand of words' does). A setup proposal's question or outcome
+  too, but only where the ticket is held: the body is there, and `check_proposal_release` still
+  keeps a partly applied one. Lowering an applied proposal ends its Undo, as Dismiss does.
+- **The phone is unchanged on purpose.** It offers one recovery, Resend, and Lower where no asker
+  is seated.
+- **The asker:** `lower_hand` takes `delivery_unknown` at the current revision. A crown that
+  cleared since may withdraw a final answer sent to its present conversation, as T-1867 allowed for
+  a question. `raise_hand` with the id is still refused: an ask laid over the hand would bury the
+  person's answer. So is withdrawing an applied proposal, whose Undo is the person's.
+  `propose_change` needed nothing: `recognize_proposal_reply` already covers its question.
+- **What is left of the answer:** lowered by the person, the closed hand keeps the words and
+  `delivery_unknown`, so the record claims no delivery; withdrawn, it is `withdrawn` with the
+  asker's reason. An assistant's unconfirmed words come off (T-2066). The other hands of the same
+  send stay as they were. Only open hands are ever sent, so nothing goes again after a drain, a
+  restart or a late Resend. There is no migration: a hand saved stuck clears the same way.
+- **The sheet:** `Resend`, `Lower the hand  nothing is sent again`, `Leave it up  esc`. The last
+  replaces "Close" on the three recovery sheets, and the next opening starts from the first row.
+  A refused lower reads "the hand was not lowered ∙ <why>" in the footer.
+
+**The tables, cell by cell.** Asks: `board.admit` gains Lower in 11,634 cells and `board.offer` in
+15,036 (the 3,402 more are a viewer's, whom the daemon refuses first). Proposals: `board.admit`
+gains it in 4,424. All are `delivery_unknown`; no phone column moved.
+
+**Known limit.** After an asker withdraws one hand of a shared send, the phone offers no Resend on
+the others: `sole_open_answer` counts only the person's lowering as proof. The board still does.

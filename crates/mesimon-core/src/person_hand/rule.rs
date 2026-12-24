@@ -260,7 +260,8 @@ pub enum Why {
     NoAsker,
     /// The reply is not one this kind of ask takes.
     Mismatch,
-    /// An ask is lowered only when stranded, with its revision.
+    /// An ask is lowered only when stranded or, at the board, when its
+    /// answer's delivery is unknown; with its revision.
     NeedsTyped,
     OnTheWay,
     /// The ticket, and a proposal's body, are on another of the person's
@@ -322,7 +323,7 @@ impl Hand {
     pub fn lower_refusal(&self, caller: Caller) -> Option<Why> {
         match self {
             Hand::Ask(f) => f.lower_refusal(caller),
-            Hand::Change(p) => p.lower_refusal(),
+            Hand::Change(p) => p.lower_refusal(caller),
         }
     }
     /// The person's question back went to a conversation the crown has
@@ -573,7 +574,8 @@ impl Facts {
     /// Why the writer refuses Lower from `caller`; `None` admits it. A
     /// phone lowers only through the computer that holds the ticket.
     pub fn lower_refusal(&self, caller: Caller) -> Option<Why> {
-        if self.kind != Kind::Plain && !(self.held && self.stranded()) {
+        let lowers = lets_go(&self.status, caller) || self.held && self.stranded();
+        if self.kind != Kind::Plain && !lowers {
             return Some(Why::NeedsTyped);
         }
         if caller != Caller::Board && !self.held {
@@ -595,6 +597,14 @@ impl Facts {
             && self.held
             && (plain_open || typed && self.recovery().is_none() && self.stranded())
     }
+}
+
+/// The person at the board may always let go of words whose delivery is
+/// unknown, whoever asked and wherever the asker is now (the person's
+/// decision, T-2074): nothing is on its way any more, and only they or the
+/// asker can say it arrived. A phone keeps its own rule and offers Resend.
+fn lets_go(status: &HandStatus, caller: Caller) -> bool {
+    caller == Caller::Board && *status == HandStatus::DeliveryUnknown
 }
 
 /// What the writers admit from `caller`. A viewer of a shared board is

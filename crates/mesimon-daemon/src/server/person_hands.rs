@@ -23,6 +23,8 @@ pub(super) fn fresh_id() -> String {
 
 /// A phone's Lower of a hand of words on a ticket another computer holds.
 const LOWER_ELSEWHERE: &str = "this ticket is on another computer: lower the hand there";
+/// Lower of an ask its agent is still there for.
+const LOWER_ANSWERABLE: &str = "only an answer or its agent closes this ask";
 /// What every receipt says a hand for the person does.
 pub(super) const STAYS: &str = "This hand stays until the person lowers it or you withdraw it.";
 
@@ -97,15 +99,16 @@ impl Daemon {
                 _ => rule::Caller::Board,
             };
             let refusal = self.hand_rule(ticket, h).lower_refusal(caller);
-            // Only the person can lower a stranded ask. Recheck both the
-            // revision and the seat here, even if the page offered Lower.
+            // Only the person can lower an ask, stranded or with its answer's
+            // delivery unknown. Recheck both the revision and the seat here,
+            // even if the page offered Lower.
             if let Edit::Lower { revision: Some(seen), .. } = edit {
                 if h.ask.is_none() || seen != h.revision {
                     return answers::error(format!("ask changed; current revision {}", h.revision));
                 }
-                // The hand rule says when an ask is stranded.
+                // The hand rule says when an ask may be lowered.
                 if refusal == Some(Why::NeedsTyped) {
-                    return answers::error("this ask needs its typed action and revision");
+                    return answers::error(LOWER_ANSWERABLE);
                 }
             } else if h.ask.is_some() {
                 return answers::error("this ask needs its typed action and revision");

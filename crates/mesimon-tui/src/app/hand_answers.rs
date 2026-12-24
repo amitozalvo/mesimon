@@ -565,8 +565,13 @@ impl App {
         }
         // A stranded hand is lowered from its sheet's row; `X` is a decided
         // proposal's alone, here as on the page (T-1962).
-        let lower =
-            self.can_lower_hand(s.ticket, h).then(|| Row::new("Lower the hand", Act::Lower));
+        let lower = self.can_lower_hand(s.ticket, h).then(|| {
+            let row = Row::new("Lower the hand", Act::Lower);
+            match h.status {
+                HandStatus::DeliveryUnknown => row.detail("nothing is sent again"),
+                _ => row,
+            }
+        });
         let recover = rule::recovery_row(&h.status).map(|act| match act {
             rule::Act::Resend => {
                 let label = if s.armed { "Resend: enter again sends" } else { "Resend" };
@@ -575,7 +580,9 @@ impl App {
             _ => Row::new("Cancel the undelivered answer", Act::CancelUndelivered),
         });
         if recover.is_some() || h.status == HandStatus::Stale {
-            return recover.into_iter().chain(lower).chain([close]).collect();
+            // The hand stays: "Close" read as closing it (T-2074).
+            let leave = Row::new("Leave it up", Act::Close).key("esc");
+            return recover.into_iter().chain(lower).chain([leave]).collect();
         }
         let Some(spec) = &h.ask else {
             // A hand of words alone (T-1633): lowered, or asked about.
@@ -1112,7 +1119,11 @@ impl App {
             }
             Act::Clarify => self.open_clarify(&h, Back::Choose),
             // A hand closed under the person's words folds away whole.
+            // The next opening starts from the first row, not from this one.
             Act::Close => {
+                if let Some(sh) = self.answers.sheet.as_mut() {
+                    sh.cursor = 0;
+                }
                 self.fold_in_place(false);
                 self.fold_sheet();
             }

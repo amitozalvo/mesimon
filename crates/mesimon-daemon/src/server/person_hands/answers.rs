@@ -295,12 +295,15 @@ impl Daemon {
             // private copy. The recipient, live crown and revision checks below
             // must all pass before the renewal or withdrawal is saved.
             self.recognize_proposal_reply(ticket, h, &recipient);
+            // A final answer is such evidence for a withdrawal alone (T-2074):
+            // an ask laid over it would bury the person's words.
+            let withdraws = edit.ask.is_none();
             if h.status == HandStatus::DeliveryUnknown
                 && !is_change(h)
                 && h.ask.is_some()
                 && h.conversation != recipient.conversation
                 && h.responses.last().is_some_and(|r| {
-                    r.kind == "clarify"
+                    (r.kind == "clarify" || withdraws)
                         && r.sent_ms.is_some()
                         && r.revision.checked_add(1) == Some(h.revision)
                 })
@@ -328,13 +331,21 @@ impl Daemon {
             if Some(h.revision) != edit.revision && !(upgrade && edit.revision.is_none()) {
                 return error(format!("ask changed; current revision {}", h.revision));
             }
-            if !matches!(
-                h.status,
-                HandStatus::Open
-                    | HandStatus::Waiting
-                    | HandStatus::Stale
-                    | HandStatus::UnsafeInput
-            ) {
+            // The asker may withdraw a hand whose answer it may already have
+            // (T-2074): nothing is sent again. An applied proposal stays, as
+            // it does once delivered: the person's Undo is on it.
+            let settles = withdraws
+                && h.status == HandStatus::DeliveryUnknown
+                && rule::Said::of(h) != rule::Said::Applied;
+            if !settles
+                && !matches!(
+                    h.status,
+                    HandStatus::Open
+                        | HandStatus::Waiting
+                        | HandStatus::Stale
+                        | HandStatus::UnsafeInput
+                )
+            {
                 return error("this revision already has a response");
             }
             if let Some(a) = edit.ask {
