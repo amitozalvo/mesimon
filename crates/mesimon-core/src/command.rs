@@ -2020,12 +2020,23 @@ pub enum Command {
     /// one, and only onto this board's crown's card: the words are queued
     /// for the crown as its own asks are queued for a worker, through the
     /// board's `Board ask` template, with `crown_key` and `crown_title`
-    /// naming the asking crown's ticket. No other command of a peer's is
-    /// taken.
+    /// naming the asking crown's ticket. Beside it a peer may send only
+    /// `SettlePeerAsk`, about an ask of its own. `ask` is the asking
+    /// daemon's id for these words (T-2078); one from before it sends none.
     PeerAsk {
         crown_key: String,
         crown_title: String,
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ask: Option<ulid::Ulid>,
+    },
+    /// The daemon that sent `PeerAsk { ask }` had no answer in its wait
+    /// (T-2078) and asks what became of the words. Answered off the writer,
+    /// which may be what is slow. Words the writer has not come to are
+    /// withdrawn by this, so they never land after the asking crown heard
+    /// they did not. It carries no words and delivers none.
+    SettlePeerAsk {
+        ask: ulid::Ulid,
     },
 }
 
@@ -2229,7 +2240,7 @@ impl Command {
             // keeps; a peer's words are logged by their handler with the
             // road they took, as the crown's asks are.
             LinkBoard { .. } | UnlinkBoard { .. } => m(Mutate, true, None),
-            PeerAsk { .. } => m(Mutate, false, None),
+            PeerAsk { .. } | SettlePeerAsk { .. } => m(Mutate, false, None),
             CreateTicketWithNote { .. } | CreateTicket { .. } => m(Mutate, true, None),
             DiscardAttachmentUploads { .. } | UploadAttachment { .. } => m(Mutate, false, None),
             ImportTicket { .. } => m(Action::ImportContent, true, None),
@@ -2590,6 +2601,12 @@ mod meta_tests {
         let back: Response = serde_json::from_str(&line).unwrap();
         let Response::AgentAskedBoard { board, asked } = back else { panic!() };
         assert_eq!((board.as_str(), asked.crown.as_str(), asked.reply), ("web", "T-1", true));
+
+        // An older daemon's ask carries no id (T-2078).
+        let bare = r#"{"cmd":"peer_ask","crown_key":"T-1","crown_title":"x","text":"y"}"#;
+        let ask: Command = serde_json::from_str(bare).unwrap();
+        assert!(matches!(ask, Command::PeerAsk { ask: None, .. }));
+        assert_eq!(serde_json::to_string(&ask).unwrap(), bare);
 
         let uncertain = Response::AgentBoardAskUnknown {
             board: "web".into(),
@@ -3378,6 +3395,15 @@ pub enum Response {
     },
     /// PeerAsk's answer (T-733), daemon to daemon.
     PeerAsked(PeerAnswer),
+    /// SettlePeerAsk's answer (T-2078): `asked` where the words were taken,
+    /// `refused` where they went nowhere, neither where this daemon life
+    /// never read that ask.
+    PeerAskSettled {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        asked: Option<PeerAnswer>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        refused: Option<String>,
+    },
     /// AgentAnswerTicket's receipt (T-569), sent once the delivery settles:
     /// `outcome` is `answered` only when the dialog's own hook edge came,
     /// `input_sent` when the keys went in and no edge followed inside the

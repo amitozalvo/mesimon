@@ -751,7 +751,10 @@ fn ask(sock: &std::path::Path, env: &Envelope) -> Result<Response, String> {
     let wait = match env.command {
         Command::AgentAnswerTicket { .. }
         | Command::AgentAcceptPlan { .. }
-        | Command::AgentRevisePlan { .. } => ANSWER_WAIT_SECS,
+        | Command::AgentRevisePlan { .. }
+        // The other board's own wait, and up to two asks ahead of it
+        // (`server/peer.rs`, T-2078).
+        | Command::AgentAskBoard { .. } => ANSWER_WAIT_SECS,
         _ => READ_TIMEOUT_SECS,
     };
     let read = Some(std::time::Duration::from_secs(wait));

@@ -1359,7 +1359,7 @@ fn a_linked_boards_ask_never_replaces_the_words_waiting_with_a_wake() {
     assert_eq!(b.asked(&mut seat, id, "from the assistant").status, OpStatus::Queued);
     let waiting = b.d.pending_resumes[0].prompt.clone().unwrap();
     let spoke = b.linked("spoke");
-    let taken = b.d.peer_ask(spoke, "T-1".into(), "Spoke".into(), "from the spoke".into());
+    let taken = b.d.peer_ask(spoke, "T-1".into(), "Spoke".into(), "from the spoke".into(), None);
     assert!(matches!(taken, Response::PeerAsked(_)), "{taken:?}");
     b.d.drain_queue();
     assert_eq!(b.d.pending_resumes[0].prompt.as_deref(), Some(waiting.as_str()));
@@ -1377,7 +1377,7 @@ fn a_linked_boards_ask_never_replaces_the_words_waiting_with_a_wake() {
     b.asleep(crown, sid, &seat);
     b.waking(crown, sid, "the person's own words");
     let spoke = b.linked("spoke");
-    let taken = b.d.peer_ask(spoke, "T-1".into(), "Spoke".into(), "from the spoke".into());
+    let taken = b.d.peer_ask(spoke, "T-1".into(), "Spoke".into(), "from the spoke".into(), None);
     assert!(matches!(taken, Response::PeerAsked(_)), "{taken:?}");
     b.d.drain_queue();
     assert_eq!(b.d.pending_resumes[0].prompt.as_deref(), Some("the person's own words"));

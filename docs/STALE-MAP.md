@@ -71507,3 +71507,43 @@ alone no longer describe the upgrade. An unconfirmed assistant answer needs
 Pre-bump Clippy passed after `1527553f`. The focus request boxes the pending
 command, assistant offers keep their pairing-time and grant ordering, and the
 hand guard and test assertions keep their original conditions.
+
+## `ask_board` says what became of an ask a slow board took (T-2078, 2026-12-24)
+
+**Symptom.** On a loaded work Mac (hooks road, partly mod) `ask_board` answered `outcome: unknown`,
+`did not answer in time: Resource temporarily unavailable (os error 35)`, for an ask the other
+board's feed recorded as `board_ask_received sent_now`.
+
+**Cause.** `os error 35` is `EAGAIN`: the asking daemon's 5 s socket read ran out. The receiving
+writer answers `PeerAsk` last. It parks the words, then sends them itself, and an ask into a running
+turn forks tmux on the writer before the reply: `list-clients`, the paste and its Enter on the
+hooks road, `list-clients` alone where the mod fills. That Mac's journal has six forks at 20.2 s,
+so one send can outlast 5 s. An ask also waits behind whatever the writer is already doing. The
+`slow pane sample` lines and the forge's burst are off the writer: they show the load, they do not
+block the reply. A held `list-clients` reproduces the owner's words exactly (`boardlink_e2e`).
+
+**Now.**
+- `PeerAsk` carries the asking daemon's id for the ask, and the receiving daemon keeps what became
+  of it (`peer::Receipts`: in memory, by board and id, 64 settled ones). A connection books the ask
+  as it reads it. The writer marks it taken just before it goes on the crown's card, and writes the
+  final answer when it has one.
+- An asking daemon left without an answer (time, a closed connection, an unreadable line) sends
+  `SettlePeerAsk` once. The connection thread answers it, so a stuck writer does not matter. Words
+  taken read `queued`, or their final road; a late refusal reads as that refusal.
+- **An ask the writer has not come to is withdrawn by the settle**, under the lock the writer takes
+  it with: the crown hears a plain refusal that says it can ask again, and the words never land
+  late. The feed says `board_ask_received withdrawn`.
+- `unknown` is left for a board that is gone, another daemon life (an earlier one may have delivered
+  the words), or a build from before this. The settle carries no words, so nothing is sent twice.
+- The wait is 15 s, not 5. With the settle's 3 s it ends inside the 20 s an older session's
+  `mesimon mcp` waits; a current one gives `ask_board` 75 s, for two asks ahead of it.
+
+**Refuted.** (1) A longer wait alone: any number loses to a slow enough machine. (2) Sending the
+ask again under the same id: a new daemon life has no record of it and would deliver it twice.
+(3) Persisting the receipts: a daemon that died between the paste and the write would still not
+know. (4) Answering `queued` before the send, always: it would lose `sent_now` on every healthy
+board (T-1305).
+
+**Left as it is.** The send's own forks are still on the writer, as every edge action's are
+(T-857), so that board is still slow for their length. A Codex crown can still read `sent_now` for
+a paste that then fails.

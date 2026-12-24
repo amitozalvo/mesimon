@@ -2571,6 +2571,7 @@ pub fn agent_allows(cmd: &Command) -> bool {
         | Command::LinkBoard { .. }
         | Command::UnlinkBoard { .. }
         | Command::PeerAsk { .. }
+        | Command::SettlePeerAsk { .. }
         | Command::Hello { .. }
         | Command::Snapshot
         | Command::Subscribe
@@ -5501,7 +5502,9 @@ mod tests {
             crown_key: "T-1".into(),
             crown_title: "x".into(),
             text: "x".into(),
+            ask: None,
         }));
+        assert!(!agent_allows(&Command::SettlePeerAsk { ask: ulid::Ulid::nil() }));
         assert!(!agent_allows(&Command::LinkBoard { path: "/x".into() }));
         assert!(!agent_allows(&Command::UnlinkBoard { path: "/x".into() }));
     }

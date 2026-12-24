@@ -22,6 +22,12 @@
 //! on a worker. A busy peer must not block this board, and two crowns asking
 //! each other at once must remain able to receive each other's requests.
 //!
+//! The receiving writer answers only after it has sent the words on, which on
+//! a loaded machine is several tmux forks of seconds each, or after whatever
+//! it was doing first (T-2078). So each ask has an id, the receiving daemon
+//! keeps what became of it (`Receipts`), and an asking daemon whose wait ran
+//! out asks for that before it says the outcome is unknown.
+//!
 //! What the board shows rides the snapshot: `links` (the partners, by name
 //! and path) and `board_touches` (what went where in the last ten seconds),
 //! for the header's bolt and its lit word. The feed is the record.
@@ -40,11 +46,25 @@ pub(super) const BOARD_TOUCH_MS: u64 = 10_000;
 
 /// A unix connect to a local daemon: at once, or not at all.
 const PEER_CONNECT_MS: u64 = 1_000;
-/// How long the other daemon may take to answer one ask.
-const PEER_WAIT_MS: u64 = 5_000;
+/// How long the other daemon may take to answer one ask. With the settle
+/// after it, inside the 20 s a `mesimon mcp` from before T-2078 waits.
+const PEER_WAIT_MS: u64 = 15_000;
+/// How long it may take to say what became of an ask it did not answer: a
+/// read off its writer, so only a machine out of breath is slow at it.
+const PEER_SETTLE_MS: u64 = 3_000;
 /// Maximum concurrent asks queued to a single linked board (1 in-flight + 2
-/// waiting), keeping total socket wait safely under the MCP read timeout.
+/// waiting), keeping total socket wait safely under the MCP read timeout
+/// (`ANSWER_WAIT_SECS` in the `mesimon` crate's `mcp.rs`).
 const MAX_PEER_CALLS_PER_BOARD: usize = 3;
+/// How many settled asks `Receipts` keeps: the daemon that sent one asks
+/// about it within seconds or never.
+const SETTLED_KEPT: usize = 64;
+
+/// A peer's command from anyone else.
+pub(super) const PEERS_ALONE: &str = "a peer ask is another board's daemon's to send";
+/// What an ask withdrawn by its own daemon is told, after the board's name.
+const WITHDRAWN: &str = "was too busy to take the ask in time; the words went nowhere, and the \
+                         ask can be made again";
 
 pub(super) type MachineLinksCache = super::tiers::MachineFileCache<Links>;
 
@@ -130,6 +150,92 @@ impl AssistantRide {
     }
 }
 
+/// What became of the asks linked boards sent here (T-2078), by the asking
+/// board and its id for the ask. Shared by the connections and the writer:
+/// a settle is answered while the writer is busy with the very ask it is
+/// about. This daemon life's alone: an ask it never read, one a daemon
+/// before it may have delivered, has no entry and reads unknown.
+#[derive(Default)]
+pub(super) struct Receipts(std::sync::Mutex<Vec<(String, ulid::Ulid, Receipt)>>);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Receipt {
+    /// Read off the socket; the writer has not come to it.
+    Waiting,
+    /// Its daemon stopped waiting before the writer came to it.
+    Withdrawn,
+    Settled(std::result::Result<PeerAnswer, String>),
+}
+
+impl Receipts {
+    /// `f` on the ask's entry, under the one lock every step is taken in.
+    fn with<T>(
+        &self,
+        board: &str,
+        ask: ulid::Ulid,
+        f: impl FnOnce(Option<&mut Receipt>) -> T,
+    ) -> T {
+        let mut all = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        f(all.iter_mut().find(|(b, a, _)| *a == ask && b == board).map(|(_, _, r)| r))
+    }
+
+    /// A connection read the ask, and hands it to the writer next. The
+    /// oldest settled entries leave; one the writer still owes never does.
+    pub(super) fn arrived(&self, board: &str, ask: ulid::Ulid) {
+        let mut all = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let settled = |r: &Receipt| matches!(r, Receipt::Settled(_));
+        if all.iter().filter(|(_, _, r)| settled(r)).count() >= SETTLED_KEPT {
+            if let Some(i) = all.iter().position(|(_, _, r)| settled(r)) {
+                all.remove(i);
+            }
+        }
+        all.push((board.to_string(), ask, Receipt::Waiting));
+    }
+
+    /// The writer puts the words on the crown's card now: from here a settle
+    /// reads `answer`. False where the ask was withdrawn, and then the words
+    /// go nowhere.
+    fn take(&self, board: &str, ask: ulid::Ulid, answer: PeerAnswer) -> bool {
+        self.with(board, ask, |r| match r {
+            Some(Receipt::Withdrawn) => false,
+            Some(r) => {
+                *r = Receipt::Settled(Ok(answer));
+                true
+            }
+            None => true,
+        })
+    }
+
+    /// The writer is done with the ask, and this is its answer.
+    fn answered(&self, board: &str, ask: ulid::Ulid, response: &Response) {
+        let outcome = match response {
+            Response::PeerAsked(asked) => Ok(asked.clone()),
+            Response::Err { message } => Err(message.clone()),
+            _ => return,
+        };
+        self.with(board, ask, |r| {
+            if let Some(r) = r {
+                *r = Receipt::Settled(outcome);
+            }
+        });
+    }
+
+    /// `Command::SettlePeerAsk`: what became of it, withdrawing it where the
+    /// writer has not come to it.
+    pub(super) fn settle(&self, board: &str, ask: ulid::Ulid) -> Response {
+        let (asked, refused) = self.with(board, ask, |r| match r {
+            None => (None, None),
+            Some(Receipt::Settled(Ok(asked))) => (Some(asked.clone()), None),
+            Some(Receipt::Settled(Err(message))) => (None, Some(message.clone())),
+            Some(r) => {
+                *r = Receipt::Withdrawn;
+                (None, Some(WITHDRAWN.to_string()))
+            }
+        });
+        Response::PeerAskSettled { asked, refused }
+    }
+}
+
 fn peer_wait_ms() -> u64 {
     std::env::var("MESIMON_PEER_WAIT_MS")
         .ok()
@@ -138,18 +244,45 @@ fn peer_wait_ms() -> u64 {
         .unwrap_or(PEER_WAIT_MS)
 }
 
+/// `call_peer_with`, and where the words went out with no answer back, what
+/// that daemon says became of them (T-2078). `PeerFault::Ambiguous` is left
+/// for a daemon that is gone, is another life of itself, or predates the
+/// settle.
+pub(super) fn call_peer(sock: &Path, env: &Envelope) -> std::result::Result<Response, PeerFault> {
+    call_peer_within(sock, env, Duration::from_millis(peer_wait_ms()))
+}
+
+fn call_peer_within(
+    sock: &Path,
+    env: &Envelope,
+    wait: Duration,
+) -> std::result::Result<Response, PeerFault> {
+    let connect = Some(Duration::from_millis(PEER_CONNECT_MS));
+    let answer = call_peer_with(sock, env, connect, Some(wait));
+    match (&answer, &env.command) {
+        (Err(PeerFault::Ambiguous(_)), &Command::PeerAsk { ask: Some(ask), .. }) => {
+            let settle = Envelope {
+                principal: env.principal.clone(),
+                command: Command::SettlePeerAsk { ask },
+            };
+            let wait = Some(Duration::from_millis(PEER_SETTLE_MS));
+            match crate::oneshot::one_shot(sock, &settle, connect, wait) {
+                Ok(Response::PeerAskSettled { asked: Some(asked), .. }) => {
+                    Ok(Response::PeerAsked(asked))
+                }
+                Ok(Response::PeerAskSettled { refused: Some(message), .. }) => {
+                    Ok(Response::Err { message })
+                }
+                _ => answer,
+            }
+        }
+        _ => answer,
+    }
+}
+
 /// One request to another board's daemon over its `orch.sock`: connect,
 /// one line out, one line back. Pre-write failures return `PeerFault::Refused`;
 /// failures after writing request bytes return `PeerFault::Ambiguous`.
-pub(super) fn call_peer(sock: &Path, env: &Envelope) -> std::result::Result<Response, PeerFault> {
-    call_peer_with(
-        sock,
-        env,
-        Some(Duration::from_millis(PEER_CONNECT_MS)),
-        Some(Duration::from_millis(peer_wait_ms())),
-    )
-}
-
 pub(super) fn call_peer_with(
     sock: &Path,
     env: &Envelope,
@@ -175,7 +308,18 @@ pub(super) fn call_peer_with(
         Fault::PartialSend(e) => {
             PeerFault::Ambiguous(format!("lost the connection while sending the ask: {e}"))
         }
-        Fault::Receive(e) => PeerFault::Ambiguous(format!("did not answer in time: {e}")),
+        // The socket's own words for a read that ran out are an errno.
+        Fault::Receive(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            ) =>
+        {
+            PeerFault::Ambiguous("did not answer in time".into())
+        }
+        Fault::Receive(e) => {
+            PeerFault::Ambiguous(format!("lost the connection before answering: {e}"))
+        }
         Fault::Closed => PeerFault::Ambiguous("closed the connection without answering".into()),
         Fault::Unreadable(e) => {
             PeerFault::Ambiguous(format!("answered in words this build cannot read: {e}"))
@@ -341,7 +485,7 @@ impl Daemon {
         if !busy {
             let env = Envelope {
                 principal: Principal::Peer { board: me },
-                command: Command::PeerAsk { crown_key, crown_title, text },
+                command: Command::PeerAsk { crown_key, crown_title, text, ask: Some(id) },
             };
             self.off_writer(move || Msg::PeerAnswered(id, Box::new(call_peer(&sock, &env))));
         }
@@ -400,6 +544,7 @@ impl Daemon {
                     crown_key: call.crown_key.clone(),
                     crown_title: call.crown_title.clone(),
                     text: call.text.clone(),
+                    ask: Some(id),
                 },
             };
             self.off_writer(move || Msg::PeerAnswered(id, Box::new(call_peer(&sock, &env))));
@@ -495,13 +640,32 @@ impl Daemon {
     /// crown's words, parked on this board's crown's card. Refused, in words
     /// the asking crown relays, where the two are not linked, this board has
     /// no crown or its crown no agent, its crown stands at a dialog, or a
-    /// person's words are queued for it already.
+    /// person's words are queued for it already. `ask` is that daemon's id
+    /// for the words, under which it may ask again what became of them
+    /// (T-2078).
     pub(super) fn peer_ask(
         &mut self,
         from: String,
         crown_key: String,
         crown_title: String,
         text: String,
+        ask: Option<ulid::Ulid>,
+    ) -> Response {
+        let board = from.clone();
+        let response = self.judge_peer_ask(from, crown_key, crown_title, text, ask);
+        if let Some(ask) = ask {
+            self.peer_receipts.answered(&board, ask, &response);
+        }
+        response
+    }
+
+    fn judge_peer_ask(
+        &mut self,
+        from: String,
+        crown_key: String,
+        crown_title: String,
+        text: String,
+        ask: Option<ulid::Ulid>,
     ) -> Response {
         let me = self.my_root();
         let my_name = boardlink::board_name(&me);
@@ -591,6 +755,14 @@ impl Daemon {
             reply,
             assistant: None,
         };
+        // On the card from here, whatever the send below takes: `queued` is
+        // what a settle reads until the road is known. An ask its own daemon
+        // stopped waiting for goes no further.
+        let taken = PeerAnswer { road: AskRoad::Queued, crown: key.clone(), reply };
+        if ask.is_some_and(|ask| !self.peer_receipts.take(&from, ask, taken)) {
+            self.feed.board_outcome("peer", "board_ask_received", Some(crown), "withdrawn");
+            return Response::Err { message: WITHDRAWN.into() };
+        }
         if let Err(message) = self.park_peer_ask(crown, seat, words, from_board) {
             return Response::Err { message };
         }
@@ -762,13 +934,13 @@ mod tests {
             ),
         );
         let Response::PeerAsked(r1) =
-            d.peer_ask(peer_a.clone(), "T-1".into(), "Spoke A".into(), "first ask".into())
+            d.peer_ask(peer_a.clone(), "T-1".into(), "Spoke A".into(), "first ask".into(), None)
         else {
             panic!("expected PeerAsked for r1");
         };
         assert_eq!(r1, PeerAnswer { road: AskRoad::Queued, crown: "T-1".into(), reply: false });
         let Response::PeerAsked(r2) =
-            d.peer_ask(peer_b.clone(), "T-2".into(), "Spoke B".into(), "second ask".into())
+            d.peer_ask(peer_b.clone(), "T-2".into(), "Spoke B".into(), "second ask".into(), None)
         else {
             panic!("expected PeerAsked for r2");
         };
@@ -812,14 +984,14 @@ mod tests {
         let peer_a = link_with(&mut d, &dir.path().join("spoke-a"));
 
         // First ask drains immediately into `owed` (crown still Idle before hook).
-        let r1 = d.peer_ask(peer_a.clone(), "T-1".into(), "Spoke A".into(), "alpha".into());
+        let r1 = d.peer_ask(peer_a.clone(), "T-1".into(), "Spoke A".into(), "alpha".into(), None);
         assert!(matches!(r1, Response::PeerAsked(PeerAnswer { road: AskRoad::Queued, .. })));
         assert!(d.queued.is_empty());
         assert!(d.owed_on(SeatKey::primary(crown)), "alpha is in flight");
 
         // Second and third asks arrive before UserPromptSubmit: both queue in FIFO order.
-        let r2 = d.peer_ask(peer_a.clone(), "T-1".into(), "Spoke A".into(), "beta".into());
-        let r3 = d.peer_ask(peer_a.clone(), "T-1".into(), "Spoke A".into(), "gamma".into());
+        let r2 = d.peer_ask(peer_a.clone(), "T-1".into(), "Spoke A".into(), "beta".into(), None);
+        let r3 = d.peer_ask(peer_a.clone(), "T-1".into(), "Spoke A".into(), "gamma".into(), None);
         assert!(matches!(r2, Response::PeerAsked(PeerAnswer { road: AskRoad::Queued, .. })));
         assert!(matches!(r3, Response::PeerAsked(PeerAnswer { road: AskRoad::Queued, .. })));
         assert_eq!(d.queued.len(), 2, "gamma queued behind beta instead of replacing it");
@@ -946,6 +1118,7 @@ mod tests {
                 crown_key: "T-1".into(),
                 crown_title: "Crown".into(),
                 text: "deploy v1".into(),
+                ask: None,
             },
         };
 
@@ -1048,9 +1221,13 @@ mod tests {
         // falsely stamped `reply: true` (the peer may have dropped our send and
         // asked an unrelated question). `peer_ambiguous` clears on the next
         // confirmed outbound send or `unlink_board`.
-        let Response::PeerAsked(back) =
-            d.peer_ask(other.clone(), "T-4".into(), "Spoke".into(), "unrelated question".into())
-        else {
+        let Response::PeerAsked(back) = d.peer_ask(
+            other.clone(),
+            "T-4".into(),
+            "Spoke".into(),
+            "unrelated question".into(),
+            None,
+        ) else {
             panic!("expected PeerAsked on incoming ask");
         };
         assert_eq!(back, PeerAnswer { road: AskRoad::Queued, crown: "T-1".into(), reply: false });
@@ -1091,6 +1268,161 @@ mod tests {
         );
     }
 
+    /// T-2078: this daemon behind its real connection loop, its writer (this
+    /// thread) not taking the ask before the asking daemon stops waiting.
+    #[test]
+    fn an_ask_the_writer_answers_late_is_settled_by_what_became_of_it() {
+        let (dir, mut d, _, _) = setup_crowned_daemon("settle");
+        let peer = link_with(&mut d, &dir.path().join("spoke-a"));
+        let sock = dir.path().join("late.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let ctx = std::sync::Arc::new(super::super::DiffCtx {
+            paths: d.paths.clone(),
+            peer_receipts: d.peer_receipts.clone(),
+            permits: Default::default(),
+            worktrees_barred: Default::default(),
+        });
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let (tx, ctx) = (tx.clone(), ctx.clone());
+                std::thread::spawn(move || super::super::client_loop(stream, tx, ctx));
+            }
+        });
+        let ask = |board: &str, text: &str| Envelope {
+            principal: Principal::Peer { board: board.into() },
+            command: Command::PeerAsk {
+                crown_key: "T-1".into(),
+                crown_title: "Spoke A".into(),
+                text: text.into(),
+                ask: Some(ulid::Ulid::new()),
+            },
+        };
+        let send = |env: &Envelope, wait: u64| {
+            let (sock, env) = (sock.clone(), env.clone());
+            std::thread::spawn(move || call_peer_within(&sock, &env, Duration::from_millis(wait)))
+        };
+        // The ask as the writer receives it, whatever else the loop posts.
+        let arrives = || loop {
+            let msg = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            if let Msg::Request(env, _, reply, _) = msg {
+                let Command::PeerAsk { crown_key, crown_title, text, ask } = env.command else {
+                    panic!("a settle never reaches the writer")
+                };
+                return (crown_key, crown_title, text, ask, reply);
+            }
+        };
+
+        // Taken, its reply late: the road it took, once.
+        let taken = ask(&peer, "taken late");
+        let waiting = send(&taken, 1_000);
+        let (key, title, text, id, _unsent) = arrives();
+        assert!(matches!(d.peer_ask(peer.clone(), key, title, text, id), Response::PeerAsked(_)));
+        let Ok(Response::PeerAsked(asked)) = waiting.join().unwrap() else {
+            panic!("a taken ask has an outcome")
+        };
+        assert_eq!(asked, PeerAnswer { road: AskRoad::Queued, crown: "T-1".into(), reply: false });
+
+        // Not come to: withdrawn, and the writer then puts it nowhere.
+        let before = (d.queued.len(), d.asks_in.clone());
+        let late = ask(&peer, "never taken");
+        let answer = send(&late, 50).join().unwrap();
+        assert!(
+            matches!(&answer, Ok(Response::Err { message }) if message == WITHDRAWN),
+            "{answer:?}"
+        );
+        let (key, title, text, id, _unsent) = arrives();
+        assert!(matches!(d.peer_ask(peer.clone(), key, title, text, id), Response::Err { .. }));
+        assert_eq!((d.queued.len(), d.asks_in.clone()), before, "the words went nowhere");
+
+        // A refusal that came late is that refusal.
+        let refused = ask("/nowhere/else", "unlinked");
+        let waiting = send(&refused, 1_000);
+        let (key, title, text, id, _unsent) = arrives();
+        d.peer_ask("/nowhere/else".into(), key, title, text, id);
+        let Ok(Response::Err { message }) = waiting.join().unwrap() else {
+            panic!("a refused ask has an outcome")
+        };
+        assert!(message.contains("does not reach else"), "{message}");
+
+        // Another board reads nothing of it, nor does this one of an ask
+        // this daemon life never saw.
+        let Command::PeerAsk { ask: Some(id), .. } = taken.command else { unreachable!() };
+        for (board, id) in [("/nowhere/else", id), (peer.as_str(), ulid::Ulid::new())] {
+            let said = d.peer_receipts.settle(board, id);
+            assert!(
+                matches!(said, Response::PeerAskSettled { asked: None, refused: None }),
+                "{said:?}"
+            );
+        }
+    }
+
+    /// T-2078: a peer that is gone, came back as another life of itself, or
+    /// predates the settle leaves the outcome unknown, and the words are
+    /// written to it once.
+    #[test]
+    fn a_peer_that_cannot_say_leaves_the_ask_unknown_and_is_sent_it_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = Envelope {
+            principal: Principal::Peer { board: "/a".into() },
+            command: Command::PeerAsk {
+                crown_key: "T-1".into(),
+                crown_title: "Crown".into(),
+                text: "words sent once".into(),
+                ask: Some(ulid::Ulid::new()),
+            },
+        };
+        let unsaid = |r: Response| Some(serde_json::to_string(&r).unwrap());
+        for (n, settle) in [
+            None,
+            unsaid(Response::PeerAskSettled { asked: None, refused: None }),
+            unsaid(Response::Err { message: "bad envelope: unknown variant".into() }),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let sock = dir.path().join(format!("{n}.sock"));
+            let listener = UnixListener::bind(&sock).unwrap();
+            let server = std::thread::spawn(move || {
+                use std::io::BufRead;
+                let mut lines = Vec::new();
+                for answer in [None, settle] {
+                    let (mut s, _) = listener.accept().unwrap();
+                    let mut line = String::new();
+                    io::BufReader::new(s.try_clone().unwrap()).read_line(&mut line).unwrap();
+                    lines.push(line);
+                    if let Some(answer) = answer {
+                        writeln!(s, "{answer}").unwrap();
+                    }
+                }
+                lines
+            });
+            let fault = call_peer_within(&sock, &env, Duration::from_secs(5)).unwrap_err();
+            assert!(matches!(fault, PeerFault::Ambiguous(_)), "{fault:?}");
+            let lines = server.join().unwrap();
+            assert!(lines[1].contains("settle_peer_ask"), "{lines:?}");
+            assert_eq!(lines.iter().filter(|l| l.contains("words sent once")).count(), 1);
+        }
+    }
+
+    #[test]
+    fn receipts_keep_what_the_writer_still_owes_and_bound_the_rest() {
+        let receipts = Receipts::default();
+        let owed = ulid::Ulid::new();
+        receipts.arrived("/a", owed);
+        for _ in 0..3 * SETTLED_KEPT {
+            let ask = ulid::Ulid::new();
+            receipts.arrived("/a", ask);
+            receipts.answered("/a", ask, &Response::Err { message: "no".into() });
+        }
+        assert!(receipts.0.lock().unwrap().len() <= SETTLED_KEPT + 1);
+        let said = receipts.settle("/a", owed);
+        assert!(
+            matches!(&said, Response::PeerAskSettled { refused: Some(why), .. } if why == WITHDRAWN),
+            "{said:?}"
+        );
+    }
+
     #[test]
     fn crown_transfer_cannot_overwrite_standing_peer_asks_with_ask_agent() {
         let (dir, mut d, old_crown, sid) = setup_crowned_daemon("crown-transfer");
@@ -1104,11 +1436,11 @@ mod tests {
             ),
         );
         assert!(matches!(
-            d.peer_ask(peer_a.clone(), "T-1".into(), "Spoke A".into(), "peer one".into()),
+            d.peer_ask(peer_a.clone(), "T-1".into(), "Spoke A".into(), "peer one".into(), None),
             Response::PeerAsked(_)
         ));
         assert!(matches!(
-            d.peer_ask(peer_a, "T-1".into(), "Spoke A".into(), "peer two".into()),
+            d.peer_ask(peer_a, "T-1".into(), "Spoke A".into(), "peer two".into(), None),
             Response::PeerAsked(_)
         ));
         d.owed.clear();
@@ -1263,13 +1595,13 @@ mod tests {
             super::super::Owed::pasted(SeatKey::primary(crown), super::super::Ack::CROWN_WAKE, 1),
         );
         assert!(matches!(
-            d.peer_ask(peer_a.clone(), "T-1".into(), "Spoke A".into(), "held first".into()),
+            d.peer_ask(peer_a.clone(), "T-1".into(), "Spoke A".into(), "held first".into(), None),
             Response::PeerAsked(PeerAnswer { road: AskRoad::Queued, .. })
         ));
         d.owed.clear();
         d.hold_crown_sends();
         assert!(matches!(
-            d.peer_ask(peer_a.clone(), "T-1".into(), "Spoke A".into(), "auto second".into()),
+            d.peer_ask(peer_a.clone(), "T-1".into(), "Spoke A".into(), "auto second".into(), None),
             Response::PeerAsked(PeerAnswer { road: AskRoad::Queued, .. })
         ));
         assert_eq!(d.queued.len(), 2, "auto second must not overtake held first during drain");
@@ -1301,7 +1633,7 @@ mod tests {
         let (dir, mut d, crown, sid) = setup_crowned_daemon(tag);
         let peer = link_with(&mut d, &dir.path().join("spoke-a"));
         for w in ["alpha", "beta", "gamma"] {
-            let r = d.peer_ask(peer.clone(), "T-1".into(), "Spoke A".into(), w.into());
+            let r = d.peer_ask(peer.clone(), "T-1".into(), "Spoke A".into(), w.into(), None);
             assert!(matches!(r, Response::PeerAsked(_)), "{r:?}");
         }
         assert!(d.owed_on(SeatKey::primary(crown)), "alpha is in flight");
@@ -1433,7 +1765,7 @@ mod tests {
             super::super::Owed::pasted(SeatKey::primary(crown), super::super::Ack::CROWN_WAKE, 1),
         );
         for word in words {
-            let r = d.peer_ask(peer.clone(), "T-1".into(), "Spoke A".into(), (*word).into());
+            let r = d.peer_ask(peer.clone(), "T-1".into(), "Spoke A".into(), (*word).into(), None);
             assert!(
                 matches!(r, Response::PeerAsked(PeerAnswer { road: AskRoad::Queued, .. })),
                 "{r:?}"

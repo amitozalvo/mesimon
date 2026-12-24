@@ -1319,6 +1319,7 @@ pub struct Daemon {
     peer_ambiguous: HashMap<String, peer::AmbiguousSend>,
     peer_calls: HashMap<ulid::Ulid, peer::Outgoing>,
     peer_seq: u64,
+    peer_receipts: Arc<peer::Receipts>,
     peer_wait: Option<ulid::Ulid>,
     /// The peer ask `park_ask` is parking right now (T-733), for the entry
     /// it pushes or replaces to carry; `None` at every other call.
@@ -2031,8 +2032,10 @@ pub fn run(paths: Paths) -> Result<()> {
     // served right there — read-only, off the writer thread, bounded by the
     // permit pool in DiffCtx.
     let accept_tx = tx.clone();
+    let peer_receipts = Arc::new(peer::Receipts::default());
     let diff_ctx = Arc::new(DiffCtx {
         paths: paths.clone(),
+        peer_receipts: peer_receipts.clone(),
         permits: Arc::new((Mutex::new(DIFF_PERMITS), std::sync::Condvar::new())),
         worktrees_barred: Arc::new(std::sync::atomic::AtomicBool::new(worktrees_barred)),
     });
@@ -2142,6 +2145,7 @@ pub fn run(paths: Paths) -> Result<()> {
         tx: tx.clone(),
         self_exe: hook_bin.clone(),
     });
+    d.peer_receipts = peer_receipts;
     // Before anything can launch (T-962): the last capture, as the panes
     // will get it, so a launch before the fresh one lands decides its road
     // on the `PATH` it really runs on.
@@ -3050,6 +3054,7 @@ impl Daemon {
             peer_ambiguous: HashMap::new(),
             peer_calls: HashMap::new(),
             peer_seq: 0,
+            peer_receipts: Default::default(),
             peer_wait: None,
             crown_wakes: Default::default(),
             hand_workers: Default::default(),
@@ -4441,6 +4446,9 @@ const MAX_PANE_TAIL_COLS: usize = 1000;
 /// Everything the off-writer diff service needs, shared across connections.
 struct DiffCtx {
     paths: Paths,
+    /// What became of the linked boards' asks (T-2078), answered from here
+    /// while the writer is busy.
+    peer_receipts: Arc<peer::Receipts>,
     permits: Arc<(Mutex<usize>, std::sync::Condvar)>,
     /// Set when startup could not read `worktrees.json`. Without it this
     /// thread reads an empty map and tells the user a real worktree ticket
@@ -4683,6 +4691,13 @@ fn client_loop(stream: UnixStream, tx: Sender<Msg>, diff_ctx: Arc<DiffCtx>) {
                 if matches!(env.principal, Principal::Agent { .. }) {
                     client_protocol = request.mcp_protocol;
                 }
+                // On the books before the writer has it, so a settle finds it
+                // however far behind the writer is (T-2078).
+                if let (Principal::Peer { board }, Command::PeerAsk { ask: Some(ask), .. }) =
+                    (&env.principal, &env.command)
+                {
+                    diff_ctx.peer_receipts.arrived(board, *ask);
+                }
                 let forward = |env| {
                     let (rtx, rrx) = channel();
                     tx.send(Msg::Request(env, request.mcp_protocol, rtx, writer.clone())).ok()?;
@@ -4694,6 +4709,10 @@ fn client_loop(stream: UnixStream, tx: Sender<Msg>, diff_ctx: Arc<DiffCtx>) {
                     Command::DiffList { .. } | Command::DiffFile { .. } => {
                         serve_diff(&diff_ctx, &env)
                     }
+                    Command::SettlePeerAsk { ask } => match &env.principal {
+                        Principal::Peer { board } => diff_ctx.peer_receipts.settle(board, ask),
+                        _ => Response::Err { message: peer::PEERS_ALONE.into() },
+                    },
                     Command::ReadNotes { notes }
                         if matches!(env.principal, Principal::Local)
                             && notes.len() > NOTE_READ_BATCH =>
@@ -4977,8 +4996,8 @@ impl Daemon {
         if let Principal::Peer { board } = &env.principal {
             let board = board.clone();
             return match env.command {
-                Command::PeerAsk { crown_key, crown_title, text } => {
-                    self.peer_ask(board, crown_key, crown_title, text)
+                Command::PeerAsk { crown_key, crown_title, text, ask } => {
+                    self.peer_ask(board, crown_key, crown_title, text, ask)
                 }
                 _ => Response::Err {
                     message: "a linked board's daemon only asks this board's crown".into(),
@@ -5375,10 +5394,11 @@ impl Daemon {
             Command::Uncrown => self.uncrown(),
             Command::LinkBoard { path } => self.link_board(path),
             Command::UnlinkBoard { path } => self.unlink_board(path),
-            // Answered above, as a peer's; a local client never sends it.
-            Command::PeerAsk { .. } => Response::Err {
-                message: "a peer ask is another board's daemon's to send".into(),
-            },
+            // Answered above, as a peer's, and the settle on its connection;
+            // a local client never sends either.
+            Command::PeerAsk { .. } | Command::SettlePeerAsk { .. } => {
+                Response::Err { message: peer::PEERS_ALONE.into() }
+            }
             Command::SetMcpTools { on } => self.set_mcp_tools(on),
             Command::SetAgentProvider { provider } => self.set_default_tier(
                 mesimon_core::tier::TierScope::Board,
@@ -31093,6 +31113,7 @@ mod queued_person_push_tests {
         };
         let ctx = Arc::new(DiffCtx {
             paths: d.paths.clone(),
+            peer_receipts: Default::default(),
             permits: Default::default(),
             worktrees_barred: Default::default(),
         });

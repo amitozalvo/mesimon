@@ -113,6 +113,7 @@ fn a_waiting_peer_leaves_snapshots_and_incoming_crown_asks_responsive() {
             crown_key: "T-1".into(),
             crown_title: "other crown".into(),
             text: "crossing ask".into(),
+            ask: None,
         },
         Duration::from_secs(1),
     );
@@ -214,7 +215,12 @@ fn two_crowns_reach_each_other_through_one_links_file() {
     // A board not linked with this one is refused by name.
     match ca.send(
         Principal::Peer { board: "/nowhere/else".into() },
-        Command::PeerAsk { crown_key: "T-9".into(), crown_title: "x".into(), text: "x".into() },
+        Command::PeerAsk {
+            crown_key: "T-9".into(),
+            crown_title: "x".into(),
+            text: "x".into(),
+            ask: None,
+        },
     ) {
         Response::Err { message } => assert!(message.contains("does not reach else"), "{message}"),
         other => panic!("an unlinked peer: {other:?}"),
@@ -581,6 +587,7 @@ fn ambiguous_peer_send_after_request_write_is_explicit_and_settles_on_reply() {
             crown_key: "T-7".into(),
             crown_title: "Peer crown".into(),
             text: "mesimon-amb-1513-question".into(),
+            ask: None,
         },
     ) {
         Response::PeerAsked(PeerAnswer { reply, .. }) => {
@@ -597,6 +604,96 @@ fn ambiguous_peer_send_after_request_write_is_explicit_and_settles_on_reply() {
         "rendered with Board ask template rather than false reply: {text_a}"
     );
     assert!(touches_of(&mut ca).iter().any(|t| t.action == TouchAction::Received));
+}
+
+/// A receiving board whose tmux hangs (T-2078). Its writer pastes a mid-turn
+/// ask before it answers, so the asking daemon's wait runs out on words that
+/// were taken: the receipt still says where they are. An ask that board had
+/// not come to yet is withdrawn, never left to land after a refusal.
+#[test]
+fn a_peer_with_a_slow_tmux_still_gives_each_ask_its_real_outcome() {
+    use std::time::Duration;
+
+    let Some(a) = Harness::boot_with_env("slowa", Some(STUB), &[("MESIMON_PEER_WAIT_MS", "300")])
+    else {
+        return;
+    };
+    let home = a.dir.join("home");
+    let Some(b) = Harness::boot_staged(
+        "slowb",
+        Some(&claude_stub(STUB)),
+        &[("HOME", home.to_str().unwrap())],
+        |f, _| {
+            // `list-clients` is the first thing either Claude road asks tmux
+            // about a mid-turn send. The marker's end frees it.
+            stage_tmux(
+                f,
+                &format!(
+                    "#!/bin/sh\nfor arg do\nif [ \"$arg\" = list-clients ]; then\nn=0\n\
+                     while [ -f '{hold}' ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n+1)); done\n\
+                     break\nfi\ndone\nexec '{tmux}' \"$@\"\n",
+                    hold = f.dir.join("hold").display(),
+                    tmux = mesimon_backend_tmux::tmux_bin().display()
+                ),
+            )
+        },
+    ) else {
+        return;
+    };
+    let mut ca = a.client("slowa");
+    let mut cb = b.client("slowb");
+    let ta = ca.create_ticket("Asking crown");
+    let sa = ca.spawn_claude(ta);
+    let tb = cb.create_ticket("Slow crown");
+    let sb = cb.spawn_claude(tb);
+    assert!(matches!(ca.request(Command::CrownTicket { id: ta }), Response::Ok));
+    assert!(matches!(cb.request(Command::CrownTicket { id: tb }), Response::Ok));
+    a.one_turn(&mut ca, sa);
+    b.prompt_turn(&mut cb, sb);
+    let root = b.repo.canonicalize().unwrap().to_string_lossy().into_owned();
+    let name = mesimon_core::boardlink::board_name(&root);
+    assert!(matches!(ca.request(Command::LinkBoard { path: root }), Response::Ok));
+
+    let hold = b.dir.join("hold");
+    std::fs::write(&hold, "").unwrap();
+    // Taken: on B's crown's card while B's writer waits on its tmux.
+    match ask_board(&mut ca, sa, &name, "mesimon-slow-2078-taken") {
+        Response::AgentAskedBoard { asked, .. } => {
+            assert_eq!(asked.road, AskRoad::Queued, "on the card, not yet in the pane");
+        }
+        other => panic!("B took the words, so their outcome is known: {other:?}"),
+    }
+    // Not taken: still behind the first in B's writer.
+    match ask_board(&mut ca, sa, &name, "mesimon-slow-2078-withdrawn") {
+        Response::Err { message } => assert!(message.contains("can be made again"), "{message}"),
+        other => panic!("B never came to these words: {other:?}"),
+    }
+    assert!(!a.feed().lines().any(|l| l.contains("\"ask_board\"") && l.contains("\"unknown\"")));
+    std::fs::remove_file(&hold).unwrap();
+
+    let got = || {
+        std::fs::read_to_string(b.stub.as_ref().unwrap().with_file_name("got.txt"))
+            .unwrap_or_default()
+    };
+    wait_until(Duration::from_secs(10), "the taken words to land in B's pane", || {
+        got().contains("mesimon-slow-2078-taken")
+    });
+    hook_send(&b.paths.hook_sock(), &sb.to_string(), "UserPromptSubmit", "{}");
+    wait_until(Duration::from_secs(5), "B's queue to clear", || {
+        pending_of(&mut cb, Some(tb)).is_empty()
+    });
+    // Made again after the refusal, the same words land once.
+    match ask_board(&mut ca, sa, &name, "mesimon-slow-2078-withdrawn") {
+        Response::AgentAskedBoard { .. } => {}
+        other => panic!("the ask made again: {other:?}"),
+    }
+    wait_until(Duration::from_secs(10), "the ask made again to land", || {
+        got().contains("mesimon-slow-2078-withdrawn")
+    });
+    let got = got();
+    for words in ["mesimon-slow-2078-taken", "mesimon-slow-2078-withdrawn"] {
+        assert_eq!(got.matches(words).count(), 1, "{words} once: {got}");
+    }
 }
 
 #[test]
@@ -628,6 +725,7 @@ fn upgrading_keeps_the_crown_but_never_replays_its_or_a_peers_words() {
                 crown_key: "T-9".into(),
                 crown_title: "peer".into(),
                 text: "old-peer-words".into(),
+                ask: None,
             }
         ),
         Response::PeerAsked(PeerAnswer { road: AskRoad::Queued, .. })
