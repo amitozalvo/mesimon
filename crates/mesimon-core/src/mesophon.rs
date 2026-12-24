@@ -128,6 +128,11 @@ pub struct Info {
     /// said so after the press was answered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assistant_attach_refusal: Option<String>,
+    /// The connection that press was for: the refusal says nothing of any
+    /// other offer (T-2071). `None` with no refusal, or from a daemon from
+    /// before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assistant_attach_refused: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

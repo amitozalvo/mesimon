@@ -1007,6 +1007,25 @@ fn a_connected_assistant_is_turned_on_for_another_board_of_its_mac_e2e() {
     // And the first board, which holds it, offers itself nothing.
     assert!(local(&mut first, LocalAction::Status).assistant_offers.is_empty());
 
+    // A third board, opened while Remote Control is off there: turned on, it
+    // offers the assistant the moment it says its offers are known (T-2071).
+    let mut third =
+        rig.start("Studio", first.home.clone(), repository(&rig.dir().join("lab"), "first"));
+    let off = local(&mut third, LocalAction::Status);
+    assert_eq!((off.enabled, off.assistants_nearby), (false, vec!["Claude".to_string()]));
+    local(&mut third, LocalAction::Enable);
+    let mut known = None;
+    wait_until(LONG, "the third board's offers are known", || {
+        // A snapshot, as an open page reads it: `Status` reads the files.
+        let Response::Board { mesophon, .. } = third.client.request(Command::Snapshot) else {
+            panic!("a board")
+        };
+        known = (mesophon.assistant_offers_known == Some(true)).then_some(mesophon);
+        known.is_some()
+    });
+    let info = known.unwrap();
+    assert_eq!(info.assistant_offers.len(), 1, "{info:?}");
+
     // One press, with the switches chosen on this board.
     let chosen = Switches { notes: true, ..Switches::default() };
     let info = local(

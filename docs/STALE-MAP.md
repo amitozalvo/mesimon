@@ -71463,6 +71463,13 @@ ticket), and the build is held to them page by page.
 - **No code before the offers are known.** `Info.assistant_offers_known` says whether the relay
   answered the probe, so the one press never comes after a flash of the code page;
   `Info.assistants_nearby` names what this Mac holds while Remote Control is off here.
+  The other boards' files are read when the relay first answers on a connection, and every client
+  is told: the page's own `Status`, sent while Remote Control was still off, had read an empty list
+  and cached the pointer's stamp with it, so a second board went straight to a code (review R1).
+- **A refusal is its own connection's** (`Info.assistant_attach_refused`), and its page says it only
+  where the press was made or was still out as the page opened. Read off `Info` alone, *no longer
+  live* took the one press away from every other offer, and for good from the assistant once it was
+  connected again (review R1). The switches on that page start afresh for each offer.
 - **The three words are 256 words of five letters**, and `assistant::Row.word_lens` says so to the
   dialog, never the words. Fifteen places fill as you type or paste. A paste is exactly three
   words or it changes nothing; Enter sends only a full field; nothing sends itself. Any other

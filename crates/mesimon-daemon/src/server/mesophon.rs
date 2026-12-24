@@ -1101,6 +1101,8 @@ impl Daemon {
     }
 
     pub(super) fn control_info(&self) -> Info {
+        let (assistant_attach_refused, assistant_attach_refusal) =
+            self.assistant_attach_refusal().unzip();
         let hold = self.control_pairing_hold();
         let invite =
             self.control.invite.as_ref().filter(|i| hold.is_none() && Instant::now() < i.expires);
@@ -1141,7 +1143,8 @@ impl Daemon {
             assistant_offers_known: Some(self.assistant_offers_known()),
             assistants_nearby: self.assistants_nearby(),
             assistant_attaching: self.assistant_attaching(),
-            assistant_attach_refusal: self.assistant_attach_refusal(),
+            assistant_attach_refusal,
+            assistant_attach_refused,
         }
     }
     pub(super) fn control_local(&mut self, action: LocalAction) -> Response {

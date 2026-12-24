@@ -166,6 +166,13 @@ pub struct Remote {
     named: String,
     /// What an assistant turned on with one press starts with.
     draft: Switches,
+    /// The connection those switches are for: another offer starts from its
+    /// own.
+    draft_for: String,
+    /// The one press was made on this page, or was out as it opened: only
+    /// then is a refusal this page's to say. One from an earlier visit may
+    /// be over, and pressing again asks.
+    pressed: bool,
     /// What the last press was refused with.
     pub message: Option<String>,
     /// The grants there were when the page began to wait for a new one.
@@ -423,6 +430,8 @@ impl Remote {
             who: Who::Claude,
             named: String::new(),
             draft: Switches::AT_CONNECT,
+            draft_for: String::new(),
+            pressed: false,
             message: None,
             known: Vec::new(),
             opened: None,
@@ -490,9 +499,18 @@ impl App {
             }
             _ => None,
         };
+        let offered = match &page {
+            Page::Attach(offer) => Some(offer.connection.clone()),
+            _ => None,
+        };
+        let pressed = offered.is_some() && self.control.assistant_attaching == offered;
         let Some(r) = self.remote_mut() else { return };
         r.page = page;
         r.known = grants;
+        r.pressed = pressed;
+        if let Some(connection) = offered.filter(|c| *c != r.draft_for) {
+            (r.draft, r.draft_for) = (Switches::AT_CONNECT, connection);
+        }
         (r.armed, r.displaced, r.why) = (false, false, false);
         (r.message, r.opened, r.field, r.pin) = (None, None, None, None);
         match words {
@@ -1200,6 +1218,9 @@ impl App {
         if self.control.assistant_attaching.is_some() {
             return;
         }
+        if let Some(r) = self.remote_mut() {
+            r.pressed = true;
+        }
         self.remote_action(LocalAction::AssistantAttach { connection, switches });
         let refused = self.remote().and_then(|r| r.message.clone());
         if refused.as_deref().is_some_and(|m| m.ends_with("is already on this board")) {
@@ -1382,9 +1403,13 @@ impl App {
     }
 
     /// The press's refusal, whichever way it came: with its answer, or from
-    /// the relay after it.
+    /// the relay after it. The relay's is said of its own connection alone.
     fn remote_refusal<'a>(&'a self, r: &'a Remote) -> Option<&'a str> {
-        r.message.as_deref().or(self.control.assistant_attach_refusal.as_deref())
+        let Page::Attach(offer) = &r.page else { return r.message.as_deref() };
+        let refused = self.control.assistant_attach_refused.as_ref();
+        let here = r.pressed && refused.is_none_or(|c| *c == offer.connection);
+        let relays = self.control.assistant_attach_refusal.as_deref().filter(|_| here);
+        r.message.as_deref().or(relays)
     }
 
     /// The refusal only a new code answers.

@@ -130,11 +130,16 @@ fn pressed(mut app: App) -> App {
 fn refused(words: &str) -> App {
     let mut app = app(Info {
         assistant_offers: vec![offer("Claude", &["mesimon", "acme-api"], 0)],
-        assistant_attach_refusal: Some(words.into()),
+        assistant_attaching: Some("c-Claude".into()),
         ..online()
     });
     let page = Page::Attach(app.control.assistant_offers[0].clone());
     app = at(app, page, None);
+    // The press is out as the page is up, and then refused.
+    app.control.assistant_attaching = None;
+    app.control.assistant_attach_refusal = Some(words.into());
+    app.control.assistant_attach_refused = Some("c-Claude".into());
+    app.remote_tick();
     app
 }
 

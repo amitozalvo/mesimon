@@ -981,3 +981,113 @@ fn offers_are_known_once_the_relay_answered_and_named_while_off() {
     shared(&mut b, true);
     assert!(b.info().assistants_nearby.is_empty(), "a shared board connects none");
 }
+
+/// Remote Control turned on for `b` from the page: opened while it is off
+/// (which reads the other boards for their names), then on, then online with
+/// the relay's answer to its first list. What a client is told from there on
+/// is a broadcast's, so nothing here asks `Status` again.
+fn turned_on_from_the_page(b: &mut Bed) {
+    b.local(LocalAction::Disable).unwrap();
+    let info = b.info();
+    assert!(!info.enabled);
+    assert_eq!(info.assistants_nearby, ["Claude"], "the page names it");
+    // The connection is fed by hand.
+    let (tx, wires) = std::sync::mpsc::sync_channel(4096);
+    (b.d.control.jobs, b.wires) = (Some(tx), wires);
+    b.local(LocalAction::Enable).unwrap();
+    let generation = b.d.control.generation;
+    let online = NetEvent::Online("https://relay.example".into(), true, true, true);
+    b.d.on_control(generation, online);
+    b.pump();
+}
+
+/// Opening the page on a second board reads the other boards while Remote
+/// Control is off there, when none can be offered yet. That read is not the
+/// one offers are made from once it is on (T-2071): the moment they are
+/// said to be known, the assistant is among them, and every client is told.
+#[test]
+fn a_board_opened_while_off_offers_the_assistant_once_it_is_on() {
+    let mut mac = Mac::new();
+    let mut a = mac.board("alpha");
+    let mut b = mac.board("beta");
+    a.connect_assistant("Claude", all_on());
+    turned_on_from_the_page(&mut b);
+    assert_eq!(b.d.control_info().assistant_offers_known, Some(false), "not answered yet");
+    let (tx, told) = std::sync::mpsc::sync_channel(1);
+    b.d.subscribers.insert(7, tx);
+    b.published();
+    let info = b.d.control_info();
+    assert_eq!(info.assistant_offers_known, Some(true));
+    assert_eq!(info.assistant_offers.len(), 1, "known, and none offered: {info:?}");
+    assert_eq!(info.assistant_offers[0].name, "Claude");
+    assert!(told.try_recv().is_ok(), "a page that waits for this is told");
+}
+
+/// The same with a phone set up first: the page then goes from the phone to
+/// the assistant with nothing asked in between, and the offer is there.
+#[test]
+fn a_phone_set_up_first_leaves_the_offer_standing() {
+    let mut mac = Mac::new();
+    let mut a = mac.board("alpha");
+    let mut b = mac.board("beta");
+    a.connect_assistant("Claude", all_on());
+    turned_on_from_the_page(&mut b);
+    b.published();
+    b.pair_phone();
+    b.published();
+    let info = b.d.control_info();
+    assert_eq!((info.devices.len(), info.assistant_offers_known), (1, Some(true)));
+    assert_eq!(info.assistant_offers.len(), 1, "{info:?}");
+    press(&mut b, &info.assistant_offers[0].connection, notes_only()).unwrap();
+    assert_eq!(pressed(&mut b).len(), 1, "and one press is all it takes");
+}
+
+/// A refusal names the connection it was for, by each road one comes, and
+/// an assistant connected again on its first board is another connection:
+/// nothing said of the old one is said of it (T-2071).
+#[test]
+fn a_refusal_is_its_own_connections_alone() {
+    let mut mac = Mac::new();
+    let mut a = mac.board("alpha");
+    let mut b = mac.board("beta");
+    a.connect_assistant("Claude", all_on());
+    a.connect_assistant("ChatGPT", all_on());
+    let offers = b.info().assistant_offers;
+    let of = |name: &str| offers.iter().find(|o| o.name == name).unwrap().connection.clone();
+    let (claude, chatgpt) = (of("Claude"), of("ChatGPT"));
+    let refuse = |b: &mut Bed, connection: &str| {
+        press(b, connection, notes_only()).unwrap();
+        assert_eq!(b.info().assistant_attach_refused, None, "a press clears the last word");
+        let (_, _, public, _, _) = pressed(b).pop().unwrap();
+        b.frame(Wire::AttachRefused { device: public.id(), code: word::GONE.into() });
+    };
+    refuse(&mut b, &claude);
+    let info = b.info();
+    assert!(info.assistant_attach_refusal.unwrap().contains("no longer live"));
+    assert_eq!(info.assistant_attach_refused.as_deref(), Some(claude.as_str()));
+    refuse(&mut b, &chatgpt);
+    assert_eq!(b.info().assistant_attach_refused.as_deref(), Some(chatgpt.as_str()));
+    // Silence is said of the press nobody answered.
+    press(&mut b, &claude, notes_only()).unwrap();
+    b.d.control.assistants.attach.hurry();
+    b.d.assistants_tick();
+    let info = b.info();
+    assert_eq!(info.assistant_attach_refusal.as_deref(), Some(NO_ANSWER));
+    assert_eq!(info.assistant_attach_refused.as_deref(), Some(claude.as_str()));
+
+    refuse(&mut b, &claude);
+    a.connect_assistant("Claude", all_on());
+    let info = b.info();
+    let again = info
+        .assistant_offers
+        .iter()
+        .find(|o| o.name == "Claude" && o.connection != claude)
+        .expect("the new connection is offered");
+    assert_ne!(info.assistant_attach_refused.as_ref(), Some(&again.connection));
+    press(&mut b, &again.connection, notes_only()).unwrap();
+    let (_, _, public, _, _) = pressed(&mut b).pop().unwrap();
+    b.frame(Wire::Attached { device: public.id() });
+    let info = b.info();
+    assert_eq!(info.assistants.len(), 1);
+    assert_eq!((info.assistant_attach_refusal, info.assistant_attach_refused), (None, None));
+}

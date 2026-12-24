@@ -125,6 +125,20 @@ impl Bench {
         format!("{:?}{:?}", v.lines, v.foot)
     }
 
+    /// The one press made on the page that is up, and refused by the relay
+    /// after its answer.
+    fn refused(&mut self, connection: &str, words: &str) {
+        let offers = std::mem::take(&mut self.daemon.borrow_mut().assistant_offers);
+        self.enter();
+        {
+            let mut d = self.daemon.borrow_mut();
+            d.assistant_offers = offers;
+            d.assistant_attach_refusal = Some(words.into());
+            d.assistant_attach_refused = Some(connection.into());
+        }
+        self.pass(600);
+    }
+
     /// The page with the three words of a new assistant, by the whole road.
     fn at_the_words() -> Self {
         let mut b = Bench::new(online());
@@ -305,8 +319,7 @@ fn every_refusal_of_the_one_press_is_said_where_it_was_pressed() {
     ] {
         let mut b = Bench::new(Info { assistant_offers: vec![offer("c1", "Claude")], ..online() });
         b.enter();
-        b.daemon.borrow_mut().assistant_attach_refusal = Some(words.into());
-        b.pass(600);
+        b.refused("c1", words);
         let shown = b.words();
         let first = words.split_inclusive(". ").next().unwrap().trim();
         assert!(shown.contains(&first[..first.len().min(60)]), "{words}: {shown}");
@@ -315,8 +328,8 @@ fn every_refusal_of_the_one_press_is_said_where_it_was_pressed() {
         assert_eq!(b.app.ctx().remote_enter, if dead { "connect" } else { "try again" });
         b.pass(600);
         b.enter();
-        let sent = if dead { "AssistantPair" } else { "AssistantAttach" };
-        assert_eq!(b.count(sent), 1, "{words}");
+        let (codes, presses) = (b.count("AssistantPair"), b.count("AssistantAttach"));
+        assert_eq!((codes, presses), if dead { (1, 1) } else { (0, 2) }, "{words}");
     }
     // The sixth: it is here already, and its page says so.
     let mut b = Bench::new(Info {
@@ -641,4 +654,77 @@ fn the_minutes_left_are_drawn_again() {
     CLOCK.set(until - 470_000);
     assert!(b.app.remote_tick());
     assert!(b.words().contains("8 min left"), "{}", b.words());
+}
+
+const GONE: &str = "Claude's connection is no longer live. Connect it again with a code.";
+
+/// One assistant's refusal is not another's: the other keeps its one press,
+/// with the switches it starts with and not the ones tried on the first.
+#[test]
+fn a_refusal_and_its_switches_stay_with_their_own_offer() {
+    let offers = vec![offer("c1", "Claude"), offer("c2", "ChatGPT")];
+    let mut b = Bench::new(Info { assistant_offers: offers, ..online() });
+    b.enter();
+    assert_eq!(b.page(), Page::Offers);
+    b.onto(RemoteRow::Offer("c1".into()));
+    b.enter();
+    b.onto(RemoteRow::Draft(Switch::Starts));
+    b.enter();
+    b.onto(RemoteRow::TurnOn);
+    b.refused("c1", GONE);
+    assert!(b.words().contains("Connect Claude again"));
+    b.key(KeyCode::Esc);
+    b.onto(RemoteRow::Offer("c2".into()));
+    b.enter();
+    let shown = b.words();
+    assert!(!shown.contains("no longer live"), "{shown}");
+    assert_eq!(b.remote().cursor, Some(RemoteRow::TurnOn));
+    b.enter();
+    let ask = b.sent.borrow().iter().rfind(|s| s.contains("AssistantAttach")).cloned().unwrap();
+    assert!(ask.contains("\"c2\"") && ask.contains("starts: false"), "{ask}");
+    assert!(ask.contains("notes: true"), "{ask}");
+    b.pass(100);
+    assert_eq!(b.page(), Page::Access { grant: "c2".into(), fresh: true });
+}
+
+/// A connection the relay called dead is offered its one press again the
+/// next time the page is opened: connected again on its first board it is
+/// another connection, and the same one may be back.
+#[test]
+fn an_assistant_connected_again_has_its_one_press_back() {
+    for back in ["c2", "c1"] {
+        let mut b = Bench::new(Info { assistant_offers: vec![offer("c1", "Claude")], ..online() });
+        b.enter();
+        b.refused("c1", GONE);
+        assert_eq!(b.remote().cursor, Some(RemoteRow::WithCode));
+        b.key(KeyCode::Esc);
+        b.key(KeyCode::Esc);
+        b.daemon.borrow_mut().assistant_offers = vec![offer(back, "Claude")];
+        b.app.open_remote(RemoteFrom::Menu);
+        b.pass(100);
+        b.enter();
+        assert!(!b.words().contains("no longer live"), "{back}: {}", b.words());
+        assert_eq!(b.remote().cursor, Some(RemoteRow::TurnOn), "{back}");
+        b.enter();
+        b.pass(100);
+        assert_eq!(b.page(), Page::Access { grant: back.into(), fresh: true });
+    }
+}
+
+/// A phone set up first, then the assistant from the phone's own good news:
+/// the one press comes, and no code is made on the way.
+#[test]
+fn from_the_phone_to_the_one_press() {
+    let mut b = Bench::new(Info { assistant_offers: vec![offer("c1", "Claude")], ..online() });
+    b.onto(RemoteRow::SetUpPhone);
+    b.enter();
+    b.enter();
+    let phone = Device { grant: "p1".into(), name: "Phone".into(), here: true };
+    b.daemon.borrow_mut().devices.push(phone);
+    b.pass(100);
+    b.pass(600);
+    b.onto(RemoteRow::ConnectAssistant);
+    b.enter();
+    assert!(matches!(b.page(), Page::Attach(_)), "{:?}", b.page());
+    assert_eq!(b.count("AssistantPair"), 0);
 }

@@ -115,7 +115,8 @@ pub(super) struct Attach {
     /// With Remote Control off here, the names alone of what the other
     /// boards hold as last read: nothing is offered before it is on.
     nearby: Vec<String>,
-    /// The pointer as it was at that read.
+    /// The pointer as it was at that read. `None` after a read made while
+    /// nothing could be offered: it stands for no later one.
     stamp: Option<FileStamp>,
     /// This board's entry as the pointer was last left: `None` inside for
     /// no entry.
@@ -123,8 +124,9 @@ pub(super) struct Attach {
     /// A pointer write that could not be made is tried again then.
     retry: Option<Instant>,
     trying: Option<Attaching>,
-    /// Why the last press turned nothing on, said after its answer.
-    refusal: Option<String>,
+    /// The connection the last press was for, and why it turned nothing
+    /// on, said after its answer.
+    refusal: Option<(String, String)>,
     /// The relay answered a list of this board on this connection. Only
     /// then is the connection this board's there, and only such a one says
     /// `Attach` or `Forget`.
@@ -136,7 +138,7 @@ impl Attach {
     /// the relay may hold.
     pub(super) fn dropped(&mut self) -> Option<DeviceId> {
         let t = self.trying.take()?;
-        self.refusal = Some(NO_ANSWER.into());
+        self.refusal = Some((t.connection, NO_ANSWER.into()));
         Some(t.device)
     }
 
@@ -353,13 +355,9 @@ impl Daemon {
         .then_some(here)
     }
 
-    /// Every connected assistant on this Mac's other boards, read from
-    /// their own files now, oldest connection first.
-    fn assistant_anchors_read(&self) -> Vec<Anchor> {
-        self.attach_here().map_or_else(Vec::new, |here| self.assistant_anchors_under(here))
-    }
-
-    /// The same, of the boards enabled under the identity `here`.
+    /// Every connected assistant on this Mac's other boards enabled under
+    /// the identity `here`, read from their own files now, oldest
+    /// connection first.
     fn assistant_anchors_under(&self, here: DeviceId) -> Vec<Anchor> {
         let Some(root) = self.paths.boards_root() else { return Vec::new() };
         let uid = own_uid();
@@ -383,10 +381,11 @@ impl Daemon {
     }
 
     /// Read the other boards again; `true` when what they hold changed.
-    /// The dialog's opening, a change to the pointer and a press call it:
-    /// no broadcast does.
+    /// The dialog's opening, the relay's first answer on a connection, a
+    /// change to the pointer and a press call it: no broadcast does.
     pub(in crate::server::mesophon) fn assistant_anchors_refresh(&mut self) -> bool {
-        let anchors = self.assistant_anchors_read();
+        let here = self.attach_here();
+        let anchors = here.map_or_else(Vec::new, |here| self.assistant_anchors_under(here));
         let mut nearby: Vec<String> = Vec::new();
         if self.control.stored.is_none() && self.assistants_hold().is_none() {
             let here = self.team.device().filter(|d| d.credential.is_some()).and_then(|d| d.keys());
@@ -396,7 +395,9 @@ impl Daemon {
                 }
             }
         }
-        let stamp = FileStamp::of_regular(&self.paths.assistants_pointer());
+        // Read before Remote Control was on here, the list is empty for a
+        // reason that passes without the pointer changing (T-2071).
+        let stamp = here.and_then(|_| FileStamp::of_regular(&self.paths.assistants_pointer()));
         let t = &mut self.control.assistants.attach;
         t.stamp = stamp;
         t.nearby = nearby;
@@ -475,7 +476,8 @@ impl Daemon {
         self.control.assistants.attach.trying.as_ref().map(|t| t.connection.clone())
     }
 
-    pub(in crate::server::mesophon) fn assistant_attach_refusal(&self) -> Option<String> {
+    /// The connection the last press was for, and why it turned nothing on.
+    pub(in crate::server::mesophon) fn assistant_attach_refusal(&self) -> Option<(String, String)> {
         self.control.assistants.attach.refusal.clone()
     }
 
@@ -724,7 +726,7 @@ impl Daemon {
         } else {
             let said = self.assistants_hold().unwrap_or("could not save the assistant");
             let a = &mut self.control.assistants;
-            a.attach.refusal = Some(said.into());
+            a.attach.refusal = Some((t.connection, said.into()));
             a.owe(device);
             self.assistants_save();
             self.assistants_forget_send();
@@ -742,15 +744,15 @@ impl Daemon {
         let Some(t) = self.control.assistants.attach.trying.take_if(|t| t.device == device) else {
             return;
         };
-        let name = t.grant.name.clone();
+        let (connection, name) = (t.connection.clone(), t.grant.name.clone());
         let passed = matches!(code, attach::GONE | attach::UNSETTLED | attach::UNLISTED);
         let said = if passed && !t.left.is_empty() {
             self.assistant_attach_try(t.connection, t.grant.switches, t.left).err()
         } else {
             Some(refusal_words(code, &name))
         };
-        if said.is_some() {
-            self.control.assistants.attach.refusal = said;
+        if let Some(said) = said {
+            self.control.assistants.attach.refusal = Some((connection, said));
         }
         self.broadcast();
     }

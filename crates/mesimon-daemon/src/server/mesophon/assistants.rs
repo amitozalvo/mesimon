@@ -612,7 +612,7 @@ impl Daemon {
         // (`Forgotten`, T-2072): its taking a shorter list clears nothing.
         let forgets = self.control.attach_relay;
         let a = &mut self.control.assistants;
-        a.attach.listed = true;
+        let first = !std::mem::replace(&mut a.attach.listed, true);
         let listed = std::mem::take(&mut a.in_flight);
         let cleared = std::mem::take(&mut a.in_flight_owed);
         let before = a.stored.owed.len();
@@ -639,6 +639,14 @@ impl Daemon {
         }
         if changed || !refused.is_empty() {
             self.assistants_save();
+        }
+        // The first answer on this connection is when the offers are known
+        // (T-2071): what they are made from is read now, and a page that
+        // waits for them is told.
+        if first {
+            self.assistant_anchors_refresh();
+        }
+        if first || changed || !refused.is_empty() {
             self.broadcast();
         }
         self.assistants_forget_send();
