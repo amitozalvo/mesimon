@@ -71849,6 +71849,19 @@ queued, since an older build cannot read the cause.
 - Holding `mesimon approve` only while a phone is paired: the crown's refusal needs the held hook, so
   a crown-started Claude agent's is held with none, and hidden from a phone that has no grant.
 
+**Codex's box is read by Codex's reader.** The first cut asked `read_box`, which knows Claude's and
+agy's composers alone, so every Codex refusal settled `denied` with `box_not_empty` and its words
+never went. The e2e in `provider_e2e.rs` found it.
+
+**Live** (`ci/rig.py --provider agy --live --only crown-deny`, one passing run, 2026-12-24; a Claude
+Opus 5.6 crown, an agy 1.6.4 worker on `gemini-4-neon-high`): the crown was woken, read the prompt,
+refused `sh report.sh --all` 9 s after it stood with the command to run instead, and left the
+worker's next prompt, for that command, to the person. The refused command never ran. Three runs
+before it judged nothing: a wrong model id; a worker the crown started on Claude and corrected
+before any prompt; and agy in auto mode, which asks for no command. The case now starts the worker
+itself, in agy's Default mode. A Claude or a Codex worker's refusal was not run live: Claude's is
+proved by the e2e on both roads against a stub, Codex's by the stand-in and the keys measured above.
+
 **Known limits.** A Claude prompt with no held hook (a subagent's, or one that outlived a daemon
 restart on the hook set) is told to the crown with no `request`: only the pane answers it. A prompt
 whose layout the reader does not know is the same.

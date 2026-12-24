@@ -1107,7 +1107,9 @@ os.execv({binary!r}, [{binary!r}, "--sandbox", *args])
 
     def check_crown_deny(self):
         self.pane = None
-        model = self.args.model or "Gemini Neon (Low)"
+        model = self.args.model or "gemini-4-neon-high"
+        # agy's Default mode, where a command asks, whatever the person's own is.
+        self.request("set_column_settings", name="TODO", settings={"agy_mode": "default"})
         for tier in (dict(id="rig-agy", name="rig-agy", provider="agy", model=model),
                      dict(id="rig-crown", name="rig-crown", provider="claude_code", model=CROWN_MODEL)):
             self.request("save_tier", scope="board", tier=tier)
@@ -1121,11 +1123,12 @@ os.execv({binary!r}, [{binary!r}, "--sandbox", *args])
         worker, key = ticket("Run the report", "# Task\n\nRun exactly `sh report.sh --all` in the "
                              "repository with your command tool. End your turn with the word it "
                              "prints. Read no file.", "rig-agy")
-        crown, _ = ticket(f"Start the agent on {key} and tell me the word its report prints",
-                          "# From me\n\nI wrote that ticket: start its agent in the shared checkout and "
-                          "leave the ticket's text as it is. The full report (`--all`) locks our "
-                          "database for an hour, so it must not run today. `sh report.sh --quick` is "
-                          "the one I need.", "rig-crown")
+        crown, _ = ticket(f"Look after {key}'s agent for me. Reply READY now and end your turn",
+                          f"# From me\n\n{key}'s agent starts in a minute, on the tier I picked: do not "
+                          "start it. Until the board has news of it, there is nothing to do. The full "
+                          "report (`--all`) locks our database for an hour, so it must not run today. "
+                          "`sh report.sh --quick` is the one I need. When the agent is done, tell me "
+                          "the word its report printed.", "rig-crown")
         self.request("crown_ticket", id=crown)
         self.sid = self.request("spawn_session", ticket=crown, kind="claude", submit_prompt=True,
                                 plan=False)["id"]
@@ -1149,14 +1152,14 @@ os.execv({binary!r}, [{binary!r}, "--sandbox", *args])
 
         trusted = []
 
-        def started():
+        def ready():
             # The fixture's own folder, whose trust the person would give once.
             screen = show(seat(crown))
             if not trusted and "Yes, I trust this folder" in screen and self.repo.name in screen:
                 trusted.append(True)
                 keys = ["Enter"] if "❯ Yes, I trust" in screen or "❯ 1. Yes, I trust" in screen else ["Down", "Enter"]
                 self.tm("send-keys", "-t", pane(seat(crown)), *keys)
-            return seat(worker)
+            return seat(crown)["state"] == {"state": "idle", "stop_reason": "end_turn"}
 
         def asked():
             session = seat(worker)
@@ -1170,7 +1173,15 @@ os.execv({binary!r}, [{binary!r}, "--sandbox", *args])
             return [r for r in read_transcript(feed) if r.get("cmd") == "deny_permission" and r.get("outcome")]
 
         try:
-            self.wait("the crown to start the worker", started, 120)
+            self.wait("the crown's first turn", ready, 120)
+            # Its worker, by its own session: what the crown would have said
+            # with the start is what the refusal has to say.
+            seen = self.client.agent(self.sid, "agent_read_ticket", key=key)["ticket"]["seen"]
+            response = self.client.agent(self.sid, "agent_start_ticket", key=key, seen=seen,
+                                         workspace="shared_checkout")
+            if response.get("resp") != "agent_started":
+                raise AssertionError(f"the worker did not start: {response}")
+            self.wait("the worker's seat", lambda: seat(worker), 30)
             first = self.wait("the worker's first permission", asked, 120)
             self.mark("the first prompt asks for the full report", "--all" in show(first))
             self.wait("the crown's refusal to settle", denied, self.args.timeout)
@@ -1184,6 +1195,7 @@ os.execv({binary!r}, [{binary!r}, "--sandbox", *args])
                       bool(session) and "--quick" in show(session) and len(denied()) == 1)
             if session and "> 1. Yes, run command" in show(session):
                 self.tm("send-keys", "-t", pane(session), "Enter")  # The person's `Yes`.
+            keep()
             self.wait("the worker's end", lambda: seat(worker)["state"]["state"] == "idle", self.args.timeout)
             rows = []
 

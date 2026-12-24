@@ -23,7 +23,7 @@ here.**
 
 **An MCP tool** (T-1573 named the places): the `tools()` entry (lint-clean, inside
 `MAX_TOOL_BYTES`), a `ToolCall` variant and its `parse_tool_call` arm, `agent_allows`,
-`tier_needed_by` and `tier_needed_by_tool`, and the registry tests (`exactly_twenty_eight_tools`'s
+`tier_needed_by` and `tier_needed_by_tool`, and the registry tests (`tool_catalog_names_and_order`'s
 count and names, the tier table's `calls`, `every_tool_has_an_allowed_command`) in
 `core/src/mcp.rs`; `mesimon/src/mcp.rs`'s `ToolCall` → `Command` map and its rendering of the
 daemon's `Response`; `handle_agent`'s arm and the agent-command list beside `handle` in
