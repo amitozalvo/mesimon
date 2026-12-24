@@ -154,7 +154,7 @@ pub(super) struct FocusAsk {
     rx: Option<Receiver<Result<Response>>>,
 }
 enum Phase {
-    Gate(Command),
+    Gate(Box<Command>),
     Attach,
     Release,
 }
@@ -529,7 +529,7 @@ impl App {
             preview,
             subject: self.subject(),
             scope: self.scope(),
-            phase: Phase::Gate(grant),
+            phase: Phase::Gate(Box::new(grant)),
             rx: None,
         });
         self.poll_focus();
@@ -570,7 +570,7 @@ impl App {
             match (ask.phase, response) {
                 (Phase::Gate(grant), Response::Gate { passed: true, .. }) if current => {
                     ask.phase = Phase::Attach;
-                    ask.rx = Some(self.client.request_async(grant));
+                    ask.rx = Some(self.client.request_async(*grant));
                     self.focus_ask = Some(ask);
                 }
                 (Phase::Gate(_), Response::Gate { passed: false, attach_argv: Some(argv) })

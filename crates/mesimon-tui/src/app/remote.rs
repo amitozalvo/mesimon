@@ -513,17 +513,14 @@ impl App {
         }
         (r.armed, r.displaced, r.why) = (false, false, false);
         (r.message, r.opened, r.field, r.pin) = (None, None, None, None);
-        match words {
-            Some(waiting) => {
-                let (lens, name) = waiting.unwrap_or_default();
-                r.named = name;
-                if assistant::word_places(&lens) {
-                    r.pin = Some(String::new());
-                } else {
-                    r.field = Some(EditBuffer::new(WORDS_MAX_BYTES));
-                }
+        if let Some(waiting) = words {
+            let (lens, name) = waiting.unwrap_or_default();
+            r.named = name;
+            if assistant::word_places(&lens) {
+                r.pin = Some(String::new());
+            } else {
+                r.field = Some(EditBuffer::new(WORDS_MAX_BYTES));
             }
-            None => {}
         }
         let first = self.remote_first();
         self.remote_land(first);

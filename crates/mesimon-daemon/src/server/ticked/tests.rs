@@ -333,7 +333,8 @@ fn an_untouched_worktree_has_nothing_to_merge() {
 
 #[test]
 fn an_agent_working_holds_the_edge_until_any_road_to_quiet() {
-    let quiet: [(&str, fn(&mut Daemon)); 6] = [
+    type GoQuiet = fn(&mut Daemon);
+    let quiet: [(&str, GoQuiet); 6] = [
         ("limit stop", |d| rest(d, SessionState::Throttled)),
         ("turn end", |d| rest(d, SessionState::Idle { stop_reason: StopReason::EndTurn })),
         ("interrupt", |d| rest(d, SessionState::Idle { stop_reason: StopReason::Interrupted })),

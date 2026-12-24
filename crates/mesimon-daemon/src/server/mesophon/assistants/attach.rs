@@ -376,7 +376,7 @@ impl Daemon {
                 }
             }
         }
-        out.sort_by(|a, b| (a.paired_ms, a.grant.to_hex()).cmp(&(b.paired_ms, b.grant.to_hex())));
+        out.sort_by_key(|a| (a.paired_ms, a.grant.to_hex()));
         out
     }
 

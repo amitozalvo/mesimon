@@ -44,7 +44,6 @@ fn offer(name: &str, boards: &[&str], asked: u64) -> Offer {
         name: name.into(),
         boards: boards.iter().map(|b| (*b).into()).collect(),
         last_asked_ms: Some(NOW - asked),
-        ..Default::default()
     }
 }
 

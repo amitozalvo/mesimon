@@ -741,7 +741,7 @@ fn an_answer_the_bridge_was_handed_ends_unknown_and_a_late_report_answers_the_ha
         assert_eq!((h.status.clone(), h.revision), (HandStatus::Open, 3), "{what}");
         assert!(h.responses.is_empty(), "{what}: no unconfirmed word stays on the hand");
         assert_eq!(b.d.assistant_hand_stand(id).as_deref(), Some("unknown"), "{what}");
-        assert_eq!(b.ticket_saved(crown).1, false, "{what}: nor in its file");
+        assert!(!b.ticket_saved(crown).1, "{what}: nor in its file");
         // An ending that left the session in its seat: it reads nothing of
         // the answer until its own report of the words is heard.
         if b.d.board.session(sid).is_none() || b.d.board.crown != Some(crown) {
@@ -1095,7 +1095,7 @@ fn a_restart_gives_the_hand_back_once_remote_control_is_known_to_be_gone() {
         assert_eq!((h.status.clone(), h.revision), (HandStatus::Open, 3), "{what}");
         assert!(h.responses.is_empty(), "{what}");
         assert_eq!(b.d.assistant_hand_stand(id).as_deref(), Some("unknown"), "{what}");
-        assert_eq!(b.ticket_saved(crown).1, false, "{what}: the file names no assistant");
+        assert!(!b.ticket_saved(crown).1, "{what}: the file names no assistant");
     }
 }
 
@@ -1132,7 +1132,7 @@ fn another_device_key_under_the_old_hosts_files_honours_no_grant() {
     assert_eq!((h.status.clone(), h.revision), (HandStatus::Open, 3));
     assert!(h.responses.is_empty(), "nothing of the old host's assistant stays on the hand");
     assert_eq!(b.d.assistant_hand_stand(id).as_deref(), Some("unknown"));
-    assert_eq!(b.ticket_saved(crown).1, false);
+    assert!(!b.ticket_saved(crown).1);
     // No Resend sends the assistant's words from here.
     let refused = b.d.resend_answers(crown, inner, uuid::Uuid::new_v4(), true);
     assert!(matches!(refused, Response::Err { .. }), "{refused:?}");

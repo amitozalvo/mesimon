@@ -1077,12 +1077,12 @@ impl Daemon {
                         changed = true;
                     }
                 }
-                HandStand::Flying | HandStand::Unknown if !a.shut => {
-                    if self.assistant_hand_binding(&a, false).is_some() {
-                        self.hand_answers_mut()[at].shut = true;
-                        shut |= a.stand == HandStand::Flying;
-                        changed = true;
-                    }
+                HandStand::Flying | HandStand::Unknown
+                    if !a.shut && self.assistant_hand_binding(&a, false).is_some() =>
+                {
+                    self.hand_answers_mut()[at].shut = true;
+                    shut |= a.stand == HandStand::Flying;
+                    changed = true;
                 }
                 _ => {}
             }

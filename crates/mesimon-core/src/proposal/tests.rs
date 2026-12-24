@@ -2361,7 +2361,7 @@ fn a_new_column_reads_where_it_stands_with_its_settings_under_it_t1836() {
 /// T-2065: a crown's proposed `on_ticked` reads as the move rule it is.
 #[test]
 fn a_last_box_ticked_rule_reads_as_a_move_t2065() {
-    let mut fx = Fx::new();
+    let fx = Fx::new();
     let p = fx.proposal(json!([{ "column": "IN PROGRESS", "set": { "on_ticked": "DONE" } }]));
     let ls = super::lines(&p, &fx.world(), &fx.all(&p).board, "claude", false);
     assert_eq!(drawn(&ls), ["IN PROGRESS ∙ After its last box is ticked  stays → moves to DONE"]);
