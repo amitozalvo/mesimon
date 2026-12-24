@@ -18696,6 +18696,10 @@ impl App {
                     );
                 }
             }
+            if self.asks_first(&purpose, &buffer) {
+                self.mode = Mode::Input { purpose, buffer };
+                return Ok(());
+            }
             // The field stays, words and all, where its send could reach
             // nobody (T-2034).
             if let InputPurpose::Prompt { target, tier, images, .. } = &purpose {
@@ -23198,11 +23202,24 @@ impl App {
     }
 
     /// Opens `ticket`'s page on its home row (`rail_home`).
+    /// A new crown's opens on `START HERE` where there is no room for it
+    /// beside the rail (T-2079); a page already open stays on its list.
     pub(crate) fn open_page(&mut self, ticket: ulid::Ulid) {
+        let arrives = self.ticket_page() != Some(ticket);
         self.full_page.on = None;
         self.set_screen(Screen::Ticket { ticket, rail_idx: 0 });
         let home = self.rail_home(ticket);
         self.set_screen(Screen::Ticket { ticket, rail_idx: home });
+        // Zero is no frame drawn yet.
+        let width = self.crown_card.width.get();
+        if arrives
+            && width > 0
+            && crate::ui::page_is_narrow(width)
+            && matches!(self.rail_row(), Some(RailRow::NewAgent))
+            && self.start_here(ticket)
+        {
+            self.full_page.on = Some(ticket);
+        }
     }
 
     /// Opens `ticket`'s page with the cursor on session `sid`, by identity;

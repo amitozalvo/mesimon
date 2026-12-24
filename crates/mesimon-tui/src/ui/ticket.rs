@@ -2262,6 +2262,15 @@ fn draw_preview(
                 lines.extend(margin(shown));
             }
             lines.resize(transcript_end, Line::default());
+            // Nothing said and nothing sent (T-2079): where the launch's
+            // list stood, what waits in the box and where it is sent from.
+            // The open field's own Enter sends, so the second half goes.
+            if let Some(words) = app.unsent_start(rec).filter(|_| doc.is_none()) {
+                let row =
+                    if closed { format!("{words} ∙ {}", launch::OPENS) } else { words.into() };
+                let row = truncate(&row, (area.width as usize).saturating_sub(4));
+                lines[2] = Line::from(Span::styled(format!("   {row}"), theme.dim1()));
+            }
         }
         if let Some(w) = word {
             lines[0] = heading(w, sub);
@@ -2623,9 +2632,14 @@ fn draw_preview(
         lines.push(Line::default());
         // Hands no conversation here holds (phase 1) above the empty seat:
         // the page shows what its lower key acts on.
+        let mut examples = Vec::new();
         let seat_rows = match app.rail_row() {
             Some(RailRow::HelperOffer(h)) => helper_seat(app, ticket, h, area),
-            _ if new_crown => start_here(app, ticket.id, area),
+            _ if new_crown => {
+                let (rows, spots) = start_here(app, ticket.id, area);
+                examples = spots;
+                rows
+            }
             _ => empty_seat(app, ticket, area),
         };
         let room = (area.height as usize).saturating_sub(lines.len() + seat_rows.len() + 2);
@@ -2637,7 +2651,7 @@ fn draw_preview(
             lines.push(Line::default());
         }
         if new_crown {
-            example_spots(app, ticket.id, area, lines.len(), &seat_rows);
+            example_spots(app, area, lines.len(), &examples);
         }
         lines.extend(seat_rows);
         foot = Some(ticket.id);
@@ -3172,6 +3186,8 @@ pub(super) fn quiet_words(rec: &mesimon_core::board::SessionRecord) -> (String, 
 fn box_clause(rec: &mesimon_core::board::SessionRecord) -> String {
     if rec.pending_submit {
         "the ticket title is in its box ∙ mesimon presses enter when it is ready".into()
+    } else if rec.title_opened {
+        "nothing sent yet".into()
     } else {
         "the ticket title is in its box, unsent".into()
     }
@@ -3216,10 +3232,23 @@ fn empty_seat(app: &App, ticket: &mesimon_core::board::Ticket, area: Rect) -> Ve
     lines
 }
 
+/// `START HERE`'s lines, and the rows of each example among them.
+type StartHere = (Vec<Line<'static>>, Vec<std::ops::Range<usize>>);
+
 /// A new crown's page before its first words (T-2079): what the agent does
 /// for the board, and what might be written to it. The one in the box is
-/// marked, whether the arrows or a click put it there.
-fn start_here(app: &App, ticket: ulid::Ulid, area: Rect) -> Vec<Line<'static>> {
+/// marked, whether the arrows or a click put it there. Each example's rows
+/// come beside the lines; the blank over each goes where the zone, less its
+/// heading and the ask field's two rows, is too short for them.
+fn start_here(app: &App, ticket: ulid::Ulid, area: Rect) -> StartHere {
+    let airy = start_here_rows(app, ticket, area, true);
+    if airy.0.len() + 3 <= area.height as usize {
+        return airy;
+    }
+    start_here_rows(app, ticket, area, false)
+}
+
+fn start_here_rows(app: &App, ticket: ulid::Ulid, area: Rect, airy: bool) -> StartHere {
     let theme = &app.theme;
     let w = (area.width as usize).saturating_sub(5);
     let mut lines = vec![Line::default()];
@@ -3241,31 +3270,38 @@ fn start_here(app: &App, ticket: ulid::Ulid, area: Rect) -> Vec<Line<'static>> {
         _ => None,
     };
     let mark = glyphs::prompt_mark(theme.glyph_tier());
+    let mut spots = Vec::new();
     for example in app.crown_examples(ticket) {
-        lines.push(Line::default());
+        if airy {
+            lines.push(Line::default());
+        }
         let on = typed == Some(example.as_str());
         let words =
             if example == crate::app::crown_card::GOAL { format!("{example}…") } else { example };
-        let words = truncate(&words, w.saturating_sub(2));
-        let lead = if on { format!("   {mark} ") } else { "     ".to_string() };
-        lines.push(if on {
-            let ink = Style::default().fg(theme.sel.base).add_modifier(Modifier::BOLD);
-            Line::from(vec![Span::styled(lead, ink), Span::styled(words, ink)])
-                .style(theme.selected_row())
-        } else {
-            Line::from(vec![Span::raw(lead), Span::styled(words, theme.dim1())])
-        });
+        let at = lines.len();
+        for (i, row) in crate::peek::wrap(&words, w.saturating_sub(2), 2).into_iter().enumerate() {
+            let lead = match i {
+                0 if on => format!("   {mark} "),
+                0 => "     ".to_string(),
+                _ => "       ".to_string(),
+            };
+            lines.push(if on {
+                let ink = Style::default().fg(theme.sel.base).add_modifier(Modifier::BOLD);
+                Line::from(vec![Span::styled(lead, ink), Span::styled(row, ink)])
+                    .style(theme.selected_row())
+            } else {
+                Line::from(vec![Span::raw(lead), Span::styled(row, theme.dim1())])
+            });
+        }
+        spots.push(at..lines.len());
     }
-    lines
+    (lines, spots)
 }
 
-/// Each example's row is a click's (T-2079), wherever the rows landed.
-fn example_spots(app: &App, ticket: ulid::Ulid, area: Rect, above: usize, rows: &[Line<'_>]) {
-    let n = app.crown_examples(ticket).len();
-    for i in 0..n {
-        // They are the last rows, a blank over each.
-        let y = above + rows.len() - 1 - 2 * (n - 1 - i);
-        if y < area.height as usize {
+/// Each example's rows are a click's (T-2079), wherever they landed.
+fn example_spots(app: &App, area: Rect, above: usize, spots: &[std::ops::Range<usize>]) {
+    for (i, rows) in spots.iter().enumerate() {
+        for y in rows.clone().map(|r| above + r).filter(|y| *y < area.height as usize) {
             let rect = Rect { y: area.y + y as u16, height: 1, ..area };
             app.hits.borrow_mut().record(rect, crate::mouse::Target::Example(i));
         }
@@ -6918,6 +6954,14 @@ fn draw_rail(
             }
             let how = s.exit.as_ref().filter(|_| s.resume_failure().is_none());
             let how = how.and_then(mesimon_core::board::AgentEnd::how);
+            // Up, and nothing sent to it (T-2079). With no room to say where
+            // it is sent from, the footer's Enter does.
+            if let Some(words) = app.unsent_start(s) {
+                badges.push(words);
+                if words.width() + " ∙ ".width() + launch::OPENS.width() <= w.saturating_sub(4) {
+                    badges.push(launch::OPENS);
+                }
+            }
             // The tier switch the seat owes, or the tier its next launch
             // takes (T-1589), last: an action word is never the one cut.
             let tier_badge = app.session_tier_badge(s);

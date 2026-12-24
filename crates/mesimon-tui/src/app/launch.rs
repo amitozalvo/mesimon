@@ -81,6 +81,9 @@ pub(crate) fn booting(rec: &SessionRecord) -> bool {
                 && rec.pending_submit))
 }
 
+/// Where the person sends what waits in an agent's box (`unsent_start`).
+pub(crate) const OPENS: &str = "enter opens the session";
+
 impl App {
     /// A spawn parked behind its worktree (M4): the binding queued or being
     /// made, and no agent on the ticket yet. The seat's press is spent.
@@ -195,8 +198,28 @@ impl App {
         }
         let Some(text) = self.live_shot(rec.id).and_then(|s| s.box_text()) else { return false };
         let norm = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
-        let typed = rec.typed_title.as_deref().is_some_and(|t| norm(t).starts_with(&norm(&text)));
+        // Codex's own title stays held: its asks are no paste after it.
+        let typed = rec.kind != SessionKind::Codex
+            && rec.typed_title.as_deref().is_some_and(|t| norm(t).starts_with(&norm(&text)));
         !typed && self.unsent_of(key).is_none()
+    }
+
+    /// An agent that is up with nothing sent to it yet, in the page's words
+    /// (T-2079); `None` from its first prompt on. The title is named only
+    /// while it is known to be in the box: the window shows it there, or no
+    /// person has been in the pane since it was typed.
+    pub(crate) fn unsent_start(&self, rec: &SessionRecord) -> Option<&'static str> {
+        if !rec.awaits_first_prompt || !rec.state.has_pane() || booting(rec) {
+            return None;
+        }
+        let norm = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+        let waits = rec.typed_title.as_deref().is_some_and(|title| {
+            match self.live_shot(rec.id).filter(|s| s.has_box()) {
+                Some(shot) => shot.box_text().is_some_and(|t| norm(title).starts_with(&norm(&t))),
+                None => !rec.title_opened,
+            }
+        });
+        Some(if waits { "title typed, unsent" } else { "nothing sent yet" })
     }
 
     /// A wake of `ticket`'s conversation gave way to its agent's box a

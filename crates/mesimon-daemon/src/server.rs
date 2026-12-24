@@ -8072,6 +8072,10 @@ impl Daemon {
                 rec.pending_prefill = false;
                 rec.pending_submit &= !gave_up;
                 rec.ticket_read |= brief;
+                // A plain start's title, left for the person (T-2079).
+                if pending_prefill && !submit {
+                    rec.typed_title = Some(text.trim().to_string());
+                }
             }
             if submit {
                 self.codex_input_due.insert(id, now + 500);
@@ -9284,6 +9288,38 @@ impl Daemon {
             && !rec.ticket_read
             && !rec.claude_has_prompted
             && never_prompted(rec)
+    }
+
+    /// The page's *title typed, unsent* (T-2079): an agent at its composer
+    /// that has taken no prompt, with nothing of the board's on its way to
+    /// it. Each provider's own evidence of a turn ends it for good, a
+    /// conversation cleared since included.
+    fn awaits_first_prompt(&self, rec: &mesimon_core::board::SessionRecord) -> bool {
+        rec.state == (SessionState::Idle { stop_reason: StopReason::Unknown })
+            && !rec.observe_only()
+            && !rec.pending_submit
+            && rec.unsent.is_none()
+            && !self.owed.contains_key(&rec.id)
+            && match rec.kind {
+                SessionKind::Claude => {
+                    self.unprompted_hint(rec)
+                        || (rec.transcript_path.is_none()
+                            && rec.typed_title.is_some()
+                            && !rec.ticket_read
+                            && !rec.claude_has_prompted)
+                }
+                SessionKind::Codex => {
+                    !rec.pending_prefill
+                        && !rec.codex_has_run_turn
+                        && rec.codex_thread_before_first_turn != Some(false)
+                }
+                SessionKind::Agy => {
+                    rec.agy_startup.is_none()
+                        && rec.agy_conversation_id.is_none()
+                        && !self.agy_prefills.contains_key(&rec.id)
+                }
+                SessionKind::Bash => false,
+            }
     }
 
     /// `unprompted_hint`, confirmed the way a wake judges a conversation
@@ -20044,6 +20080,7 @@ impl Daemon {
             rec.board_prompts.clear();
             rec.codex_board_submit = false;
             rec.typed_title = None;
+            rec.title_opened = false;
         }
     }
 
@@ -20610,6 +20647,7 @@ impl Daemon {
         // And whether the seat never took a prompt (T-603): one `stat`
         // per idle or parked claude.
         rec.unprompted = self.unprompted_hint(rec);
+        rec.awaits_first_prompt = self.awaits_first_prompt(rec);
         if let Some(path) = self.codex_history_tail(rec) {
             if rec.transcript_path.as_deref() != Some(path) {
                 rec.transcript_path = Some(path.to_owned());
@@ -29913,6 +29951,17 @@ impl Daemon {
         self.focus = Some(FocusHold { what: Focus::Session(session), by: Arc::downgrade(by) });
         let sid16 = rec.sid16();
         let kind = rec.kind;
+        // From here its box is the person's to edit (T-2079).
+        if let Some(rec) = self
+            .board
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == session && s.typed_title.is_some() && !s.title_opened)
+        {
+            rec.title_opened = true;
+            self.persist_sessions();
+            self.broadcast();
+        }
         let argv = self.backend.attach_argv(&sid16);
         // Breadcrumb leaf: the session's own name when the agent set one
         // (OSC-0 pane title; tmux reports the hostname when it never did),
@@ -34813,6 +34862,78 @@ mod crown_checkout_tests {
             vec!["T-1"],
             "a person's queued start reserves too"
         );
+    }
+
+    /// *Title typed, unsent* on the page (T-2079) rests on each provider's own
+    /// evidence that no prompt came, and never on the state alone: Claude is
+    /// `Idle{Unknown}` after a `/clear` too.
+    #[test]
+    fn an_agent_awaits_its_first_prompt_until_a_turn_is_seen() {
+        use mesimon_core::board::StopReason;
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _, _rx) = queued_person_push_tests::daemon(dir.path());
+        let up = SessionState::Idle { stop_reason: StopReason::Unknown };
+        let base = {
+            let rec = &mut d.board.sessions[0];
+            rec.kind = SessionKind::Claude;
+            rec.state = up.clone();
+            rec.typed_title = Some("Fix login".into());
+            rec.transcript_path = Some(dir.path().join("none.jsonl").display().to_string());
+            rec.claude_has_prompted = false;
+            rec.ticket_read = false;
+            rec.pending_submit = false;
+            rec.unsent = None;
+            rec.clone()
+        };
+        let id = base.id;
+        d.owed.remove(&id);
+        let with = |f: &dyn Fn(&mut mesimon_core::board::SessionRecord)| {
+            let mut rec = base.clone();
+            f(&mut rec);
+            rec
+        };
+        let mut sent = base.clone();
+        d.decorate(&mut sent);
+        assert!(sent.awaits_first_prompt, "on the snapshot");
+        for (why, rec) in [
+            ("running", with(&|r| r.state = SessionState::Running)),
+            (
+                "answered",
+                with(&|r| r.state = SessionState::Idle { stop_reason: StopReason::EndTurn }),
+            ),
+            ("prompted, then cleared", with(&|r| r.claude_has_prompted = true)),
+            ("parked", with(&|r| r.state = SessionState::Sleeping)),
+            ("the board presses Enter", with(&|r| r.pending_submit = true)),
+            ("a shell", with(&|r| r.kind = SessionKind::Bash)),
+        ] {
+            assert!(!d.awaits_first_prompt(&rec), "{why}");
+        }
+        let file = dir.path().join("said.jsonl");
+        std::fs::write(&file, "{}\n").unwrap();
+        let said = with(&|r| r.transcript_path = Some(file.display().to_string()));
+        assert!(!d.awaits_first_prompt(&said), "a conversation on disk");
+
+        let codex = with(&|r| r.kind = SessionKind::Codex);
+        assert!(d.awaits_first_prompt(&codex));
+        for f in [
+            (|r| r.pending_prefill = true) as fn(&mut mesimon_core::board::SessionRecord),
+            |r| r.codex_has_run_turn = true,
+            |r| r.codex_thread_before_first_turn = Some(false),
+        ] {
+            let mut rec = codex.clone();
+            f(&mut rec);
+            assert!(!d.awaits_first_prompt(&rec));
+        }
+        let agy = with(&|r| r.kind = SessionKind::Agy);
+        assert!(d.awaits_first_prompt(&agy));
+        let mut talked = agy.clone();
+        talked.agy_conversation_id = Some("c".into());
+        assert!(!d.awaits_first_prompt(&talked));
+
+        // A new pane's title has not been opened by anyone.
+        d.board.sessions[0].title_opened = true;
+        d.pane_launched(id, now_ms());
+        assert!(!d.board.sessions[0].title_opened);
     }
 
     /// The greeting's cue is for a new crown's first turn (T-2079): the rules

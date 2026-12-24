@@ -20,7 +20,8 @@ pub(crate) struct CrownCard {
     pub(crate) bye: Option<u64>,
     /// The last frame had no room for it.
     pub(crate) cramped: std::cell::Cell<bool>,
-    /// The last frame's width, which says how a new crown's page opens.
+    /// The last frame's width, which says how a new crown's page opens;
+    /// zero before the first.
     pub(crate) width: std::cell::Cell<u16>,
     /// A crown just made whose page opens once the starter offer closes.
     page: Option<ulid::Ulid>,
@@ -220,10 +221,6 @@ impl App {
             return false;
         }
         self.open_page(id);
-        // With no room for the rail beside it, the page opens on its reading.
-        if crate::ui::page_is_narrow(self.crown_card.width.get()) {
-            self.full_page.on = Some(id);
-        }
         true
     }
 
@@ -272,6 +269,16 @@ impl App {
             }
             _ => Vec::new(),
         }
+    }
+
+    /// Enter in the box under the examples with nothing in it (T-2079). The
+    /// box asks what the crown should do, so it waits for an answer; a tier
+    /// picked in it is still set.
+    pub(super) fn asks_first(&self, purpose: &InputPurpose, buffer: &EditBuffer) -> bool {
+        matches!(purpose, InputPurpose::Prompt { target, tier: None, images, .. }
+            if images.is_empty()
+                && buffer.as_str().trim().is_empty()
+                && !self.examples_over(target).is_empty())
     }
 
     fn examples_over(&self, target: &AskTarget) -> Vec<String> {

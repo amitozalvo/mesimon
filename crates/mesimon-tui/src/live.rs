@@ -399,6 +399,11 @@ impl Shot {
         }
     }
 
+    /// The agent's input box is on this screen, with words in it or none.
+    pub(crate) fn has_box(&self) -> bool {
+        self.box_words().is_some()
+    }
+
     /// The words in the box (T-1156): the prompt row's past its mark, and
     /// the rows its words wrapped onto, joined by a space. `None` with no
     /// box, or with nothing typed (`box_holds`).

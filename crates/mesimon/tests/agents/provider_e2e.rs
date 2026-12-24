@@ -292,6 +292,9 @@ fn project_switches_preserve_old_running_and_sleeping_sessions_and_scoped_tools(
     h.codex_ready(&mut c, codex);
     assert!(!h.repo.join(".codex").exists(), "shared checkout is not ours to prepare");
     let native_before = session(&mut c, codex);
+    // A plain start's title waits in the box for the person (T-2079).
+    assert_eq!(native_before.typed_title.as_deref(), Some("new Codex"));
+    assert!(native_before.awaits_first_prompt);
     let foreign =
         json!({"session_id":claude, "transcript_path":h.owner.dir.join("foreign-claude.jsonl")})
             .to_string();

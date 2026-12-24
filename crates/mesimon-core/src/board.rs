@@ -571,6 +571,11 @@ pub struct SessionRecord {
     /// when the launch typed nothing (a resume). Renewed with `launched_at`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub typed_title: Option<String>,
+    /// A person has opened this pane since that title was typed (T-2079):
+    /// they may have edited or cleared it, so only a look at the box says
+    /// what is in it now. Renewed with `launched_at`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub title_opened: bool,
     /// The agent's permission mode as its newest hook frame named it
     /// (T-1156): `default`, `acceptEdits`, `plan`, `auto`, … in Claude
     /// Code's own words. The ticket page says it along the closed box's
@@ -900,6 +905,12 @@ pub struct SessionRecord {
     /// `tasks_running` is.
     #[serde(default, skip_serializing_if = "is_false")]
     pub unprompted: bool,
+    /// An agent up at its composer that no prompt has reached yet, and that
+    /// the board owes none (T-2079): a plain start, whose title is typed and
+    /// left for the person. SNAPSHOT only, read off each provider's own
+    /// evidence of a turn.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub awaits_first_prompt: bool,
     /// The foreground conversation is compacting. The daemon reads Claude
     /// Code's machine window or Codex's live context compaction item. The
     /// card and ticket page can show this alongside the underlying session
@@ -1104,6 +1115,7 @@ impl SessionRecord {
             launched_at: None,
             exit: None,
             typed_title: None,
+            title_opened: false,
             mode: None,
             road: crate::road::Road::Hooks,
             native: false,
@@ -1172,6 +1184,7 @@ impl SessionRecord {
             tasks_need_you: false,
             hook_wait: None,
             unprompted: false,
+            awaits_first_prompt: false,
             compacting: false,
             said: None,
         }
@@ -4674,17 +4687,31 @@ impl Board {
     /// offers one: a column of its own under the one new tickets go to. A
     /// board that has that column already keeps it, and one whose filing
     /// column shares its place with another (T-1465: a place is two columns
-    /// at most) takes the crown in the filing column itself.
+    /// at most) takes the crown in the filing column itself. A folded column
+    /// shows neither, so the first open one that takes new tickets stands in
+    /// for it, unless every one is folded.
     pub fn crown_spot(&self) -> Option<CrownSpot> {
-        if let Some(own) = self.columns.iter().find(|c| c.name.eq_ignore_ascii_case(CROWN_COLUMN)) {
-            if self.filing_refusal(&own.name).is_none() {
-                return Some(CrownSpot::In(own.name.clone()));
-            }
-        }
-        let filing = self.landing_column()?;
         let sorted = self.sorted_columns();
-        let i = sorted.iter().position(|c| c.name == filing)?;
-        let alone = self.places().iter().any(|p| p.as_slice() == [i]);
+        let places = self.places();
+        let folded = |i: usize| places.iter().any(|p| p.contains(&i) && self.place_pinned(p));
+        let own = sorted
+            .iter()
+            .position(|c| c.name.eq_ignore_ascii_case(CROWN_COLUMN) && !c.settings.refuses_new);
+        let landing = self.landing_column()?;
+        let landing = sorted.iter().position(|c| c.name == landing);
+        let takes = (0..sorted.len()).filter(|&i| !sorted[i].settings.refuses_new);
+        let i = own
+            .into_iter()
+            .chain(landing)
+            .chain(takes)
+            .find(|&i| !folded(i))
+            .or(own)
+            .or(landing)?;
+        let filing = sorted[i].name.clone();
+        if own == Some(i) {
+            return Some(CrownSpot::In(filing));
+        }
+        let alone = places.iter().any(|p| p.as_slice() == [i]);
         Some(if alone && !self.column_name_taken(CROWN_COLUMN) {
             CrownSpot::Under(filing)
         } else {
@@ -8195,6 +8222,32 @@ mod tests {
         assert!(b.place_pinned(&[0, 1]));
         b.tickets.push(ticket(1, "B", "a"));
         assert!(!b.place_pinned(&[0, 1]), "a card in the lower one keeps the pair open");
+    }
+
+    /// A folded column would hide the crown and its card (T-2079): the first
+    /// open one that takes new tickets has them, and the folded one again
+    /// where every one is.
+    #[test]
+    fn a_folded_column_is_passed_over_for_the_crown() {
+        let mut b = stacked_board(&["IDEAS", "TODO", "DOING", "DONE"], &[]);
+        b.set_default_column(Some("TODO")).unwrap();
+        let fold = |b: &mut Board, name: &str| {
+            b.column_mut(name).unwrap().settings.collapsed = true;
+        };
+        fold(&mut b, "TODO");
+        assert_eq!(b.crown_spot(), Some(CrownSpot::Under("IDEAS".into())));
+        b.column_mut("IDEAS").unwrap().settings.refuses_new = true;
+        assert_eq!(b.crown_spot(), Some(CrownSpot::Under("DOING".into())));
+        fold(&mut b, "DOING");
+        fold(&mut b, "DONE");
+        assert_eq!(b.crown_spot(), Some(CrownSpot::Under("TODO".into())), "all folded");
+        // Folded only while empty, a column with a ticket is open.
+        let todo = &mut b.column_mut("TODO").unwrap().settings;
+        (todo.collapsed, todo.collapsed_when_empty) = (false, true);
+        b.column_mut("DONE").unwrap().settings.collapsed = false;
+        assert_eq!(b.crown_spot(), Some(CrownSpot::Under("DONE".into())));
+        b.tickets.push(ticket(1, "TODO", "a"));
+        assert_eq!(b.crown_spot(), Some(CrownSpot::Under("TODO".into())));
     }
 
     /// A crown made from the board goes to a CROWN column under the one new

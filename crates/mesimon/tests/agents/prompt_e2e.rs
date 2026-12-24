@@ -279,6 +279,16 @@ fn a_blank_ask_at_a_seat_that_never_took_a_prompt_sends_the_brief() {
     wait_until(Duration::from_secs(5), "the snapshot to read the seat unprompted", || {
         c.board().sessions.iter().any(|s| s.id == sid && s.unprompted)
     });
+    // The page's *title typed, unsent* (T-2079): the title is known to be in
+    // the box until a person steps into the pane, and nothing was sent until
+    // a prompt is.
+    let rec = c.record(sid);
+    assert!(rec.awaits_first_prompt && !rec.title_opened);
+    assert_eq!(rec.typed_title.as_deref(), Some("fresh seat"));
+    assert!(matches!(c.request(Command::FocusStart { session: sid }), Response::Attach { .. }));
+    assert!(matches!(c.request(Command::FocusEnd { session: sid }), Response::Ok));
+    let rec = c.record(sid);
+    assert!(rec.awaits_first_prompt && rec.title_opened, "opened, and still nothing sent");
     let blank = || Command::PromptSession {
         ticket,
         text: "   ".into(),
@@ -312,6 +322,7 @@ fn a_blank_ask_at_a_seat_that_never_took_a_prompt_sends_the_brief() {
     });
     hook_send(&hook_sock, &sid.to_string(), "Stop", r#"{"stop_hook_active":false}"#);
     c.await_state(sid, "idle", |s| matches!(s, SessionState::Idle { .. }));
+    assert!(!c.record(sid).awaits_first_prompt, "a turn came");
 
     // Conversed: Claude wrote the transcript, and a blank ask is nothing.
     std::fs::write(&transcript, "{}\n").unwrap();

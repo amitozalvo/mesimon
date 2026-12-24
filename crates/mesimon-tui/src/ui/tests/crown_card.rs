@@ -499,3 +499,178 @@ fn only_the_boards_own_crown_ticket_is_sent_to_greet() {
     app.board_mut().ticket_mut(id).unwrap().title = "Ship the beta".into();
     assert!(!app.greets_on_start(id));
 }
+
+/// The box under the examples asks what the crown should do: Enter with
+/// nothing in it, or only blanks, starts nothing, sends nothing and leaves
+/// it open. With the box closed Enter starts the crown.
+#[test]
+fn enter_on_an_empty_box_under_start_here_does_nothing() {
+    for (w, h) in [(120, 30), (80, 24)] {
+        let (mut app, sent, _) = new_crown(empty(), w, h);
+        let started =
+            |s: &Sent| s.borrow().iter().any(|c| c.contains("Prompt") || c.contains("Spawn"));
+        app.on_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
+        assert!(has(&render(&app, w, h), "what should it do?"));
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(typed(&app), "", "still open");
+        press(&mut app, ' ');
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(typed(&app), " ");
+        assert!(!started(&sent), "{:?}", sent.borrow());
+        press(&mut app, 'x');
+        key(&mut app, KeyCode::Enter);
+        assert!(started(&sent), "words go: {:?}", sent.borrow());
+
+        let (mut app, sent, _) = new_crown(empty(), w, h);
+        key(&mut app, KeyCode::Enter);
+        assert!(started(&sent), "closed, Enter starts it");
+    }
+}
+
+/// On a narrow terminal the page of a crown nobody has started opens on
+/// `START HERE` every time, not only as it is made; Esc goes to the list and
+/// then to the board. Once it has an agent its page opens as any does.
+#[test]
+fn a_narrow_page_reopens_on_start_here_until_the_crown_has_an_agent() {
+    let (mut app, _, id) = new_crown(fixture(false), 80, 24);
+    for visit in 0..3 {
+        assert!(has(&render(&app, 80, 24), "START HERE"), "visit {visit}");
+        key(&mut app, KeyCode::Esc);
+        // The rail slides back in.
+        render(&app, 80, 24);
+        at(1_000 * (visit + 1));
+        let list = render(&app, 80, 24);
+        assert!(has(&list, "SESSIONS") && !has(&list, "START HERE"), "{list:#?}");
+        key(&mut app, KeyCode::Esc);
+        assert!(matches!(app.screen, Screen::Board));
+        render(&app, 80, 24);
+        assert_eq!(app.selected_ticket().map(|t| t.id), Some(id));
+        key(&mut app, KeyCode::Enter);
+    }
+    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::Esc);
+    let mut rec = session(
+        9,
+        id,
+        SessionKind::Claude,
+        SessionState::Idle { stop_reason: StopReason::EndTurn },
+    );
+    rec.transcript_path = Some("/nowhere.jsonl".into());
+    app.board_mut().sessions.push(rec);
+    app.open_page(id);
+    assert!(!app.page_full(), "with an agent, its list");
+
+    // Beside the rail there is room: nothing opens full screen.
+    let (mut app, _, id) = new_crown(fixture(false), 120, 30);
+    key(&mut app, KeyCode::Esc);
+    app.open_page(id);
+    assert!(!app.page_full() && has(&render(&app, 120, 30), "START HERE"));
+}
+
+/// The smallest terminal has every example whole.
+#[test]
+fn golden_start_here_fits_the_smallest_terminal() {
+    for (name, board) in [("empty", empty()), ("busy", fixture(false))] {
+        let (mut app, _, _) = new_crown(board, 60, 20);
+        let page = render(&app, 60, 20);
+        assert!(!page.iter().any(|l| l.trim_end().ends_with('~')), "nothing cut: {page:#?}");
+        assert!(has(&page, " project."), "the last one's last words: {page:#?}");
+        golden(&format!("start_here_{name}_60x20"), &page);
+        let here = spot(&app, Target::Example(2));
+        click(&mut app, here);
+        assert!(typed(&app).starts_with("Suggest columns"));
+        assert!(has(&render(&app, 60, 20), " project."), "picked, under the open box");
+    }
+}
+
+/// A folded TODO shows no card, so the card stands under the first open
+/// column that takes new tickets, and the crown it makes goes there too.
+#[test]
+fn a_folded_column_gives_the_card_to_the_next_open_one() {
+    let mut board = fixture(false);
+    board.column_mut("todo").unwrap().settings.collapsed = true;
+    let (mut app, _) = with_card(board);
+    app.cursor_col = 1;
+    app.cursor_row = Some(0);
+    let lines = render(&app, 120, 30);
+    assert!(has(&lines, "Add a crown"), "{lines:#?}");
+    let (host, _) = app.crown_card().expect("a host");
+    assert_ne!(app.columns()[host], "todo");
+    app.seed_pref(|p| p.crown_offer = false);
+    app.cursor_col = host;
+    app.cursor_row = Some(app.board.column_tickets(&app.columns()[host]).len());
+    ctrl_o(&mut app);
+    let crown = app.board.crown.expect("crowned");
+    assert_eq!(app.board.ticket(crown).unwrap().column, "CROWN");
+    assert!(!app.board.place_pinned(&[host, host + 1]), "and it is not folded away");
+}
+
+/// An agent up with its title still in the box says so, on the wide page
+/// and in the narrow list, and stops the moment a prompt reaches it.
+/// The title is named only while it is known to be there.
+#[test]
+fn a_started_agent_says_its_title_is_typed_and_unsent() {
+    let idle = SessionState::Idle { stop_reason: StopReason::Unknown };
+    let (mut app, _) = with_card(fixture(false));
+    app.board_mut().sessions.clear();
+    let mut rec = session(31, ulid_n(2), SessionKind::Claude, idle);
+    rec.typed_title = Some("Fix login redirect".into());
+    rec.awaits_first_prompt = true;
+    app.board_mut().sessions.push(rec);
+    app.page_on_session(ulid_n(2), uuid_n(31));
+    let pane = |words: &str| {
+        let rule = "─".repeat(78);
+        let rows = format!("{rule}\n❯ {words}\n{rule}\n  ? for shortcuts");
+        let x = 2 + words.chars().count() as u16;
+        crate::live::Live::fixed(
+            uuid_n(31),
+            crate::live::Shot {
+                rows: crate::live::parse(&rows),
+                cols: 78,
+                cursor: Some((x, 1)),
+                ..Default::default()
+            },
+        )
+    };
+    let whole = "title typed, unsent ∙ enter opens the session";
+    // Narrow, nothing of the pane is read: the record says it.
+    let list = render(&app, 80, 24);
+    assert!(has(&list, whole), "{list:#?}");
+    golden("title_unsent_80x24", &list);
+    // Wide, the window shows the box.
+    app.live = Some(pane("Fix login redirect"));
+    let page = render(&app, 120, 30);
+    assert_eq!(page.iter().filter(|l| l.contains(whole)).count(), 1, "{page:#?}");
+    assert_eq!(page.iter().filter(|l| l.contains("title typed, unsent")).count(), 2, "and its row");
+    golden("title_unsent_120x30", &page);
+
+    // The person cleared the box, or wrote something else in it.
+    for words in ["", "Something else"] {
+        app.live = Some(pane(words));
+        let page = render(&app, 120, 30);
+        assert!(!has(&page, "title typed"), "{words:?}: {page:#?}");
+        assert!(has(&page, "nothing sent yet ∙ enter opens the session"), "{words:?}: {page:#?}");
+    }
+    // They have been in the pane, and this frame cannot see its box.
+    app.live = None;
+    app.board_mut().sessions[0].title_opened = true;
+    let list = render(&app, 80, 24);
+    assert!(!has(&list, "title typed") && has(&list, "nothing sent yet"), "{list:#?}");
+    app.live = Some(pane("Fix login redirect"));
+    assert!(has(&render(&app, 120, 30), whole), "seen in its box, it is there");
+
+    // The open field's Enter sends, so the line stops naming the other one.
+    app.on_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
+    let asking = render(&app, 120, 30);
+    assert!(has(&asking, "title typed, unsent") && !has(&asking, whole), "{asking:#?}");
+    key(&mut app, KeyCode::Esc);
+
+    // A prompt reached it: the daemon says so, and nothing is left of it.
+    let rec = &mut app.board_mut().sessions[0];
+    rec.awaits_first_prompt = false;
+    rec.state = SessionState::Running;
+    for (w, h) in [(120, 30), (80, 24)] {
+        let page = render(&app, w, h);
+        assert!(!has(&page, "title typed") && !has(&page, "nothing sent yet"), "{page:#?}");
+    }
+}

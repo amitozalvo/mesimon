@@ -1199,6 +1199,7 @@ fn an_agy_trust_dialog_is_accepted_and_the_title_waits_in_the_box() {
         bed.box_text() == format!("{title} ")
     });
     assert_eq!(c.record(id).typed_title.as_deref(), Some(title));
+    assert!(c.record(id).awaits_first_prompt, "and the page says it is unsent");
     std::thread::sleep(Duration::from_millis(1500));
     assert!(bed.prompts().is_empty(), "the title is the person's to send: {:?}", bed.prompts());
     assert!(bed.printed().is_empty(), "{:?}", bed.printed());

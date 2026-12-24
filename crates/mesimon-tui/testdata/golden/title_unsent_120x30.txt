@@ -1,0 +1,30 @@
+ TICKET (T-2) - Keymap validator  mesimon › kanban-tui
+
+ TODO for >1y ∙ created >1y ago
+
+  PREVIEW                                                               tab full screen    SESSIONS                  1
+
+    title typed, unsent ∙ enter opens the session                                         ◦ ✻ claude               >1y
+                                                                                              title typed, unsent
+                                                                                           x sleep
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                                                                                            ▀█ ▄▀▀   █▀
+                                                                                            ▄▀▀▀▄▄▄▄▄▀▀▄
+                                                                                            ██▀▀████▀▀██
+                                                                                            █▀▀▀█▀▀█▀▀▀█
+                                                                                            ▀▀▀▀▀▀▀▀▀▀▀▀
+ -- shift+enter  ask agent ----------------------------------------------------
+ enter focus ∙ shift+enter ask agent ∙ r rename ∙ n describe                                         esc board ∙ ? keys

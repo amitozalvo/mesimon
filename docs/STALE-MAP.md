@@ -71768,3 +71768,21 @@ once more: nothing recorded it. While the card shimmers, a board at rest redraws
   its rows away, the too-small notice included, puts the cursor back on a ticket.
 - The greeting's cue is in the rules only until the crown's first turn is done
   (`completion_seq == 0`), so the rules a compaction brings again never ask for a second greeting.
+
+**After the interactive walk** (same day; it failed `b4a6cc25` on the first three):
+
+- **A started agent says its words are unsent.** Staying on the page after Enter left it blank while
+  the title sat in the agent's box. The page (where the launch's list stood) and the session's row
+  read `title typed, unsent ∙ enter opens the session` until the first prompt. The snapshot's
+  `awaits_first_prompt` is each provider's own evidence of no turn, never `Idle{Unknown}` alone,
+  which a `/clear` leaves too. The title is named only while it is known to be in the box: the live
+  window shows it there, or nobody has stepped into the pane since (`title_opened`, stamped by
+  `FocusStart`). Otherwise the row reads `nothing sent yet`, which stays true whatever was edited.
+  Codex's prefill now records `typed_title` as well; its box still reads `held`, as before.
+- **Enter on an empty box under START HERE does nothing** (the person). The box asks what the crown
+  should do. This replaces "by an empty Shift+Enter" above for the page; the card's ask field on the
+  board says `start on the title` and still does. `docs/PROMISES.md` 3 says so.
+- **A narrow page opens on START HERE every time** (`open_page`), not only as the crown is made.
+- **A folded column is passed over** in `Board::crown_spot`, so the card, and the crown it makes,
+  go to the first open column that takes new tickets.
+- At 60×20 START HERE drops the blanks between its examples and wraps them: all three, whole.
