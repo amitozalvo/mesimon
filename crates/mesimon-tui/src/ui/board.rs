@@ -54,17 +54,16 @@ pub(super) fn draw_columns(f: &mut Frame, area: Rect, app: &App) {
                 // of what is under its column's last ticket.
                 let card = app.crown_card().filter(|(at, _)| *at == ci || Some(*at) == lower);
                 let room = area.height.saturating_sub(FOOTER_CLEAR);
-                let card = card.and_then(|(at, own)| {
-                    super::crown_card::rows(app, own, room).map(|rows| (at, own, rows))
-                });
-                let foot = |at: usize| card.filter(|c| c.0 == at).map(|(_, own, rows)| (own, rows));
                 let Some(lo) = lower else {
                     open_spots(app, ci, name, place);
-                    let Some((own, rows)) = foot(ci) else {
-                        draw_column(f, place, app, ci, name);
+                    let flat = flatten(app, ci, name, width);
+                    let fits =
+                        |own: &bool| super::crown_card::fits(app, *own, room, flat.need(true));
+                    let Some(own) = card.map(|(_, own)| own).filter(fits) else {
+                        draw_flat(f, place, app, ci, name, flat, FOOTER_CLEAR);
                         continue;
                     };
-                    let flat = flatten(app, ci, name, width);
+                    let rows = super::crown_card::rows(own);
                     let h = flat.need(app.cursor_col == ci).min(room - rows);
                     // The blank row over the card is where the last ticket's
                     // second tag hangs (T-1592).
@@ -77,11 +76,24 @@ pub(super) fn draw_columns(f: &mut Frame, area: Rect, app: &App) {
                 // under the lower one, and a blank row stands between them.
                 let (top, bottom) =
                     (flatten(app, ci, name, width), flatten(app, lo, &cols[lo], width));
-                let h = area.height.saturating_sub(FOOTER_CLEAR);
-                let need = |flat: &Flat, c: usize| {
-                    flat.need(app.cursor_col == c) + foot(c).map_or(0, |(_, rows)| rows)
+                // The card stands in its own column's share. Both columns are
+                // sized for the cursor while that is asked, so walking between
+                // them never takes the card away.
+                let split = |card: Option<(usize, bool)>| {
+                    let need = |flat: &Flat, c: usize| {
+                        let foot = card.filter(|(at, _)| *at == c);
+                        flat.need(app.cursor_col == c || card.is_some())
+                            + foot.map_or(0, |(_, own)| super::crown_card::rows(own))
+                    };
+                    layout::stack_split(room, need(&top, ci), 1 + need(&bottom, lo))
                 };
-                let (th, bh) = layout::stack_split(h, need(&top, ci), 1 + need(&bottom, lo));
+                let card = card.filter(|(at, own)| {
+                    let (th, bh) = split(card);
+                    let (share, flat) =
+                        if *at == ci { (th, &top) } else { (bh.saturating_sub(1), &bottom) };
+                    super::crown_card::fits(app, *own, share, flat.need(true))
+                });
+                let (th, bh) = split(card);
                 let upper = Rect { height: th, ..place };
                 let under = Rect { y: place.y + th + 1, height: bh.saturating_sub(1), ..place };
                 open_spots(app, ci, name, upper);
@@ -93,10 +105,10 @@ pub(super) fn draw_columns(f: &mut Frame, area: Rect, app: &App) {
                               at: Rect,
                               flat: Flat,
                               clear: u16| {
-                    let Some((own, rows)) = foot(c).filter(|(_, rows)| at.height > *rows + clear)
-                    else {
+                    let Some((_, own)) = card.filter(|(at, _)| *at == c) else {
                         return draw_flat(f, at, app, c, name, flat, clear);
                     };
+                    let rows = super::crown_card::rows(own);
                     let h = flat.need(app.cursor_col == c).min(at.height - clear - rows);
                     draw_flat(f, Rect { height: h + 1, ..at }, app, c, name, flat, 1);
                     super::crown_card::draw(f, Rect { y: at.y + h, height: rows, ..at }, app, own);
@@ -859,11 +871,6 @@ impl Flat {
 /// Rows kept blank under every column above the board's footer gap: once
 /// per place, so a stacked pair shares them (T-1465).
 const FOOTER_CLEAR: u16 = 2;
-
-fn draw_column(f: &mut Frame, area: Rect, app: &App, ci: usize, name: &str) {
-    let flat = flatten(app, ci, name, area.width);
-    draw_flat(f, area, app, ci, name, flat, FOOTER_CLEAR);
-}
 
 fn flatten(app: &App, ci: usize, name: &str, width: u16) -> Flat {
     let theme = &app.theme;

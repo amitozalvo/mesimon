@@ -28,18 +28,24 @@ const CARD_ROWS: u16 = 2;
 /// The blank between it and what is over it, and its place's heading.
 const GAP: u16 = 1;
 const HEAD: u16 = 2;
-/// A column shorter than this keeps its rows for its tickets.
+/// What its column keeps over it, or all the column draws where that is less.
 const MIN_HOST: u16 = 6;
 
-/// The rows the card takes at the foot of `host`, its column's rectangle
-/// less the footer's clearance; `None` where that leaves the tickets short.
-pub(super) fn rows(app: &App, own: bool, host: u16) -> Option<u16> {
-    let want = GAP + if own { HEAD } else { 0 } + CARD_ROWS;
-    let fits = host >= want + MIN_HOST;
+/// The rows the card takes at the foot of its column.
+pub(super) fn rows(own: bool) -> u16 {
+    GAP + if own { HEAD } else { 0 } + CARD_ROWS
+}
+
+/// Whether the card is drawn: `room` is the rows its column has, a stacked
+/// member's own share of its place, and `need` what the column would draw
+/// over it. The cursor and the keys read the same answer, so nothing acts
+/// on a card that is not on the screen.
+pub(super) fn fits(app: &App, own: bool, room: u16, need: u16) -> bool {
+    let fits = room >= rows(own) + need.min(MIN_HOST);
     if app.crown_card.cramped.replace(!fits) == fits {
         app.ctx_dirty();
     }
-    fits.then_some(want)
+    fits
 }
 
 /// Draw it in `area`, the rows `rows` asked for.

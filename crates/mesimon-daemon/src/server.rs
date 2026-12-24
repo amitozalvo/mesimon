@@ -12154,7 +12154,7 @@ impl Daemon {
                     ticket.board_helpers = self.board_helper_views();
                 }
                 if full || delivery.is_some() {
-                    ticket.crown = Some(self.crown_rules_text(crown_ticket));
+                    ticket.crown = Some(self.crown_rules_text(crown_ticket, session));
                     return (resp, delivery);
                 }
             }
@@ -12167,7 +12167,7 @@ impl Daemon {
                 .flat_map(|t| &t.notes)
                 .map(|n| mesimon_core::command::CrownNoteView { id: n.id, name: n.name.clone() })
                 .collect();
-            (self.crown_rules_text(crown_ticket), notes)
+            (self.crown_rules_text(crown_ticket, session), notes)
         } else {
             (mcp::CROWN_RULES_AT.into(), Vec::new())
         };
@@ -12175,10 +12175,13 @@ impl Daemon {
     }
 
     /// The crown's rules as its session reads them, and on one made from the
-    /// board with nothing written on it, what its title is as a prompt (T-2079).
-    fn crown_rules_text(&self, crown: ulid::Ulid) -> String {
+    /// board with nothing written on it, what its title is as a prompt
+    /// (T-2079). That is for its first turn: the rules come again after a
+    /// compaction, and by then it has greeted.
+    fn crown_rules_text(&self, crown: ulid::Ulid, session: uuid::Uuid) -> String {
         let mut rules = self.crown_docs.crown_view();
-        if self.board.ticket(crown).is_some_and(|t| t.wants_greeting()) {
+        let first_turn = self.board.session(session).is_some_and(|s| s.completion_seq == 0);
+        if first_turn && self.board.ticket(crown).is_some_and(|t| t.wants_greeting()) {
             rules.push_str("\n\n");
             rules.push_str(mcp::CROWN_TITLE_ALONE);
         }
@@ -34810,6 +34813,41 @@ mod crown_checkout_tests {
             vec!["T-1"],
             "a person's queued start reserves too"
         );
+    }
+
+    /// The greeting's cue is for a new crown's first turn (T-2079): the rules
+    /// a compaction brings again are the rules alone, and an agent started
+    /// afresh on the ticket greets again.
+    #[test]
+    fn the_crowns_greeting_cue_leaves_with_its_first_turn() {
+        use mesimon_core::board::StopReason;
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _, _rx) = queued_person_push_tests::daemon(dir.path());
+        let (sid, crown) = (d.board.sessions[0].id, d.board.sessions[0].ticket);
+        d.board.crown = Some(crown);
+        d.board.tickets.push(queued_person_push_tests::worker_ticket(
+            crown,
+            "IN PROGRESS",
+            mesimon_core::board::CROWN_TITLE,
+        ));
+        d.board.ticket_mut(crown).unwrap().title = mesimon_core::board::CROWN_TITLE.into();
+        d.board.sessions[0].completion_seq = 0;
+        let told = |d: &mut Daemon| {
+            d.crown_rules.forget(Some(sid));
+            match d.with_crown_rules(sid, Response::NoteWritten { note: None }, None).0 {
+                Response::CrownRules { rules, .. } => rules,
+                other => panic!("the rules are owed: {other:?}"),
+            }
+        };
+        let turn = |d: &mut Daemon, state| d.board.sessions[0].set_state(state);
+        // The composer at rest before its first prompt is no turn.
+        turn(&mut d, SessionState::Idle { stop_reason: StopReason::Unknown });
+        turn(&mut d, SessionState::Running);
+        assert!(told(&mut d).ends_with(mcp::CROWN_TITLE_ALONE));
+        turn(&mut d, SessionState::Idle { stop_reason: StopReason::EndTurn });
+        turn(&mut d, SessionState::Running);
+        let later = told(&mut d);
+        assert!(!later.contains(mcp::CROWN_TITLE_ALONE) && !later.is_empty());
     }
 
     #[test]

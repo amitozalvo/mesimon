@@ -227,6 +227,7 @@ fn draw_screen(f: &mut Frame, app: &App) {
     let too_small = !app.is_practice() && (area.width < MIN_W || area.height < MIN_H);
     app.too_small.set(too_small);
     if too_small {
+        app.crown_card.cramped.set(true);
         if let Some(game) = app.arcade.borrow_mut().as_mut() {
             game.pause("terminal too small");
         }

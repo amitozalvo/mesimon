@@ -151,8 +151,14 @@ impl App {
     }
 
     pub(super) fn tick_crown_card(&mut self) -> bool {
-        self.crown_card_bye_ms().is_some_and(|ms| ms >= self.crown_card_bye_len())
-            && self.end_crown_card_bye()
+        // A frame with no room for the card took it from under the cursor.
+        let row = self.cursor_row;
+        if self.crown_card.cramped.get() {
+            self.clamp_cursor();
+        }
+        let ended = self.crown_card_bye_ms().is_some_and(|ms| ms >= self.crown_card_bye_len())
+            && self.end_crown_card_bye();
+        ended || self.cursor_row != row
     }
 
     /// The shimmer runs on the card at rest on the board, until the person

@@ -16307,7 +16307,9 @@ impl App {
                         .columns()
                         .get(self.cursor_col)
                         .map_or(0, |c| self.board.column_tickets(c).len());
-                    let last = n == 0 || self.cursor_row == Some(n - 1);
+                    // The *Add a crown* card is under every ticket (T-2079).
+                    let on_card = self.at_crown_card();
+                    let last = n == 0 || on_card || self.cursor_row == Some(n - 1);
                     // `j` off a stacked pair's upper column's last card (or
                     // its empty header) is the lower column's header (T-1465).
                     if !self.table_view() && last {
@@ -16323,6 +16325,9 @@ impl App {
                         self.cursor_col += 1;
                         let n = self.board.column_tickets(&self.columns()[self.cursor_col]).len();
                         self.cursor_row = (n > 0).then_some(0);
+                        return;
+                    }
+                    if on_card {
                         return;
                     }
                     self.cursor_row = Some(self.cursor_row.map_or(0, |r| r + 1));

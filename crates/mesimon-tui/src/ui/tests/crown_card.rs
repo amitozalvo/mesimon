@@ -189,6 +189,86 @@ fn d_d_on_the_card_says_goodbye_and_deletes_no_ticket() {
     assert!(!has(&render(&app, 120, 30), "You can crown any ticket"));
 }
 
+/// The card is the foot of its column: `j` there stays, and `k` goes back up.
+/// With a column stacked under its own, `j` goes on to that one's header.
+#[test]
+fn j_on_the_card_stays_and_never_bounces_to_a_ticket() {
+    let (mut app, _) = with_card(fixture(false));
+    onto_card(&mut app);
+    for _ in 0..3 {
+        press(&mut app, 'j');
+        assert!(app.on_crown_card(), "{:?}", app.cursor_row);
+    }
+    key(&mut app, KeyCode::Down);
+    assert!(app.on_crown_card());
+    press(&mut app, 'k');
+    assert_eq!(app.selected_ticket().map(|t| t.id), Some(ulid_n(2)));
+
+    let (mut app, _) = with_card(empty());
+    render(&app, 120, 30);
+    press(&mut app, 'j');
+    assert!(app.on_crown_card(), "the empty column's too");
+
+    let (mut app, _) = with_card(stacked_pair(2));
+    onto_card(&mut app);
+    press(&mut app, 'j');
+    assert_eq!((app.cursor_col, app.cursor_row), (1, None), "the lower column's header");
+}
+
+/// `fixture` with `later` under `todo` in one place, `n` tickets in it.
+fn stacked_pair(n: u128) -> Board {
+    let mut b = fixture(false);
+    let mut later = Column::new("later", "00");
+    later.settings.stacked = true;
+    b.columns.push(later);
+    for i in 0..n {
+        let id = 100 + i;
+        b.tickets.push(ticket(id, &format!("T-{id}"), "Later work", "later", &format!("{i:02}")));
+    }
+    b
+}
+
+/// At every height, alone and in a stacked pair, the cursor stands on the
+/// card exactly where the frame drew it: Enter makes no crown from a card
+/// nobody can see, and a frame that takes the card's rows away takes the
+/// cursor back to a ticket.
+#[test]
+fn the_cursor_never_rests_on_a_card_that_is_not_drawn() {
+    let boards = [fixture(false), empty(), stacked_pair(0), stacked_pair(2), stacked_pair(12)];
+    let (mut shown, mut hidden) = (0, 0);
+    for (which, board) in boards.into_iter().enumerate() {
+        for h in 12..34 {
+            let (mut app, sent) = with_card(board.clone());
+            app.cursor_col = 0;
+            app.cursor_row = None;
+            render(&app, 120, h);
+            for _ in 0..4 {
+                press(&mut app, 'j');
+                let drawn = has(&render(&app, 120, h), "Add a crown");
+                let at = format!("board {which} at {h}: {:?}", (app.cursor_col, app.cursor_row));
+                assert!(drawn || !app.at_crown_card(), "{at}");
+                if app.on_crown_card() {
+                    break;
+                }
+            }
+            if app.on_crown_card() {
+                shown += 1;
+                // The terminal shrinks under it.
+                render(&app, 120, 12);
+                if !has(&render(&app, 120, 12), "Add a crown") {
+                    app.pump().unwrap();
+                    assert!(!app.at_crown_card());
+                    key(&mut app, KeyCode::Enter);
+                    assert!(!sent.borrow().iter().any(|c| c.contains("NewCrown")));
+                }
+            } else if !has(&render(&app, 120, h), "Add a crown") {
+                hidden += 1;
+            }
+        }
+    }
+    assert!(shown > 20 && hidden > 5, "both happen: {shown} shown, {hidden} hidden");
+}
+
 /// Any other key after the first `d` keeps the card, and Esc on it is the
 /// board's own.
 #[test]

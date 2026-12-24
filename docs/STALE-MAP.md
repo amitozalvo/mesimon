@@ -71757,3 +71757,14 @@ board tool that changes something or a moved checkout.
 
 **Known limits.** A board that wore a crown before this build and wears none now shows the card
 once more: nothing recorded it. While the card shimmers, a board at rest redraws ten times a second.
+
+**After the cold review** (same day, three edges it found):
+
+- `j` on the card stays there. It ran past the card and the clamp put it on the last ticket, so the
+  cursor went up. With a column stacked under the card's own, `j` goes on to that one's header.
+- The card is drawn and can be stood on by one answer (`ui::crown_card::fits`), read off the rows
+  its own column gets: a stacked member's share, not its place's height. The two answers differed on
+  a short terminal, and Enter on a card nobody could see would have made a crown. A frame that takes
+  its rows away, the too-small notice included, puts the cursor back on a ticket.
+- The greeting's cue is in the rules only until the crown's first turn is done
+  (`completion_seq == 0`), so the rules a compaction brings again never ask for a second greeting.
