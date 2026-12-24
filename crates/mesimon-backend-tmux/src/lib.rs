@@ -43,6 +43,17 @@ pub enum DialogKey {
     Space,
 }
 
+/// The keys that can refuse a permission prompt (T-2083). None can allow
+/// one: Escape is the prompt's own `No`, Down only moves its cursor, and the
+/// Enter is `deny_key`'s to send on a `No` row alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DenyKey {
+    Escape,
+    Down,
+    /// Enter, with the cursor on the prompt's row of this number.
+    EnterOn(usize),
+}
+
 pub fn tmux_bin() -> PathBuf {
     if let Some(p) = std::env::var_os("MESIMON_TMUX_BIN") {
         return PathBuf::from(p);
@@ -708,6 +719,49 @@ impl TmuxBackend {
             "attached" => Ok(ReviewKey::Attached),
             _ => bail!("unknown tmux review key result"),
         }
+    }
+
+    /// One key of a refusal into a permission prompt (T-2083), judged by the
+    /// tmux server as it sends it, not by an earlier read: this same pane
+    /// selected, nobody attached, out of copy mode and still showing a
+    /// numbered `No, …` row; for the Enter, the cursor on that very row and
+    /// on no `Yes` one. `false` when any of it no longer held and no key
+    /// went.
+    pub fn deny_key(&self, sid: &str, key: &str, deny: DenyKey) -> Result<bool> {
+        let (pid, pane) = key.split_once(':').context("missing pane key")?;
+        anyhow::ensure!(
+            sid.len() == 16
+                && sid.bytes().all(|b| b.is_ascii_hexdigit())
+                && pid.parse::<u32>().is_ok()
+                && pane
+                    .strip_prefix('%')
+                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())),
+            "invalid permission target"
+        );
+        let both = |a: &str, b: &str| format!("#{{&&:{a},{b}}}");
+        let original = format!("#{{==:{},{key}}}", conf::PANE_KEY);
+        let free = "#{&&:#{==:#{session_attached},0},#{==:#{pane_in_mode},0}}";
+        // `.` for the comma, which would end the format's argument.
+        let (name, shown) = match deny {
+            DenyKey::Escape => ("Escape", "#{C/r:[0-9]+\\. No. }".to_string()),
+            DenyKey::Down => ("Down", "#{C/r:[0-9]+\\. No. }".to_string()),
+            DenyKey::EnterOn(row) => {
+                let no = format!("#{{C/r:^[[:space:]]*> {row}\\. No. }}");
+                let yes = "#{==:#{C/r:^[[:space:]]*> [0-9]+\\. Yes},0}";
+                ("Enter", both(&no, yes))
+            }
+        };
+        let guard = both(&original, &both(free, &shown));
+        let result = self.run(&[
+            "if-shell",
+            "-F",
+            "-t",
+            &format!("={sid}:"),
+            &guard,
+            &format!("send-keys -t {pane} {name}"),
+            "display-message -p held",
+        ])?;
+        Ok(result.trim().is_empty())
     }
 
     /// The survey worker has just read this physical pane. At the key edge
@@ -1917,6 +1971,66 @@ while True:
         wait_for("[0] Skip");
         assert!(!be.skip_agy_survey(sid, &original).unwrap(), "same session name, new pane");
         assert!(be.skip_agy_survey(sid, &replacement).unwrap());
+        be.kill_server().unwrap();
+    }
+
+    /// T-2083: the server judges each key of a refusal as it sends it. An
+    /// Enter goes with the cursor on that `No` row alone, so a prompt that
+    /// changed after the read, `Yes` under the cursor, gets none.
+    #[test]
+    fn a_refusal_s_keys_are_judged_by_the_pane_as_they_are_sent() {
+        let f = fixture("deny-key", "t.sock");
+        let be = TmuxBackend::new(f.dir.join("t.sock"), &f.dir, None).unwrap();
+        let sid = "abc1234567890124";
+        // Draws what its stdin names and counts the keys it is sent.
+        let program = r#"import os, tty
+tty.setraw(0)
+screens = {b'y': '> 1. Yes, go\r\n  2. No, cancel', b'n': '  1. Yes, go\r\n> 2. No, cancel',
+           b'm': '  1. Yes, go\r\n> 2. Yes, always\r\n  3. No, cancel', b'g': 'gone'}
+shown, keys = 'y', []
+while True:
+    os.write(1, ('\x1b[2J\x1b[H' + screens[shown.encode()] + '\r\nat ' + shown + ' keys ' + ','.join(keys) + ';').encode())
+    got = os.read(0, 16)
+    if got in screens: shown = got.decode()
+    else: keys.append({b'\r': 'enter', b'\x1b': 'esc'}.get(got, 'down' if got.endswith(b'B') else 'other'))
+"#;
+        let argv = ["python3".into(), "-c".into(), program.into()];
+        let pane = be.spawn(sid, &f.dir, &argv).unwrap();
+        let wait_for = |word: &str| {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(4);
+            while !be.capture_input_screen(sid).unwrap().lines.iter().any(|s| s.contains(word)) {
+                assert!(std::time::Instant::now() < until, "missing {word}");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+        let show = |name: &str| {
+            be.run(&["send-keys", "-t", sid, name]).unwrap();
+            wait_for(&format!("at {name} "));
+        };
+        wait_for("at y keys ;");
+        assert!(!be.deny_key(sid, &pane, DenyKey::EnterOn(2)).unwrap(), "the cursor is on Yes");
+        assert!(!be.deny_key(sid, &pane, DenyKey::EnterOn(1)).unwrap(), "row 1 is no No");
+        assert!(be.deny_key(sid, &pane, DenyKey::Down).unwrap());
+        wait_for("keys down;");
+        show("m");
+        assert!(!be.deny_key(sid, &pane, DenyKey::EnterOn(2)).unwrap(), "row 2 is Yes, always");
+        assert!(!be.deny_key(sid, &pane, DenyKey::EnterOn(3)).unwrap(), "not there yet");
+        show("n");
+        assert!(!be.deny_key(sid, "1:%99", DenyKey::EnterOn(2)).unwrap(), "another pane");
+        be.run(&["copy-mode", "-t", sid]).unwrap();
+        for key in [DenyKey::Escape, DenyKey::Down, DenyKey::EnterOn(2)] {
+            assert!(!be.deny_key(sid, &pane, key).unwrap(), "in copy mode");
+        }
+        be.run(&["send-keys", "-t", sid, "-X", "cancel"]).unwrap();
+        assert!(be.deny_key(sid, &pane, DenyKey::EnterOn(2)).unwrap());
+        wait_for("keys down,enter;");
+        assert!(be.deny_key(sid, &pane, DenyKey::Escape).unwrap());
+        wait_for("keys down,enter,esc;");
+        show("g");
+        for key in [DenyKey::Escape, DenyKey::Down, DenyKey::EnterOn(2)] {
+            assert!(!be.deny_key(sid, &pane, key).unwrap(), "the prompt is gone");
+        }
+        wait_for("keys down,enter,esc;");
         be.kill_server().unwrap();
     }
 

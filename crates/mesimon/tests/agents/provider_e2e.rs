@@ -3199,14 +3199,18 @@ fn a_codex_question_is_carried_to_the_board_and_answered_by_keys_until_resolved(
     });
     let needs = read(&mut c, sa, &kw).needs_you.expect("the stop");
     assert_eq!(needs.reason, "permission");
-    assert!(needs.questions.is_empty() && needs.request.is_none());
+    assert!(needs.questions.is_empty());
+    let asks = needs.permission.expect("what it asks");
+    assert_eq!(asks.command.as_deref(), Some("printf MESIMON > out.txt"));
+    assert_eq!(asks.summary.as_deref(), Some("May I?"));
+    let permission = needs.request.expect("the crown may refuse it");
     let view = read(&mut c, sa, &kw);
     let request = c.dialog(&kw, "\"a1\"");
     match c.send(
         Principal::Agent { session: sa },
         Command::AgentAnswerTicket {
             key: kw.clone(),
-            seen: view.seen,
+            seen: view.seen.clone(),
             request,
             index: Some(0),
             text: None,
@@ -3221,12 +3225,38 @@ fn a_codex_question_is_carried_to_the_board_and_answered_by_keys_until_resolved(
         }
         other => panic!("a permission answered by the crown: {other:?}"),
     }
+
+    // ---- and refuses it (T-2083): one Escape, then its words -------------
+    let before = typed().len();
+    let words = "Print it instead of writing the file.";
+    let cmd = Command::AgentDenyPermission {
+        key: kw.clone(),
+        seen: view.seen,
+        request: permission,
+        text: words.into(),
+    };
+    let sock = h.paths.orch_sock();
+    let call = std::thread::spawn(move || {
+        TestClient::connect(&sock).send(Principal::Agent { session: sa }, cmd)
+    });
+    wait_until(Duration::from_secs(10), "the Escape in the pane", || typed().len() > before);
+    assert_eq!(&typed()[before..], b"\x1b", "one Escape and nothing else at the prompt");
+    // Codex 0.177.3 ends the turn there, its box empty.
     h.control(
         ws,
-        json!({"state":{"state":"idle","stop_reason":"end_turn"},"turn_id":"ask-turn","hold":false,
-               "ack":false,"screen":"Synthetic provider fixture\r\n› ","cursor":[2,1]}),
+        json!({"state":{"state":"idle","stop_reason":"interrupted"},"turn_id":"ask-turn",
+               "hold":false,"screen":"Synthetic provider fixture\r\n› ","cursor":[2,1]}),
     );
-    c.await_state(ws, "done", |s| *s == SessionState::Idle { stop_reason: StopReason::EndTurn });
+    let reply = call.join().unwrap();
+    assert!(
+        matches!(&reply, Response::AgentPermissionDenied { outcome, reason: None, .. }
+            if outcome == "redirected"),
+        "{reply:?}"
+    );
+    let after = String::from_utf8_lossy(&typed()[before..]).into_owned();
+    assert_eq!(after.matches(words).count(), 1, "{after:?}");
+    assert!(after.ends_with('\n') && after.matches('\n').count() == 1, "its one Enter: {after:?}");
+    c.await_state(ws, "going on with the words", |s| *s == SessionState::Running);
 }
 
 fn plans(h: &Fixture, id: uuid::Uuid) -> u32 {

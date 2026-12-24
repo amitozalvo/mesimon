@@ -121,6 +121,21 @@ macro_rules! persons_plans {
 /// See `persons_plans!`.
 pub const PERSONS_PLANS: &str = persons_plans!();
 
+/// The permission that stays a person's (T-2083): the crown hears of its
+/// worker's prompt and can refuse it with words, and nothing it holds allows
+/// one. The `deny_permission` receipt carries it (`PERSONS_PERMISSIONS`) and
+/// `CROWN_WAKES` says it before the plans' clause.
+macro_rules! persons_permissions {
+    () => {
+        "No tool allows a permission: that is the person's alone, and while the prompt stands \
+         the card stays marked needs-you, as the person's to answer. One the ticket's work \
+         needs is the person's, and a denial takes that choice from them."
+    };
+}
+
+/// See `persons_permissions!`.
+pub const PERSONS_PERMISSIONS: &str = persons_permissions!();
+
 /// The steps that are a person's, whatever they are (T-862): the clause the
 /// four named cases above are instances of. A crown at the author's work
 /// ended its turns with "the person needs to rotate the key" in its pane,
@@ -206,7 +221,7 @@ pub const CROWN_WAKES: &str = concat!(
      the merge train will make), is merged, ends a turn after the crown's ask went out, leaves \
      the crown's ask unconfirmed with no turn to come (did not confirm, with the ask and why; \
      get_ticket's asked reads unknown), raises its hand, asks a \
-     question, stops on a plan, hits a usage limit, ends its turn on an error (get_ticket's state \
+     question, stops on a plan, stops on a permission prompt, hits a usage limit, ends its turn on an error (get_ticket's state \
      carries why, under failed), or its pull request has news from the forge (on an open PR, \
      a pipeline failed or passed, or a job waiting; on a merged PR, a deployment to an environment a column names, \
      a job waiting, a failure, or a pass where no column names an environment; a conflict, \
@@ -301,7 +316,13 @@ pub const CROWN_WAKES: &str = concat!(
      stands. A question an agent the crown started \
      asks wakes this session and answer_agent answers it, and a plan one stops on wakes it \
      and accept_plan accepts it. \
-     Every other stop and every question or plan from an agent a person started stay a person's. \
+     A permission prompt an agent the crown started stops on wakes it too: needs_you's \
+     permission carries what it asks (the tool, its command or path, a summary, and the \
+     prompt's own lines where the board reads them off the pane), and deny_permission refuses \
+     it with words the agent goes on with. With no request there, the board cannot tell which \
+     prompt stands and only the pane answers it. \
+     Every other stop and every question, plan or permission from an agent a person started \
+     stay a person's. \
      ask_agent's words wait for the agent's idle by default (deliver idle). With deliver now \
      they are sent at once, as a person's send-now does, and a working agent reads them at \
      its running turn's next tool step (on the mod road, after that turn while a person has \
@@ -339,6 +360,8 @@ pub const CROWN_WAKES: &str = concat!(
      with the prompt's reply handle answers it once; the answer leaves this computer for \
      the assistant and its maker. ",
     crown_tiers!(),
+    persons_permissions!(),
+    " ",
     persons_plans!(),
     " ",
     persons_questions!(),
@@ -1460,6 +1483,30 @@ pub fn tools() -> Vec<Value> {
                 "additionalProperties": false,
             },
         }),
+        // The crown's refusal of a permission (T-2083). It takes words and no
+        // decision: there is nothing here to allow one with, by name, by
+        // value or by an argument left out.
+        json!({
+            "name": "deny_permission",
+            "description": "Refuses the permission an agent the crown started stops on (crown \
+                            only), and gives it text to go on with instead. \
+                            request: needs_you.request; needs_you.permission is what it asks. \
+                            It only denies: allowing one is the person's, and so is one the \
+                            ticket's work needs. A person's own answer wins. Outcome: \
+                            redirected (the agent took the words), denied (refused, the words \
+                            did not go in), input_sent (unconfirmed) or unknown (nothing sent).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "key": { "type": "string" },
+                    "seen": { "type": "string" },
+                    "request": { "type": "string" },
+                    "text": { "type": "string" },
+                },
+                "required": ["key", "seen", "request", "text"],
+                "additionalProperties": false,
+            },
+        }),
         // The crown's merge (T-613): `m` on another ticket's page, for the
         // branches the merge train will not land — the train off, the
         // ticket out of it by `t`, a column the train stops short of. The
@@ -1806,6 +1853,13 @@ pub enum ToolCall {
         /// The words that send the plan back (T-943), as they came: the
         /// daemon refuses what a dialog cannot take, and rewrites nothing.
         change: Option<String>,
+    },
+    /// The crown's refusal of a permission (T-2083): words, and no decision.
+    DenyPermission {
+        key: String,
+        seen: String,
+        request: String,
+        text: String,
     },
     CreateTicket {
         title: String,
@@ -2199,6 +2253,29 @@ pub fn parse_tool_call(name: &str, args: &Value) -> Result<ToolCall, String> {
             request: word(args, "request")?,
             change: opt_text(args, "change", "")?,
         }),
+        "deny_permission" => {
+            // An argument of a decision's shape is refused, never dropped: a
+            // call that meant to allow must not go through as anything.
+            const TAKES: [&str; 4] = ["key", "seen", "request", "text"];
+            let other =
+                args.as_object().and_then(|a| a.keys().find(|k| !TAKES.contains(&k.as_str())));
+            if let Some(other) = other {
+                return Err(format!(
+                    "deny_permission takes key, seen, request and text, not {other}; it only \
+                     denies, and allowing a permission is the person's"
+                ));
+            }
+            let text = text(args, "deny_permission")?;
+            if text.trim().is_empty() {
+                return Err("deny_permission needs text, the words the agent goes on with".into());
+            }
+            Ok(ToolCall::DenyPermission {
+                key: word(args, "key")?,
+                seen: word(args, "seen")?,
+                request: word(args, "request")?,
+                text,
+            })
+        }
         "read_attachment" => Ok(ToolCall::ReadAttachment {
             offset: optional_size(args, "offset")?,
             limit: optional_size(args, "limit")?,
@@ -2507,6 +2584,10 @@ pub fn agent_allows(cmd: &Command) -> bool {
         // `change`, the same gates, its own command so an older daemon
         // refuses it rather than accept the plan.
         | Command::AgentRevisePlan { .. }
+        // The crown's refusal of a permission (T-2083), behind the same
+        // provenance. It can carry no allow, and every command that can stays
+        // below.
+        | Command::AgentDenyPermission { .. }
         // T1 ANNOTATE: notes on the caller's OWN ticket. Unlike a tag, a
         // note is what D10 enumerated a tier for, and it is the one channel
         // through which the ticket's description reaches the agent without
@@ -2879,7 +2960,8 @@ pub fn tier_needed_by(cmd: &Command) -> Option<AgentTools> {
         | Command::AgentAnswerAssistant { .. }
         | Command::AgentAnswerTicket { .. }
         | Command::AgentAcceptPlan { .. }
-        | Command::AgentRevisePlan { .. } => AgentTools::Full,
+        | Command::AgentRevisePlan { .. }
+        | Command::AgentDenyPermission { .. } => AgentTools::Full,
         _ => return None,
     })
 }
@@ -2896,7 +2978,7 @@ pub fn tier_needed_by_tool(name: &str) -> Option<AgentTools> {
         "move_ticket" | "create_ticket" | "rename_ticket" | "set_workspace" | "archive_ticket"
         | "start_agent" | "sleep_agent" | "merge_ticket" | "watch_ticket" | "hold_ticket"
         | "propose_change" | "ask_agent" | "ask_board" | "answer_assistant" | "answer_agent"
-        | "accept_plan" => AgentTools::Full,
+        | "accept_plan" | "deny_permission" => AgentTools::Full,
         _ => return None,
     })
 }
@@ -3334,6 +3416,15 @@ mod tests {
                 "accept_plan",
             ),
             (
+                Command::AgentDenyPermission {
+                    key: "T-1".into(),
+                    seen: None,
+                    request: "permission:1".into(),
+                    text: "x".into(),
+                },
+                "deny_permission",
+            ),
+            (
                 Command::AgentCreateTicket {
                     title: "x".into(),
                     column: None,
@@ -3400,7 +3491,7 @@ mod tests {
     #[test]
     fn tool_catalog_names_and_order() {
         let t = tools();
-        assert_eq!(t.len(), 27);
+        assert_eq!(t.len(), 28);
         let names: Vec<&str> = t.iter().filter_map(|v| v["name"].as_str()).collect();
         assert_eq!(
             names,
@@ -3426,6 +3517,7 @@ mod tests {
                 "answer_assistant",
                 "answer_agent",
                 "accept_plan",
+                "deny_permission",
                 "merge_ticket",
                 "watch_ticket",
                 "hold_ticket",
@@ -3434,6 +3526,93 @@ mod tests {
                 "help"
             ]
         );
+    }
+
+    /// T-2083: a crown cannot allow a permission. No tool takes an argument
+    /// that names a decision, `deny_permission` refuses one rather than drop
+    /// it, its command has no field for one, and the phone's and the desk's
+    /// commands that can allow are no agent's.
+    #[test]
+    fn no_tool_can_allow_a_permission() {
+        let registry = tools();
+        let tool = registry.iter().find(|t| t["name"] == "deny_permission").unwrap();
+        let schema = &tool["inputSchema"];
+        let mut takes: Vec<&String> = schema["properties"].as_object().unwrap().keys().collect();
+        takes.sort();
+        assert_eq!(takes, ["key", "request", "seen", "text"]);
+        assert_eq!(schema["additionalProperties"], false);
+        assert_eq!(schema["required"], json!(["key", "seen", "request", "text"]));
+        for tool in &registry {
+            let name = tool["name"].as_str().unwrap();
+            assert!(!name.contains("allow") && !name.contains("approve"), "{name}");
+            for field in tool["inputSchema"]["properties"].as_object().unwrap().keys() {
+                for word in ["allow", "approve", "decision", "permission"] {
+                    assert!(!field.contains(word), "{name} takes {field}");
+                }
+            }
+        }
+
+        let base =
+            json!({ "key": "T-4", "seen": "abc", "request": "permission:1", "text": "Use rg." });
+        assert_eq!(
+            parse_tool_call("deny_permission", &base),
+            Ok(ToolCall::DenyPermission {
+                key: "T-4".into(),
+                seen: "abc".into(),
+                request: "permission:1".into(),
+                text: "Use rg.".into(),
+            })
+        );
+        for (field, value) in [
+            ("allow", json!(true)),
+            ("decision", json!("allow")),
+            ("behavior", json!("allow")),
+            ("index", json!(0)),
+        ] {
+            let mut v = base.clone();
+            v[field] = value;
+            let why = parse_tool_call("deny_permission", &v).unwrap_err();
+            assert!(why.contains(field) && why.contains("the person's"), "{why}");
+        }
+        for missing in ["key", "seen", "request", "text"] {
+            let mut v = base.clone();
+            v.as_object_mut().unwrap().remove(missing);
+            assert!(parse_tool_call("deny_permission", &v).is_err(), "{missing} is required");
+            v[missing] = json!("  ");
+            assert!(parse_tool_call("deny_permission", &v).is_err(), "{missing} is not blank");
+        }
+
+        let command = Command::AgentDenyPermission {
+            key: "T-4".into(),
+            seen: Some("abc".into()),
+            request: "permission:1".into(),
+            text: "Use rg.".into(),
+        };
+        let wire = serde_json::to_value(&command).unwrap();
+        let mut fields: Vec<&String> = wire.as_object().unwrap().keys().collect();
+        fields.sort();
+        assert_eq!(fields, ["cmd", "key", "request", "seen", "text"]);
+    }
+
+    /// The crown is told what a permission wake is and that allowing one is
+    /// the person's, in the tool, the receipt's clause and the wake words.
+    #[test]
+    fn the_crown_is_told_a_permission_is_a_person_s_to_allow() {
+        let registry = tools();
+        let tool = registry.iter().find(|t| t["name"] == "deny_permission").unwrap();
+        let description = tool["description"].as_str().unwrap();
+        for words in ["crown only", "an agent the crown started", "It only denies", "wins"] {
+            assert!(description.contains(words), "deny_permission says {words:?}");
+        }
+        for outcome in ["redirected", "denied", "input_sent", "unknown"] {
+            assert!(description.contains(outcome), "deny_permission names {outcome}");
+        }
+        assert!(CROWN_WAKES.contains(PERSONS_PERMISSIONS));
+        assert!(CROWN_WAKES.contains("stops on a permission prompt"));
+        assert!(CROWN_WAKES.contains("deny_permission refuses"));
+        for text in [description, PERSONS_PERMISSIONS] {
+            lint_tool_text(text).unwrap();
+        }
     }
 
     /// The crown's plan accept (T-582): key, seen and request are required
@@ -5485,6 +5664,12 @@ mod tests {
                 key: "T-1".into(),
                 seen: None,
                 request: "toolu_1".into(),
+                text: "x".into(),
+            },
+            Command::AgentDenyPermission {
+                key: "T-1".into(),
+                seen: None,
+                request: "permission:1".into(),
                 text: "x".into(),
             },
             Command::AgentAskBoard { board: "relay".into(), text: "x".into() },

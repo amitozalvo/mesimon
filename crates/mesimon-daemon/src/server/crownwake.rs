@@ -404,6 +404,9 @@ pub(super) enum WakeCause {
     /// worker raised on purpose.
     Limited,
     Raised,
+    /// It stopped on a permission prompt (T-2083). The three stops never
+    /// meet on one worker; this one the crown can only refuse.
+    Permission,
     Planned,
     Asked,
     /// Its agent exited mid-turn, crashed between turns or was found gone at startup.
@@ -434,6 +437,8 @@ impl WakeCause {
             WakeCause::Failed => "ended its turn on an error",
             WakeCause::Limited => "hit a usage limit",
             WakeCause::Raised => "raised its hand",
+            // Never the command (T-414), as for a plan.
+            WakeCause::Permission => "stops on a permission prompt",
             // Never the plan's words (T-414): the crown reads them with
             // `get_ticket`. A hand's one line is the exception (T-1266).
             WakeCause::Planned => "stops on a plan",
@@ -460,6 +465,7 @@ impl WakeCause {
             WakeCause::Failed => "failed",
             WakeCause::Limited => "limited",
             WakeCause::Raised => "raised",
+            WakeCause::Permission => "permission",
             WakeCause::Planned => "planned",
             WakeCause::Asked => "asked",
             WakeCause::Exited => "exited",
@@ -479,6 +485,10 @@ pub(super) struct CrownWake {
     held_since: std::cell::Cell<Option<Instant>>,
     pub(super) worker: SeatKey,
     pub(super) cause: WakeCause,
+    /// The news a permission prompt was folded over (T-2083), said instead
+    /// once a person answers the prompt before the line goes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    under: Option<WakeCause>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     from: Option<Told>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -736,6 +746,8 @@ pub(super) struct Owed {
     /// before, `None` included, since a later end proves the earlier
     /// end's tasks no longer the last word. Any other news keeps it.
     pub(super) turn_end: bool,
+    /// `CrownWake::under`.
+    pub(super) under: Option<WakeCause>,
 }
 
 /// What a sentence to the crown tells it (`Daemon::telling`), kept until
@@ -1370,11 +1382,12 @@ impl CrownWake {
         to: Option<Told>,
         owed: Owed,
     ) -> CrownWake {
-        let Owed { finished, linger, late, ask, overrun, merge, tasks, .. } = owed;
+        let Owed { finished, linger, late, ask, overrun, merge, tasks, under, .. } = owed;
         CrownWake {
             held_since: Default::default(),
             worker,
             cause,
+            under,
             from,
             to,
             finished,
@@ -1401,8 +1414,21 @@ impl CrownWake {
 
     /// What rides this wake, as `owe_wake` would fold it into another.
     fn owed(&self) -> Owed {
-        let CrownWake { finished, linger, late, ask, overrun, merge, tasks, .. } = *self;
-        Owed { finished, linger, late, ask, overrun, merge, tasks, turn_end: false }
+        let CrownWake { finished, linger, late, ask, overrun, merge, tasks, under, .. } = *self;
+        Owed { finished, linger, late, ask, overrun, merge, tasks, turn_end: false, under }
+    }
+
+    /// The permission prompt this wake names is gone (T-2083): the news it
+    /// was folded over is said instead. Returns whether the wake stays.
+    pub(super) fn forget_permission(&mut self) -> bool {
+        if self.cause != WakeCause::Permission {
+            return true;
+        }
+        match self.under.take() {
+            Some(under) => self.cause = under,
+            None => return false,
+        }
+        true
     }
 
     /// Whether this wake carries an overrun's numbers (T-973).
@@ -1417,6 +1443,9 @@ impl CrownWake {
     /// Returns whether the wake stays.
     pub(super) fn forget_overrun(&mut self) -> bool {
         self.overrun = None;
+        if self.under == Some(WakeCause::Overrun) {
+            self.under = self.linger.map(|_| WakeCause::Lingering);
+        }
         if self.cause != WakeCause::Overrun {
             return true;
         }
@@ -1431,7 +1460,8 @@ impl CrownWake {
     /// set, a lingering wake's numbers stay the first's, the latest ask
     /// and overrun win, and a turn's end's tasks replace the earlier end's.
     fn absorb(&mut self, cause: WakeCause, from: Option<Told>, to: Option<Told>, owed: Owed) {
-        let Owed { finished, linger, late, ask, overrun, merge, tasks, turn_end } = owed;
+        let Owed { finished, linger, late, ask, overrun, merge, tasks, turn_end, under } = owed;
+        self.under = self.under.max(under);
         self.fold(cause, from, to);
         self.finished |= finished;
         self.merge |= merge;
@@ -1451,6 +1481,11 @@ impl CrownWake {
     /// what the earlier ones said, so a pass and a review between two crown
     /// turns are both in the line.
     fn fold(&mut self, cause: WakeCause, from: Option<Told>, to: Option<Told>) {
+        // A prompt can be answered before the line goes (T-2083), so what it
+        // is folded over is kept beside it.
+        if self.cause.max(cause) == WakeCause::Permission && self.cause != cause {
+            self.under = self.under.max(Some(self.cause.min(cause)));
+        }
         self.cause = self.cause.max(cause);
         if self.to.is_none() {
             self.from = from;
@@ -1660,9 +1695,9 @@ pub(super) fn rederiving(s: &SessionRecord) -> bool {
 }
 
 /// Whether this state change is a stop the crown is woken for, and why:
-/// an agent entering `RequiresAction{Question}` (T-569) or
-/// `RequiresAction{Plan}` (T-582). A secret, a form or
-/// a permission is never the crown's, so none of them wakes it. Whose agent
+/// an agent entering `RequiresAction{Question}` (T-569),
+/// `RequiresAction{Plan}` (T-582) or `RequiresAction{Permission}` (T-2083).
+/// A secret or a form is never the crown's, so neither wakes it. Whose agent
 /// it is — one a crown started — is `note_crown_wake`'s to judge.
 pub(super) fn asks_the_crown(kind: SessionKind, change: &Change) -> Option<WakeCause> {
     if change.from == change.to {
@@ -1683,6 +1718,7 @@ pub(super) fn stop_cause(kind: SessionKind, state: &SessionState) -> Option<Wake
     match state {
         SessionState::RequiresAction { reason: Reason::Question } => Some(WakeCause::Asked),
         SessionState::RequiresAction { reason: Reason::Plan } => Some(WakeCause::Planned),
+        SessionState::RequiresAction { reason: Reason::Permission } => Some(WakeCause::Permission),
         _ => None,
     }
 }
@@ -6219,6 +6255,7 @@ pub(in crate::server) mod tests {
             first.to.clone(),
             Some(latest.clone()),
             Owed {
+                under: None,
                 finished: true,
                 linger: Some(Linger { tasks: 3, minutes: 45 }),
                 late: true,
@@ -6861,8 +6898,19 @@ pub(in crate::server) mod tests {
             "a codex plan is the T-420 press, for the crown too (T-846)"
         );
         assert_eq!(asks_the_crown(SessionKind::Claude, &edge(plan.clone(), plan)), None);
+        // T-2083: a permission is told, on every provider, and named apart.
+        let permission = SessionState::RequiresAction { reason: Reason::Permission };
+        for kind in [SessionKind::Claude, SessionKind::Codex, SessionKind::Agy] {
+            let stop = edge(SessionState::Running, permission.clone());
+            assert_eq!(asks_the_crown(kind, &stop), Some(WakeCause::Permission));
+        }
+        assert_eq!(WakeCause::Permission.clause(), "stops on a permission prompt");
+        assert_eq!(
+            asks_the_crown(SessionKind::Claude, &edge(permission.clone(), permission)),
+            None
+        );
         for reason in
-            [Reason::Secret, Reason::Elicitation, Reason::Permission, Reason::Auth, Reason::Trust]
+            [Reason::Secret, Reason::Elicitation, Reason::Auth, Reason::Trust, Reason::QuotaResume]
         {
             let stop = edge(SessionState::Running, SessionState::RequiresAction { reason });
             assert_eq!(
@@ -11590,8 +11638,12 @@ pub(in crate::server) mod tests {
         // A dialog keeps the turn open; back to work, it still stands.
         let mut b = overrun_bed("t1639-dialog", SessionKind::Claude);
         move_seat(&mut b, SessionState::RequiresAction { reason: Reason::Permission });
+        assert_eq!(owed_for(&b.d, b.worker).map(|w| w.cause), Some(WakeCause::Permission));
         move_seat(&mut b, SessionState::Running);
+        // Answered: the prompt is no news, and what it covered is (T-2083).
+        b.d.drop_passed_permissions();
         assert_eq!(owed_for(&b.d, b.worker).map(|w| w.cause), Some(WakeCause::Overrun));
+        assert!(!b.d.drop_passed_permissions());
 
         // A restart: an expectation with no turn id goes (T-983), and its
         // overrun with it; a Codex one comes back unverified and keeps it,

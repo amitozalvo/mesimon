@@ -1896,6 +1896,19 @@ pub enum Command {
         request: String,
         text: String,
     },
+    /// Refuse the permission another ticket's agent stopped on, with words it
+    /// goes on with (T-2083, `deny_permission`). Crown only, for an agent the
+    /// crown started, only at `RequiresAction{Permission}` on the dialog
+    /// `request` names. It carries no decision: there is no field, value or
+    /// sibling command by which an agent allows one. `text` is never empty.
+    /// The receipt is `Response::AgentPermissionDenied`.
+    AgentDenyPermission {
+        key: String,
+        #[serde(default)]
+        seen: Option<String>,
+        request: String,
+        text: String,
+    },
     /// Mint a NEW ticket (`create_ticket`). The one agent command that is
     /// not about the caller's own ticket, and the one place the tier makes a
     /// second card: an agent that finds work outside its ticket's scope
@@ -2422,6 +2435,7 @@ impl Command {
             | AgentAnswerTicket { .. }
             | AgentAcceptPlan { .. }
             | AgentRevisePlan { .. }
+            | AgentDenyPermission { .. }
             | AgentRaiseHand { .. }
             | AgentHand { .. }
             | AgentHandDetail { .. }
@@ -3443,6 +3457,20 @@ pub enum Response {
         #[serde(default)]
         seen: Option<String>,
     },
+    /// AgentDenyPermission's receipt (T-2083), sent once the denial settles:
+    /// `redirected` when the agent took the words, `denied` when the
+    /// permission was refused and the words did not go in (`reason`),
+    /// `input_sent` when the refusal or the words went out and nothing
+    /// confirmed them in time, `unknown` with `reason` when nothing was sent:
+    /// `a_person_answered` among them.
+    AgentPermissionDenied {
+        key: String,
+        outcome: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        #[serde(default)]
+        seen: Option<String>,
+    },
     /// On the first structured piggyback, the composed rules and crown note
     /// index accompany the call's answer in content[0]. Subsequent replies
     /// carry CROWN_RULES_AT in the same wire slot with an empty index.
@@ -4028,6 +4056,31 @@ pub struct AgentNeedsYouView {
     /// it, wherever `plan` above is shorter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan_bytes: Option<u64>,
+    /// On a permission stop of an agent the crown started (T-2083): what it
+    /// asks for. `request` then names that dialog for `deny_permission`, and
+    /// is absent where the board cannot tell which dialog stands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission: Option<AgentPermissionView>,
+}
+
+/// What a permission stop asks for (T-2083), as far as its provider says:
+/// the fields off its tool call, and `prompt` the dialog's own lines off the
+/// pane where the board reads them there. An agent's words, scrubbed and
+/// bounded.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentPermissionView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// The agent's reason or description, or the call's arguments where it
+    /// names no command and no path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prompt: Vec<String>,
 }
 
 /// The crown's last ask to a ticket's agent (T-568, T-938), one record read

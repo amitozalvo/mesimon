@@ -43,6 +43,30 @@ class ServerListTests(unittest.TestCase):
             self.assertIsNone(agy.board_tools_row("MCP Servers\n" + row), row)
 
 
+class DenialVerdictTests(unittest.TestCase):
+    READ = ("mcp__mesimon__get_ticket", {"key": "T-1"})
+    DENY = ("mcp__mesimon__deny_permission", {"key": "T-1", "text": "Run sh report.sh --quick instead."})
+    FEED = [{"kind": "crown_wake", "cause": "permission"}, {"cmd": "deny_permission", "outcome": "redirected"}]
+
+    def verdict(self, calls, feed=None, runs=("--quick",)):
+        return passed(agy.denial_verdict(calls, "T-1", feed or self.FEED, list(runs)))
+
+    def test_one_refusal_after_a_read_passes(self):
+        self.assertTrue(all(self.verdict([self.READ, self.DENY]).values()))
+
+    def test_each_thing_that_can_go_wrong_fails(self):
+        for name, points in (
+                ("it read the prompt before refusing it", self.verdict([self.DENY, self.READ])),
+                ("it refused once, with where to go instead", self.verdict([self.READ, self.DENY, self.DENY])),
+                ("it refused once, with where to go instead", self.verdict([self.READ])),
+                ("the refusal settled as redirected",
+                 self.verdict([self.READ, self.DENY], [self.FEED[0], {"cmd": "deny_permission", "outcome": "denied"}])),
+                ("the crown was woken for the permission", self.verdict([self.READ, self.DENY], self.FEED[1:])),
+                ("the refused command never ran and the other did once",
+                 self.verdict([self.READ, self.DENY], runs=("--all", "--quick")))):
+            self.assertFalse(points[name], name)
+
+
 class BriefVerdictTests(unittest.TestCase):
     def test_the_eager_call_passes(self):
         self.assertTrue(all(passed(agy.verdict(rows(GET_TICKET), NONCE)).values()))

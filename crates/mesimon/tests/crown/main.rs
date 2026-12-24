@@ -10,6 +10,7 @@ mod common;
 mod guard;
 
 mod crown_checkout_e2e;
+mod crown_deny_e2e;
 mod crown_e2e;
 mod crown_hold_e2e;
 mod crown_reads_e2e;

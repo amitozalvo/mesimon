@@ -162,6 +162,11 @@ while not stopping:
                 pending=pending[3:]
                 render(shown[0].replace('› 1.', '  1.').replace('  2.', '› 2.'),None)
                 continue
+            # An arrow whole: left in `pending`, it and the Enter behind it
+            # were read only with the next paste (T-2083).
+            if pending[:3] in (b'\x1b[A',b'\x1b[B'):
+                pending=pending[3:]
+                continue
             if pending.startswith(b'\x1b') and len(pending)<6: break
             byte,pending=pending[:1],pending[1:]
             if pasted: pasted_text+=byte

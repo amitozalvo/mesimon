@@ -675,6 +675,8 @@ impl Differ {
     /// question or plan where the crown answers, a raised hand) is the
     /// crown's: marked and not announced, the way the row's off half is,
     /// unless `hush.crown_too` says the person hears those as well.
+    /// A permission wakes the crown too and stays the person's news: only
+    /// they can allow it (T-2083).
     pub fn scan(&mut self, next: &crate::board::Board, done_too: bool, hush: Hush) -> Vec<Event> {
         use crate::board::{Confidence, SessionState, StopReason};
 
@@ -687,7 +689,7 @@ impl Differ {
             if self.seen.get(&rec.id) == Some(&Mark::NeedsYou) {
                 continue;
             }
-            if crowns(rec.ticket) && crate::board::crown_takes_stop(rec.kind, &rec.state) {
+            if crowns(rec.ticket) && crate::board::crown_owns_stop(rec.kind, &rec.state) {
                 continue;
             }
             // The reason the card prints, so the banner says the same word.
@@ -1694,7 +1696,7 @@ mod tests {
         assert_eq!(
             d.scan(&b, true, Hush::default()),
             vec![Event::needs_you(Ulid(1), "T-1", "PERMISSION")],
-            "a permission is never the crown's"
+            "the crown can refuse a permission and never allow it"
         );
         let (mut d, mut b) = crowned(SessionState::Running);
         b.tickets[0].raised = Some(crate::board::Raised {

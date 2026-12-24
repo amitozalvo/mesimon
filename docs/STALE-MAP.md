@@ -71797,3 +71797,58 @@ or Enterprise account an answer read inside a running turn has no receipt, so it
 
 Pre-bump Clippy failed on `wrong_self_convention` for the crown card's `to_crown_card(&mut self)`.
 It is `enter_crown_card` now, with no behaviour change, and Clippy passed after it.
+
+## The crown hears a permission prompt and may refuse it, never allow it (T-2083, 2026-12-24)
+
+An agent the crown started that stops on a permission prompt wakes the crown (`stops on a permission
+prompt`). `get_ticket`'s `needs_you` carries `permission` (tool, command, path, summary, and the
+prompt's own lines where a pane was read) and a `request`. The new tool `deny_permission(key, seen,
+request, text)` refuses that prompt and gives the agent the words to go on with. The card still says
+needs you, and the person's banner still comes (`board::crown_owns_stop` is the question and the plan
+alone; `crown_takes_stop` adds the permission).
+
+**Allowing is unrepresentable, at each layer.**
+
+- The tool takes no decision, and its parse refuses an argument it does not know. The command is
+  `AgentDenyPermission`; there is no crown command that allows.
+- Down the hook road the daemon writes `PermissionReply::Deny {deny_with}`, a shape with no allow.
+- In a pane the keys are `DenyKey`'s: Escape, Down, and an Enter that names its row. The tmux server
+  judges each one as it sends it (`if-shell` on the pane's own cells): the same pane, nobody
+  attached, no copy mode, a numbered `No` row shown, and for the Enter the cursor on that row and on
+  no `Yes`. A read taken earlier is never enough.
+
+**What counts as the same prompt.** The handle hashes the session, the provider's own id of the call,
+when it began and the lines the pane shows without its rows. A prompt answered, replaced or redrawn
+with other words answers to no older handle. A phone's answer ends a walk that has decided nothing
+yet; a person attached to the pane ends it too.
+
+**Measured** (agy 1.6.4, Codex 0.177.3):
+
+- Escape cancels agy's command, file-read and file-create prompts, and Codex's approval. Nothing
+  runs, the box is empty within half a second, and words sent next start the turn that goes on.
+- **agy's `Accept this file edit?` ignores Escape, and an Enter after it accepts the edit.** The
+  first cut pressed Escape everywhere and pasted after it; on this prompt that writes the file. So
+  an edit is refused on its `No` row, and words go in only once no prompt is read in the pane.
+- agy and Codex take no reason with a refusal, so the words are a prompt of their own. They go in
+  before the interrupted turn settles, and the crown hears no `finished` for it. Claude Code reads
+  them as the denial's `message` and its turn never ends.
+
+**Receipt.** The call returns once it settled: `redirected`, `denied` with why the words did not go
+(`a_person_attached`, `box_not_empty`, `another_permission_stands`, ...), `input_sent` where the
+prompt still stands or the words are unconfirmed, `unknown` where a walk ended before it decided.
+The feed's `deny_permission` row has the outcome; the card reads `♛ denied permission`.
+
+**A wake for a prompt the person already answered is dropped**, and the news it was folded over
+(`CrownWake::under`) is said in its place. `crown.json` is stamped schema 6 only while such a wake is
+queued, since an older build cannot read the cause.
+
+**Refuted.**
+
+- Pressing `No` with arrows and Enter on every prompt: Escape needs no cursor, so it is used wherever
+  it was measured to refuse.
+- Holding `mesimon approve` only while a phone is paired: the crown's refusal needs the held hook, so
+  a crown-started Claude agent's is held with none, and hidden from a phone that has no grant.
+
+**Known limits.** A Claude prompt with no held hook (a subagent's, or one that outlived a daemon
+restart on the hook set) is told to the crown with no `request`: only the pane answers it. A prompt
+whose layout the reader does not know is the same.

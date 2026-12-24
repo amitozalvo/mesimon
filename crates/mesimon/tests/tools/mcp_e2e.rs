@@ -498,6 +498,8 @@ fn agent_board_tools_tier_and_collisions() {
             "answer_assistant",
             "answer_agent",
             "accept_plan",
+            // Its refusal of a permission (T-2083): it can allow none.
+            "deny_permission",
             "merge_ticket",
             "watch_ticket",
             "hold_ticket",

@@ -102,7 +102,11 @@ Words the crown leaves for an agent it started reach that agent once it is idle,
 crown may answer a question that agent stops on, typed into that agent's dialog, or accept
 a plan that agent stops on, with one Enter on the plan dialog's first row (`♛ accepted plan`), or, for
 a Claude agent, send the plan back with words typed into the dialog's `Tell Claude what to
-change` row (`♛ sent plan back`), each shown on its card and in the activity feed.
+change` row (`♛ sent plan back`), each shown on its card and in the activity feed. The crown is
+told when an agent it started stops on a permission prompt, reads what the prompt asks, and may
+refuse it with words that agent goes on with (`♛ denied permission`). It has no way to allow one:
+allowing is yours, in the agent's pane or from a paired phone. The prompt still needs you, your
+notifications for it still come, and your answer wins over the crown's refusal.
 Words for an agent you own wait for you unless the crown watches its ticket.
 A plan beyond the brief, a question about secrets, spend, anything destructive or beyond the brief
 is raised to you, and every other stop, and every question or plan from an agent you own,

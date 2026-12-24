@@ -8,10 +8,10 @@ use std::io::{ErrorKind, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
-use mesimon_core::mesophon::{PermissionDecision, PERMISSION_RENEW_EXIT};
+use mesimon_core::mesophon::{PermissionReply, PERMISSION_RENEW_EXIT, PERMISSION_REPLY_MAX_BYTES};
 
 enum Outcome {
-    Decided(PermissionDecision),
+    Decided(PermissionReply),
     /// The round ran out with the daemon still holding the dialog.
     RoundOver,
     None,
@@ -83,7 +83,7 @@ fn decide(args: &[String], hold: Duration, renew: bool) -> Outcome {
         return Outcome::None;
     }
     let mut reply = Vec::new();
-    match stream.take(128).read_to_end(&mut reply) {
+    match stream.take(PERMISSION_REPLY_MAX_BYTES).read_to_end(&mut reply) {
         Ok(_) => serde_json::from_slice(&reply).map_or(Outcome::None, Outcome::Decided),
         // The daemon still holds the wait: this round is over, not the hold.
         Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {

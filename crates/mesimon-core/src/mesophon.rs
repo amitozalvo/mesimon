@@ -17,6 +17,39 @@ impl PermissionDecision {
     }
 }
 
+/// What the daemon writes down a held `mesimon approve` (T-2083): a paired
+/// person's decision, or the crown's refusal with the words the agent reads
+/// as its reason. The second shape has no allow, and an `approve` from
+/// before it reads no decision there, so the dialog stays the person's.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum PermissionReply {
+    Decision(PermissionDecision),
+    Deny(DenyWith),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DenyWith {
+    pub deny_with: String,
+}
+
+impl PermissionReply {
+    pub fn hook_output(&self) -> serde_json::Value {
+        match self {
+            PermissionReply::Decision(decision) => decision.hook_output(),
+            PermissionReply::Deny(DenyWith { deny_with }) => {
+                let mut out = PermissionDecision::Deny.hook_output();
+                out["hookSpecificOutput"]["decision"]["message"] = deny_with.as_str().into();
+                out
+            }
+        }
+    }
+}
+
+/// The most of a reply `mesimon approve` reads.
+pub const PERMISSION_REPLY_MAX_BYTES: u64 = 16 * 1024;
+
 /// How long a paired phone may answer a permission dialog (T-632): as long
 /// as the dialog stands, within a day. The hook set's `mesimon approve`
 /// holds this long in one run; the daemon's wait ends here at the latest.

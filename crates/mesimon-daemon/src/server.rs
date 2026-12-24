@@ -134,6 +134,7 @@ mod codex_retry;
 #[cfg(test)]
 mod crown_rule_pairs;
 mod crownask;
+mod crowndeny;
 mod crownexpect;
 mod crownhelper;
 mod crownhold;
@@ -1579,6 +1580,12 @@ pub struct Daemon {
     /// them, each holding its `accept_plan` call's reply until it settles.
     /// In memory, like `plan_accept`.
     crown_plans: HashMap<uuid::Uuid, crownplan::CrownPlan>,
+    /// The crown's refusals of a permission on their way (T-2083), by the
+    /// worker's session; `deny_waits` is the one the call in hand made.
+    crown_denials: HashMap<uuid::Uuid, crowndeny::CrownDenial>,
+    deny_waits: Option<uuid::Uuid>,
+    /// The call each standing permission was heard as (`hear_permissions`).
+    permissions_told: HashMap<uuid::Uuid, String>,
     /// The worker session whose plan the `accept_plan` call in hand
     /// registered a press for (T-582): the writer loop parks that call's
     /// reply with it (`crown_plan_park_reply`).
@@ -2651,6 +2658,11 @@ pub fn run(paths: Paths) -> Result<()> {
                     (None, Some(id)) => d.crown_plan_park_reply(id, reply),
                     (None, None) => Some(reply),
                 };
+                // `deny_permission` (T-2083) the same way.
+                let reply = match (reply, d.deny_waits.take()) {
+                    (Some(reply), Some(id)) => d.crown_denial_park_reply(id, reply),
+                    (reply, _) => reply,
+                };
                 // `sample_agent` (T-973) when its read lands off this thread.
                 let reply = match (reply, d.sample_wait.take()) {
                     (Some(reply), Some(id)) => d.sample_park_reply(id, reply),
@@ -3126,6 +3138,9 @@ impl Daemon {
             modroad,
             mod_park: None,
             crown_plans: HashMap::new(),
+            crown_denials: HashMap::new(),
+            deny_waits: None,
+            permissions_told: HashMap::new(),
             plan_waits: None,
             sample_wait: None,
             steer_effects: HashMap::new(),
@@ -5735,6 +5750,7 @@ impl Daemon {
             | Command::AgentAnswerTicket { .. }
             | Command::AgentAcceptPlan { .. }
             | Command::AgentRevisePlan { .. }
+            | Command::AgentDenyPermission { .. }
             | Command::AgentRaiseHand { .. }
             | Command::AgentHand { .. }
             | Command::AgentHandDetail { .. }
@@ -5840,6 +5856,7 @@ impl Daemon {
         // The crown's plan accepts (T-582) answer on the wheel, as the
         // answers' deliveries do: the receipt follows its hook edge closely.
         changed |= stage!(self, "settle_crown_plans", self.settle_crown_plans());
+        changed |= stage!(self, "crown_denials", self.drive_crown_denials());
         if self.ticks.is_multiple_of(4) {
             stage!(self, "retry_session_save", self.retry_session_save());
             stage!(self, "want_startup", self.want_recovery(RecoveryChannel::Startup, now));
@@ -5869,6 +5886,7 @@ impl Daemon {
             stage!(self, "machine_tiers", self.refresh_machine_tiers());
             changed |= stage!(self, "drain_tier_switches", self.drain_tier_switches());
             changed |= stage!(self, "drain_queue", self.drain_queue());
+            changed |= stage!(self, "hear_permissions", self.hear_permissions());
             changed |= stage!(self, "hear_lingering", self.hear_lingering());
             changed |= stage!(self, "hear_overruns", self.hear_overruns());
             changed |= stage!(self, "hear_restored", self.hear_restored());
@@ -11719,7 +11737,9 @@ impl Daemon {
             } else {
                 matches!(
                     change.from,
-                    SessionState::RequiresAction { reason: Reason::Question | Reason::Plan }
+                    SessionState::RequiresAction {
+                        reason: Reason::Question | Reason::Plan | Reason::Permission
+                    }
                 )
             };
             if keeps {
@@ -12965,6 +12985,36 @@ impl Daemon {
                     Ok(id) => {
                         self.answer_waits = Some(id);
                         Response::AgentPlanAccepted {
+                            key,
+                            outcome: "awaiting_delivery".into(),
+                            reason: None,
+                            seen: Some(self.receipt_seen(dialog.seat, Some(write))),
+                        }
+                    }
+                    Err(message) => Response::Err { message },
+                }
+            }
+            // The crown's refusal of a permission (T-2083), with the words
+            // the agent goes on with. The structure is enforced here and in
+            // `crown_deny_permission`, and there is no arm that allows one.
+            // The receipt waits for the denial to settle (`deny_waits`).
+            Command::AgentDenyPermission { key, seen, request, text } => {
+                let (dialog, write) = match self.dialog_target(
+                    ticket,
+                    session,
+                    &key,
+                    seen.as_deref(),
+                    &request,
+                    "; deny_permission is for another ticket's agent",
+                ) {
+                    Ok(t) => t,
+                    Err(message) => return Response::Err { message },
+                };
+                let key = dialog.key.clone();
+                match self.crown_deny_permission(ticket, session, &dialog, &text) {
+                    Ok(id) => {
+                        self.deny_waits = Some(id);
+                        Response::AgentPermissionDenied {
                             key,
                             outcome: "awaiting_delivery".into(),
                             reason: None,
@@ -14825,7 +14875,8 @@ impl Daemon {
         let lost = self.lose_entering();
         let dropped = self.drop_archived_forge();
         let stale = self.drop_stale_overruns();
-        self.deliver_crown_wakes(landed, lost) || dropped || stale
+        let passed = self.drop_passed_permissions();
+        self.deliver_crown_wakes(landed, lost) || dropped || stale || passed
     }
 
     /// `drain_crown_wakes` past its losses: `lost` says a box's wakes came
@@ -16533,6 +16584,7 @@ impl Daemon {
         let SessionState::RequiresAction { reason } = rec.state else { return None };
         let dialog = (reason == Reason::Question).then(|| self.control_questions(rec.id)).flatten();
         let plan = (reason == Reason::Plan).then(|| self.control_plan(rec.id)).flatten();
+        let permission = self.standing_permission(rec.id);
         let scrub = mesimon_core::text::scrub_text;
         let text = plan.map(|(_, markdown)| mesimon_core::text::scrub_lines(markdown));
         let shown = text.as_deref().map(|text| {
@@ -16561,7 +16613,9 @@ impl Daemon {
             },
             request: (dialog.is_some() || plan.is_some())
                 .then(|| self.dialog_handle(rec.id))
-                .flatten(),
+                .flatten()
+                .or_else(|| permission.as_ref().and_then(|p| p.handle.clone())),
+            permission: permission.map(|p| p.view),
             plan: shown,
             plan_bytes,
             questions: dialog

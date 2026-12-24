@@ -752,7 +752,7 @@ typed in its place and several questions at once stay yours. The card lights `�
 `answered by T-411: Okta` while the agent works on the answer (several answers are joined by `;`),
 and the activity feed records the answer as the agent's. A question or plan from a seat you own
 waits for you. Words from the crown wait for you unless a watch admits them.
-A permission, a secret or a form waits for you. mesimon does not read the question to decide.
+A secret or a form waits for you. mesimon does not read the question to decide.
 The crown is told that a question about
 secrets or credentials, spend or quota, something destructive or irreversible (deleting,
 force-pushing, publishing, sending to people), a preference its brief leaves open, or anything
@@ -765,6 +765,17 @@ they match the crown's. Words the board sends by itself,
 the crown's to an agent or a linked board's to the crown, show only as the count in the ticket
 page's corner (`♛ T-411 +1`, `↯ relay +1`) until they reach the agent; no key sends or drops them,
 and words you queue go ahead of a linked board's without replacing them.
+
+A permission prompt an agent the crown started stops on wakes the crown as well, and only you can
+allow it. The crown reads what the prompt asks on that agent's ticket and may refuse it with words
+the agent goes on with, such as another command to run. The board has no way for it to allow one.
+The card still needs you and your banner still comes; answer in the agent's pane or from Remote
+Control, and if you answer first, or have the pane open, the crown's refusal is not sent. A
+Claude agent gets the words as the reason for the refusal. For an agy or Codex agent the board
+refuses the prompt in the pane, only while the screen shows a permission prompt it knows, and
+then sends the words. The card lights `♛ denied permission` and reads `permission denied by T-411:
+Run the dry run instead`, and the activity feed records it as the agent's. An agent you started
+asks you alone.
 
 A plan an agent the crown started stops on wakes the crown too, a Codex agent's as a Claude
 agent's. The crown reads the plan on that agent's ticket and may accept it the way the board's

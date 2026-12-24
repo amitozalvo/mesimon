@@ -633,7 +633,7 @@ fn a_ticket_keyed_crown_ledger_loads_and_a_helpers_round_trips() {
     b.d.persist_crown();
     let text = std::fs::read_to_string(&file).unwrap();
     let json: serde_json::Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(json["schema_version"], crownledger::CROWN_SCHEMA);
+    assert_eq!(json["schema_version"], crownledger::HELPER_SCHEMA);
     reopen(&mut b);
     for seat in [SeatKey::primary(b.worker), helper] {
         assert_eq!(b.d.turn_asks.get(seat), Some(&ask), "{seat}");

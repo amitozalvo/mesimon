@@ -187,6 +187,7 @@ pub fn sentence(act: &CrownAct, s: &Subject) -> Option<String> {
         "accepted plan" => format!("crown accepted {own} plan"),
         "answered" => format!("crown answered {own} question"),
         "sent plan back" => format!("crown sent {own} plan back"),
+        "denied permission" => format!("crown denied {own} permission"),
         ASKED_BOARD => format!("crown asked the {d} board"),
         REPLIED_BOARD => format!("crown replied to the {d} board"),
         WOKE_CROWN => "the board woke the crown".into(),
@@ -205,7 +206,7 @@ pub fn sentence(act: &CrownAct, s: &Subject) -> Option<String> {
 /// The words a row says under its sentence, where the act carries some a
 /// person decided on: the crown's answer to a question.
 pub fn body(act: &CrownAct) -> Option<&str> {
-    matches!(act.act.as_str(), "answered" | "sent plan back")
+    matches!(act.act.as_str(), "answered" | "sent plan back" | "denied permission")
         .then_some(act.detail.as_str())
         .filter(|d| !d.is_empty())
 }
@@ -1322,6 +1323,7 @@ mod tests {
             ("accepted plan", "", "crown accepted this ticket's plan"),
             ("answered", "yes", "crown answered this ticket's question"),
             ("sent plan back", "revise", "crown sent this ticket's plan back"),
+            ("denied permission", "use rg", "crown denied this ticket's permission"),
             ("asked", "", "crown asked this ticket's agent"),
         ];
         for (word, detail, want) in cases {

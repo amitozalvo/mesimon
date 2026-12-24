@@ -89,7 +89,9 @@ impl Daemon {
     ) -> std::result::Result<(CrownDialog, crownreceipt::Write), String> {
         let target = self.crown_target(own, key, false)?;
         let handle = request.trim();
-        let named = self.dialog_of_handle(target, handle);
+        let named = self.dialog_of_handle(target, handle).map(|(seat, raw)| (seat, Some(raw)));
+        let named =
+            named.or_else(|| self.permission_of_handle(target, handle).map(|seat| (seat, None)));
         let (seat, write) = match &named {
             Some((seat, _)) if !seat.is_primary() && self.session_is_crown(session) => {
                 self.check_seen(*seat, seen)?;
@@ -108,7 +110,7 @@ impl Daemon {
         };
         let key = self.board.ticket(target).map_or(key.into(), |t| t.short_key.clone());
         let who = self.seat_name(seat, &key);
-        let (request, handle) = (named.map(|(_, raw)| raw), handle.to_string());
+        let (request, handle) = (named.and_then(|(_, raw)| raw), handle.to_string());
         Ok((CrownDialog { seat, key, who, request, handle }, write))
     }
 
@@ -241,8 +243,12 @@ impl Daemon {
         response: Response,
     ) {
         let _ = self.feed.flush();
-        let changes_session =
-            matches!(response, Response::AgentAnswered { .. } | Response::AgentPlanAccepted { .. });
+        let changes_session = matches!(
+            response,
+            Response::AgentAnswered { .. }
+                | Response::AgentPlanAccepted { .. }
+                | Response::AgentPermissionDenied { .. }
+        );
         if changes_session {
             self.persist_sessions();
         }

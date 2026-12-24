@@ -3890,9 +3890,21 @@ impl Ticket {
     }
 }
 
-/// Question and plan stops that can wake the crown for its own worker.
-/// Permissions, secrets and forms always stay with the person.
+/// The stops that wake the crown for its own worker: a question, a plan and
+/// a permission (T-2083). A permission is told and never the crown's to
+/// allow: `deny_permission` refuses it, and it stays the person's to answer
+/// (`crown_owns_stop`). Secrets, sign-ins and forms wake nobody but the
+/// person.
 pub fn crown_takes_stop(kind: SessionKind, state: &SessionState) -> bool {
+    crown_owns_stop(kind, state)
+        || kind.is_agent()
+            && matches!(state, SessionState::RequiresAction { reason: Reason::Permission })
+}
+
+/// The stops the crown can end the way the person would, by its answer or
+/// its accept: those alone go unannounced to the person (`notify::scan`). A
+/// permission is not one, since only the person can allow it.
+pub fn crown_owns_stop(kind: SessionKind, state: &SessionState) -> bool {
     kind.is_agent()
         && matches!(state, SessionState::RequiresAction { reason: Reason::Question | Reason::Plan })
 }
@@ -6132,21 +6144,35 @@ mod tests {
         );
     }
 
-    /// T-846: a codex's question or plan is the crown's as a claude's is;
-    /// a permission, a secret or a form stays a person's for both, and a
+    /// T-846: a codex's question or plan is the crown's as a claude's is.
+    /// T-2083: a permission is told to the crown and stays the person's; a
+    /// secret, a sign-in or a form reaches the crown on no provider, and a
     /// shell's stop is nobody's dialog.
     #[test]
-    fn takes_stop_admits_a_claude_s_and_a_codex_s_question_or_plan_alone() {
+    fn takes_stop_admits_a_question_a_plan_or_a_permission_alone() {
         let stopped = |reason| SessionState::RequiresAction { reason };
-        for kind in [SessionKind::Claude, SessionKind::Codex] {
-            assert!(crown_takes_stop(kind, &stopped(Reason::Question)));
-            assert!(crown_takes_stop(kind, &stopped(Reason::Plan)));
-            for reason in [Reason::Permission, Reason::Secret, Reason::Elicitation, Reason::Auth] {
+        for kind in [SessionKind::Claude, SessionKind::Codex, SessionKind::Agy] {
+            for reason in [Reason::Question, Reason::Plan] {
+                assert!(crown_takes_stop(kind, &stopped(reason)));
+                assert!(crown_owns_stop(kind, &stopped(reason)));
+            }
+            assert!(crown_takes_stop(kind, &stopped(Reason::Permission)));
+            assert!(!crown_owns_stop(kind, &stopped(Reason::Permission)), "the person's to allow");
+            for reason in [
+                Reason::Secret,
+                Reason::Elicitation,
+                Reason::Auth,
+                Reason::Trust,
+                Reason::QuotaResume,
+                Reason::StartupModal,
+                Reason::ResumeDialog,
+            ] {
                 assert!(!crown_takes_stop(kind, &stopped(reason)), "{reason:?}");
             }
             assert!(!crown_takes_stop(kind, &SessionState::Running));
         }
         assert!(!crown_takes_stop(SessionKind::Bash, &stopped(Reason::Question)));
+        assert!(!crown_takes_stop(SessionKind::Bash, &stopped(Reason::Permission)));
     }
 
     /// T-810: every board merges into main unless it says pull requests.

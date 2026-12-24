@@ -1892,6 +1892,7 @@ test("the crown's words name whose agent did what, and a word it does not know a
   assert.equal(crownSentence({ action: "moved", by: "T-9" }), "T-9’s agent moved this ticket");
   assert.equal(crownSentence({ action: "woke", by: "T-4" }), "T-4’s news woke this agent");
   assert.equal(crownSentence({ action: "accepted plan" }), "The crown accepted this agent’s plan");
+  assert.equal(crownSentence({ action: "denied permission", by: "T-9" }), "T-9’s agent denied this agent’s permission");
   assert.equal(crownSentence({ action: "levitated", by: "T-9" }), "T-9’s agent levitated");
 });
 test("words for an away terminal wait one per ticket, keep their seal only while local (T-881)", async () => {
@@ -2599,7 +2600,8 @@ test("foldWords distinguishes reads from requests and counts launches, not polls
     tool(5, "rename_ticket T-1"), tool(6, "set_workspace T-1"), tool(7, "watch_ticket T-1"), tool(8, "hold_ticket T-1"),
     tool(9, "archive_ticket T-2"), tool(10, "start_agent T-3"), tool(11, "sleep_agent T-4"), tool(12, "ask_agent T-5"),
     tool(13, "answer_agent T-6"), tool(14, "accept_plan T-7"), tool(15, "lower_hand h1"),
-  ]), "Asked to update a note, asked to file a ticket, asked to update 6 tickets, asked to archive a ticket, asked to start an agent, asked to park an agent, asked to message an agent, asked to answer an agent, asked to answer a plan, asked to lower a hand");
+    tool(16, "deny_permission T-8"),
+  ]), "Asked to update a note, asked to file a ticket, asked to update 6 tickets, asked to archive a ticket, asked to start an agent, asked to park an agent, asked to message an agent, asked to answer an agent, asked to deny a permission, asked to answer a plan, asked to lower a hand");
   assert.equal(foldWords([tool(1, "read_note n"), tool(2, "read_attachment a"), tool(3, "read_shell s"), tool(4, "sample_agent T-1"), tool(5, "help keys")]),
     "Read a note, read an attachment, read a shell, checked an agent, read help");
   // 3. Command and helper counts count launches, not polls/management; two launches count two.

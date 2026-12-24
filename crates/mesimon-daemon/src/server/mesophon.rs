@@ -395,8 +395,12 @@ struct PermissionWait {
     deadline: Instant,
     /// Only devices paired when the prompt was offered may answer it, from
     /// any connection: a phone that slept and came back is the same phone
-    /// (T-632).
+    /// (T-632). Empty on a wait held for the crown alone.
     grants: Vec<BoardId>,
+    /// Held for the crown that started the agent too (T-2083), who can
+    /// refuse it and never allow it (`deny_down_hook`): it stands with no
+    /// phone paired, and no phone draws it then.
+    crown: bool,
 }
 /// How a permission's answer reaches its agent.
 enum PermissionRoad {
@@ -561,6 +565,9 @@ pub(super) struct Control {
     /// its id: a change is the old request's resolution, the edge a Codex
     /// dialog's answer is confirmed by; `plan:` prefixed for a plan.
     codex_asks: HashMap<uuid::Uuid, String>,
+    /// The approval each Codex seat's snapshot carries, whoever may answer
+    /// it: its request, what it is for, and its fields (T-2083).
+    codex_approvals: HashMap<uuid::Uuid, (String, String, serde_json::Value)>,
     /// The pending tool call each agy seat's `PreToolUse` last carried
     /// (T-1235), offered as a permission card once `tool_confirmation_pending`
     /// puts the seat on a confirmation dialog.
@@ -781,6 +788,7 @@ impl Control {
             starts: HashMap::new(),
             permissions: HashMap::new(),
             codex_asks: HashMap::new(),
+            codex_approvals: HashMap::new(),
             agy_calls: HashMap::new(),
             phases: HashMap::new(),
             suppress_awareness: false,
@@ -5128,15 +5136,16 @@ impl Daemon {
     pub(super) fn control_permission_wait(&mut self, frame: HookFrame, stream: UnixStream) {
         let Some(id) = self.resolve_session(&frame.session) else { return };
         let by = Principal::Automation { rule: "permission_hook".into() };
-        if authorize(&by, &Action::Mutate, &Resource::Session { id }).denied()
-            || self.control.stored.is_none()
-            || !self.control.online
-        {
+        if authorize(&by, &Action::Mutate, &Resource::Session { id }).denied() {
             return;
         }
         let Some(rec) = self.board.sessions.iter().find(|s| s.id == id) else { return };
+        let phones = self.control.stored.is_some()
+            && self.control.online
+            && self.control_target(&rec.ticket.to_string(), &id.to_string()) == Some(id);
+        let crown = self.crown_hears_permission(id);
         if rec.kind != SessionKind::Claude
-            || self.control_target(&rec.ticket.to_string(), &id.to_string()) != Some(id)
+            || !(phones || crown)
             || frame.payload["session_id"].as_str()
                 != Some(rec.claude_session_id.unwrap_or(rec.id).to_string().as_str())
             || frame.payload["hook_event_name"] != "PermissionRequest"
@@ -5163,10 +5172,10 @@ impl Daemon {
             .stored
             .iter()
             .flat_map(|s| &s.grants)
-            .filter(|g| self.control_granted(g.id, g.device))
+            .filter(|g| phones && self.control_granted(g.id, g.device))
             .map(|g| g.id)
             .collect();
-        if grants.is_empty() {
+        if grants.is_empty() && !crown {
             return;
         }
         // Closing this stream gives the deciding process empty stdout. Never
@@ -5180,7 +5189,7 @@ impl Daemon {
         if let Some(old) = self.control.permissions.remove(&id) {
             if renews && takes_over(&old, tool, input) {
                 let road = PermissionRoad::Hook { stream, renews, closed: None };
-                let wait = PermissionWait { road, grants, ..old };
+                let wait = PermissionWait { road, grants, crown, ..old };
                 self.control.permissions.insert(id, wait);
                 return;
             }
@@ -5199,6 +5208,7 @@ impl Daemon {
                 offered: Instant::now(),
                 deadline: Instant::now() + hold,
                 grants,
+                crown,
             },
         );
         self.control_changed();
@@ -5244,17 +5254,81 @@ impl Daemon {
             .iter()
             .filter(|(id, p)| {
                 p.lapsed(now, granted)
-                    || !self.board.sessions.iter().any(|s| {
-                        s.id == **id
-                            && self.control_target(&s.ticket.to_string(), &s.id.to_string())
-                                == Some(**id)
-                    })
+                    || !(p.crown && self.crown_hears_permission(**id)
+                        || self.board.sessions.iter().any(|s| {
+                            s.id == **id
+                                && self.control_target(&s.ticket.to_string(), &s.id.to_string())
+                                    == Some(**id)
+                        }))
             })
             .map(|(id, _)| *id)
             .collect();
         for id in expired {
             self.control_cancel_permission(id);
         }
+    }
+
+    /// An agent the crown started and can hear a permission of, in a pane
+    /// that is the board's.
+    fn crown_hears_permission(&self, id: uuid::Uuid) -> bool {
+        self.board.crown_holder().is_some()
+            && self.board.session(id).is_some_and(|s| {
+                s.kind.is_agent()
+                    && s.started_by.is_some()
+                    && s.state.has_pane()
+                    && !s.observe_only()
+            })
+    }
+
+    /// The call `id`'s standing permission is about, as its provider named
+    /// it (T-2083): its id, its tool and its arguments. A Claude agent's is
+    /// the wait its hook holds open, and none once that closed.
+    pub(super) fn permission_call(
+        &self,
+        id: uuid::Uuid,
+    ) -> Option<(String, String, serde_json::Value)> {
+        let rec = self.board.session(id)?;
+        match rec.kind {
+            SessionKind::Claude => {
+                let wait = self.control.permissions.get(&id).filter(|p| {
+                    matches!(p.road, PermissionRoad::Hook { closed: None, .. }) && !rec.child_dialog
+                })?;
+                let p = &wait.projection;
+                Some((p.request.clone(), p.tool.clone(), p.input.clone()))
+            }
+            SessionKind::Codex => self.control.codex_approvals.get(&id).cloned(),
+            SessionKind::Agy => {
+                let call = self.control.agy_calls.get(&id).filter(|c| c.pending)?;
+                Some((call.id.clone(), call.tool.clone(), call.input.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    /// The permission prompt `id`'s pane draws now, if it is one of the
+    /// measured shapes (`permission_on_screen`).
+    pub(super) fn permission_screen(&self, id: uuid::Uuid) -> Option<PermissionScreen> {
+        let kind = self.board.session(id)?.kind;
+        let (screen, cols, _, cursor) = self.dialog_capture_cursor(id)?;
+        permission_on_screen(kind, &screen, cols, cursor)
+    }
+
+    /// Refuse the permission `id`'s hook holds, `text` its reason (T-2083).
+    /// The one write the crown's road makes there, of a shape with no allow.
+    /// The wait ends with it, so no phone answers after. `false` when none
+    /// is held or its process is gone.
+    pub(super) fn deny_down_hook(&mut self, id: uuid::Uuid, text: &str) -> bool {
+        use mesimon_core::mesophon::{DenyWith, PermissionReply};
+        let Some(mut wait) = self.control.permissions.remove(&id) else { return false };
+        let PermissionRoad::Hook { stream, .. } = &mut wait.road else {
+            self.control.permissions.insert(id, wait);
+            return false;
+        };
+        let reply = PermissionReply::Deny(DenyWith { deny_with: text.into() });
+        let sent = !permission_peer_closed(stream)
+            && serde_json::to_vec(&reply).is_ok_and(|bytes| stream.write_all(&bytes).is_ok());
+        self.control_changed();
+        sent
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -5275,6 +5349,11 @@ impl Daemon {
             return Reply::Revoked;
         }
         self.control_expire_permissions();
+        // The person's answer wins while the crown's denial has pressed
+        // nothing that decides.
+        if !self.crown_denial_yields(id) {
+            return Reply::Rejected { message: "the crown just denied this permission".into() };
+        }
         let grant = self.control.peers.get(peer).map(|p| p.grant);
         if !self.control.permissions.get(&id).is_some_and(|p| {
             p.projection.request == request
@@ -5350,6 +5429,18 @@ impl Daemon {
         use crate::agents::codex::AskKind;
         let Some(rec) = self.board.sessions.iter().find(|s| s.id == id) else { return };
         let (state, ticket) = (rec.state.clone(), rec.ticket);
+        match ask.map(|a| (&a.id, &a.kind)) {
+            Some((request, AskKind::Approval { what, command, cwd, reason, .. })) => {
+                let fields = [("command", command), ("cwd", cwd), ("reason", reason)];
+                let input = fields
+                    .into_iter()
+                    .filter_map(|(k, v)| Some((k.to_string(), v.clone()?.into())))
+                    .collect();
+                let approval = (request.clone(), what.clone(), serde_json::Value::Object(input));
+                self.control.codex_approvals.insert(id, approval);
+            }
+            _ => _ = self.control.codex_approvals.remove(&id),
+        }
         let plan = plan.filter(|_| state == SessionState::RequiresAction { reason: Reason::Plan });
         let current = match (ask, plan) {
             (Some(ask), _) => Some(ask.id.clone()),
@@ -5440,6 +5531,7 @@ impl Daemon {
                         offered: Instant::now(),
                         deadline: Instant::now() + hold,
                         grants,
+                        crown: false,
                     },
                 );
                 self.control.codex_asks.insert(id, current);
@@ -5830,6 +5922,7 @@ impl Daemon {
                 offered: Instant::now(),
                 deadline: Instant::now() + hold,
                 grants,
+                crown: false,
             },
         );
         self.control_changed();
@@ -8300,8 +8393,13 @@ impl Daemon {
         self.control
             .permissions
             .get(&id)
-            .filter(|p| Instant::now() < p.deadline)
+            .filter(|p| !(p.crown && p.grants.is_empty()) && Instant::now() < p.deadline)
             .map(|p| &p.projection)
+    }
+
+    #[cfg(test)]
+    pub(super) fn control_draws_permission(&self, id: uuid::Uuid) -> bool {
+        self.control_permission_of(id).is_some()
     }
 
     /// Does the phone draw a card it can answer for this session's stop
@@ -8351,6 +8449,9 @@ impl Daemon {
     fn control_keys_owed(&self, id: uuid::Uuid) -> Option<&'static str> {
         if self.control.dialog_deliveries.contains_key(&id) {
             return Some("an answer is still going in to the agent's dialog");
+        }
+        if self.crown_denying(id) {
+            return Some("the crown's denial is still going in to the agent");
         }
         if self.control_input_in_flight(id) {
             return Some("your words are still going in to the agent");
@@ -9341,7 +9442,10 @@ impl Daemon {
         }
     }
     fn control_revoke_all(&mut self) {
-        self.control.permissions.clear();
+        self.control.permissions.retain(|_, p| p.crown);
+        for p in self.control.permissions.values_mut() {
+            p.grants.clear();
+        }
         let grants: Vec<_> = self
             .control
             .stored
@@ -10807,7 +10911,7 @@ impl PermissionWait {
             ),
             PermissionRoad::Codex | PermissionRoad::Agy => false,
         };
-        now >= self.deadline || run_gone || !self.grants.iter().any(|g| granted(*g))
+        now >= self.deadline || run_gone || !(self.crown || self.grants.iter().any(|g| granted(*g)))
     }
 
     /// A Codex approval's wait, judged open while its request stands.
@@ -12853,6 +12957,116 @@ fn agy_approval_step(
         return Err(Miss::ShapeUnrecognised);
     };
     Ok(toward(current, if allow { yes } else { no }, DialogStep::Submit))
+}
+
+/// A permission prompt as an agy or Codex pane draws it (T-2083): the lines
+/// that say what it asks, its numbered rows, and the next key that refuses
+/// it. It names no `Yes` to press.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct PermissionScreen {
+    pub(super) asks: Vec<String>,
+    rows: Vec<String>,
+    /// Escape where the prompt takes it as its `No`; else the cursor's way
+    /// to the `No` row, and an Enter there alone.
+    pub(super) deny: mesimon_backend_tmux::DenyKey,
+}
+
+impl PermissionScreen {
+    /// All it draws but the cursor, which a person's arrow moves.
+    pub(super) fn text(&self) -> String {
+        [self.asks.join("\n"), self.rows.join("\n")].join("\n\n")
+    }
+}
+
+/// The questions agy's permission prompts end on (1.5.8 to 1.6.4), and
+/// whether Escape refuses there. An edit's ignores it (measured on 1.6.4:
+/// the prompt stands, and an Enter after it accepts the edit).
+const AGY_PERMISSION_ASKS: [(&str, bool); 7] = [
+    ("Run this command?", true),
+    ("Allow sandbox bypass for command execution?", true),
+    ("Allow creation of this file?", true),
+    ("Allow access to this file?", true),
+    ("Allow calling this tool?", true),
+    ("Accept this file edit?", false),
+    ("Do you want to proceed?", false),
+];
+
+/// The permission prompt `screen` ends on, or `None` for anything that is
+/// not wholly one of the measured shapes: a question, a plan, a sign-in, an
+/// open editor or `tab Amend` field, a prompt cut by the top of the screen,
+/// one scrolled into history. Its rows are `Yes…` ones and then exactly one
+/// `No…`, with one cursor among them.
+fn permission_on_screen(
+    kind: SessionKind,
+    screen: &str,
+    cols: u16,
+    cursor_x: Option<usize>,
+) -> Option<PermissionScreen> {
+    use mesimon_backend_tmux::DenyKey;
+    let own = |l: &&str| l.trim_end().to_string();
+    let (asks, rows, escapes) = match kind {
+        SessionKind::Agy => {
+            if screen.contains("Expanded Tool Permission Editor")
+                || screen.contains("scroll Full Command")
+            {
+                return None;
+            }
+            let lines: Vec<&str> = screen.lines().filter(|l| !l.trim().is_empty()).collect();
+            let footer = lines.iter().rposition(|l| l.contains("↑/↓ Navigate"))?;
+            // Under it, the status line alone: a rule there is a box.
+            if lines[footer].contains("esc Skip")
+                || lines.len() - footer > 3
+                || lines[footer..].iter().any(|l| is_box_rule(l))
+            {
+                return None;
+            }
+            let first = lines[..footer]
+                .iter()
+                .rposition(|l| agy_numbered(l).is_some_and(|(_, n, _)| n == 1))?;
+            let top = lines[..first].iter().rposition(|l| is_box_rule(l))? + 1;
+            let asks = &lines[top..first];
+            let question = asks
+                .iter()
+                .rfind(|l| {
+                    !l.contains("Confirm the command is safe to run outside of the sandbox")
+                })?
+                .trim();
+            let (_, escapes) = *AGY_PERMISSION_ASKS.iter().find(|(q, _)| question.ends_with(q))?;
+            let rows = agy_rows_slice(&lines[first..footer])?;
+            (asks.iter().map(own).collect::<Vec<_>>(), rows, escapes)
+        }
+        SessionKind::Codex => {
+            const FOOTER: &str = "Press enter to confirm or esc to cancel";
+            let (main, _) = codex_main_text(screen, cols, cursor_x)?;
+            let lines: Vec<&str> = main.lines().filter(|l| !l.trim().is_empty()).collect();
+            let footer = lines.iter().rposition(|l| l.trim() == FOOTER)?;
+            let top =
+                lines[..footer].iter().rposition(|l| l.trim().starts_with("Would you like"))?;
+            let first = lines[top..footer]
+                .iter()
+                .position(|l| numbered(l.trim()).is_some_and(|(_, n, _)| n == 1))?
+                + top;
+            let rows = dialog_rows_to(&lines[first..=footer].join("\n"), FOOTER)?;
+            // The `No` row names the key itself.
+            if lines.len() - footer > 1 || !squeeze(&rows.last()?.text).ends_with("(esc)") {
+                return None;
+            }
+            (lines[top..first].iter().map(own).collect(), rows, true)
+        }
+        _ => return None,
+    };
+    let at = cursor(&rows).ok()?;
+    let (no, yes) = rows.split_last()?;
+    let whole = no.text.starts_with("No, ")
+        && !yes.is_empty()
+        && yes.iter().all(|r| r.text.starts_with("Yes"))
+        && rows.iter().all(|r| r.ticked.is_none());
+    let deny = match (escapes, at + 1 == rows.len()) {
+        (true, _) => DenyKey::Escape,
+        (false, true) => DenyKey::EnterOn(rows.len()),
+        (false, false) => DenyKey::Down,
+    };
+    whole.then(|| PermissionScreen { asks, rows: rows.into_iter().map(|r| r.text).collect(), deny })
 }
 
 struct AgyQuestionView {
@@ -16404,6 +16618,7 @@ Enter to select · ↑/↓ to navigate · Esc to cancel"#;
     fn wait(stream: UnixStream, grants: Vec<BoardId>, renews: bool) -> PermissionWait {
         let now = Instant::now();
         PermissionWait {
+            crown: false,
             projection: api::Permission {
                 request: "r1".into(),
                 tool: "Bash".into(),
@@ -16459,6 +16674,7 @@ Enter to select · ↑/↓ to navigate · Esc to cancel"#;
         let phone = BoardId::random();
         let now = Instant::now();
         let p = PermissionWait {
+            crown: false,
             projection: api::Permission {
                 request: "\"9\"".into(),
                 tool: "command".into(),
@@ -16530,7 +16746,7 @@ Enter to select · ↑/↓ to navigate · Esc to cancel"#;
 
     /// Codex 0.163.0's command approval dialog as captured on 2026-10-17
     /// (T-846), its second row wrapped by the pane.
-    const CODEX_APPROVAL: &str = "\
+    pub(super) const CODEX_APPROVAL: &str = "\
   Would you like to run the following command?
 
   Environment: local
@@ -17629,6 +17845,7 @@ mod board_fit_tests {
         d.control.permissions.insert(
             d.board.sessions[0].id,
             PermissionWait {
+                crown: false,
                 projection: api::Permission {
                     request: "permit".into(),
                     tool: "Bash".into(),
@@ -18605,6 +18822,7 @@ mod keys_resume_tests {
         d.control.permissions.insert(
             id,
             PermissionWait {
+                crown: false,
                 projection: api::Permission {
                     request: "r1".into(),
                     tool: "Bash".into(),
@@ -19858,6 +20076,109 @@ Allow calling this tool?
         let mut plain = asked.input.clone();
         plain["BypassSandbox"] = false.into();
         assert_eq!(step(asked, &question, &plain, true), Err(Miss::LabelNotFound));
+    }
+
+    /// T-2083: the crown's reader takes every measured permission prompt
+    /// whole, whatever its command, and the only key it names refuses it.
+    #[test]
+    fn a_permission_prompt_is_read_whole_and_only_a_refusal_is_named() {
+        use mesimon_backend_tmux::DenyKey;
+        #[derive(serde::Deserialize)]
+        struct Shot {
+            case: String,
+            cols: u16,
+            screen: String,
+        }
+        let shots: Vec<Shot> =
+            serde_json::from_str(include_str!("../agents/agy/fixtures/confirmations.json"))
+                .unwrap();
+        let agy = |screen: &str| permission_on_screen(SessionKind::Agy, screen, 100, None);
+        for s in &shots {
+            let read = permission_on_screen(SessionKind::Agy, &s.screen, s.cols, None);
+            let read = read.unwrap_or_else(|| panic!("{} is read", s.case));
+            assert_eq!(read.deny, DenyKey::Escape, "{}", s.case);
+            let asks = read.asks.join("\n");
+            assert!(asks.contains("Run this command?") || asks.contains("Allow"), "{asks}");
+            assert!(!asks.contains("Yes, "), "the rows are no part of what it asks: {asks}");
+            // A person's arrow is the same prompt; another word is not.
+            let moved = s.screen.replacen("> 1.", "  1.", 1).replacen("  2. Yes", "> 2. Yes", 1);
+            assert_eq!(agy(&moved).unwrap().text(), agy(&s.screen).unwrap().text(), "{}", s.case);
+        }
+
+        let rule = "─".repeat(60);
+        let edit = |at: usize, auto: bool| {
+            let mut rows = vec!["Yes, accept this change"];
+            if auto {
+                rows.push("Yes, and use Auto mode until you exit (auto-approve edits)");
+            }
+            rows.push("No, reject this change");
+            let drawn: Vec<String> = (rows.iter().enumerate())
+                .map(|(i, r)| format!("{} {}. {r}", if i == at { ">" } else { " " }, i + 1))
+                .collect();
+            format!(
+                "Pending edit\n{rule}\n/w/a.txt  +1 -1\n  1  -  old\n  1  +  new\n  \
+                 shift+tab to auto-approve file edits\nAccept this file edit?\n{}\n\n  \
+                 ↑/↓ Navigate · f full diff\n~/w | main | Gemini",
+                drawn.join("\n")
+            )
+        };
+        // An edit ignores Escape (agy 1.6.4), so the cursor walks, and the
+        // Enter is named on the `No` row alone.
+        for (at, auto, key) in [
+            (0, false, DenyKey::Down),
+            (1, false, DenyKey::EnterOn(2)),
+            (0, true, DenyKey::Down),
+            (1, true, DenyKey::Down),
+            (2, true, DenyKey::EnterOn(3)),
+        ] {
+            assert_eq!(agy(&edit(at, auto)).unwrap().deny, key, "{at} {auto}");
+        }
+
+        let whole = shots.iter().find(|s| s.case == "wrap80").unwrap().screen.clone();
+        let refused = [
+            ("a question", whole.replace("↑/↓ Navigate", "↑/↓ Navigate · esc Skip")),
+            ("another prompt", whole.replace("Run this command?", "Sign in to continue?")),
+            ("the last row no `No`", whole.replace("4. No, cancel", "4. Cancel")),
+            ("a `No` before a `Yes`", whole.replace("  2. Yes, and", "  2. No, and")),
+            ("a row of another kind", whole.replace("  2. Yes, and", "  2. Edit and")),
+            ("no cursor", whole.replace("> 1.", "  1.")),
+            ("two cursors", whole.replace("  4. No", "> 4. No")),
+            ("a row missing", whole.replace("  2. Yes", "  5. Yes")),
+            ("the amend field", whole.replace("  4. No, cancel", "  4. No, cancel\n     > use rg")),
+            ("the editor", format!("Expanded Tool Permission Editor\n{whole}")),
+            ("no top", whole.lines().filter(|l| !is_box_rule(l)).collect::<Vec<_>>().join("\n")),
+            ("history over a box", format!("{whole}\n{rule}\n> \n{rule}\n? for shortcuts")),
+            ("no footer", whole.replace("Navigate", "Move")),
+            ("nothing", String::new()),
+        ];
+        for (what, screen) in &refused {
+            assert_eq!(agy(screen), None, "{what}");
+        }
+        // Another provider's prompt is not read by this one's rules.
+        for kind in [SessionKind::Claude, SessionKind::Codex, SessionKind::Bash] {
+            assert_eq!(permission_on_screen(kind, &whole, 80, None), None);
+        }
+    }
+
+    /// Codex's approval, whose `No` row names Escape itself (T-2083).
+    #[test]
+    fn a_codex_approval_is_refused_by_the_escape_its_row_names() {
+        use super::tests::CODEX_APPROVAL;
+        use mesimon_backend_tmux::DenyKey;
+        let codex = |screen: &str| permission_on_screen(SessionKind::Codex, screen, 100, None);
+        let read = codex(CODEX_APPROVAL).unwrap();
+        assert_eq!(read.deny, DenyKey::Escape);
+        assert!(read.asks[0].contains("Would you like to run the following command?"));
+        assert!(read.asks.iter().any(|l| l.contains("MESIMON_REFUSED_WRITE")));
+        for (what, screen) in [
+            ("no key named", CODEX_APPROVAL.replace("differently (esc)", "differently")),
+            ("a plan", CODEX_APPROVAL.replace("Would you like to run", "Implement this plan")),
+            ("no `No`", CODEX_APPROVAL.replace("3. No, and tell", "3. Tell")),
+            ("another footer", CODEX_APPROVAL.replace("esc to cancel", "esc to go back")),
+            ("history", format!("{CODEX_APPROVAL}\n› Ask Codex to do anything\n")),
+        ] {
+            assert_eq!(codex(&screen), None, "{what}");
+        }
     }
 
     /// The command that sent the person to the terminal (T-1895's seat,

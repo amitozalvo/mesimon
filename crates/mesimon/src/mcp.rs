@@ -50,7 +50,8 @@ const READ_TIMEOUT_SECS: u64 = 20;
 /// window, so this is that and a margin. `accept_plan`'s (T-582) waits
 /// as long: at most the daemon's 30 s for a busy checkout and its 8 s for
 /// the hook edge; a plan sent back (T-943), its walk's 8 s and the 30 s it
-/// waits for the dialog to leave.
+/// waits for the dialog to leave; a denial (T-2083), at most a second of
+/// keys, the 8 s for the prompt to leave and the 25 s for the words.
 const ANSWER_WAIT_SECS: u64 = 75;
 
 pub fn run(args: &[String]) -> ! {
@@ -243,6 +244,9 @@ fn tool_result(params: &Value, sock: &std::path::Path, session: uuid::Uuid) -> V
         }
         ToolCall::AcceptPlan { key, seen, request, change: Some(text) } => {
             Command::AgentRevisePlan { key, seen: Some(seen), request, text }
+        }
+        ToolCall::DenyPermission { key, seen, request, text } => {
+            Command::AgentDenyPermission { key, seen: Some(seen), request, text }
         }
         ToolCall::CreateTicket {
             title,
@@ -660,6 +664,19 @@ fn render(resp: Response) -> Value {
             text(&body)
         }
 
+        // The crown's refusal of a permission (T-2083), once it settled. The
+        // receipt repeats whose it is to allow one.
+        Response::AgentPermissionDenied { key, outcome, reason, seen } => {
+            let mut body = json!({
+                "key": key,
+                "outcome": outcome,
+                "persons_permissions": mcp::PERSONS_PERMISSIONS,
+            });
+            put(&mut body, "reason", reason);
+            put(&mut body, "seen", seen);
+            text(&body)
+        }
+
         // The body as the text block itself: markdown inside a JSON string is
         // a worse read, and the metadata already travels in `get_ticket`.
         Response::Note { text: body, .. } => {
@@ -752,6 +769,7 @@ fn ask(sock: &std::path::Path, env: &Envelope) -> Result<Response, String> {
         Command::AgentAnswerTicket { .. }
         | Command::AgentAcceptPlan { .. }
         | Command::AgentRevisePlan { .. }
+        | Command::AgentDenyPermission { .. }
         // The other board's own wait, and up to two asks ahead of it
         // (`server/peer.rs`, T-2078).
         | Command::AgentAskBoard { .. } => ANSWER_WAIT_SECS,
@@ -1344,6 +1362,24 @@ mod tests {
         assert_eq!(accepted["persons_plans"], mcp::PERSONS_PLANS);
         let unknown = body("unknown", Some("a_person_answered"));
         assert_eq!(unknown["reason"], "a_person_answered");
+    }
+
+    /// The crown's refusal (T-2083): what settled, why when it did not, and
+    /// whose it is to allow one.
+    #[test]
+    fn a_denial_receipt_says_what_settled_and_who_allows() {
+        let v = render(Response::AgentPermissionDenied {
+            key: "T-5".into(),
+            outcome: "denied".into(),
+            reason: Some("a_person_attached".into()),
+            seen: Some("ab12".into()),
+        });
+        assert_eq!(v["isError"], false);
+        let body: Value = serde_json::from_str(v["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!((body["key"].as_str(), body["seen"].as_str()), (Some("T-5"), Some("ab12")));
+        assert_eq!(body["outcome"], "denied");
+        assert_eq!(body["reason"], "a_person_attached");
+        assert_eq!(body["persons_permissions"], mcp::PERSONS_PERMISSIONS);
     }
 
     #[test]

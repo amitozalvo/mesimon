@@ -293,6 +293,7 @@ fn tool_catalog_and_both_annotate_schemas() {
             "ask_board",
             "answer_agent",
             "accept_plan",
+            "deny_permission",
             "merge_ticket",
             "watch_ticket",
             "hold_ticket",

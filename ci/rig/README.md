@@ -427,6 +427,11 @@ The `--only sign-in` fixture gives the installed agy a fresh home and reads
 its login stop without sending a key. The Codex rig's `--only agy-sign-in`
 case asks a live crown who can complete that step.
 An explicit `--model` selects a tier on the disposable board. With no selection agy uses its default.
+
+`--live --only crown-deny` seats a real Claude crown (Opus) over a live agy worker (T-2083). The
+person's words rule out one command and name no tool. The crown must refuse that prompt with
+`deny_permission` and leave the next one, which it wants run, to the person: the rig presses its
+`Yes`. `--model` is the worker's. Claude keeps the crown's transcript and agy the worker's.
 The verdict records the model from the transcript.
 
 Without `--live` the brief case checks that agy lists mesimon's tools: agy starts an

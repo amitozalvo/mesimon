@@ -522,7 +522,7 @@ fn write_private(path: &Path, value: &Value) -> Result<(), String> {
 /// `crown_rules` on lead `AgySessionStart`s, `AgyTitle` conversation switches
 /// (`/clear`, `/resume`), crownings and daemon restarts, while keeping these
 /// core crown tools eager across in-conversation compactions.
-pub const CROWN_EAGER_TOOLS: [&str; 21] = [
+pub const CROWN_EAGER_TOOLS: [&str; 22] = [
     "get_ticket",
     "list_board",
     "read_note",
@@ -538,6 +538,7 @@ pub const CROWN_EAGER_TOOLS: [&str; 21] = [
     "ask_agent",
     "answer_agent",
     "accept_plan",
+    "deny_permission",
     "merge_ticket",
     "hold_ticket",
     "watch_ticket",

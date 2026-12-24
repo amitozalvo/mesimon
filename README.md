@@ -40,8 +40,9 @@ you answer it on its ticket. When one is done, `m` twice merges its branch.
 ## Or let one ticket run the board
 
 `ctrl-o` crowns a ticket. Its agent files tickets, starts agents on them, answers questions from
-the agents it started and is woken each time one finishes. Permissions and out-of-scope
-decisions wait for you, and what the crown asks you waits under **NEEDS YOU** on its ticket.
+the agents it started and is woken each time one finishes. When one of them asks for a permission,
+the crown can refuse it and say what to do instead. Only you can allow one. Out-of-scope decisions
+wait for you too, and what the crown asks you waits under **NEEDS YOU** on its ticket.
 
 ![A ticket in a CROWN column of its own, under TODO, is crowned with ctrl-o and started. Its agent starts agents on two other tickets, a bolt running to each card, and its own card lights with a question, still in its column](assets/demo/crown.gif)
 

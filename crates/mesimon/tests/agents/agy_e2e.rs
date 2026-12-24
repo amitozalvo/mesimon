@@ -4124,41 +4124,105 @@ fn a_crown_answers_agy_questions_and_never_approvals() {
         *s == SessionState::Running
     });
 
-    // 3. Permission stop (`run_command`) is never the crown's to answer.
+    // 3. A permission is told to the crown and never its to allow: no tool
+    // of its answers one, and `deny_permission` refuses it with words that
+    // the worker goes on with (T-2083). Escape where agy takes it.
+    let stopped = SessionState::RequiresAction { reason: Reason::Permission };
     bed.cue_dialog(serde_json::json!({
         "id": "crown-perm-1",
         "name": "run_command",
         "args": { "CommandLine": "cargo publish" },
     }));
-    c.await_state(worker_id, "worker asking permission", |s| {
-        *s == SessionState::RequiresAction { reason: Reason::Permission }
-    });
-    let Response::AgentTicket { ticket: view } = c.send(
-        crown.clone(),
-        Command::AgentReadTicket { key: worker_key.clone(), full: false, plan: false },
-    ) else {
-        panic!("crown read permission")
+    c.await_state(worker_id, "worker asking permission", |s| *s == stopped);
+    let read_permission = |c: &mut TestClient| {
+        let mut found = None;
+        wait_until(Duration::from_secs(10), "the prompt's request", || {
+            let view = c.agent_read(crown_session, &worker_key).unwrap();
+            let Some(needs) = view.needs_you else { return false };
+            let Some(request) = needs.request else { return false };
+            assert_eq!(needs.reason, "permission");
+            found = Some((view.seen, request, needs.permission.expect("what it asks")));
+            true
+        });
+        found.unwrap()
     };
-    let needs = view.needs_you.expect("needs_you on permission");
-    assert_eq!(needs.reason, "permission");
-    assert!(needs.request.is_none(), "no crown request id on a permission stop");
-    let request = c.dialog(&worker_key, "crown-perm-1");
+    let (seen, request, asks) = read_permission(&mut c);
+    assert_eq!(asks.tool.as_deref(), Some("run_command"));
+    assert_eq!(asks.command.as_deref(), Some("cargo publish"));
+    assert!(asks.prompt.iter().any(|l| l.contains("Run this command?")), "{:?}", asks.prompt);
+    assert!(asks.prompt.iter().all(|l| !l.contains("Yes")), "{:?}", asks.prompt);
     let refused = c.send(
-        crown,
+        crown.clone(),
         Command::AgentAnswerTicket {
-            key: worker_key,
-            seen: view.seen,
-            request,
+            key: worker_key.clone(),
+            seen: seen.clone(),
+            request: request.clone(),
             index: Some(0),
             text: None,
             answers: None,
         },
     );
     err_containing(refused, "permission");
+    let deny = |c: &mut TestClient, seen: Option<String>, request: String, text: &str| {
+        c.send(
+            crown.clone(),
+            Command::AgentDenyPermission {
+                key: worker_key.clone(),
+                seen,
+                request,
+                text: text.into(),
+            },
+        )
+    };
+    let words = "Do not publish. Run the dry run instead.";
+    let reply = deny(&mut c, seen.clone(), request.clone(), words);
+    assert!(
+        matches!(&reply, Response::AgentPermissionDenied { outcome, reason: None, .. }
+            if outcome == "redirected"),
+        "{reply:?}"
+    );
+    assert_eq!(bed.prompts().last().map(|(_, p)| p.as_str()), Some(words));
+    c.await_state(worker_id, "going on with the words", |s| *s == SessionState::Running);
+
+    // An edit's prompt ignores Escape: the cursor walks to its `No`, past a
+    // `Yes` that would turn approvals off.
+    bed.cue_dialog(serde_json::json!({
+        "id": "crown-perm-2",
+        "name": "replace_file_content",
+        "auto_mode_choice": true,
+        "interrupts": true,
+        "args": { "TargetFile": "/tmp/work/lib.rs" },
+    }));
+    c.await_state(worker_id, "worker asking to edit", |s| *s == stopped);
+    let old = deny(&mut c, seen, request, "Stop.");
+    err_containing(old, "read");
+    let (seen, request, asks) = read_permission(&mut c);
+    assert_eq!(asks.path.as_deref(), Some("/tmp/work/lib.rs"));
+    let words = "Leave lib.rs as it is and say why it needed a change.";
+    let reply = deny(&mut c, seen, request, words);
+    assert!(
+        matches!(&reply, Response::AgentPermissionDenied { outcome, reason: None, .. }
+            if outcome == "redirected"),
+        "{reply:?}"
+    );
+    assert_eq!(bed.prompts().last().map(|(_, p)| p.as_str()), Some(words));
+    let keys: Vec<serde_json::Value> = bed.jsonl("agy-dialog-keys.jsonl");
+    let keys_of = |id: &str| -> Vec<String> {
+        let of = keys.iter().filter(|k| k["id"] == id);
+        of.map(|k| k["key"].as_str().unwrap().to_string()).collect()
+    };
+    assert_eq!(keys_of("crown-perm-1"), ["esc"]);
+    assert_eq!(keys_of("crown-perm-2"), ["down", "down", "enter"]);
+    let chosen: Vec<serde_json::Value> = (bed.decisions().into_iter())
+        .filter(|d| d["id"].as_str().unwrap().starts_with("crown-perm"))
+        .map(|d| d["choice"].clone())
+        .collect();
+    assert_eq!(chosen, ["esc", "No, reject this change"]);
 
     let decisions: Vec<(String, serde_json::Value)> = bed
         .decisions()
         .into_iter()
+        .filter(|v| v["id"].as_str().unwrap().starts_with("crown-q"))
         .map(|v| (v["id"].as_str().unwrap().to_string(), v["answers"].clone()))
         .collect();
     assert_eq!(

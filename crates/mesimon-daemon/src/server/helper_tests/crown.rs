@@ -828,3 +828,232 @@ fn an_agy_helpers_plan_feedback_reaches_the_helper() {
     wait(&c, 0, "Split it");
     assert!(!screen(&c, 1).contains("Split it"));
 }
+
+/// A live pane under the worker's session name that nobody watches: with no
+/// tmux to ask, a person is taken to be there.
+fn seat_pane(c: &mut Crowned, id: uuid::Uuid) {
+    let sid = c.b.d.board.session(id).unwrap().sid16();
+    let dir = c.b.d.paths.state_dir.clone();
+    let pane = c.b.d.backend.spawn(&sid, &dir, &["sleep".into(), "30".into()]).unwrap();
+    c.b.d.board.sessions.iter_mut().find(|s| s.id == id).unwrap().pane_key = Some(pane);
+}
+
+/// A Claude worker of the crown's stopped on a permission, its hook held
+/// open: the end `mesimon approve` reads.
+fn permission_hook(c: &mut Crowned, id: uuid::Uuid, command: &str) -> UnixStream {
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    let conversation = c.b.d.board.session(id).unwrap().claude_session_id.unwrap_or(id);
+    let stopped = SessionState::RequiresAction { reason: Reason::Permission };
+    let rec = c.b.d.board.sessions.iter_mut().find(|s| s.id == id).unwrap();
+    rec.set_state(stopped);
+    c.b.d.control_permission_wait(
+        HookFrame {
+            session: id.to_string(),
+            event: "RemotePermission".into(),
+            reason: None,
+            pane: None,
+            road: mesimon_core::road::Road::Hooks,
+            payload: serde_json::json!({
+                "hook_event_name": "PermissionRequest", "session_id": conversation.to_string(),
+                "tool_name": "Bash", "tool_input": { "command": command, "description": "Push it" },
+            }),
+        },
+        theirs,
+    );
+    ours.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+    ours
+}
+
+fn read_all(mut stream: UnixStream) -> String {
+    let mut said = String::new();
+    let _ = std::io::Read::read_to_string(&mut stream, &mut said);
+    said
+}
+
+fn deny(c: &mut Crowned, request: &str, text: &str) -> Response {
+    let seen = c.seen();
+    c.b.d.handle_agent(
+        c.me,
+        Command::AgentDenyPermission {
+            key: "T-2".into(),
+            seen: Some(seen),
+            request: request.into(),
+            text: text.into(),
+        },
+    )
+}
+
+/// T-2083: the crown reads what its worker's permission asks and refuses it
+/// with words, with no phone paired. The hook is told a deny and nothing
+/// else, once, and the prompt answers to no second call.
+#[test]
+fn the_crown_refuses_its_worker_s_permission_with_words() {
+    let mut c = Crowned::new("crown-deny");
+    let worker = c.b.seat;
+    let hook = permission_hook(&mut c, worker, "git push --force");
+    let unseen = c.read(c.b.worker).needs_you.unwrap().request.unwrap();
+    let watched = message(deny(&mut c, &unseen, "Open a PR."));
+    assert!(watched.contains("a person has T-2's agent's pane open"), "{watched}");
+    seat_pane(&mut c, worker);
+    assert!(!c.b.d.control_draws_permission(worker), "no phone is shown the crown's wait");
+    let ticket = c.b.worker;
+    let needs = c.read(ticket).needs_you.unwrap();
+    assert_eq!(needs.reason, "permission");
+    let asks = needs.permission.unwrap();
+    assert_eq!(asks.tool.as_deref(), Some("Bash"));
+    assert_eq!(asks.command.as_deref(), Some("git push --force"));
+    assert_eq!(asks.summary.as_deref(), Some("Push it"));
+    let request = needs.request.unwrap();
+
+    for (text, why) in [
+        ("  \n ", "needs text"),
+        ("/clear", "a leading / or !"),
+        ("!rm x", "a leading / or !"),
+        (&"x".repeat(5000), "at most"),
+    ] {
+        let refused = message(deny(&mut c, &request, text));
+        assert!(refused.contains(why), "{refused}");
+    }
+    let stale = message(deny(&mut c, "permission:0-0", "Open a PR."));
+    assert!(stale.contains("read get_ticket again"), "{stale}");
+    assert!(c.b.d.crown_denials.is_empty(), "nothing went out");
+
+    let answer = no_err(deny(&mut c, &request, "Do not push.\u{1b} Commit, then stop."));
+    let Response::AgentPermissionDenied { outcome, .. } = answer else { panic!("{answer:?}") };
+    assert_eq!(outcome, "awaiting_delivery");
+    let said: serde_json::Value = serde_json::from_str(&read_all(hook)).unwrap();
+    assert_eq!(said, serde_json::json!({ "deny_with": "Do not push. Commit, then stop." }));
+    let twice = message(deny(&mut c, &request, "Again."));
+    assert!(twice.contains("already on its way"), "{twice}");
+
+    // The turn that reads it is the crown's, and the receipt settles when
+    // the prompt leaves.
+    let seat = SeatKey::primary(ticket);
+    assert_eq!(c.b.d.turn_asks.get(seat), Some(&TurnAsk::Crown(c.b.crown)));
+    let (tx, rx) = channel();
+    assert!(c.b.d.crown_denial_park_reply(worker, tx).is_none());
+    assert!(!c.b.d.drive_crown_denials(), "the prompt still stands");
+    let rec = c.b.d.board.sessions.iter_mut().find(|s| s.id == worker).unwrap();
+    rec.set_state(SessionState::Running);
+    assert!(c.b.d.drive_crown_denials());
+    assert!(rx.try_recv().is_ok(), "the call is answered");
+    let detail = c.b.d.board.session(worker).unwrap().detail.clone().unwrap();
+    assert_eq!(detail, "permission denied by T-1: Do not push. Commit, then stop.");
+    c.b.d.feed.flush().unwrap();
+    let feed = std::fs::read_to_string(c.b.d.paths.activity_log()).unwrap();
+    let line = feed.lines().find(|l| l.contains(r#""cmd":"deny_permission""#)).unwrap();
+    assert!(line.contains(r#""outcome":"redirected""#), "{line}");
+}
+
+/// Whose permission it is: a person's agent's, the crown's own, any other
+/// stop and any other session's call are refused, and the hook hears nothing.
+#[test]
+fn a_permission_that_is_not_the_crown_s_is_refused_and_nothing_is_said() {
+    let mut c = Crowned::new("crown-deny-whose");
+    let (worker, ticket) = (c.b.seat, c.b.worker);
+    seat_pane(&mut c, worker);
+    let hook = permission_hook(&mut c, worker, "touch x");
+    let request = c.read(ticket).needs_you.unwrap().request.unwrap();
+
+    // Another ticket's agent, not crowned.
+    let seen = c.seen();
+    let call = |key: &str, seen: Option<String>| Command::AgentDenyPermission {
+        key: key.into(),
+        seen,
+        request: request.clone(),
+        text: "Stop.".into(),
+    };
+    let other = message(c.b.d.handle_agent(worker, call("T-1", Some(seen.clone()))));
+    assert!(other.contains("crown"), "{other}");
+    let own = message(c.b.d.handle_agent(c.me, call("T-1", Some(seen))));
+    assert!(own.contains("T-1"), "{own}");
+    let unread = message(c.b.d.handle_agent(c.me, call("T-2", None)));
+    assert!(unread.contains("seen is required"), "{unread}");
+
+    for state in [
+        SessionState::RequiresAction { reason: Reason::Secret },
+        SessionState::RequiresAction { reason: Reason::Elicitation },
+        SessionState::RequiresAction { reason: Reason::Auth },
+        SessionState::RequiresAction { reason: Reason::Question },
+        SessionState::Running,
+    ] {
+        let rec = c.b.d.board.sessions.iter_mut().find(|s| s.id == worker).unwrap();
+        rec.set_state(state.clone());
+        let refused = message(deny(&mut c, &request, "Stop."));
+        assert!(refused.contains("not"), "{state:?}: {refused}");
+        assert!(c.read(ticket).needs_you.is_none_or(|n| n.permission.is_none()), "{state:?}");
+    }
+    let rec = c.b.d.board.sessions.iter_mut().find(|s| s.id == worker).unwrap();
+    rec.set_state(SessionState::RequiresAction { reason: Reason::Permission });
+    c.by_person(worker);
+    let theirs = message(deny(&mut c, &request, "Stop."));
+    assert!(theirs.contains("a person started T-2"), "{theirs}");
+    assert_eq!(c.read(ticket).needs_you.unwrap().request, None, "nor is it shown one");
+    assert!(c.b.d.crown_denials.is_empty());
+    drop(c);
+    assert_eq!(read_all(hook), "", "no decision: the prompt stays the person's");
+}
+
+/// The person's answer wins: the prompt they answered, and the one that
+/// replaced it, answer to no handle the crown read before.
+#[test]
+fn a_person_s_answer_beats_the_crown_s_denial() {
+    let mut c = Crowned::new("crown-deny-race");
+    let (worker, ticket) = (c.b.seat, c.b.worker);
+    seat_pane(&mut c, worker);
+    let first = permission_hook(&mut c, worker, "touch x");
+    let request = c.read(ticket).needs_you.unwrap().request.unwrap();
+    let again = c.read(ticket).needs_you.unwrap().request.unwrap();
+    assert_eq!(request, again, "one prompt, one handle");
+    // Answered in the pane, and the next call asks the same thing.
+    let second = permission_hook(&mut c, worker, "touch x");
+    assert_eq!(read_all(first), "", "the wait it replaced says nothing");
+    let refused = message(deny(&mut c, &request, "Stop."));
+    assert!(refused.contains("permission changed"), "{refused}");
+    // Its process gone, the prompt is the pane's alone.
+    let request = c.read(ticket).needs_you.unwrap().request.unwrap();
+    drop(second);
+    let gone = message(deny(&mut c, &request, "Stop."));
+    assert!(gone.contains("no longer waiting"), "{gone}");
+    assert!(c.b.d.crown_denials.is_empty());
+}
+
+/// The crown is woken for its worker's permission and for the one that
+/// replaces it with no state edge between them, and never told of one the
+/// person answered before the sentence went.
+#[test]
+fn a_permission_wakes_the_crown_and_one_already_answered_does_not() {
+    let mut c = Crowned::new("crown-deny-wake");
+    let (worker, ticket) = (c.b.seat, c.b.worker);
+    let busy = |c: &mut Crowned, state| {
+        let me = c.me;
+        c.b.d.board.sessions.iter_mut().find(|s| s.id == me).unwrap().set_state(state);
+    };
+    busy(&mut c, SessionState::Running);
+    let _first = permission_hook(&mut c, worker, "touch x");
+    let seat = SeatKey::primary(ticket);
+    c.b.d.hear_permissions();
+    assert!(c.b.d.crown_wakes.is_empty(), "the edge wakes for the first");
+    assert!(!c.b.d.hear_permissions(), "and a second look is no news");
+    let _second = permission_hook(&mut c, worker, "touch y");
+    assert!(c.b.d.hear_permissions());
+    let news = c.b.d.crown_wake_news();
+    assert!(news.contains("T-2 stops on a permission prompt"), "{news}");
+    assert!(!news.contains("touch"), "never the command: {news}");
+
+    // The ledger carries it past a build that cannot read it.
+    c.b.d.persist_crown();
+    let text = std::fs::read_to_string(c.b.d.paths.crown_file()).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(json["schema_version"], crownledger::CROWN_SCHEMA);
+
+    let rec = c.b.d.board.sessions.iter_mut().find(|s| s.id == worker).unwrap();
+    rec.set_state(SessionState::Running);
+    c.b.d.drain_crown_wakes(None);
+    assert!(c.b.d.crown_wakes.is_empty(), "answered: nothing left to say");
+
+    // A person's agent is the person's news.
+    c.by_person(worker);
+    c.b.d.note_crown_wake(seat, crownwake::WakeCause::Permission, None, None);
+    assert!(c.b.d.crown_wakes.is_empty());
+}

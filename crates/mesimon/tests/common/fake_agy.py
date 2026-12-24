@@ -722,6 +722,13 @@ def main():
                     "choice": chosen,
                 })
                 st["tool_dialog"] = None
+                # 1.6.4 ends the turn on a `No`, as on an Escape (T-2083).
+                if td.get("interrupts") and chosen.startswith("No"):
+                    st["working"] = False
+                    st["footer"] = "? for shortcuts"
+                    paint()
+                    report(lead_idle())
+                    return
                 paint()
                 report("working")
             elif token == "esc" and not td["esc_disabled"]:
@@ -1008,6 +1015,7 @@ def main():
                             report("working")
                             report("working")
                         st["tool_dialog"] = build_confirm_dialog(spec)
+                        st["tool_dialog"]["interrupts"] = spec.get("interrupts", False)
                         paint()
                         report("tool_use", pending=True)
                     continue

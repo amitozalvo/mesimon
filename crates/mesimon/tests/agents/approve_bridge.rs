@@ -87,3 +87,25 @@ fn a_phone_s_answer_is_printed_as_the_dialog_s_decision() {
     let out: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(out["hookSpecificOutput"]["decision"]["behavior"], "allow");
 }
+
+/// T-2083: the crown's refusal is a deny with its words, whole past the old
+/// 128-byte read, and no spelling of that shape is an allow.
+#[test]
+fn a_crown_s_refusal_is_printed_as_a_deny_with_its_words() {
+    let words = "Leave main alone; run cargo test -p core instead. ".repeat(8);
+    let sent = serde_json::json!({ "deny_with": words }).to_string();
+    let (code, out) = approve("denied", &["--hold", "5", "--renew"], move |mut stream, _| {
+        stream.write_all(sent.as_bytes()).unwrap();
+    });
+    assert_eq!(code, 0);
+    let out: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let decision = &out["hookSpecificOutput"]["decision"];
+    assert_eq!(decision["behavior"], "deny");
+    assert_eq!(decision["message"], words.as_str());
+
+    let odd = r#"{"deny_with":"x","behavior":"allow"}"#;
+    let (code, out) = approve("odd", &["--hold", "5", "--renew"], move |mut stream, _| {
+        stream.write_all(odd.as_bytes()).unwrap();
+    });
+    assert_eq!((code, out.as_str()), (0, ""), "an unknown shape is no decision");
+}

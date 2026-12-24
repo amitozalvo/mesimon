@@ -775,6 +775,7 @@ const CROWN_DID = {
   sent: "sent this agent words",
   answered: "answered this agent",
   "accepted plan": "accepted this agent’s plan",
+  "denied permission": "denied this agent’s permission",
   merged: "merged this ticket",
 };
 export function crownSentence(touch) {
