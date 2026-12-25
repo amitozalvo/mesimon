@@ -38,6 +38,13 @@ open, and every capture shows that, in this folder or outside it. When someone d
 `MESIMON_DEMO_PEEK_ALL=1` in front of a `reddit` or `prs` line is the opt-in; any other take
 refuses it.
 
+**Choose a still by its spinner.** One frame can catch the working spinner on a shape that does
+not read as turning. For a still with a working agent in it, capture a short burst (16 frames
+0.1 s apart is enough) and choose the frame by the spinner's phase, looking at it about 780 px
+wide, as a feed shows it. Take a bent corner, `⠼` or `⠧` first, then `⠹` or `⠏`; never a
+straight line (`⠸`, `⠇`) or a thin hook (`⠋`, `⠙`, `⠴`, `⠦`). Agents already running turn in
+step, and one just starting turns slower: never fake a difference.
+
 The two Remote Control pictures, `remote.png` (the Inbox with a permission on its card)
 and `remote-conversation.png` (a ticket's chat with a raised hand and its two choices), are not tapes:
 they are the real Remote Control page, driven on its own UX-test fixture with a seeded board,

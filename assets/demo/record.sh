@@ -30,6 +30,9 @@
 # a take shows that. When it was asked for, on a Reddit take:
 #
 #   MESIMON_DEMO_PEEK_ALL=1 assets/demo/record.sh reddit
+#
+# A still with a working agent in it is chosen from a burst, by the shape its
+# spinner is on: README.md beside this file says which.
 set -eu
 
 HERE=$(cd "$(dirname "$0")" && pwd)
