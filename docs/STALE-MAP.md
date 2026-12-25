@@ -72006,3 +72006,22 @@ road. A Claude Code that stops writing the record puts this road back on the 30 
   `a_phone_restarts_the_board_onto_its_binary_e2e`,
   `a_merge_while_the_daemon_is_down_wakes_the_crown_after_the_restart` and
   `a_worker_s_unwritten_dialog_outlives_a_restart_and_a_second` passed alone.
+
+## Opus 5.6 and Sonnet 5.6 have their own prices, and an unknown version has none (T-2089, 2026-12-26)
+
+`claude-opus-5-6` had no row in `core::cost::PRICES` and was priced as `claude-opus-5` ($5 in, $0.50
+cache read, $25 out), `claude-sonnet-5-6` as `claude-sonnet-5` ($0.20 cache read). Anthropic's page,
+read 2026-12-26: Opus 5.6 is $4 in, $5 and $8 cache writes (5 m, 1 h), $0.20 cache read, $20 out;
+Sonnet 5.6 is $2, $2.50, $4, $0.10, $10. Both are the 5.5 rates, and fast mode doubles them.
+
+**What changed.** Both have rows. A Claude id now matches a row only when what follows it is no other
+version (`matches_claude_id`): a part that starts with a digit must be an eight-digit date. Dates,
+Bedrock's and Vertex's spellings and agy's words (`-high`, `-thinking`) still read through.
+`claude-opus-5-9` is unpriced, as the module says of a model it does not know, where it was priced as
+Opus 5. Sonnet 4.5 and 4.6, and the `-4-0` ids, were priced only by that fallback: they have rows.
+
+The ledger keeps tokens by hour and model and prices them when read, so past hours are corrected by
+the daemon's restart, with nothing to migrate.
+
+**Left alone.** `context.rs` reads its windows with `matches_id`, fallback included: a new version of
+a 1M model reads as 1M, and Opus 5.6 and Sonnet 5.6 do.

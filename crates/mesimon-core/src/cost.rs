@@ -75,10 +75,10 @@ const fn priced(input: f64, read: f64, output: f64) -> Price {
 
 /// Anthropic's list prices (platform.claude.com/docs/en/about-claude/pricing,
 /// read 2026-10-01; Fable 5.2, Mythos 5.2, Haiku 5.5 and Sonnet 5.5's cache
-/// hits read 2026-11-21),
-/// longest id first so `claude-opus-5-5` is not read as `claude-opus-5`. A
-/// transcript's model id may carry a date suffix, which the prefix match
-/// ignores. Haiku 5.5's rates are its prompts up to 100,000 tokens: a longer
+/// hits read 2026-11-21; Opus 5.6 and Sonnet 5.6 read 2026-12-26). Every
+/// version has a row of its own: a transcript's model id may carry a date or
+/// a word after it, which [`matches_claude_id`] reads through, and a version
+/// with no row is unpriced, never its major's price. Haiku 5.5's rates are its prompts up to 100,000 tokens: a longer
 /// request's higher rates are not reconstructed from hourly totals.
 const PRICES: &[(&str, Price)] = &[
     ("claude-fable-5-2", priced(8.0, 0.20, 40.0)),
@@ -87,6 +87,7 @@ const PRICES: &[(&str, Price)] = &[
     ("claude-mythos-5-1", priced(10.0, 0.25, 50.0)),
     ("claude-fable-5", priced(10.0, 1.0, 50.0)),
     ("claude-mythos-5", priced(10.0, 1.0, 50.0)),
+    ("claude-opus-5-6", priced(4.0, 0.20, 20.0)),
     ("claude-opus-5-5", priced(4.0, 0.20, 20.0)),
     ("claude-opus-5", priced(5.0, 0.50, 25.0)),
     ("claude-opus-4-8", priced(5.0, 0.50, 25.0)),
@@ -94,9 +95,14 @@ const PRICES: &[(&str, Price)] = &[
     ("claude-opus-4-6", priced(5.0, 0.50, 25.0)),
     ("claude-opus-4-5", priced(5.0, 0.50, 25.0)),
     ("claude-opus-4-1", priced(15.0, 1.50, 75.0)),
+    ("claude-opus-4-0", priced(15.0, 1.50, 75.0)),
     ("claude-opus-4", priced(15.0, 1.50, 75.0)),
+    ("claude-sonnet-5-6", priced(2.0, 0.10, 10.0)),
     ("claude-sonnet-5-5", priced(2.0, 0.10, 10.0)),
     ("claude-sonnet-5", priced(2.0, 0.20, 10.0)),
+    ("claude-sonnet-4-6", priced(3.0, 0.30, 15.0)),
+    ("claude-sonnet-4-5", priced(3.0, 0.30, 15.0)),
+    ("claude-sonnet-4-0", priced(3.0, 0.30, 15.0)),
     ("claude-sonnet-4", priced(3.0, 0.30, 15.0)),
     ("claude-haiku-5-5", priced(0.10, 0.01, 0.50)),
     ("claude-haiku-4-5", priced(1.0, 0.10, 5.0)),
@@ -197,7 +203,7 @@ pub fn price_at(model: &str, at_ms: u64) -> Option<Price> {
         Price { input, read, output, write_5m: input * 1.25, write_1h: input * 1.25 }
     } else {
         let base = claude_base(base);
-        PRICES.iter().find(|(id, _)| matches_id(base, id)).map(|(_, price)| *price)?
+        PRICES.iter().find(|(id, _)| matches_claude_id(base, id)).map(|(_, price)| *price)?
     };
     let k = if fast { 2.0 } else { 1.0 };
     Some(Price {
@@ -209,9 +215,6 @@ pub fn price_at(model: &str, at_ms: u64) -> Option<Price> {
     })
 }
 
-/// `id` exactly, or `id` followed by a `-` and more (a version or a date);
-/// `claude-opus-4` matches `claude-opus-4-20250514` but `claude-opus-5`
-/// does not match `claude-opus-5-5` (the longer id sorts first and wins).
 /// A Claude model id read through its platform's spelling: a Bedrock
 /// `anthropic.` prefix and a Vertex `@date` suffix are dropped.
 pub(crate) fn claude_base(model: &str) -> &str {
@@ -219,8 +222,22 @@ pub(crate) fn claude_base(model: &str) -> &str {
     base.split('@').next().unwrap_or(base)
 }
 
+/// `id` exactly, or `id` followed by a `-` and more (a version, a date, an
+/// effort): a table read this way puts the longer id first.
 pub(crate) fn matches_id(model: &str, id: &str) -> bool {
     model == id || model.strip_prefix(id).is_some_and(|rest| rest.starts_with('-'))
+}
+
+/// [`matches_id`], and what follows is not another version: a part that
+/// starts with a digit is an eight-digit date or a different model.
+/// `claude-opus-5` matches `claude-opus-5-20250514` and
+/// `claude-opus-5-high`, never `claude-opus-5-9`.
+fn matches_claude_id(model: &str, id: &str) -> bool {
+    matches_id(model, id) && {
+        let part = model[id.len()..].split('-').nth(1).unwrap_or("");
+        !part.starts_with(|c: char| c.is_ascii_digit())
+            || (part.len() == 8 && part.bytes().all(|b| b.is_ascii_digit()))
+    }
 }
 
 fn matches_openai_id(model: &str, id: &str) -> bool {
@@ -842,6 +859,53 @@ mod tests {
         assert_eq!(price("claude-opus-5-5:fast").unwrap().output, 40.0, "fast bills double");
         assert_eq!(price("unknown-model"), None);
         assert_eq!(price("claude-opus-55"), None, "a prefix is not an id");
+    }
+
+    /// T-2089: Opus 5.6 and Sonnet 5.6 were priced as Opus 5 and Sonnet 5,
+    /// their cache reads 2.5 and 2 times over.
+    #[test]
+    fn a_claude_version_is_priced_by_its_own_row_or_not_at_all() {
+        let rates = |m: &str| price(m).map(|p| (p.input, p.write_5m, p.write_1h, p.read, p.output));
+        let opus_5 = Some((5.0, 6.25, 10.0, 0.50, 25.0));
+        let opus_5_5 = Some((4.0, 5.0, 8.0, 0.20, 20.0));
+        let sonnet_5 = Some((2.0, 2.5, 4.0, 0.20, 10.0));
+        let sonnet_5_5 = Some((2.0, 2.5, 4.0, 0.10, 10.0));
+        let sonnet_4 = Some((3.0, 3.75, 6.0, 0.30, 15.0));
+        for (model, want) in [
+            ("claude-opus-5-6", opus_5_5),
+            ("claude-opus-5-5", opus_5_5),
+            ("claude-opus-5", opus_5),
+            ("claude-sonnet-5-6", sonnet_5_5),
+            ("claude-sonnet-5-5", sonnet_5_5),
+            ("claude-sonnet-5", sonnet_5),
+            ("claude-sonnet-4-6", sonnet_4),
+            ("claude-sonnet-4-5", sonnet_4),
+            ("claude-sonnet-4-0", sonnet_4),
+            ("claude-sonnet-4", sonnet_4),
+        ] {
+            assert_eq!(rates(model), want, "{model}");
+            for same in ["-20261101", "@20261101", "-20261101-v1:0", "-high", "-thinking"] {
+                assert_eq!(rates(&format!("{model}{same}")), want, "{model}{same}");
+            }
+            assert_eq!(rates(&format!("anthropic.{model}")), want, "anthropic.{model}");
+        }
+        assert_eq!(rates("claude-opus-5-6:fast"), Some((8.0, 10.0, 16.0, 0.40, 40.0)));
+        for unknown in [
+            "claude-opus-5-9",
+            "claude-opus-5-9-20270301",
+            "claude-opus-5-9-high",
+            "claude-opus-5-9:fast",
+            "claude-opus-5-10",
+            "claude-opus-5-6-1",
+            "claude-sonnet-5-9",
+            "claude-fable-5-9",
+            "claude-mythos-5-9",
+            "claude-haiku-5-9",
+            "claude-opus-4-9",
+            "claude-sonnet-4-9",
+        ] {
+            assert_eq!(price(unknown), None, "{unknown}");
+        }
     }
 
     #[test]
