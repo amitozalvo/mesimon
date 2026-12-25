@@ -9592,7 +9592,12 @@ async function keptFlow(browser, engineName, size, viewport) {
         }),
     );
     networkDown = true;
-    await page.evaluate(() => localStorage.setItem("fixture-relay-down", "1"));
+    // The relay's own page asked for, as Settings' "Load the new version"
+    // does (T-2087): any other opening is the saved copy's (`savedFlow`).
+    await page.evaluate(async () => {
+      localStorage.setItem("fixture-relay-down", "1");
+      await caches.open("mesophon-ask-relay");
+    });
     await page.reload();
     await until(page, () => document.documentElement.dataset.page === "kept");
     // The list, from memory, with no ticket open (T-742).
@@ -9696,20 +9701,111 @@ async function keptFlow(browser, engineName, size, viewport) {
   }
 }
 
+// The page opens from its saved copy (T-2087): at once, whatever the network
+// does, and connects as the relay's own page does. With the relay out of
+// reach, and with no signal, it is the remembered board, says so, seals a new
+// ticket here, and goes live in the same document when the relay is back.
+async function savedFlow(browser, engineName, size, viewport) {
+  const context = await browser.newContext({ viewport, colorScheme: "dark", reducedMotion: "reduce" });
+  await context.addInitScript(fixture);
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (error) => /due to access control checks/.test(String(error)) || errors.push(String(error)));
+  const link = (word) => until(page, (word) => document.querySelector("#shell")?.dataset.link === word, word);
+  // A new opening: how long until the board is drawn, from its own start.
+  const opened = async () => {
+    await page.reload();
+    await page.locator('.ticket[data-id="ticket-0"]').waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.page), "saved");
+    await page.evaluate(() => (window.sameDocument = true));
+    return page.evaluate(() => performance.now());
+  };
+  try {
+    await page.goto(origin);
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.page), undefined, "the first opening is the relay's");
+    await pairPage(page);
+    await page.locator('.ticket[data-id="ticket-0"]').waitFor();
+    await until(page, async () => {
+      if (!navigator.serviceWorker.controller) return false;
+      for (const name of await caches.keys())
+        if (name.startsWith("mesophon-page-") && (await caches.match("./.build", { cacheName: name }))) return true;
+      return false;
+    });
+    await until(page, () => new Promise((resolve) => {
+      const open = indexedDB.open("mesophon", 1);
+      open.onsuccess = () => {
+        const get = open.result.transaction("device").objectStore("device").get("board:board-a");
+        get.onsuccess = () => resolve(!!get.result?.snapshot);
+      };
+    }));
+    // Online: live at once, over the one socket, naming the build it runs.
+    await opened();
+    await link("live");
+    assert.equal(await page.evaluate(() => fixture.sockets.filter((s) => s.channel && s.readyState === 1).length), 1);
+    await page.locator("#settings-mode:visible, #settings:visible").first().click();
+    assert.equal((await page.locator("#build .set-value").textContent()).trim(), "0.1.0-fixture · f1e2d3c4");
+    // The relay out of reach.
+    networkDown = true;
+    await page.evaluate(() => localStorage.setItem("fixture-relay-down", "1"));
+    const ms = await opened();
+    assert(ms < 4000, `opened in ${ms} ms, waiting for no network`);
+    await link("relay");
+    assert.equal(await page.locator("#link-pill .pill-word").textContent(), "Relay unreachable");
+    assert(await page.locator(".chip.chip-quiet", { hasText: /^As of / }).first().isVisible(), "the Inbox says when it was read");
+    await page.screenshot({ path: path.join(output, `${engineName}-${size}-saved-unreachable.png`) });
+    await page.locator(size === "desktop" ? "#new-ticket" : "#new-ticket-fab").click();
+    await page.locator("#new-title").fill("Written with no relay");
+    await page.locator("#send-ticket").click();
+    await page.locator("#new-ticket-sheet").waitFor({ state: "hidden" });
+    await page.evaluate(() => document.querySelector('.side-nav button[data-mode="sent"]').click());
+    await page.locator('.sent-item[data-status="local"]').filter({ hasText: "Written with no relay" }).waitFor();
+    // Back: the same document goes live by itself and hands its ticket over.
+    networkDown = false;
+    await page.evaluate(() => {
+      localStorage.removeItem("fixture-relay-down");
+      fixture.relayDown = false;
+    });
+    await link("live");
+    await page.locator('.sent-item[data-status="landed"]').filter({ hasText: "Written with no relay" }).waitFor();
+    assert(await page.evaluate(() => window.sameDocument), "nothing was reloaded");
+    // No signal at all (Playwright's WebKit opens no page while offline).
+    if (engineName === "chromium") {
+      await context.setOffline(true);
+      const offline = await opened();
+      assert(offline < 4000, `opened offline in ${offline} ms`);
+      await link("nonet");
+      assert.equal(await page.locator("#link-pill .pill-word").textContent(), "No connection");
+      await context.setOffline(false);
+      await link("live");
+      assert(await page.evaluate(() => window.sameDocument));
+    }
+    assert.deepEqual(errors, []);
+    console.log(`${engineName} ${size}: the saved page opens at once online, with no relay and with no signal, and goes live in place passed`);
+  } catch (error) {
+    await page.screenshot({ path: path.join(output, `${engineName}-${size}-saved-failure.png`) });
+    throw error;
+  } finally {
+    networkDown = false;
+    await context.close();
+  }
+}
+
 // A release reaches a phone that already has the page (T-1864). The relay
 // says only Last-Modified, which lets a browser keep a file it fetched for a
 // tenth of that file's age without asking; the old build's files are ten
 // days old here, so a day. The next opening after a release, in a new tab
-// as from the home screen, runs the new page and the new modules, and the
-// copy kept for no signal becomes the new build too. A phone still running
-// the worker from before this fix takes the new worker on that opening and
-// runs the new build from the one after.
+// as from the home screen, is the saved copy's (T-2087): the old page with
+// the old modules, never a mix, offering the new version, while the new
+// build is copied behind it. The opening after that runs the new page and
+// the new modules. A phone still running the worker from before T-1864
+// takes the new worker on its first opening and runs the new build from the
+// one after.
 async function releaseFlow(browser, engineName) {
   await releaseOn(browser, engineName, false);
   await releaseOn(browser, engineName, true);
   await releaseGraphOn(browser, engineName);
   await resumedOn(browser, engineName);
-  console.log(`${engineName}: the opening after a release runs the new page and modules, and keeps them passed; a page held open offers it and loads it on a press`);
+  console.log(`${engineName}: a release opens whole on the saved page once and is the new page and modules on the next opening passed; a page held open offers it and loads it on a press`);
 }
 
 // The page put away and brought back, as a phone's app switcher does: no
@@ -9945,20 +10041,28 @@ async function releaseOn(browser, engineName, oldWorker) {
     // The release: every file newer, the relay asked nothing yet.
     served = { build: "new", at: Date.now() - 60 * 1000 };
     await open();
-    if (oldWorker) {
-      // This opening was the old worker's; the new one takes the page over.
-      await until(page, () => window.workerChanged === true);
-      await open();
-    }
-    await page.locator("#fixture-build").waitFor();
-    await page.screenshot({ path: path.join(output, `${engineName}-${label}-opened.png`) });
-    assert.deepEqual(await build(), { page: "new", transcript: "new" }, "the opening after a release runs the new build");
-    // The copy kept for no signal is the new build as well.
-    await until(page, async () => {
+    const copied = () => until(page, async () => {
       const names = (await caches.keys()).filter((name) => name.startsWith("mesophon-page-")).sort();
       const kept = names.length && (await (await caches.open(names.at(-1))).match("./transcript.js"));
       return !!kept && (await kept.text()).includes('transcriptBuild = "new"');
     });
+    if (oldWorker) {
+      // This opening was the old worker's; the new one takes the page over.
+      await until(page, () => window.workerChanged === true);
+      await open();
+    } else {
+      assert.deepEqual(await build(), { page: "old", transcript: "old" }, "the saved copy, whole");
+      assert.equal(await page.evaluate(() => document.documentElement.dataset.page), "saved");
+      await copied();
+      // A module asked for after the new build was copied is still the old's.
+      assert(await page.evaluate(async () => (await (await fetch("./transcript.js")).text()).includes('transcriptBuild = "old"')));
+      await open();
+    }
+    await page.locator("#fixture-build").waitFor();
+    await page.screenshot({ path: path.join(output, `${engineName}-${label}-opened.png`) });
+    assert.deepEqual(await build(), { page: "new", transcript: "new" }, "the opening after that runs the new build");
+    // The copy the next opening is from is the new build as well.
+    await copied();
     assert.deepEqual(errors, []);
   } catch (error) {
     await page?.screenshot({ path: path.join(output, `${engineName}-${label}-failure.png`) }).catch(() => {});
@@ -21226,11 +21330,11 @@ const flows = {
 };
 const pairFlows = { "pair-pending": pendingPairFlow, "pair-link": pairLinkFlow, keyboard: keyboardFlow, refused: refusedFlow, forget: forgetFlow };
 const phoneFlows = {
-  ...pairFlows, "legacy-summary": legacySummaryFlow, "pair-form": pairFormFlow, back: backFlow, kept: keptFlow, release: releaseFlow,
+  ...pairFlows, "legacy-summary": legacySummaryFlow, "pair-form": pairFormFlow, back: backFlow, kept: keptFlow, saved: savedFlow, release: releaseFlow,
   "big-board": bigBoardFlow, "hand-keys": handKeysFlow, "layout-batch1": layoutBatch1Flow,
 };
 const bySize = {
-  desktop: { ...flows, ...pairFlows, kept: keptFlow },
+  desktop: { ...flows, ...pairFlows, kept: keptFlow, saved: savedFlow },
   tablet: { ...flows, tabs: tabsFlow },
   phone: { ...flows, tabs: tabsFlow, ...phoneFlows },
 };

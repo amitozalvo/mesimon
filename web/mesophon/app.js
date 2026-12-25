@@ -27,10 +27,13 @@ try {
 document.documentElement.dataset.theme = store.worn;
 paintBar(document, (store.barWorn = store.worn));
 document.documentElement.dataset.density = store.density;
-// Opened from the service worker's kept copy (sw.js), not from the relay:
-// it shows what this browser remembers and talks to nothing until the
-// relay's own page can be had (T-497).
-store.kept = document.documentElement.dataset.page === "kept";
+// Opened from the service worker's copy (sw.js): `saved` is how the page opens
+// (T-2087), connecting at once as the relay's own page does; `kept` is one the
+// person asked the relay for and it did not answer, which shows what this
+// browser remembers and talks to nothing until the relay can be had (T-497).
+const { page, build } = document.documentElement.dataset;
+store.kept = page === "kept";
+store.saved = page === "saved";
 
 followViewport();
 // Let CSS :active feedback paint under a touch on iOS Safari (T-1925).
@@ -89,7 +92,7 @@ addEventListener("pageshow", (event) => {
   if (event.persisted && !document.hidden) store.recheck(true);
 });
 // Which build this page runs (T-1866).
-if (document.documentElement.dataset.page === "kept") store.keptBuild();
+if (page) store.keptBuild(build);
 store.readBuild(true);
 setInterval(() => store.tick(), 2000);
 // A browser that can put the page on the home screen says so once; the

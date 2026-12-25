@@ -71910,3 +71910,49 @@ hello.
 
 **Known limit.** At 60×20 `START HERE` leaves the two ways to start to the footer, so its examples
 stay whole.
+
+## Remote Control returns in under a second, and opens from its saved copy (T-2087, 2026-12-25, the author: "Make Remote Control phone reconnect feel instant")
+
+Measured on a phone-sized Chromium at a 70 ms round trip, against a real relay and daemon: a socket
+the network forgot while the phone slept took 7.5 to 12 s to be noticed and is now live again in
+0.9 s; one closed meanwhile, 0.53 to 0.60 s. A discarded page drew its board in 1.3 s (8.0 s on 3G,
+6.1 s on a dead network) and now does in 0.10 to 0.16 s on all of them, live at 0.6 s (3G: 11.3 to
+4.4 s).
+
+- **A return dials a second socket beside the first** (`connection.js`, `wake`/`challenge`/
+  `promote`): after 400 ms of silence, at once after 30 s away. Whichever answers first stays. Only
+  an answer to something asked since the return counts: frames from before the freeze still arrive.
+  A swap is no loss: `onLost` stays silent, what was asked on the old socket is dropped, and receipts
+  are asked by `status`. Nothing is ever sent again by itself.
+- A waiting retry goes at once on wake and `online`; a handshake under 2.5 s old is left alone.
+- **`connect` goes out right behind `auth`** for a paired phone with a credential. An attempt closed
+  unanswered makes the next one step by step, so a refused credential is still heard (T-852).
+  Pairing never does this.
+- **The mailbox's socket was never checked.** A message written after a silent drop stayed at
+  `Waits in this browser`. It is doubted on return and renewed once the board is live, or alone
+  after a second.
+- The board stands while the connection is remade (`steady`), its buttons off; the header speaks
+  only past a second (`calm`). `data-link` stays the real link.
+- **A Send in that gap is held up to three seconds** (`holdPrompt`) and goes only to the session it
+  was written to. Otherwise it queues for later, or its words stay in the box and say why.
+- A card edit or a key press cut off by a drop is said.
+- **`sw.js` opens the page from its copy first** (`data-page="saved"`), which connects as any page
+  does. This replaces T-1864's "online, every load is the relay's own page": the opening after a
+  release runs the old build whole and offers the new one, and the next opening runs the new one.
+  `Load the new version` asks the relay itself, past the copy.
+- T-1864's whole copy holds harder, since it now opens every time: a page is pinned to its copy past
+  a worker restart; a copy's build is noted last and asked before and after; its file list is read
+  from the build being copied, not from the worker copying it; the build is `/version`'s word, not
+  only the page's date.
+
+**Refuted.**
+
+- Dialling both sockets on return in any order: Chromium opens one WebSocket to a host at a time, so
+  a mailbox dialled first holds the board back a whole handshake.
+- Keeping the header's word at `Checking` from the first moment: on a 0.6 s return it only flickers.
+- Holding a Send while an earlier one's outcome is unknown: the board going live would send again
+  before it had said whether the first words arrived.
+- Opening the copy for every address on the origin: other pages there are not this one.
+
+**Known limit.** A browser that names no `resultingClientId` cannot be held to one copy, so its page
+stays the network's, with the kept copy after six seconds as before.

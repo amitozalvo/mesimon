@@ -13379,3 +13379,223 @@ test("a Send cut off by the drop holds no other until its outcome is known (T-20
   back();
   assert.equal(prompts().length, 1, "asked after, never sent again by itself");
 });
+
+// ---- the page's service worker (T-497, T-1864, T-2087) -----------------------
+import vm from "node:vm";
+const workerSource = readFileSync(new URL("./sw.js", import.meta.url), "utf8");
+// One browser: its caches and open pages outlive a worker, which is started
+// over by `start`. `relay` answers for a build, hangs, or fails.
+function browserOf(t) {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1700000000000 });
+  const base = "https://page.example/";
+  const store = new Map(), pages = new Set();
+  const urlOf = (r) => new URL(typeof r === "string" ? r : r.url, base).href;
+  const find = (cache, request, ignoreSearch) => {
+    const want = urlOf(request);
+    for (const [url, body] of cache) if (url === want || (ignoreSearch && url.split("?")[0] === want.split("?")[0])) return new Response(...body);
+  };
+  const handle = (cache) => ({
+    put: async (r, response) => void cache.set(urlOf(r), [await response.text(), { headers: [...response.headers] }]),
+    match: async (r) => find(cache, r),
+    keys: async () => [...cache.keys()].map((url) => ({ url })),
+    delete: async (r) => cache.delete(urlOf(r)),
+  });
+  const caches = {
+    keys: async () => [...store.keys()],
+    open: async (name) => (store.has(name) || store.set(name, new Map()), handle(store.get(name))),
+    delete: async (name) => store.delete(name),
+    match: async (r, { cacheName, ignoreSearch }) => store.has(cacheName) ? find(store.get(cacheName), r, ignoreSearch) : undefined,
+  };
+  const browser = { store, pages, asked: [], build: "one", down: false, hang: false, extra: [] };
+  const relay = async (r) => {
+    const path = new URL(urlOf(r)).pathname;
+    browser.asked.push(path);
+    if (browser.hang) return new Promise(() => {});
+    if (browser.down) throw new TypeError("no network");
+    await browser.before?.(path);
+    const headers = { "last-modified": browser.dateless ? "" : browser.build };
+    if (path === "/version") return new Response(JSON.stringify({ core: { sha: browser.build } }));
+    if (path === "/sw.js") return new Response(workerSource.replace('  "./style.css",', `  "./style.css",${browser.extra.map((f) => `"${f}",`)}`), { headers });
+    return new Response(path === "/" ? `<html lang="en">${browser.build}` : `${path} ${browser.build}`, { headers });
+  };
+  browser.start = () => {
+    const on = {};
+    const self = {
+      location: new URL("sw.js", base), skipWaiting: async () => {},
+      addEventListener: (kind, fn) => (on[kind] = fn),
+      clients: { claim: async () => {}, get: async (id) => (pages.has(id) ? { id } : undefined) },
+    };
+    vm.runInNewContext(workerSource, { self, caches, fetch: relay, URL, Response, Headers, Date, setTimeout, console });
+    const send = (kind, event) => {
+      const work = [];
+      let answer;
+      on[kind]({ ...event, waitUntil: (p) => work.push(p), respondWith: (p) => (answer = p) });
+      return { answer, done: () => Promise.all(work) };
+    };
+    browser.install = () => send("install", {}).done();
+    // A page opens: what it is, and the work left behind it.
+    browser.open = async (id, path = "") => {
+      const { answer, done } = send("fetch", { request: { url: base + path, method: "GET", mode: "navigate", cache: "default" }, resultingClientId: id });
+      const text = answer && (await (await answer).text());
+      pages.add(id);
+      return { text, how: /data-page="(\w+)"/.exec(text)?.[1], said: decodeURIComponent(/data-build="([^"]*)"/.exec(text)?.[1] || ""), done };
+    };
+    browser.file = async (id, path) => {
+      const { answer } = send("fetch", { request: { url: base + path, method: "GET", mode: "cors", cache: "default" }, clientId: id });
+      return (await answer).text();
+    };
+    browser.caches = caches;
+  };
+  browser.start();
+  browser.copies = () => [...store.keys()].filter((name) => name.startsWith("mesophon-page-"));
+  return browser;
+}
+
+test("the page opens from its saved copy with the network silent, and says so and its build (T-2087)", async (t) => {
+  const b = browserOf(t);
+  // Nothing saved: the first opening is the network's.
+  assert.equal((await b.open("p0")).how, undefined);
+  await b.install();
+  b.hang = true;
+  const page = await b.open("p1");
+  assert.equal(page.how, "saved");
+  assert.deepEqual(JSON.parse(page.said), { core: { sha: "one" } });
+  assert.equal(await b.file("p1", "store.js?x=1"), "/store.js one");
+  // A page of the network's stays the network's.
+  b.hang = false;
+  b.build = "two";
+  assert.equal(await b.file("p0", "store.js"), "/store.js two");
+});
+
+test("a release: the open page keeps every file of its build, through a new copy and a new worker; the next opening is the new one (T-2087)", async (t) => {
+  const b = browserOf(t);
+  await b.install();
+  t.mock.timers.tick(5000);
+  b.build = "two";
+  const old = await b.open("p1");
+  assert.match(old.text, /one$/);
+  await old.done();
+  assert.equal(b.copies().length, 2, "the older copy stands while a page may be loading from it");
+  assert.equal(await b.file("p1", "store.js"), "/store.js one");
+  // The worker is replaced before the page has its last file.
+  b.start();
+  await b.install();
+  assert.equal(await b.file("p1", "pkg/mesimon_web_bg.wasm"), "/pkg/mesimon_web_bg.wasm one");
+  t.mock.timers.tick(5000);
+  const next = await b.open("p2");
+  assert.match(next.text, /two$/);
+  assert.equal(await b.file("p2", "store.js"), "/store.js two");
+  // An hour on the first page still has its copy; closed, that copy goes.
+  await next.done();
+  t.mock.timers.tick(3600000);
+  await (await b.open("p3")).done();
+  assert.equal(await b.file("p1", "fonts/plex-sans-latin.woff2"), "/fonts/plex-sans-latin.woff2 one");
+  assert.equal(b.copies().length, 2);
+  b.pages.delete("p1");
+  await (await b.open("p4")).done();
+  assert.equal(b.copies().length, 1);
+  assert.match((await b.open("p5")).text, /two$/);
+});
+
+test("an opening of the build the relay still serves copies nothing (T-2087)", async (t) => {
+  const b = browserOf(t);
+  await b.install();
+  b.asked.length = 0;
+  await (await b.open("p1")).done();
+  assert.deepEqual(b.asked.sort(), ["/", "/version"]);
+  // A release that kept the page's date is still another build.
+  b.dateless = true;
+  await (await b.open("p2")).done();
+  t.mock.timers.tick(1000);
+  b.build = "two";
+  await (await b.open("p3")).done();
+  assert.match((await b.open("p4")).text, /two$/);
+});
+
+test("a copy taken across a release, cut short, or without a file is never opened (T-1864, T-2087)", async (t) => {
+  const b = browserOf(t);
+  await b.install();
+  t.mock.timers.tick(1000);
+  b.build = "two";
+  b.before = (path) => { if (path === "/store.js") b.build = "three"; };
+  await (await b.open("p1")).done();
+  assert.equal(b.copies().length, 1, "half of two builds is no copy");
+  b.before = (path) => { if (path === "/shell.js") throw new TypeError("dropped"); };
+  await (await b.open("p2")).done();
+  assert.equal(b.copies().length, 1);
+  // Its worker was killed between two files.
+  b.before = undefined;
+  await b.caches.open(`mesophon-page-${Date.now() + 1}`).then((c) => c.put("./", new Response("<html>half")));
+  b.hang = true;
+  assert.match((await b.open("p3")).text, /one$/);
+  b.hang = false;
+  t.mock.timers.tick(120000);
+  await (await b.open("p4")).done();
+  assert.equal((await b.open("p5")).text.endsWith("three"), true);
+});
+
+test("a copy holds the files its own build lists, not this older worker's (T-1900, T-2087)", async (t) => {
+  const b = browserOf(t);
+  await b.install();
+  t.mock.timers.tick(1000);
+  b.build = "two";
+  b.extra = ["./brand-new.js"];
+  await (await b.open("p1")).done();
+  await b.open("p2");
+  b.down = true;
+  assert.equal(await b.file("p2", "brand-new.js"), "/brand-new.js two");
+});
+
+test("the press on Load the new version is the network's page, once; out of reach it is the kept one (T-1866, T-2087)", async (t) => {
+  const b = browserOf(t);
+  await b.install();
+  b.build = "two";
+  await b.caches.open("mesophon-ask-relay");
+  const page = await b.open("p1");
+  assert.deepEqual([page.how, page.text.endsWith("two")], [undefined, true]);
+  assert.equal(await b.file("p1", "store.js"), "/store.js two");
+  await page.done();
+  assert.equal((await b.open("p2")).how, "saved");
+  await b.caches.open("mesophon-ask-relay");
+  b.hang = true;
+  const waiting = b.open("p3");
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  t.mock.timers.tick(6000);
+  const kept = await waiting;
+  assert.equal(kept.how, "kept");
+  assert.equal(await b.file("p3", "store.js"), "/store.js two");
+});
+
+test("a browser that names no opening page, a copy of an older worker's, and another page of the origin are the network's (T-2087)", async (t) => {
+  const b = browserOf(t);
+  const old = await b.caches.open(`mesophon-page-${Date.now() - 1000}`);
+  await old.put("./", new Response("<html>before"));
+  await old.put("./.version", new Response("before"));
+  assert.match((await b.open("p0")).text, /one$/);
+  await b.install();
+  assert.equal((await b.open("")).how, undefined);
+  assert.equal((await b.open("p1", "authorize")).text, undefined, "left to the browser");
+  assert.equal((await b.open("p2", "index.html#x")).how, "saved");
+  assert.equal((await b.open("p3", "?source=home")).how, "saved");
+});
+
+test("a saved page names its own build and offers the relay's newer one; unknown, it guesses none (T-1866, T-2087)", (t) => {
+  t.after(() => delete globalThis.matchMedia);
+  globalThis.matchMedia = () => ({ matches: false });
+  const sha = (c) => c.repeat(40);
+  const said = encodeURIComponent(JSON.stringify({ core: { sha: sha("a"), version: "1" } }));
+  const page = () => Object.assign(new Store(null), { saved: true, emit() {} });
+  const store = page();
+  store.keptBuild(said);
+  assert.deepEqual(store.build, { sha: sha("a"), version: "1", dirty: false });
+  store.tookBuild({ core: { sha: sha("a") } }, true);
+  assert.equal(store.buildWaiting, undefined);
+  store.tookBuild({ core: { sha: sha("b") } }, true);
+  assert.equal(store.buildWaiting.sha, sha("b"));
+  for (const bad of ["", undefined, "%", encodeURIComponent('{"core":{"sha":"<b>"}}')]) {
+    const other = page();
+    other.keptBuild(bad);
+    other.tookBuild({ core: { sha: sha("b") } }, true);
+    assert.equal(other.build, undefined, "a newer release is never taken for this page's");
+  }
+});

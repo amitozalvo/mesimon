@@ -50,8 +50,9 @@ reload shows an edit) beside a host board built from this checkout.
 - `app.js`: boot and window-level events, the service worker's registration and
   the browser's install prompt.
 - `sw.js`: the service worker. It keeps a whole copy of the page's files and
-  opens it only when a page load gets no answer in six seconds. Online, every
-  load is the relay's own page. Its `PAGE` list is exactly what `index.html`
+  opens the page from it at once (T-2087), then asks the relay's build and
+  copies a newer one whole for the next opening. A page takes every file from
+  the copy it opened from. Its `PAGE` list is exactly what `index.html`
   reaches, as `assets.test.js` checks.
 - `manifest.webmanifest`, `icons/`: the home-screen app. The icons are goldens
   of the shin engine (`MESIMON_UPDATE_GOLDEN=1 cargo test -p mesimon-tui creature`).
@@ -196,9 +197,12 @@ A pairing QR in the TUI's Remote Control dialog opens `/#pair=<code>`. The
 fragment never reaches the relay. The page fills the code in, drops the
 fragment from the address, and waits for Connect.
 
-A page the service worker served from its kept copy has `data-page="kept"` on
-`<html>`. It opens no socket (the relay may have moved on since the copy was
-made), shows the remembered board and Sent, seals new tickets with a clock, and
+A page the service worker opened from its copy has `data-page="saved"` on
+`<html>` and the copy's `/version` answer in `data-build`. It connects as the
+relay's own page does, and offers a newer build in Settings. **Load the new
+version** asks the relay for its page (`reload` in `store.js`), and only when
+that gets no answer in six seconds is the page `data-page="kept"`: it opens no
+socket (the relay may have moved on since the copy was made), shows the remembered board and Sent, seals new tickets with a clock, and
 asks the network every five seconds, past the worker (`cache: "no-store"`),
 whether the relay is back. When it is, the page reloads itself into the relay's
 own page, unless the new-ticket sheet is open.
