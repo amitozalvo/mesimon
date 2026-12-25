@@ -83,20 +83,18 @@ phone reads a copy that the relay keeps for up to 7 days and cannot open.
 <img src="assets/demo/remote-conversation.png" width="300" alt="A ticket's chat on the phone: the agent's conversation, and the hand it raised with two choices to pick from">
 </p>
 
-## Your board, from your assistant
+## Your board, from the Claude app
 
-Connect an AI assistant you already chat with, and it can read the board's cards and file
-tickets. Five more things are switches. Reading descriptions, notes and agents' latest lines
-starts on, and you can turn it off. The other four are off until you turn them on: keeping an
-offline copy, starting agents, sending words to the board's crown and reading its replies, and
-reading the crown's raised hands and answering them for you. A ticket it files carries its name.
-*Remote Control › Connect an assistant* connects it with a code and three words, or with one
-press when it is already on another board on this Mac. Each board has its own switches and its
-own *Disconnect*.
+Ask Claude what needs you, have it file a ticket, or let it talk to your crown. It's part of
+Remote Control, and you choose what it may do.
 
-This connection is separate from the phone's and is not end-to-end encrypted. The Remote Control
-service can read that assistant's requests and the replies while it handles them, and the
-assistant's maker receives them. It stores them only in a form it cannot read.
+Claude can read your cards and notes and file tickets from the start. Talking to the crown,
+answering its raised hands, starting agents and keeping an offline copy are off until you turn
+them on. Each board has its own switches and its own *Disconnect*.
+
+Unlike your phone's, this connection is not end-to-end encrypted. The Remote Control service can
+read the assistant's requests and the replies while it handles them, and the assistant's maker
+receives them. The service stores them only in a form it cannot read.
 
 ## Columns and rules you set
 
