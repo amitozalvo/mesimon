@@ -126,14 +126,6 @@ const REMOVED_WORDS = "Not sent: the computer running the agent was removed from
 // The build this browser last loaded from the relay (T-1866), for a page
 // the worker's kept copy opens.
 const BUILD_KEPT = "mesophon-build";
-// Made for the worker as the page reloads for the relay's build (sw.js, `RELAY`).
-const ASK_RELAY = "mesophon-ask-relay";
-// The build a `/version` answer names.
-function buildOf(stamp) {
-  const core = stamp?.core;
-  if (typeof core?.sha !== "string" || !/^[0-9a-f]{7,64}$/.test(core.sha)) return undefined;
-  return { sha: core.sha, version: typeof core.version === "string" ? core.version : "", dirty: core.dirty === true };
-}
 // This browser was told once where words for an away terminal go (T-881).
 const AWAY_EXPLAINED = "mesophon-away-explained";
 function awayExplained() {
@@ -329,9 +321,6 @@ export class Store {
     this.awayAsk = undefined;
     // The shelf (T-698): the boards this away spell asked the relay about.
     this.peeks = new Peeks();
-    // True when the page opened from the worker's copy and connects as any
-    // other does (T-2087).
-    this.saved = false;
     // True when this page came from the service worker's kept copy (T-497):
     // no socket opens, and the relay's own page replaces it when it can.
     this.kept = false;
@@ -6380,8 +6369,8 @@ export class Store {
 
   // ---- lifecycle -------------------------------------------------------------
   // The build this page runs (T-1866): the core commit the relay's
-  // `/version` names as the page opens (`boot`), or for a page from the
-  // worker's copy, the one named when it was copied (`keptBuild`). A boot
+  // `/version` names as the page opens (`boot`), or for a page the worker's
+  // kept copy opened, the one read when that copy was the relay's. A boot
   // ask that fails leaves it unknown: a later answer may be a newer
   // release's, so it never names this page's. A page held open in the
   // background, an installed app or a tab on a phone, is never opened
@@ -6409,11 +6398,12 @@ export class Store {
       });
   }
   tookBuild(stamp, boot) {
-    const build = buildOf(stamp);
-    if (!build) return;
+    const core = stamp?.core;
+    if (typeof core?.sha !== "string" || !/^[0-9a-f]{7,64}$/.test(core.sha)) return;
+    const build = { sha: core.sha, version: typeof core.version === "string" ? core.version : "", dirty: core.dirty === true };
     if (!this.build) {
       // Only the opening's answer names a page the network served.
-      if (!boot || this.kept || this.saved) return;
+      if (!boot || this.kept) return;
       this.build = build;
       try {
         localStorage.setItem(BUILD_KEPT, JSON.stringify(build));
@@ -6426,19 +6416,11 @@ export class Store {
     this.buildWaiting = newer;
     this.emit();
   }
-  // The build a page from the worker's copy is: what the relay named when it
-  // was copied (`said`), else, for a copy that noted none, the one this
-  // browser last read.
-  keptBuild(said) {
-    const mark = this.kept ? { kept: true } : {};
-    try {
-      const build = said && buildOf(JSON.parse(decodeURIComponent(said)));
-      if (build) return void (this.build = { ...build, ...mark });
-    } catch {}
-    if (!this.kept) return;
+  // The build a kept page was copied from, as this browser last read it.
+  keptBuild() {
     try {
       const build = JSON.parse(localStorage.getItem(BUILD_KEPT) || "null");
-      if (typeof build?.sha === "string") this.build = { ...build, ...mark };
+      if (typeof build?.sha === "string") this.build = { ...build, kept: true };
     } catch {}
   }
   // The computer's own mesimon from here (T-1994): the board's `U`
@@ -6506,14 +6488,9 @@ export class Store {
   }
   // The newer build, loaded on the person's press in Settings.
   loadNewer() {
-    if (this.buildWaiting) return this.reload();
+    if (this.buildWaiting) this.reload();
   }
-  // The relay's own page, not the worker's copy, which may still be the old
-  // build's.
-  async reload() {
-    try {
-      await globalThis.caches?.open(ASK_RELAY);
-    } catch {}
+  reload() {
     location.reload();
   }
   visibility() {
@@ -6574,7 +6551,7 @@ export class Store {
       if (this.composer.open || this.noteDraft) return;
       try {
         const response = await fetch("./manifest.webmanifest", { cache: "no-store" });
-        if (response.ok && !this.composer.open && !this.noteDraft) this.reload();
+        if (response.ok && !this.composer.open && !this.noteDraft) location.reload();
       } catch {
         /* Still out of reach. */
       }

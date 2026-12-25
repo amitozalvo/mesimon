@@ -71911,13 +71911,11 @@ hello.
 **Known limit.** At 60×20 `START HERE` leaves the two ways to start to the footer, so its examples
 stay whole.
 
-## Remote Control returns in under a second, and opens from its saved copy (T-2087, 2026-12-25, the author: "Make Remote Control phone reconnect feel instant")
+## Remote Control returns in under a second (T-2087, 2026-12-25, the author: "Make Remote Control phone reconnect feel instant")
 
 Measured on a phone-sized Chromium at a 70 ms round trip, against a real relay and daemon: a socket
 the network forgot while the phone slept took 7.5 to 12 s to be noticed and is now live again in
-0.9 s; one closed meanwhile, 0.53 to 0.60 s. A discarded page drew its board in 1.3 s (8.0 s on 3G,
-6.1 s on a dead network) and now does in 0.10 to 0.16 s on all of them, live at 0.6 s (3G: 11.3 to
-4.4 s).
+0.9 s; one closed or reset meanwhile takes 0.53 to 0.60 s, about as before.
 
 - **A return dials a second socket beside the first** (`connection.js`, `wake`/`challenge`/
   `promote`): after 400 ms of silence, at once after 30 s away. Whichever answers first stays. Only
@@ -71936,14 +71934,6 @@ the network forgot while the phone slept took 7.5 to 12 s to be noticed and is n
 - **A Send in that gap is held up to three seconds** (`holdPrompt`) and goes only to the session it
   was written to. Otherwise it queues for later, or its words stay in the box and say why.
 - A card edit or a key press cut off by a drop is said.
-- **`sw.js` opens the page from its copy first** (`data-page="saved"`), which connects as any page
-  does. This replaces T-1864's "online, every load is the relay's own page": the opening after a
-  release runs the old build whole and offers the new one, and the next opening runs the new one.
-  `Load the new version` asks the relay itself, past the copy.
-- T-1864's whole copy holds harder, since it now opens every time: a page is pinned to its copy past
-  a worker restart; a copy's build is noted last and asked before and after; its file list is read
-  from the build being copied, not from the worker copying it; the build is `/version`'s word, not
-  only the page's date.
 
 **Refuted.**
 
@@ -71952,7 +71942,9 @@ the network forgot while the phone slept took 7.5 to 12 s to be noticed and is n
 - Keeping the header's word at `Checking` from the first moment: on a 0.6 s return it only flickers.
 - Holding a Send while an earlier one's outcome is unknown: the board going live would send again
   before it had said whether the first words arrived.
-- Opening the copy for every address on the origin: other pages there are not this one.
 
-**Known limit.** A browser that names no `resultingClientId` cannot be held to one copy, so its page
-stays the network's, with the kept copy after six seconds as before.
+**Held.** Opening the page from its saved copy first (Fix 6) was built, merged at `84aae2a0d` and
+reverted the same day before any deploy, until the author has lived with the reconnect on a real
+phone. Every load online is still the relay's own page (T-1864), and the kept copy opens after six
+seconds without an answer. To bring it back, revert the revert: `84aae2a0d` holds the code, its
+tests and what it measured.

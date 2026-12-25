@@ -45,7 +45,7 @@ MESOPHON_UX_FLOW=notes MESOPHON_UX_ENGINE=chromium MESOPHON_UX_SIZES=phone node 
 | New words arriving: the thinking block, line-by-line rows, words crossing over (motion on) | `arrive`, `scroll`, `chat` |
 | The live step and the running call's own row (one call, one row) | `one-call`, `arrive` |
 | Ticket tabs (tablet and phone) | `tabs` |
-| Pairing, history, keyboard, service worker (the saved copy, and one kept when the relay does not answer), a release reaching a kept page, rejected credentials, oversized board, forgetting a board (phone) | `pair-link`, `back`, `keyboard`, `saved`, `kept`, `release`, `refused`, `big-board`, `forget` |
+| Pairing, history, keyboard, service worker, a release reaching a kept page, rejected credentials, oversized board, forgetting a board (phone) | `pair-link`, `back`, `keyboard`, `kept`, `release`, `refused`, `big-board`, `forget` |
 
 Filters accept comma-separated names. After a web change, run the full
 `node ux.test.js` matrix once. A docs-only rebase needs no browser rerun.
