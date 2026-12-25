@@ -16,7 +16,9 @@ export const linkLabel = {
 // The pill's word (T-1219): how the link stands, which the page draws
 // nowhere else (T-1656).
 const linkWord = (store) =>
-  store.link === "connecting" && store.terminalAway
+  store.calm
+    ? linkLabel.live
+    : store.link === "connecting" && store.terminalAway
     ? "Terminal away"
     : store.link === "connecting" && store.phase === "reconnecting"
     ? "Reconnecting"
@@ -49,7 +51,8 @@ function AgentCounts({ board }) {
 }
 
 export function Pill({ store, compact = false, home = false, id }) {
-  const link = store.link;
+  // A connection just lost and likely back at once keeps its word (T-2087).
+  const link = store.calm ? "live" : store.link;
   const word = linkWord(store);
   return html`<button id=${id} type="button" class=${compact ? "pill-button pill-compact" : "pill-button"}
     aria-label=${home ? `${word}. Settings` : `Connection: ${word}`} title=${compact ? word : undefined}

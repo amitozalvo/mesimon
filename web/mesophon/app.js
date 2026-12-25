@@ -84,6 +84,10 @@ for (const event of ["focus", "blur"]) addEventListener(event, () => store.foreg
 addEventListener("online", () => store.setOnline(true));
 addEventListener("offline", () => store.setOnline(false));
 document.addEventListener("visibilitychange", () => store.visibility());
+// Restored whole by the browser's back and forward: its sockets are gone (T-2087).
+addEventListener("pageshow", (event) => {
+  if (event.persisted && !document.hidden) store.recheck(true);
+});
 // Which build this page runs (T-1866).
 if (document.documentElement.dataset.page === "kept") store.keptBuild();
 store.readBuild(true);

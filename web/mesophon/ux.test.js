@@ -464,11 +464,13 @@ function fixture() {
         this.onopen?.();
       }, 0);
     }
+    // `muted`: a link that died without a word (T-2087), open and silent.
     message(wire) {
-      if (this.readyState === 1)
+      if (this.readyState === 1 && !this.muted)
         this.onmessage?.({ data: JSON.stringify(wire) });
     }
     send(text) {
+      if (this.muted) return;
       const wire = JSON.parse(text);
       queueMicrotask(() => {
         if (wire.kind === "auth") {
@@ -5688,20 +5690,22 @@ async function scrollFlow(browser, engineName, size, viewport) {
 
     // S1: the page comes back to the front with the reader just off the end
     // (more than the 24 px that is the end, less than what only a live page
-    // shows). The check draws those away and the box clamps the reader to
-    // its end; that is not the reader going there.
+    // shows). The check leaves the live reply standing (T-2087), so the
+    // reader is not clamped to an end that is not one.
     await chat.evaluate((n) => (n.scrollTop = n.scrollHeight - n.clientHeight - 80));
     await page.locator("#latest").waitFor();
     assert(await chat.evaluate(n => n.querySelector(".chat-live").getBoundingClientRect().height > 80),
-      "drawing the live reply away will clamp the reader to the end");
+      "drawing the live reply away would clamp the reader to the end");
     const s1 = await mark();
     await page.evaluate(() => {
       fixture.holdAll = true;
       document.dispatchEvent(new Event("visibilitychange"));
     });
-    await until(page, () => !document.querySelector("#chat .chat-live"));
+    await until(page, () => /Checking/.test(document.querySelector("#connection").textContent));
     await frames();
+    assert(await page.locator("#chat .chat-live").isVisible(), "the live reply stands while the connection is checked");
     assert(await page.locator("#latest").isVisible(), "still scrolled up while the connection is checked");
+    near(await where(), s1, "the row read stayed in view while checked");
     await page.evaluate(() => {
       fixture.holdAll = false;
       fixture.update();
@@ -7734,14 +7738,19 @@ async function mailPromptFlow(browser, engineName, size, viewport) {
     });
     await toast("Not queued: the agent was asleep");
     await view("agents");
+    // The board's return moves the card to Idle: a press waits for that.
+    await until(page, () => document.querySelector("#connection").textContent === "Connected");
     await open("ticket-0");
     await letter.waitFor({ state: "hidden" });
     assert.equal(await page.locator("#prompt").inputValue(), "For a parked agent");
 
     // Away again, and a new agent on the ticket by then: words for the old
     // conversation never reach it, and come back for review.
-    await page.evaluate(() => (fixture.tickets[0].agent.state = "working"));
-    await until(page, () => document.querySelector("#connection").textContent === "Connected");
+    await page.evaluate(() => {
+      fixture.tickets[0].agent.state = "working";
+      fixture.update();
+    });
+    await until(page, () => document.querySelector("#prompt").placeholder === "Message claude…");
     await away();
     await until(page, () => document.querySelector("#shell").dataset.link === "asleep");
     await page.locator("#prompt").fill("For the old conversation");
@@ -7951,6 +7960,177 @@ async function mailPromptFlow(browser, engineName, size, viewport) {
     throw error;
   } finally {
     await page.evaluate(() => localStorage.clear()).catch(() => {});
+    await context.close();
+  }
+}
+
+// Coming back to a page whose sockets died in silence (T-2087), as a phone's
+// do while it is frozen: the board returns over a second socket beside the
+// first, the header saying nothing unless it takes over a second; a message
+// pressed in the gap goes to its agent once; one for an away terminal leaves
+// this browser; and a key cut off by a drop is said.
+async function resumeFlow(browser, engineName, size, viewport) {
+  const context = await browser.newContext({ viewport, colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block" });
+  await context.addInitScript(fixture);
+  await context.addInitScript(() => {
+    window.fixture.features.push("mail_prompts", "keys", "transcript");
+    localStorage.setItem("mesophon-away-explained", "1");
+  });
+  await context.route("**/app.js", async (route) => {
+    const response = await route.fetch();
+    const body = (await response.text()).replace("setInterval(() => store.tick()", "window.fixture.store = store;\nsetInterval(() => store.tick()");
+    await route.fulfill({ response, body });
+  });
+  const { page, errors } = await fixturePage(context);
+  // Every open socket goes silent, neither closed nor answering, and the
+  // page is put away and brought back. What it shows is watched meanwhile.
+  const comeBack = (hold = false) => page.evaluate((hold) => {
+    for (const s of fixture.sockets) if (s.readyState === 1) s.muted = true;
+    fixture.holdConnect = hold;
+    const see = (hidden) => {
+      Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+      document.dispatchEvent(new Event("visibilitychange"));
+    };
+    see(true);
+    window.words = new Set();
+    window.backAt = performance.now();
+    window.liveAfter = undefined;
+    see(false);
+    delete document.hidden;
+    clearInterval(window.watching);
+    window.watching = setInterval(() => {
+      for (const word of document.querySelectorAll("#link-pill .pill-word, #detail-link")) words.add(word.textContent.trim());
+      if (fixture.store.live) window.liveAfter ??= performance.now() - backAt;
+    }, 10);
+  }, hold);
+  const live = () => until(page, () => fixture.store.live);
+  const settled = () => until(page, () => fixture.store.live && fixture.mailboxes().filter((s) => !s.muted).length === 1);
+  try {
+    await page.goto(origin);
+    await pairPage(page);
+    await page.locator('.ticket[data-id="ticket-0"]').waitFor();
+    await page.evaluate(() => {
+      fixture.tickets[1].agent.permission = { request: "p1", tool: "Bash", input: { command: "ls" }, expires_at: Date.now() + 600000 };
+      fixture.update();
+    });
+    const allow = page.locator('.need [data-press="allow"]').locator("visible=true").first();
+    await allow.waitFor();
+    await settled();
+
+    // Back within the second: the header never speaks, the card keeps its
+    // buttons, off until the board has answered.
+    await comeBack();
+    assert(await allow.isDisabled(), "off while it is not known to stand");
+    await live();
+    const quick = await page.evaluate(() => ({ words: [...words], ms: liveAfter, open: fixture.sockets.filter((s) => s.channel && s.readyState === 1).length }));
+    assert.deepEqual(quick.words, ["Live"], "no word of it");
+    assert(quick.ms >= 400 && quick.ms < 1000, `live after ${quick.ms} ms`);
+    assert.equal(quick.open, 1, "the silent socket is closed");
+    await until(page, () => !document.querySelector('.need [data-press="allow"]').disabled);
+    await settled();
+
+    // Longer than that, it says so, and the card still stands.
+    await comeBack(true);
+    await until(page, () => [...document.querySelectorAll("#link-pill .pill-word")].some((n) => n.textContent === "Checking"));
+    assert(await page.evaluate(() => performance.now() - backAt >= 1000), "only past the second");
+    assert(await allow.isVisible() && await allow.isDisabled());
+    assert.equal(await page.locator(".need-note", { hasText: "when your terminal is back" }).count(), 0);
+    await page.evaluate(() => fixture.releaseConnect());
+    await settled();
+    assert.equal(await page.locator("#link-pill .pill-word").first().textContent(), "Live");
+
+    // Send in the gap: held, then live to the same session, once.
+    await page.locator('.ticket[data-id="ticket-0"]').locator("visible=true").first().click();
+    await page.locator("#prompt").fill("In the gap");
+    await page.waitForTimeout(600);
+    await comeBack(true);
+    await page.locator("#send").clickNow();
+    await page.locator("#sending-row").waitFor();
+    assert.equal(await page.locator("#sending-text").textContent(), "In the gap");
+    assert.deepEqual(await page.evaluate(() => [fixture.prompts.length, fixture.deposits.length]), [0, 0]);
+    await page.evaluate(() => fixture.releaseConnect());
+    await live();
+    await until(page, () => fixture.prompts.length === 1);
+    assert.deepEqual(await page.evaluate(() => fixture.prompts.map((p) => [p.text, p.session])), [["In the gap", "session-0"]]);
+    await until(page, () => document.querySelector("#prompt").value === "");
+    await settled();
+
+    // Another agent on the ticket by then: not sent, the words in the box.
+    await page.locator("#prompt").fill("For that agent");
+    await page.waitForTimeout(600);
+    await comeBack(true);
+    await page.locator("#send").clickNow();
+    await page.evaluate(() => {
+      fixture.tickets[0].agent.session = "session-new";
+      fixture.releaseConnect();
+    });
+    await live();
+    await until(page, () => /Not sent: the agent on this ticket changed/.test(document.body.textContent));
+    assert.equal(await page.locator("#prompt").inputValue(), "For that agent");
+    assert.equal(await page.evaluate(() => fixture.prompts.length), 1);
+    await settled();
+
+    // Three seconds and no board: it queues for later, once, over a mailbox
+    // that is not the dead one.
+    await page.locator("#review-draft").click();
+    await page.waitForTimeout(600);
+    await comeBack(true);
+    await page.locator("#send").clickNow();
+    await until(page, () => fixture.deposits.length === 1);
+    const waited = await page.evaluate(() => performance.now() - backAt);
+    assert(waited >= 3000 && waited < 5000, `queued after ${waited} ms`);
+    // The host takes the letter at once: it says so, over the live mailbox.
+    await until(page, () => /Queued for claude/.test(document.querySelector("#detail").textContent));
+    assert.equal(await page.evaluate(() => fixture.deposits[0].text), "For that agent");
+    assert.equal(await page.locator("#prompt").inputValue(), "");
+    await page.evaluate(() => fixture.releaseConnect());
+    await live();
+    await until(page, () => document.querySelector("#letter-row").hidden);
+    assert.equal(await page.evaluate(() => fixture.prompts.length), 1, "never both ways");
+    await settled();
+
+    // The terminal away and the mailbox's socket dead: a message written on
+    // the return still leaves this browser at once (it waited there unseen).
+    await page.evaluate(() => {
+      fixture.tickets[0].queued = undefined;
+      fixture.update();
+      fixture.refuse = true;
+      fixture.channel().close();
+    });
+    await until(page, () => document.querySelector("#shell").dataset.link === "asleep");
+    await comeBack();
+    await page.locator("#prompt").fill("While it sleeps");
+    await page.waitForTimeout(520);
+    await page.locator("#send").click();
+    await until(page, () => fixture.deposits.length === 2, undefined, 3000);
+    await until(page, () => /at the relay/i.test(document.querySelector("#letter-meta").textContent), undefined, 3000);
+    await page.evaluate(() => {
+      fixture.refuse = false;
+      fixture.collect();
+    });
+    await live();
+    await settled();
+
+    // A key whose answer the drop took: said, and never pressed again.
+    await page.evaluate(() => {
+      fixture.tickets[0].queued = undefined;
+      fixture.holdKeys = true;
+      fixture.update();
+    });
+    await page.locator("#tab-terminal").locator("visible=true").click();
+    await page.locator('.key[data-key="escape"]').click();
+    await until(page, () => fixture.keys.length === 1);
+    await page.evaluate(() => fixture.channel().close());
+    await until(page, () => /What you pressed may not have reached the terminal/.test(document.body.textContent));
+    await live();
+    assert.equal(await page.evaluate(() => fixture.keys.length), 1);
+    assert(await page.locator(".key-bar").isVisible(), "the keys stood through the drop");
+    assert.deepEqual(errors, []);
+    console.log(`${engineName} ${size}: silent sockets, Checking after a second, held Send, queued after three, dead mailbox, key cut off passed; live after ${Math.round(quick.ms)} ms`);
+  } catch (error) {
+    await page.screenshot({ path: path.join(output, `${engineName}-${size}-resume-failure.png`) });
+    throw error;
+  } finally {
     await context.close();
   }
 }
@@ -21042,7 +21222,7 @@ const flows = {
   "empty-boot": emptyBootFlow, navigation: navigationFlow, "tag-ink": tagInkFlow, ticket: ticketFlow, start: startFlow, tier: tierFlow,
   edit: editFlow, details: detailsFlow, workspace: workspaceFlow, archive: archiveFlow, crown: crownFlow, restart: restartFlow,
   batch: batchFlow, notes: notesFlow, subtasks: subtasksFlow, chat: chatFlow, "sent-bubbles": sentBubblesFlow, "send-once": sendOnceFlow, terminal: terminalFlow,
-  shelf: shelfFlow, cluster: clusterFlow, "mail-prompt": mailPromptFlow, hands: handsFlow, proposal: proposalFlow, scroll: scrollFlow, arrive: arriveFlow, activity: activityFlow, "one-call": oneCallFlow,
+  shelf: shelfFlow, cluster: clusterFlow, "mail-prompt": mailPromptFlow, resume: resumeFlow, hands: handsFlow, proposal: proposalFlow, scroll: scrollFlow, arrive: arriveFlow, activity: activityFlow, "one-call": oneCallFlow,
 };
 const pairFlows = { "pair-pending": pendingPairFlow, "pair-link": pairLinkFlow, keyboard: keyboardFlow, refused: refusedFlow, forget: forgetFlow };
 const phoneFlows = {

@@ -10,6 +10,12 @@ const RECONNECTING = "Reconnecting…";
 // is connecting, not unreachable.
 const SURE = 2;
 const SILENCE_MS = 10000;
+// How long the socket a page came back to may stay silent before another is
+// dialled beside it (T-2087). A live one answers in a round trip.
+const PROBE_MS = 400;
+// A handshake younger than this is left to finish when the page comes back
+// or the network does: starting it over would only cost its round trips.
+const HANDSHAKE_MS = 2500;
 // The relay's `error` code for an authentication it refuses, before
 // `authenticated` (`control::DENIED`).
 const DENIED = "denied";
@@ -26,7 +32,7 @@ export const retryDelay = attempt => Math.min(attempt, 5) * 1000;
 export const stableSince = since => since !== undefined && Date.now() - since >= 5000;
 
 export class Connection {
-  constructor({ Browser, identity, save, onState, onReady, onReply, onLost }) {
+  constructor({ Browser, identity, save, onState, onReady, onReply, onLost, onDropped, onSwapped }) {
     Object.assign(this, {
       Browser,
       identity,
@@ -35,8 +41,17 @@ export class Connection {
       onReady,
       onReply,
       onLost,
+      // The requests a dropped socket leaves unanswered, before the loss.
+      onDropped,
+      // A faster socket took this one's place: nothing was lost but answers.
+      onSwapped,
     });
+    // Counts the sockets this has spoken over; a read is stamped with it.
     this.generation = 0;
+    // The attempt in use, and the one dialled beside it while the page asks
+    // whether the socket it came back to still answers (T-2087). Frames and
+    // closes of any other attempt mean nothing.
+    this.line = this.rival = undefined;
     this.pending = new Map();
     this.processing = Promise.resolve();
     this.online = false;
@@ -50,8 +65,10 @@ export class Connection {
   stop() {
     ++this.generation;
     clearTimeout(this.retry);
-    clearTimeout(this.deadline);
-    this.lost = undefined;
+    this.retry = this.redial = undefined;
+    this.settle();
+    clearTimeout(this.line?.deadline);
+    this.line = undefined;
     this.online = false;
     this.features = [];
     this.socket?.close();
@@ -61,6 +78,77 @@ export class Connection {
     this.crypto?.free();
     this.crypto = undefined;
     this.onLost();
+  }
+  // The page is back on screen, or its network is (T-2087). A phone's socket
+  // often died while the page was frozen, and nothing says so: ask something
+  // new of it, and unless the answer comes at once dial another beside it.
+  // Whichever answers first is kept. `long` dials without waiting.
+  wake(long = false) {
+    if (!this.online) return this.poke();
+    // Asked before the page was put away again: that dial froze with it.
+    if (this.proofFrom !== undefined && Date.now() - this.wokeAt >= HANDSHAKE_MS) this.settle();
+    if (this.proofFrom === undefined) {
+      this.proofFrom = this.next;
+      this.wokeAt = Date.now();
+      if (this.request({ op: "snapshot" }) === undefined) return this.lost();
+      this.probe = setTimeout(() => this.challenge(), PROBE_MS);
+    }
+    if (long) this.challenge();
+  }
+  // Try now rather than at the next retry. A handshake just begun is left
+  // alone; one begun before the page froze has nobody at its other end.
+  // Pairing keeps its own few tries.
+  poke() {
+    if (this.redial && !this.redial.code) this.again();
+    else if (this.line && !this.line.welcomed && !this.line.code && Date.now() - this.line.at >= HANDSHAKE_MS)
+      this.connect(this.line.entry, undefined, this.line.attempt);
+  }
+  // The question a wake asked is answered, or no longer matters.
+  settle() {
+    clearTimeout(this.probe);
+    this.probe = this.proofFrom = this.wokeAt = undefined;
+    const rival = this.rival;
+    this.rival = undefined;
+    if (rival) this.retire(rival);
+  }
+  retire(line) {
+    clearTimeout(line.deadline);
+    line.ws.close();
+    line.crypto.free();
+  }
+  challenge(attempt = 0) {
+    clearTimeout(this.probe);
+    this.probe = undefined;
+    if (this.rival || !this.online || this.proofFrom === undefined) return;
+    this.rival = this.dial({ entry: this.entry, attempt, crypto: new this.Browser(this.identity.seed) });
+  }
+  // The new socket was welcomed before the old one spoke. The requests the
+  // old one took are asked after by command (`status`), never sent again.
+  // They are returned, to be named once the new socket can take a request.
+  promote(line) {
+    const old = this.line;
+    const dropped = [...this.pending.values()];
+    this.rival = undefined;
+    this.settle();
+    ++this.generation;
+    this.take(line);
+    this.pending.clear();
+    this.lastPacketAt = undefined;
+    this.retire(old);
+    return dropped;
+  }
+  take(line) {
+    this.line = line;
+    this.socket = line.ws;
+    this.crypto = line.crypto;
+    this.processing = line.processing;
+    this.reached = line.reached;
+  }
+  // The requests in flight are named before the loss clears them.
+  drop() {
+    const dropped = [...this.pending.values()];
+    if (dropped.length) this.onDropped?.(dropped);
+    this.stop();
   }
   request(body, context, operation) {
     if (!this.online || this.socket?.readyState !== WebSocket.OPEN) return;
@@ -100,10 +188,13 @@ export class Connection {
     // A large snapshot can still be in flight when a hand answer arrives
     // (T-2007). Allow one extra window while replies arrive. A lost
     // snapshot must still recover even if the transcript keeps updating.
+    // Time the page spent frozen is nobody's silence: ages count from the
+    // wake that is asking (T-2087).
     const now = Date.now();
-    const silent = this.lastPacketAt === undefined || now - this.lastPacketAt >= SILENCE_MS;
+    const since = (at) => now - Math.max(at, this.wokeAt ?? 0);
+    const silent = this.lastPacketAt === undefined || since(this.lastPacketAt) >= SILENCE_MS;
     const limit = silent ? SILENCE_MS : 2 * SILENCE_MS;
-    if ([...this.pending.values()].some((p) => now - p.at >= limit)) {
+    if ([...this.pending.values()].some((p) => since(p.at) >= limit)) {
       if (silent) this.misses = SURE;
       this.lost();
     }
@@ -114,15 +205,14 @@ export class Connection {
     // attempt that did is the host (or its grant) out of reach, not the relay.
     this.reached = false;
     if (!attempt) this.misses = 0;
-    const gen = this.generation;
     this.entry = entry;
-    this.crypto = new this.Browser(this.identity.seed);
+    const crypto = (this.crypto = new this.Browser(this.identity.seed));
     // Prepare this attempt's challenge locally. Only the authenticated
     // socket below may send it. A typo cannot be fixed by a network retry.
     let pairRequest;
     if (code) {
       try {
-        pairRequest = this.crypto.pair(code);
+        pairRequest = crypto.pair(code);
       } catch {
         this.stop();
         this.onState("unpaired", "We couldn’t read this code.\nCheck every group of four characters or scan the QR code again.");
@@ -134,75 +224,90 @@ export class Connection {
     if (code) this.onState("connecting", "Pairing…");
     else if (attempt) this.onState("reconnecting", RECONNECTING);
     else this.onState("connecting", "Connecting…");
+    this.take(this.dial({ entry, code, attempt, crypto, pairRequest }));
+  }
+  // One socket and its handshake. Its frames count while it is the line in
+  // use or the one beside it, and only the line in use speaks to the page.
+  dial(line) {
+    const { crypto } = line;
     const credential = this.identity.credential;
-    const ws = (this.socket = new WebSocket(
-      `${location.origin.replace(/^http/, "ws")}/control`,
-    ));
-    let registering = false;
-    let welcomed = false;
-    let pairFailure;
-    let firstBoardAt;
+    const ws = new WebSocket(`${location.origin.replace(/^http/, "ws")}/control`);
+    Object.assign(line, { ws, at: Date.now(), reached: false, welcomed: false, processing: Promise.resolve() });
+    const current = () => this.line === line || this.rival === line;
+    // A paired phone's request for its board goes right behind its
+    // authentication, a round trip sooner (T-2087): it says nothing the
+    // relay does not read after signing the phone in. A pairing code, and a
+    // browser with no credential yet, wait for the answer. So does the try
+    // after one that closed unanswered, or a refused credential whose
+    // `denied` was lost with the socket would never be heard (T-852).
+    const ahead = !line.code && !!credential && !this.stepwise;
+    const reachBoard = () => ws.send(crypto.connect(JSON.stringify(line.entry.pin)));
     ws.onopen = () => {
-      if (gen === this.generation)
-        ws.send(
-          this.crypto.auth(
-            credential || undefined,
-            this.identity.name || "My browser",
-          ),
-        );
+      if (!current()) return;
+      ws.send(crypto.auth(credential || undefined, this.identity.name || "My browser"));
+      if (ahead) {
+        line.unheard = true;
+        reachBoard();
+      }
     };
     ws.onmessage = (event) => {
-      this.processing = this.processing
+      line.processing = line.processing
         .then(async () => {
-          if (gen !== this.generation) return;
+          if (!current()) return;
           const wire = JSON.parse(event.data);
+          line.unheard = false;
           if (wire.kind === "authenticated") {
-            this.reached = true;
+            line.reached = true;
+            if (this.line === line) this.reached = true;
             if (wire.credential) {
               this.identity.credential = wire.credential;
               await this.save();
-              if (gen !== this.generation) return;
+              if (!current()) return;
             }
-            if (code) {
-              if (!pairRequest) return;
-              ws.send(pairRequest);
-              pairRequest = undefined;
+            if (line.code) {
+              if (!line.pairRequest) return;
+              ws.send(line.pairRequest);
+              line.pairRequest = undefined;
               this.onState("connecting", "Waiting for your board…");
-            } else ws.send(this.crypto.connect(JSON.stringify(entry.pin)));
+            } else if (!ahead) reachBoard();
           } else if (wire.kind === "welcome") {
-            if (pairRequest) throw new Error("Unsent pairing challenge");
+            if (line.pairRequest) throw new Error("Unsent pairing challenge");
             const ready = JSON.parse(
-              this.crypto.accept(
+              crypto.accept(
                 JSON.stringify(wire.welcome),
-                code || undefined,
-                code ? undefined : JSON.stringify(entry.pin),
+                line.code || undefined,
+                line.code ? undefined : JSON.stringify(line.entry.pin),
               ),
             ).reply;
             if (ready.result !== "ready")
               throw new Error("Unsupported handshake");
-            if (code) {
-              entry = { pin: wire.welcome, title: "Paired board" };
+            if (line.code) {
+              const entry = (line.entry = { pin: wire.welcome, title: "Paired board" });
               this.identity.boards = this.identity.boards.filter(
                 (b) => b.pin.board !== entry.pin.board,
               );
               this.identity.boards.push(entry);
               this.identity.lastBoard = entry.pin.board;
               await this.save();
-              if (gen !== this.generation) return;
+              if (!current()) return;
               this.entry = entry;
-              code = undefined;
+              line.code = undefined;
             }
-            clearTimeout(this.deadline);
-            welcomed = true;
+            clearTimeout(line.deadline);
+            line.welcomed = true;
+            const dropped = this.rival === line ? this.promote(line) : undefined;
+            this.stepwise = false;
             this.misses = 0;
             this.features = Array.isArray(ready.features) ? ready.features : [];
             this.incarnation = ready.incarnation;
             this.next = ready.next;
             this.online = true;
+            if (dropped?.length) this.onDropped?.(dropped);
+            if (dropped) this.onSwapped?.();
             this.onState("loading", "Connected. Loading board…");
-            this.onReady(entry);
+            this.onReady(line.entry);
           } else if (wire.kind === "packet") {
-            const { id, reply } = JSON.parse(this.crypto.open(event.data));
+            const { id, reply } = JSON.parse(crypto.open(event.data));
             const original = this.pending.get(id);
             this.pending.delete(id);
             // A board change also proves the host is sending. Only a matched
@@ -214,62 +319,88 @@ export class Connection {
                 "revoked",
                 "Access revoked. Pair again from the host to restore access.",
               );
-            } else {
-              this.onReply(reply, original, id);
-              if (reply.result === "board") firstBoardAt ??= Date.now();
+              return;
             }
+            // Only an answer to what the wake asked shows this socket alive
+            // (T-2087). Frames from before the page froze can still be read
+            // from a dead one, and a board among them is no word of now.
+            if (this.proofFrom !== undefined) {
+              if (id >= this.proofFrom) this.settle();
+              else if (reply.result === "board") return;
+            }
+            this.onReply(reply, original, id);
+            if (reply.result === "board") line.firstBoardAt ??= Date.now();
           } else if (wire.kind === "error") {
             // Before `authenticated` the relay speaks for this browser's own
             // credential, never a board: one it refuses (its database was
             // reset) is dropped and the next attempt registers again (T-852).
-            if (!this.reached && wire.code === DENIED && credential) {
-              registering = true;
+            if (!line.reached && wire.code === DENIED && credential) {
+              line.registering = true;
               delete this.identity.credential;
               await this.save();
-              if (gen !== this.generation) return;
-              this.connect(entry, code, attempt + 1);
+              if (!current()) return;
+              this.drop();
+              this.connect(line.entry, line.code, line.attempt + 1);
               return;
             }
             // The relay deliberately cannot distinguish an offline host from a
             // removed grant. Only an authenticated Revoked clears protected data.
-            if (code && this.reached)
-              pairFailure = `This code may have expired or been used.\n${NEW_CODE}\n${CHECK_HOST}`;
+            if (line.code && line.reached)
+              line.pairFailure = `This code may have expired or been used.\n${NEW_CODE}\n${CHECK_HOST}`;
             ws.close();
           }
         })
-        .catch(lost);
-    };
-    // Retire this generation immediately on a bad frame. Queued messages
-    // and a delayed close must not act on this socket or its replacement.
-    const lost = () => {
-      if (gen !== this.generation) return;
-      this.relayReached = this.reached;
-      if (!welcomed) this.misses++;
-      this.stop();
-      if (entry) {
-        if (stableSince(firstBoardAt)) attempt = 0;
-        this.onState("reconnecting", RECONNECTING);
-        this.retry = setTimeout(
-          () => this.connect(entry, undefined, attempt + 1),
-          retryDelay(attempt),
-        );
-      } else if (code && attempt < 3)
-        this.retry = setTimeout(
-          () => this.connect(undefined, code, attempt + 1),
-          1000,
-        );
-      else
-        this.onState(
-          "unpaired",
-          pairFailure || `We couldn’t connect.\nCheck your internet connection and Remote Control on your computer, then try again. ${CHECK_HOST}`,
-        );
+        .catch(() => this.lost(line));
+      if (this.line === line) this.processing = line.processing;
     };
     // A dead link can take tens of seconds to acknowledge close().
-    this.lost = lost;
-    this.deadline = setTimeout(lost, 12000);
+    line.deadline = setTimeout(() => this.lost(line), 12000);
     ws.onclose = () => {
-      if (!registering) lost();
+      if (!line.registering) this.lost(line);
     };
     ws.onerror = () => ws.close();
+    return line;
+  }
+  // Retire an attempt immediately on a bad frame. Queued messages and a
+  // delayed close must not act on this socket or its replacement.
+  lost(line = this.line) {
+    if (!line || (line !== this.line && line !== this.rival)) return;
+    if (line.unheard) this.stepwise = true;
+    if (line === this.rival) {
+      this.rival = undefined;
+      this.retire(line);
+      // Past the relay, the host is what is gone, and the old socket's with
+      // it. Short of it, the network may still be waking: try beside it again.
+      if (line.reached) this.lost();
+      else this.probe = setTimeout(() => this.challenge(line.attempt + 1), retryDelay(line.attempt));
+      return;
+    }
+    this.relayReached = line.reached;
+    if (!line.welcomed) this.misses++;
+    // A socket already on its way is the retry.
+    const next = this.rival;
+    this.rival = undefined;
+    const attempt = stableSince(line.firstBoardAt) ? 0 : line.attempt;
+    this.drop();
+    if (line.entry) {
+      if (next) {
+        next.attempt = attempt + 1;
+        this.take(next);
+      } else this.later({ entry: line.entry, attempt: attempt + 1 }, retryDelay(attempt));
+      this.onState("reconnecting", RECONNECTING);
+    } else if (line.code && attempt < 3) this.later({ code: line.code, attempt: attempt + 1 }, 1000);
+    else
+      this.onState(
+        "unpaired",
+        line.pairFailure || `We couldn’t connect.\nCheck your internet connection and Remote Control on your computer, then try again. ${CHECK_HOST}`,
+      );
+  }
+  later(redial, delay) {
+    this.redial = redial;
+    this.retry = setTimeout(() => this.again(), delay);
+  }
+  again() {
+    const { entry, code, attempt } = this.redial;
+    this.connect(entry, code, attempt);
   }
 }

@@ -2054,7 +2054,7 @@ select {
 .ticket.card.stuck:hover {
   background: var(--s1);
 }
-#shell:not([data-link="live"]) #tickets .group {
+#shell:not([data-link="live"], [data-calm="true"]) #tickets .group {
   opacity: 0.6;
 }
 

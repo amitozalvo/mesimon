@@ -44,7 +44,7 @@ function useBreakpoint() {
 }
 
 const lightOf = (store) =>
-  !store.live
+  !store.live && !store.calm
     ? "dim"
     : store.board?.tickets.some(needsYou)
       ? "attn"
@@ -640,13 +640,13 @@ function Shell({ store, bp, hidden }) {
   const mode = board?.mode || "agents";
   const phone = bp === "phone";
   const title = board?.title || store.active?.title || "Paired board";
-  return html`<div id="shell" hidden=${hidden} data-mode=${mode} data-detail=${String(store.detailOpen)} data-link=${store.link}
+  return html`<div id="shell" hidden=${hidden} data-mode=${mode} data-detail=${String(store.detailOpen)} data-link=${store.link} data-calm=${String(store.calm)}
     data-side=${store.rail ? "rail" : "full"}>
     <${Sidebar} store=${store} bp=${bp} />
     <header id="board-header">
       <button id="board-menu" type="button" aria-expanded=${String(store.sheetOpen)} aria-controls="sidebar"
         onClick=${() => store.openSheet(!store.sheetOpen)}>
-        <${Shin} size=${phone ? "medium" : "small"} scale=${2} light=${phone && store.live ? "calm" : lightOf(store)} />
+        <${Shin} size=${phone ? "medium" : "small"} scale=${2} light=${phone && (store.live || store.calm) ? "calm" : lightOf(store)} />
         ${phone
           ? html`<span class="board-heading">
               <span id="board-title" dir="auto">${title}</span>

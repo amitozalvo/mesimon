@@ -31,7 +31,7 @@ function summaryLines(store, ticket, row, body, pending) {
   if (!boxes.some(box => box.child)) return;
   const lines = new Map();
   for (const box of boxes) {
-    if (box.child) lines.set(box.line, { ...box, stale: !store.live && !pending });
+    if (box.child) lines.set(box.line, { ...box, stale: !store.steady && !pending });
     else if (row) {
       const seen = { ...box, note: row.id, rev: row.rev, busy: !!pending };
       const control = html`<button ...${tickProps(store, ticket, seen)} class="note-toggle"
@@ -86,7 +86,7 @@ function PendingStrip({ store, item }) {
 export function NotePane({ store, ticket, pane, shown }) {
   const board = store.active.pin.board;
   const entry = store.noteBook().entry(ticket.id);
-  const away = !store.live;
+  const away = !store.steady;
   const asOf = away && entry?.at ? ` · as of ${clock(entry.at)}` : "";
   if (pane.kind === "fresh") {
     const item = pane.item;
@@ -172,7 +172,7 @@ function previewOf(body, children) {
 export function NotesList({ store, ticket, panes }) {
   const board = store.active.pin.board;
   const book = store.noteBook();
-  const away = !store.live;
+  const away = !store.steady;
   const writes = store.canWriteNotes;
   const canReadProposals = !!ticket?.crown && store.canReadProposal(ticket);
   useLayoutEffect(() => {
@@ -356,7 +356,7 @@ export function NoteSheet({ store }) {
   const bytes = byteCount(draft.text);
   const hasRegular = !!firstRegularRow(store.noteBook().entry(draft.ticket)?.rows);
   const heading = draft.description ? "Description" : draft.note ? "Edit note" : hasRegular ? "New note" : "Description";
-  const away = !store.live;
+  const away = !store.steady;
   return html`<dialog id="note-sheet" class="compose note-sheet" data-acts-on=${JSON.stringify(["note", draft.ticket, draft.note, draft.rev, draft.replaces])} ref=${ref} aria-labelledby="note-heading"
       onCancel=${(e) => {
         e.preventDefault();

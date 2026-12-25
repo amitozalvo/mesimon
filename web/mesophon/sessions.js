@@ -114,6 +114,7 @@ const absentFromPrompt = /(?!\n)\p{Cc}|[\u200b-\u200f\u202a-\u202e\u2060-\u206f\
 export function maskedBy(entry) {
   const r = entry?.inheritedFrom || entry?.receipt;
   if (entry?.uploadingPrompt) return entry.uploadingPrompt;
+  if (entry?.held && !entry.held.edited) return entry.held;
   if (r?.composer && !r.accepted && r.waiting && r.status === "awaiting_delivery" && !r.restored &&
       (entry.inheritedFrom || !r.edited)) return r;
 }
@@ -131,6 +132,8 @@ export function editPrompt(entry) {
     entry.receipt.restored = false;
   }
   if (masked) entry.draft = "";
+  // Another draft begun behind a Send that waits for the board (T-2087).
+  if (entry.held) entry.held.edited = true;
   return !!masked;
 }
 

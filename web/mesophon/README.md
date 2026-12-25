@@ -10,6 +10,10 @@ The relay's image clones this repository from GitHub; to try unpushed changes,
 reload shows an edit) beside a host board built from this checkout.
 
 - `connection.js`: authentication, request correlation, deadlines and reconnect.
+  A page back on screen asks its socket for a board; with none in 400 ms (at
+  once after 30 s away) it dials a second one beside it and keeps whichever
+  answers first (T-2087). Chromium opens one WebSocket to a host at a time, so
+  the board's is always dialled before the mailbox's.
 - `identity.js`: atomic IndexedDB device identity, remembered board selection,
   and per grant the last board it saw (titles, columns, tags and agent states
   only) and the tickets this browser sent it.

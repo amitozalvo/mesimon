@@ -133,7 +133,7 @@ function KeyBar({ store, ticket }) {
           entry.keysLine = e.currentTarget.value;
           if (!!entry.keysLine !== hadText) store.emit();
         }}
-        placeholder=${live ? "Type a line, then ⏎" : card ? "The agent waits on you: answer it above" : "The agent's terminal is out of reach"} />
+        placeholder=${live || store.steady && !card ? "Type a line, then ⏎" : card ? "The agent waits on you: answer it above" : "The agent's terminal is out of reach"} />
       <button id="keys-send" data-press=${entry?.keysLine ? "line" : "enter"} type="submit" class="send" disabled=${!live || typing} aria-label="Send the line and Enter, or Enter alone"><${Icon} name="enter" size=${18} width=${2.2} /></button>
     </form>
   </footer>`;
@@ -160,7 +160,7 @@ function StoppedLine({ store, ticket }) {
       <button id="fresh-agent" data-press="fresh" type="button" class="btn" disabled=${!store.canStart || waiting}
         onClick=${() => store.openStart(ticket.id)}>Start fresh</button>
     </div>
-    ${!store.live && html`<p class="stopped-why">Resuming needs your terminal back.</p>`}
+    ${!store.steady && html`<p class="stopped-why">Resuming needs your terminal back.</p>`}
   </div>`;
 }
 
@@ -221,7 +221,7 @@ function Output({ store, ticket, entry, live, agentRow }) {
 // words: the press starts or wakes, and why it cannot when it cannot.
 function startPlaceholder(store, ticket, asleep) {
   const who = asleep ? ticket.agent.provider : "an agent";
-  if (!store.live) return `Needs your terminal connected to ${asleep ? "wake" : "start"} ${who}`;
+  if (!store.steady) return `Needs your terminal connected to ${asleep ? "wake" : "start"} ${who}`;
   if (startWaiting(store.startOf(ticket))) return `${asleep ? "Waking" : "Starting"} ${who}…`;
   return asleep ? `Wake ${who} with these words…` : "Start an agent with these words…";
 }
@@ -344,7 +344,7 @@ function NeedsSheet({ store }) {
 function AgentRow({ store, ticket, entry, running }) {
   const agent = ticket.agent;
   const { state, doing } = agent;
-  const live = store.hostLive(ticket) && !store.board.cached;
+  const live = (store.hostLive(ticket) || (store.calm && store.hostSteady(ticket))) && !store.board.cached;
   // A hand can stay open while the agent carries on. The running turn
   // keeps its words, and the hand bar still takes you to the question.
   const waiting = !running && (waitsOnYou(agent) ||
@@ -379,7 +379,9 @@ function Composer({ store, ticket, entry, live, agentRow }) {
   const startOff = !store.canComposeStart;
   // The terminal is away (T-881): the words are sealed for the relay and
   // queue when it is back. One waits per ticket.
-  const mails = !starts && store.mailsPrompt(ticket);
+  // Pressed while the connection is remade, Send waits for it (T-2087).
+  const holds = !starts && !entry?.pictures.length && store.holdsSend(ticket);
+  const mails = !starts && !holds && store.mailsPrompt(ticket);
   const letter = store.letterOf(ticket);
   const acting = entry?.receipt?.waiting && entry.receipt.status !== "queued";
   // The queued row is the person's own words, or words held for their
@@ -411,11 +413,11 @@ function Composer({ store, ticket, entry, live, agentRow }) {
   const draft = mask ? "" : entry?.draft || "";
   const shownPictures = draftPictures(entry);
   const waitStatus = !starts ? store.attachmentWaitStatus(ticket, shownPictures) : "";
-  const sendOff = !!mask || sending || reading || !!letter || (starts
+  const sendOff = !!mask || !!entry?.held || sending || reading || !!letter || (starts
     ? startOff
     : mails
       ? !entry?.draft.trim()
-      : !live || !agent?.promptable || !!entry?.review || !!entry?.receipt?.waiting ||
+      : !(live || holds) || !agent?.promptable || !!entry?.review || !!entry?.receipt?.waiting ||
         !!entry?.answer?.waiting || !entry?.draft.trim());
   const fieldOff = sending || (starts ? startOff : !agent);
   // An empty field trades Send for Stop while a turn runs, on every layout
@@ -477,7 +479,7 @@ function Composer({ store, ticket, entry, live, agentRow }) {
   const shell = shellLine(draft);
   // Output renders Chat even on a sleeping seat without a cached page.
   const drawsChat = ticket?.agent && store.chatShown && store.paneOnScreen(entry?.board, ticket.id);
-  const passive = mask && (entry.uploadingPrompt || entry.inheritedFrom || !drawsChat);
+  const passive = entry?.held || (mask && (entry.uploadingPrompt || entry.inheritedFrom || !drawsChat));
   // The field grows to its words (`field-sizing: content`); an engine
   // without it is measured by hand.
   const field = useRef();
@@ -492,7 +494,7 @@ function Composer({ store, ticket, entry, live, agentRow }) {
     <p id="hand-said" class="sr-only" aria-live="polite">${hands ? store.handSaid || "" : ""}</p>
     ${passive && html`<section id="sending-row" class="bubble-row" aria-label="Sending prompt">
       <div class="bubble">
-        <pre id="sending-text" dir="auto">${mask.text}</pre>
+        <pre id="sending-text" dir="auto">${(entry.held || mask).text}</pre>
         <p class="bubble-meta">Sending… <${Tick} state="clock" /></p>
       </div>
     </section>`}
@@ -841,7 +843,7 @@ function HostPick({ store, ticket }) {
 function seatWords(store, agent) {
   const what = agent ? `${agent.provider} is asleep on this ticket.` : "No agent on this ticket.";
   const it = agent ? "it" : "one";
-  if (!store.startsAgents || (store.live && !store.canStart))
+  if (!store.startsAgents || (store.steady && !store.hostSaid("start")))
     return `${what} ${agent ? "Wake" : "Start"} ${it} at your terminal.`;
   return what;
 }
@@ -922,7 +924,7 @@ export function Detail({ store, bp }) {
           <${TicketLine} store=${store} ticket=${ticket} open=${open} setOpen=${setOpen} />
         </div>`}
       </div>
-      ${phone && (store.link === "live"
+      ${phone && (store.link === "live" || store.calm
         ? html`<button id="detail-link" type="button" class="pill-button" aria-label="Live. Settings" aria-haspopup="dialog"
             onClick=${() => store.openSettings(true)}><span class="pill"><span class="dot"></span>Live<${Icon} name="settings" size=${17} /></span></button>`
         : html`<${Pill} store=${store} id="detail-link" compact=${true} />`)}
@@ -953,8 +955,8 @@ export function Detail({ store, bp }) {
             </div>`}
             ${seatOpen && html`<div class="agent-line" role="group" aria-label="Agent">
               <p id="agent-state">${seatWords(store, agent)}</p>
-              ${store.startsAgents && store.live && html`<${StartButton} store=${store} ticket=${ticket} />`}
-              ${store.startsAgents && store.live && html`<${HostPick} store=${store} ticket=${ticket} />`}
+              ${store.startsAgents && store.steady && html`<${StartButton} store=${store} ticket=${ticket} />`}
+              ${store.startsAgents && store.steady && html`<${HostPick} store=${store} ticket=${ticket} />`}
             </div>`}
             ${ticket && !(agent && store.chatShown) && html`<${StartReceipt} item=${start} agent=${agent} />`}
             ${ticket && !agent && html`<${TicketHands} store=${store} ticket=${ticket} />`}
@@ -970,7 +972,7 @@ export function Detail({ store, bp }) {
     </div>
     ${view
       ? null
-      : ticket && at === 0 && !store.chatShown && store.keysReach(ticket)
+      : ticket && at === 0 && !store.chatShown && store.keysDrawn(ticket)
         ? html`<${KeyBar} store=${store} ticket=${ticket} />`
         : html`<${Composer} store=${store} ticket=${ticket} entry=${entry} live=${live} agentRow=${agentRow} />`}
   </article>`;

@@ -330,8 +330,8 @@ function Card({ store, ticket, board, column, drag, onBoard, inbox = false }) {
     })}>
     ${inbox && html`<${InboxMark} ticket=${ticket} board=${board} />`}
     <${Face} store=${store} ticket=${ticket} board=${board} column=${column} inbox=${inbox} />
-    ${onBoard && store.live && !board.cached && ticket.work_notice && html`<span class="work-notice">${ticket.work_notice}</span>`}
-    ${onBoard && store.live && !board.cached && !ticket.work_notice && ticket.repeated_asks && html`
+    ${onBoard && store.steady && !board.cached && ticket.work_notice && html`<span class="work-notice">${ticket.work_notice}</span>`}
+    ${onBoard && store.steady && !board.cached && !ticket.work_notice && ticket.repeated_asks && html`
       <span class="repeated-asks">${ticket.repeated_asks.count} asks<span class="ask-span"> · ${Math.floor(ticket.repeated_asks.minutes / 60)}h</span>${ticket.repeated_asks.cost && html`<span class="ask-cost"> · ~${ticket.repeated_asks.cost}</span>`}</span>`}
   </button>`;
 }
@@ -353,6 +353,9 @@ function NeedCard({ store, ticket, board, live, inbox = false }) {
   const { permission, dialog, trust, session } = agent;
   const entry = (permission || dialog || trust) ? store.entryFor(ticket) : undefined;
   const off = !live || answerBusy(entry);
+  // While the connection is remade the card stands as it was, its buttons
+  // off (T-2087); it says the terminal is gone once that is known.
+  const drawn = live || store.steady;
   const wakeOnly = ticket.crown_wake_notice && !ticket.hand && agent.state !== "needs attention";
   const send = (body) => store.sendInteraction({ ...body, ticket: ticket.id, session }, entry);
   const question = answerable(dialog) ? dialog.questions[0] : undefined;
@@ -365,7 +368,7 @@ function NeedCard({ store, ticket, board, live, inbox = false }) {
   const whole = !!asked && asked.command !== undefined && asked.fields.every((f) => f.name === "description");
   const more = asked && !whole ? asked.fields.length : 0;
   const hasBody = !!(permission || trust || question || agent.permission_refusal || agent.pane_review || agent.dialog_omitted);
-  const hasActions = !live
+  const hasActions = !drawn
     ? !wakeOnly
     : !!(permission || trust || dialog?.kind === "plan" || (dialog && !question) || agent.dialog_omitted || agent.permission_omitted);
   const rich = inbox && (hasBody || hasActions || !!entry?.delivery);
@@ -399,7 +402,7 @@ function NeedCard({ store, ticket, board, live, inbox = false }) {
     ${agent.pane_review && html`<p class="need-note">Review in agy's pane.</p>`}
     ${agent.dialog_omitted && html`<div class="need-body"><p class="need-note">${store.canLoadTicketDetail
       ? "Open the ticket to review this dialog." : DIALOG_OMITTED}</p></div>`}
-    ${!live
+    ${!drawn
       ? !wakeOnly && html`<p class="need-note"><${Icon} name="moon" size=${14} /><span>Answer this when your terminal is back.</span></p>`
       : permission
         ? html`<div class="need-actions" data-acts-on=${JSON.stringify(["permission", ticket.id, permission.request])}>

@@ -181,6 +181,13 @@ const LINES_KEPT = 40;
 const LINE_ACTION_MS = 6000;
 // How often a page opened from the kept copy asks whether the relay is back.
 const PROBE_MS = 5000;
+// How long a lost connection goes unsaid in the header (T-2087).
+const CALM_MS = 1000;
+// How long a Send waits for a connection being remade before it queues.
+const HOLD_MS = 3000;
+// Away this long, a page's sockets are taken for dead: phones freeze pages
+// well within it.
+const LONG_AWAY_MS = 30000;
 // Opened from the home screen, not a browser tab.
 const standalone = () =>
   matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
@@ -223,6 +230,12 @@ export class Store {
     this.boards = new Map();
     this.sessions = new Sessions();
     this.live = false;
+    // A live board lost its connection and is getting it back, what its host
+    // could do when live, and until when the loss goes unsaid (T-2087).
+    this.gap = false;
+    this.liveFeatures = [];
+    this.calmUntil = 0;
+    this.held = new Set(); // composers whose Send waits for the board (T-2087)
     this.down = false; // the last attempt failed; retries keep that reading
     this.online = navigator.onLine !== false;
     // Until boot() knows whether a board is paired here, neither the
@@ -387,6 +400,30 @@ export class Store {
   // Whether the ticket's own computer is live, for what only it can do.
   hostLive(ticket) {
     return this.live && !this.ownerAsleep(ticket);
+  }
+  // What the board draws (T-2087), as `live` is what it may do: a board that
+  // was live keeps its layout while its connection is remade, its buttons
+  // off, and changes only once the terminal is known to be away.
+  get steady() {
+    return this.live || (!!this.gap && this.link === "connecting" && !this.terminalAway && !this.board?.cached);
+  }
+  // A connection just lost and not yet worth a word: most are back within
+  // the second, and a header that says so only flickers.
+  get calm() {
+    return !this.live && this.steady && (document.hidden || Date.now() < this.calmUntil);
+  }
+  keepCalm() {
+    this.calmUntil = Date.now() + CALM_MS;
+    clearTimeout(this.calmTimer);
+    this.calmTimer = setTimeout(() => this.emit(), CALM_MS);
+  }
+  // Whether the board's host has `feature`: as it says, or as it said when
+  // it was last live, for what is drawn while the connection is remade.
+  hostSaid(feature) {
+    return !!(this.live ? this.connection?.features : this.steady ? this.liveFeatures : undefined)?.includes(feature);
+  }
+  hostSteady(ticket) {
+    return this.steady && !this.ownerAsleep(ticket);
   }
   subscribe(fn) {
     this.listeners.add(fn);
@@ -835,7 +872,7 @@ export class Store {
   get currentTicket() {
     const card = this.board?.current;
     const detail = this.ticketDetail;
-    if (!this.live || !card || !detail || detail.board !== this.active?.pin.board) return card;
+    if (!this.steady || !card || !detail || detail.board !== this.active?.pin.board) return card;
     if (detail.card !== card) {
       detail.card = card;
       detail.merged = card.detail_omitted && detail.key === ticketDetailKey(card)
@@ -927,7 +964,7 @@ export class Store {
   }
   // Whether a ticket's agent has a screen this page can show (T-1208).
   screenShown(ticket) {
-    return !!ticket?.agent && this.hostLive(ticket) && !["sleeping", "exited", "stopping"].includes(ticket.agent.state);
+    return !!ticket?.agent && this.hostSteady(ticket) && !["sleeping", "exited", "stopping"].includes(ticket.agent.state);
   }
   // The page before the held part of the conversation, one ask at a time;
   // asked again once the ask in flight lands.
@@ -1163,7 +1200,7 @@ export class Store {
   // Whether the live host takes a tier with a start or a prompt (T-643):
   // an older one would drop the peer on the field.
   get picksTiers() {
-    return this.live && !!this.connection?.features?.includes("tiers");
+    return this.hostSaid("tiers");
   }
   // The tiers this ticket may pick here, or none when there is no choice.
   tierChoices(ticket) {
@@ -1290,6 +1327,11 @@ export class Store {
   keysReach(ticket) {
     const state = ticket?.agent?.state;
     return this.takesKeys && !!state && !["sleeping", "exited", "stopping"].includes(state) && !this.ownerAsleep(ticket);
+  }
+  // Whether the Terminal tab draws its keys: they stay, off, while the
+  // connection is remade (T-2087).
+  keysDrawn(ticket) {
+    return this.keysReach(ticket) || (!this.live && this.hostSaid("keys") && this.boardAllows("keys") && this.screenShown(ticket));
   }
   // `press` is { key } (a named key) or { text } (typed words).
   sendKeys(press) {
@@ -1482,17 +1524,24 @@ export class Store {
     if (!conn?.online || conn.nowhere || ticket.hand_board !== this.keyOf(conn)) return;
     return conn.features?.includes("hand_decision_v1") ? conn : undefined;
   }
+  // What that computer takes, for drawing a hand: the same as it said while
+  // the connection is remade (T-2087), when nothing can be sent to it.
+  decisionFeatures(ticket) {
+    if (this.live) return this.decisionConnection(ticket)?.features;
+    return ticket && this.hostSteady(ticket) && this.liveFeatures.includes("hand_decision_v1") &&
+      ticket.hand_board === this.keyOf(this.via(ticket.id)) ? this.liveFeatures : undefined;
+  }
   canAnswerDecision(ticket, hand) {
     return hand.action === "answer_decision" && !!ticket.agent && hand.session === ticket.agent.session &&
-      ticket.agent.state !== "sleeping" && !hand.earlier_conversation && !!this.decisionConnection(ticket) && this.boardAllows("answer_decision");
+      ticket.agent.state !== "sleeping" && !hand.earlier_conversation && !!this.decisionFeatures(ticket) && this.boardAllows("answer_decision");
   }
   handActions(ticket, hand) {
     if (!ticket || !this.boardAllows("answer_decision")) return [];
-    const conn = this.decisionConnection(ticket);
-    const review = conn?.features.includes("hand_recovery_v1") && hand.review?.action;
+    const features = this.decisionFeatures(ticket);
+    const review = features?.includes("hand_recovery_v1") && hand.review?.action;
     if (review === "cancel" || review === "inspect") return [review];
     // V2 actions are the holder's allowlist, including an earlier crown hand.
-    if (conn?.features.includes("hand_answers_v2")) {
+    if (features?.includes("hand_answers_v2")) {
       if (review) return ["answer", "done"].includes(review) ? [review, "clarify"] : [review];
       return hand.setup ? [] : hand.actions || [];
     }
@@ -1674,7 +1723,7 @@ export class Store {
   }
   currentHands(ticket) {
     const hands = ticket?.person_hands;
-    if (!this.live) return hands;
+    if (!this.steady) return hands;
     return hands?.map(hand => {
       const receipt = this.handDraft(ticket, hand)?.receipt;
       if (receipt && (receipt.revision > (hand.revision ?? 0) ||
@@ -1691,7 +1740,8 @@ export class Store {
   // Lower belongs to the ticket's holder even after the asking session leaves.
   canLowerHand(ticket, hand) {
     return hand?.action === "lower" && !hand.closed_by &&
-      !!this.decisionConnection(ticket) && this.canEdit("lower_hand_by_id");
+      !!this.decisionFeatures(ticket) && (this.live ? this.canEdit("lower_hand_by_id")
+        : this.hostSaid("lower_hand_by_id") && this.boardAllows("lower_hand_by_id"));
   }
   lowerHand(ticket, seen) {
     const hand = seen.id;
@@ -4331,7 +4381,7 @@ export class Store {
       this.rejectAsks();
       this.stopMail();
     }
-    this.live = false;
+    this.live = this.gap = false;
     this.down = false;
     this.refused = undefined;
     this.active = chosen;
@@ -4495,6 +4545,8 @@ export class Store {
       onReady: () => this.onPeerReady(key),
       onReply: (reply, original, id) => this.onReply(reply, original, id, key),
       onLost: () => this.onPeerLost(key),
+      onDropped: (dropped) => this.onDropped(dropped),
+      onSwapped: () => this.onSwapped(key),
     });
   }
   // The board's computers for a board just opened: those it knows now, then
@@ -5225,7 +5277,44 @@ export class Store {
     this.mailbox?.want(true);
     if (this.mailbox?.ready) this.mailReady();
   }
+  // A connection ended under what this page sent (T-2087). Words, starts and
+  // answers have a receipt that is asked after; a card's edit and a key into
+  // a pane have none, and a card that just stays as it was says nothing.
+  onDropped(dropped) {
+    const board = this.active?.pin.board;
+    const said = new Set();
+    for (const { body, context } of dropped) {
+      const { op, ticket } = body;
+      if (op !== "keys" && context !== "edit") continue;
+      const what = `${op === "keys"}:${ticket}`;
+      if (said.has(what)) continue;
+      said.add(what);
+      if (op === "keys") {
+        if (this.typingLine?.ticket === ticket) this.typingLine = undefined;
+        this.say("Connection dropped. What you pressed may not have reached the terminal.", undefined, undefined, { ticket, board, err: true });
+      } else {
+        const key = [...this.edits.items.values()].find((i) => i.board === board && i.ticket === ticket)?.key;
+        this.say(`Connection dropped while changing ${key || "a card"}. Check the card.`, undefined, undefined, { ticket, board, err: true });
+      }
+    }
+  }
+  // A faster socket took the place of one that may be dead (T-2087): the
+  // board never stopped, so nothing is lost but the answers still due on the
+  // old one. Reads are free to be asked again, and what was written is asked
+  // after by its command (`receipts`), as after any reconnect.
+  onSwapped(key) {
+    const only = this.cluster.size > 1 ? key : undefined;
+    for (const [k, host] of [...this.proposalLoading]) if (!only || host === only) this.proposalLoading.delete(k);
+    this.lostHandDrafts(only);
+    this.rejectAsks(this.cluster.host(key)?.conn || this.base);
+    this.edits.lost(only);
+    this.lostStops(only);
+    if (!only || this.leadKey === key) this.detailAsked = undefined;
+    this.sync();
+  }
   onLost() {
+    if (this.live) this.keepCalm();
+    this.gap ||= this.live;
     this.live = false;
     // The next board is a baseline again (T-1598). Its cards and counts
     // already reflect any hands raised while disconnected.
@@ -5353,6 +5442,8 @@ export class Store {
       // old as the drop, and say nothing of what a turn is on now.
       if (!this.live) this.liveAt = Date.now();
       this.live = true;
+      this.gap = false;
+      this.liveFeatures = this.connection?.features || [];
       this.down = false;
       this.peeks.again(this.active.pin.board);
       this.phase = "live";
@@ -5363,6 +5454,8 @@ export class Store {
       this.preview();
       this.foreground();
       this.loadNotes();
+      this.sendHeld();
+      this.mailbox?.renew?.();
       this.sendWaiting();
       this.rerouteMail();
     } else if (reply.result === "transcript" && original?.body.op === "transcript") {
@@ -5484,7 +5577,7 @@ export class Store {
   }
   // The stops the bar steps through: none away, where no hand is known up.
   get handStops() {
-    return this.live ? (this.entry?.handVisit || []).filter(h => !h.closed_by) : [];
+    return this.steady ? (this.entry?.handVisit || []).filter(h => !h.closed_by) : [];
   }
   // The selected stop: the one pressed last, else the newest open one.
   get handIndex() {
@@ -5606,7 +5699,7 @@ export class Store {
   // that lists the ticket's hands has every one on its page (T-1869: in the
   // conversation, or on their own with no agent): none is elsewhere.
   get needsElsewhere() {
-    if (!this.live || !this.board) return [];
+    if (!this.steady || !this.board) return [];
     const here = this.currentTicket;
     const rows = this.board.tickets.filter((t) => t.id !== here?.id && needsYou(t)).map((t) => ({ ticket: t, why: needWhy(t) }));
     if (here && !this.currentHands(here)) {
@@ -5747,8 +5840,8 @@ export class Store {
   }
   // The tier the composer shows: its pick, else the ticket's own (including a
   // pending switch), else the running agent's when the ticket names none in the ring.
-  promptTier(ticket) {
-    if (this.entry?.tier) return this.entry.tier;
+  promptTier(ticket, entry = this.entry) {
+    if (entry?.tier) return entry.tier;
     const choices = this.tierChoices(ticket);
     if (!choices.length) return ticket?.tier || ticket?.agent?.tier || "";
     if (ticket?.tier && choices.some((t) => t.id === ticket.tier)) return ticket.tier;
@@ -5756,8 +5849,8 @@ export class Store {
     return "";
   }
   // Whether the next prompt restarts the agent on another tier.
-  switchesTier(ticket) {
-    const pick = this.promptTier(ticket);
+  switchesTier(ticket, entry = this.entry) {
+    const pick = this.promptTier(ticket, entry);
     const agent = ticket?.agent;
     return !!pick && !!agent?.tier && this.tierChoices(ticket).length > 0 && pick !== agent.tier;
   }
@@ -5803,7 +5896,7 @@ export class Store {
     if (entry) entry.why = false;
     const agent = this.board?.current?.agent;
     // A picture still being read would be left out of the words (T-1219).
-    if (!entry || entry.sending || entry.reading > 0 || maskedBy(entry)) return;
+    if (!entry || entry.sending || entry.held || entry.reading > 0 || maskedBy(entry)) return;
     // The separate Resume button is a new action, even just after a refusal.
     if (resume ? !this.stopped(this.board?.current) : Date.now() < entry.sendUntil) return;
     // Over an empty, a parked or a stopped seat a blank field is a plain
@@ -5826,6 +5919,9 @@ export class Store {
       return this.refuse(entry, attached.length
         ? this.attachmentRefusal(attachmentKind(attached), { ticket, onSend: true })
         : awayWords("Not sent", away));
+    // Pressed while the connection is remade (T-2087): the words wait for it
+    // a moment. Pictures are refused below, words and all kept.
+    if (!starts && !attached.length && this.holdsSend(ticket)) return this.holdPrompt(entry, ticket, began);
     if (this.mailsPrompt(ticket)) return this.mailPrompt(entry);
     const asleep = this.ownerAsleep(ticket);
     if (asleep)
@@ -5876,7 +5972,9 @@ export class Store {
   // its pictures linked), with the pictures' ids. The receipt keeps the
   // draft's own words, so a refusal gives them back pictures and all.
   // `conn`, when given, is the computer the pictures already went to.
-  sendPrompt(entry, text, uploads, starts, conn, began) {
+  // `words` are the composer's own when they are no longer its draft: a
+  // held send's, behind which another draft may have begun (T-2087).
+  sendPrompt(entry, text, uploads, starts, conn, began, words = entry.draft) {
     if (byteCount(text) > PROMPT_MAX_BYTES) {
       this.refuse(entry, "Prompt must fit in 32 KiB.");
       return;
@@ -5899,20 +5997,20 @@ export class Store {
       this.sync();
       return;
     }
-    const agent = this.board?.current?.agent;
-    const ticket = this.board.current;
+    const ticket = this.board.current?.id === entry.ticket ? this.board.current : this.board.tickets.find((t) => t.id === entry.ticket);
+    const agent = ticket?.agent;
     const pick = tierPick(this, ticket, entry.tier);
     const c = conn || this.via(entry.ticket);
     const id = this.write(c,
       // Steer is off while the agent waits on you (T-568), and while a tier
       // switch waits for the turn's end (T-643): the words queue.
       { op: "prompt", ticket: entry.ticket, session: entry.session, text,
-        queued: entry.mode === "queue" || (waitsOnYou(agent) && !agent?.pane_review) || this.switchesTier(ticket),
+        queued: entry.mode === "queue" || (waitsOnYou(agent) && !agent?.pane_review) || this.switchesTier(ticket, entry),
         ...(pick ? { tier: pick } : {}), ...(uploads.length ? { uploads } : {}) },
       entry.key,
     );
     if (id !== undefined) {
-      this.sessions.sent(entry, id, c.incarnation, "prompt", entry.draft, text, c.entry?.pin);
+      this.sessions.sent(entry, id, c.incarnation, "prompt", words, text, c.entry?.pin);
       // A reviewed retry after loss now has its own live receipt.
       entry.inheritedFrom = undefined;
       entry.receipt.composer = true;
@@ -5921,6 +6019,72 @@ export class Store {
       entry.tier = undefined;
     } else return this.refuse(entry, "Delivery unknown. Check the agent before sending again.");
     this.sync();
+  }
+
+  // ---- Send while the connection is remade (T-2087) -----------------------
+  // Whether a press on Send waits for the board instead of going to the
+  // relay: the board was live, its connection is being remade, and the
+  // agent on the card was awake on a computer this page reaches. Never
+  // while an earlier Send's outcome is unknown: the board going live would
+  // send again before it had said whether those words arrived.
+  holdsSend(ticket) {
+    if (this.entry?.receipt?.unresolved && this.entry.ticket === ticket?.id) return false;
+    return !this.live && this.steady && !!ticket?.agent && !["sleeping", "exited"].includes(ticket.agent.state) &&
+      !this.ownerAsleep(ticket) && !this.letterOf(ticket);
+  }
+  holdPrompt(entry, ticket, began) {
+    if (!ticket.agent.promptable || entry.review || entry.receipt?.waiting || entry.answer?.waiting) return;
+    if (byteCount(entry.draft) > PROMPT_MAX_BYTES) return this.refuse(entry, "Prompt must fit in 32 KiB.");
+    // Shown as words on their way; they leave this page only from `sendHeld`.
+    entry.held = { text: entry.draft, key: ticket.key, timer: setTimeout(() => this.unhold(entry), HOLD_MS) };
+    this.held.add(entry);
+    this.guardSend(entry, began);
+    this.sync();
+  }
+  // The board is live: each held Send goes once, and only to the session it
+  // was written to.
+  sendHeld() {
+    for (const entry of [...this.held]) {
+      if (entry.board !== this.active?.pin.board) continue;
+      const ticket = this.board.tickets.find((t) => t.id === entry.ticket);
+      const agent = ticket?.agent;
+      if (agent?.session !== entry.session) this.unhold(entry, "the agent on this ticket changed");
+      else if (["sleeping", "exited"].includes(agent.state) || !agent.promptable) this.unhold(entry, "the agent takes no words now");
+      // Its own computer may still be on its way back.
+      else if (this.hostLive(ticket)) {
+        const { text, edited } = this.release(entry);
+        const before = entry.receipt;
+        this.sendPrompt(entry, text, [], false, undefined, undefined, text);
+        if (entry.receipt === before) this.sessions.retain(entry, text);
+        else if (edited) entry.receipt.edited = true;
+        this.sync();
+      }
+    }
+  }
+  release(entry) {
+    const held = entry.held;
+    clearTimeout(held.timer);
+    entry.held = undefined;
+    this.held.delete(entry);
+    return held;
+  }
+  // A held Send that did not go: its words are the draft again, or beside
+  // the one begun since. With nothing but time against it, it queues for
+  // later as a press on Send while the terminal is away does.
+  unhold(entry, why) {
+    const { text, key, edited } = this.release(entry);
+    if (this.sessions.entries.get(entry.key) !== entry) return;
+    entry.sendUntil = undefined;
+    this.giveBack({ board: entry.board, ticket: entry.ticket, text, session: entry.session });
+    const shown = this.active?.pin.board === entry.board && this.board?.current?.id === entry.ticket;
+    if (!why && shown && !edited && this.mailsPrompt(this.board.current)) return this.mailPrompt(entry);
+    const words = `Not sent: ${why || "your terminal did not answer"}. Your words are kept in the box.`;
+    this.sync();
+    if (shown) this.refuse(this.entry, words);
+    else {
+      this.say(`${key}: ${words}`);
+      this.emit();
+    }
   }
 
   // ---- words while the terminal is away (T-881) ---------------------------
@@ -6330,25 +6494,42 @@ export class Store {
     location.reload();
   }
   visibility() {
-    if (document.hidden) this.clearPreview();
-    this.foreground();
-    if (!document.hidden) this.readBuild();
-    if (!document.hidden && this.connection) {
-      this.live = false;
-      // A retry loop already says what it is doing (T-639).
-      if (this.phase !== "reconnecting") {
-        this.phase = "checking";
-        this.status = this.linkStatus = "Checking the connection…";
-      }
-      this.sync();
-      for (const c of this.connections) c.tick();
-      this.refresh();
-      this.preview();
+    if (document.hidden) {
+      this.clearPreview();
+      this.away = { at: Date.now(), calm: this.live || Date.now() < this.calmUntil };
     }
+    this.foreground();
+    if (document.hidden) return;
+    this.readBuild();
+    const away = this.away;
+    this.away = undefined;
+    this.recheck(!!away && Date.now() - away.at >= LONG_AWAY_MS, away?.calm);
+  }
+  // The page is back on screen, or back online: what it held may be old and
+  // its sockets dead, so nothing acts until the board has answered (T-2087).
+  // The board's sockets are asked, and dialled anew beside the old ones,
+  // before the mailbox's, which waits for the board. A page away `long`
+  // does not wait to see whether the old ones answer.
+  recheck(long, calm = false) {
+    if (!this.connection) return;
+    if (this.live || calm) this.keepCalm();
+    this.gap ||= this.live;
+    this.live = false;
+    // A retry loop already says what it is doing (T-639).
+    if (this.phase !== "reconnecting") {
+      this.phase = "checking";
+      this.status = this.linkStatus = "Checking the connection…";
+    }
+    this.sync();
+    for (const c of this.connections) c.wake(long);
+    this.mailbox?.doubt();
+    this.refresh();
+    this.preview();
   }
   tick() {
     if (!this.connection) return;
     for (const c of this.connections) c.tick();
+    this.mailbox?.tick?.();
     this.foreground();
     if (!document.hidden && this.connection.online) {
       this.refresh();
@@ -6359,7 +6540,7 @@ export class Store {
   }
   setOnline(online) {
     this.online = online;
-    if (online) this.mailbox?.poke();
+    if (online && !this.kept) this.recheck(true);
     this.emit();
   }
   // A page from the kept copy asks the network (past the service worker)
@@ -6403,6 +6584,8 @@ export class Store {
       onState: (state, message) => this.onBaseState(state, message),
       onReply: (reply, original, id) => this.onReply(reply, original, id),
       onLost: () => this.onBaseLost(),
+      onDropped: (dropped) => this.onDropped(dropped),
+      onSwapped: () => this.onSwapped(this.active?.pin.board),
       onReady: (chosen) => this.onReady(chosen),
     });
     this.pairReady = true;

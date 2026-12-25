@@ -345,7 +345,7 @@ export function turnRows(entry, liveAt) {
 // of slack alone would let an earlier turn's last row be. `null` while the
 // connection is down, the turn not running, or nothing is known of it.
 export function turnWords(store, entry, agent) {
-  if (!store.live || !entry || !agent) return null;
+  if (!(store.live || store.steady) || !entry || !agent) return null;
   const busy = agent.state === "working" || agent.state === "starting";
   const was = entry.turnMark;
   if (!was || was.session !== agent.session || was.busy !== busy || (busy && was.since !== agent.since)) {
@@ -929,7 +929,7 @@ function Hand({ row, provider, store, ticket, target, rk }) {
     <p class="chat-hand-body" dir="auto"><${Linked} text=${row.text} /></p>
     ${phone && closedText && html`<div class="hand-receipt"><span>Closed</span><p class="chat-hand-closed">${closedText}${row.closedMs != null &&
       html` · <${Stamp} ms=${row.closedMs} />`}</p></div>`}
-    ${!phone && lowers && !(store.handDraft(ticket,hand)?.open && store.handActions(ticket,hand).length) && html`<button data-press="lower" type="button" class="chat-hand-lower" disabled=${store.editWaiting(ticket, "lower_hand_by_id") || !!store.handDraft(ticket, hand)?.lowering}
+    ${!phone && lowers && !(store.handDraft(ticket,hand)?.open && store.handActions(ticket,hand).length) && html`<button data-press="lower" type="button" class="chat-hand-lower" disabled=${!store.live || store.editWaiting(ticket, "lower_hand_by_id") || !!store.handDraft(ticket, hand)?.lowering}
       onClick=${() => store.lowerHand(ticket, hand)}>Lower</button>`}
     ${hand && html`<${Decision} store=${store} ticket=${ticket} hand=${hand} questionShown=${row.questionShown} phone=${phone} lowers=${lowers} />`}
     ${!hand && row.up && !proposal && html`<p class="hand-status">Answer on the board</p>`}
@@ -1199,7 +1199,7 @@ function Decision({ store, ticket, hand, questionShown, phone = false, lowers = 
   const wordsSent = field.trim() ? answerLines(field) : "";
   const wordsOver = overBytes(wordsSent, ANSWER_MAX_BYTES);
   // The note as sendDecision sends it: none when blank, else one line.
-  const maxNote = noteLimit(store.decisionConnection(ticket));
+  const maxNote = noteLimit({ features: store.decisionFeatures(ticket) });
   const noteLine = oneLine(draft?.note);
   const noteSent = noteLine.trim() ? noteLine : "";
   const noteOver = overBytes(noteSent, maxNote);
@@ -1207,7 +1207,7 @@ function Decision({ store, ticket, hand, questionShown, phone = false, lowers = 
   // acts when a connection check draws the editor anew (T-1900, app.js);
   // unique within the hand.
   const button = (name, fn, cls = "btn btn-quiet", disabled = false, press = undefined) =>
-    html`<button type="button" class=${cls} disabled=${disabled} data-press=${press} onClick=${fn}>${name}</button>`;
+    html`<button type="button" class=${cls} disabled=${disabled || !store.live} data-press=${press} onClick=${fn}>${name}</button>`;
   const clarify = actions.includes("clarify") && mode !== "clarify" &&
     button("Clarify…", () => openMode("clarify"), "btn btn-quiet", draft?.pending, "clarify");
   const close = button("Close", fold, "btn btn-quiet decision-close", draft?.pending, "close");
@@ -1255,12 +1255,12 @@ function Decision({ store, ticket, hand, questionShown, phone = false, lowers = 
       <span>Your draft</span>${held.text && html`<p class="hand-words" dir="auto">${held.text}</p>`}${held.note && html`<p dir="auto">${held.note}</p>`}${!open && close}</div>`}
     ${phone && !open && (lowers || can) && html`<${HandBody} why=${whyText} detail=${detailText} />`}
     ${phone && !open && (lowers || can) && html`<div class="hand-actions">
-      ${lowers && html`<button type="button" class="btn chat-hand-lower" disabled=${store.editWaiting(ticket, "lower_hand_by_id") || !!store.handDraft(ticket, hand)?.lowering}
+      ${lowers && html`<button type="button" class="btn chat-hand-lower" disabled=${!store.live || store.editWaiting(ticket, "lower_hand_by_id") || !!store.handDraft(ticket, hand)?.lowering}
         data-press="lower" onClick=${() => store.lowerHand(ticket, hand)}>Lower</button>`}
-      ${can && html`<button type="button" class=${review ? "btn" : "btn btn-quiet"} ref=${answer} data-press=${actions[0] === "clarify" && !review ? "clarify" : "open"}
+      ${can && html`<button type="button" class=${review ? "btn" : "btn btn-quiet"} ref=${answer} disabled=${!store.live} data-press=${actions[0] === "clarify" && !review ? "clarify" : "open"}
         onClick=${() => openMode()}>${openerLabel}</button>`}
     </div>`}
-    ${!phone && can && !open && html`<button type="button" class="chat-hand-lower" ref=${answer} data-press="open" onClick=${() => openMode()}>${openerLabel}</button>`}
+    ${!phone && can && !open && html`<button type="button" class="chat-hand-lower" ref=${answer} disabled=${!store.live} data-press="open" onClick=${() => openMode()}>${openerLabel}</button>`}
     ${open && html`<section class="decision-open hand-editor" onMouseDown=${e => {
         // Keep the keyboard and chat in place until the button receives the
         // click. A press that moved the focus onto a button (Chromium does)
@@ -1345,7 +1345,7 @@ function Decision({ store, ticket, hand, questionShown, phone = false, lowers = 
           aria-describedby=${"note-bytes-" + hand.id} value=${draft.note || ""} disabled=${draft.pending}
           invalid=${noteOver} room=${noteRoom}
           onInput=${value => { draft.note = value; draft.operation = undefined; draft.error = ""; store.emit(); }} />
-          <button class="btn btn-pri" type="button" disabled=${!current||draft.pending||noteOver} data-press="send"
+          <button class="btn btn-pri" type="button" disabled=${!store.live||!current||draft.pending||noteOver} data-press="send"
             onClick=${()=>store.sendDecision(ticket,hand)}>Send</button>
           <${ByteCount} id=${"note-bytes-" + hand.id} text=${noteSent} max=${maxNote} /></div>
         </section>`}
@@ -1969,12 +1969,12 @@ export function Chat({ store, entry, agent, tail, agentRow }) {
   const split = splitThoughts(chat?.rows || []);
   const held = split.rows;
   // Away, the hand the board last said is not known to be up.
-  const drawn = projected ? hands : store.live ? withVisit(hands, entry?.handVisit) : null;
+  const drawn = projected ? hands : store.steady ? withVisit(hands, entry?.handVisit) : null;
   // The hands seen up on this visit (T-1866, the store's `handSeen`).
-  const told = withAnswers(chat, withActs(chat, withLines(chat, store.linesOf(store.board?.current), withHand(held, projected ? drawn : store.live ? (drawn?.length ? drawn : hand) : null, entry?.handSeen, own))));
+  const told = withAnswers(chat, withActs(chat, withLines(chat, store.linesOf(store.board?.current), withHand(held, projected ? drawn : store.steady ? (drawn?.length ? drawn : hand) : null, entry?.handSeen, own))));
   // Away (T-698), the conversation is what this page last held or the
   // shelf's newest page: earlier pages wait for the terminal.
-  const away = !store.live;
+  const away = !store.steady;
   // What the turn is on (T-1996), from the newest tail, the bar's
   // words too: a thought is said there or on the live line, never as a
   // block of its own that would open and close under the reader.

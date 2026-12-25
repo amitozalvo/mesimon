@@ -4745,6 +4745,7 @@ function clusterStore(t, { mailPrompts = false, kept = undefined, awake = true, 
   // The away sheet was read once already.
   globalThis.localStorage = { getItem: (k) => (k === "mesophon-away-explained" ? "1" : null), setItem() {}, removeItem() {} };
   const store = new Store(null);
+  t.after(() => clearTimeout(store.calmTimer));
   for (const method of ["emit", "rememberBoard", "loadNotes", "sendWaiting", "persist", "foreground"]) t.mock.method(store, method, () => {});
   const said = [];
   for (const method of ["say", "sayOfSent"]) t.mock.method(store, method, (text) => said.push(text));
@@ -7716,6 +7717,12 @@ async function teamReload(t, { kept = { peers: [studioKept] }, holder = HEX("a")
   store.entry.draft = "carry on";
   return { ...made, sealed, peers };
 }
+// Past a connection being remade, where a Send waits for it (T-2087): the
+// relay answered and the terminal did not, more than once.
+const knownAway = (store) => {
+  store.down = true;
+  Object.assign(store.base, { sure: true, relayReached: true });
+};
 const sendIt = (store) => {
   store.entry.draft ||= "carry on";
   store.submitPrompt();
@@ -7774,6 +7781,7 @@ test("B1: an upgraded team board on one computer keeps where its session was see
       store.onReply(own);
       base.online = false;
       store.onBaseLost();
+      knownAway(store);
     }
     assert.equal(store.cluster.size, 1, word);
     sendIt(store);
@@ -7952,6 +7960,7 @@ for (const holder of [HEX("a"), null]) {
     store.onReply(boardOf([card("u1", working("uuid-studio"), holder ? takenOver(holder, 50) : {})], { host_device: HEX("a") }));
     base.online = false;
     store.onBaseLost();
+    knownAway(store);
     await settled();
     assert.equal(reads, 1, "read again on the answer");
     assert.equal(store.peersKnown(), false, "still unread");
@@ -8063,6 +8072,7 @@ for (const via of ["answer", "shelf"]) {
       store.onReply(own);
       base.online = false;
       store.onBaseLost();
+      knownAway(store);
     } else {
       store.crypto.shelf = (_pin, item) => item;
       store.onShelf([{ kind: "board", at: Date.now(), board: own }]);
@@ -11966,6 +11976,7 @@ test("T-1980 (3): a live capable computer sends pictures to the ticket's own hol
   single.base.online = false;
   single.base.features = [];
   single.store.onLost();
+  knownAway(single.store);
   single.e.draft = "Queue plain";
   await single.store.addPromptPictures([{ name: "away.png" }]);
   single.e.sendUntil = undefined;
@@ -12018,6 +12029,7 @@ test("T-1980 (4): a live computer lacking the feature gets update/U advice with 
   base.online = false;
   base.features = [];
   store.onLost();
+  knownAway(store);
   await store.addPromptPictures([{ name: "old.png" }]);
   assert.equal(e.draft, "Second screenshot [Image #1]");
   base.online = true;
@@ -12079,6 +12091,7 @@ test("T-1980 (4): a live computer lacking the feature gets update/U advice with 
   base.online = false;
   base.features = [];
   store.onLost();
+  knownAway(store);
   store.entry.pictures = [];
   store.entry.draft = "Plain words while away";
   store.entry.sendUntil = undefined;
@@ -12729,4 +12742,640 @@ test("a helper's note is never the description, and its boxes are not the ticket
   assert.equal(book.body("t1", "n1"), "The brief");
   const names = store.panesOf(store.board.tickets[0]).filter((p) => p.kind === "note").map((p) => p.name);
   assert.deepEqual(names, ["Note · Review", "Description"]);
+});
+
+// ---- coming back fast (T-2087) ----------------------------------------------
+// A phone's page returns to sockets that may be dead and say nothing.
+async function returning(t, { identity = { credential: "known" } } = {}) {
+  const sockets = mockSockets(t);
+  const said = { states: [], replies: [], dropped: [], lost: 0, swapped: 0, ready: 0 };
+  let freed = 0;
+  class Browser extends FrameBrowser {
+    constructor() { super(); this.n = ++Browser.n; }
+    auth(credential) { return credential ? `auth ${credential}` : "register"; }
+    connect(pin) { return `connect ${JSON.parse(pin).board}`; }
+    accept(welcome) {
+      return JSON.stringify({ reply: { result: "ready", incarnation: "now", next: JSON.parse(welcome).next ?? 1, features: [] } });
+    }
+    packet(body) { return body; }
+    free() { freed++; }
+  }
+  Browser.n = 0;
+  const conn = new Connection({
+    Browser, identity, save: async () => {},
+    onState: (state) => said.states.push(state),
+    onReady: () => said.ready++,
+    onReply: (reply, original, id) => said.replies.push([reply.result, id]),
+    onLost: () => said.lost++,
+    onDropped: (dropped) => said.dropped.push(dropped.map((p) => p.body.op)),
+    onSwapped: () => said.swapped++,
+  });
+  t.after(() => conn.stop());
+  const welcome = async (ws, next) => {
+    ws.message({ kind: "authenticated" });
+    ws.message({ kind: "welcome", welcome: { next } });
+    for (let i = 0; i < 12; i++) await Promise.resolve();
+  };
+  const reply = async (ws, id, result) => {
+    ws.message({ kind: "packet", id, reply: { result } });
+    for (let i = 0; i < 12; i++) await Promise.resolve();
+  };
+  await conn.connect({ pin: { board: "A" } });
+  sockets[0].onopen();
+  await welcome(sockets[0], 1);
+  await reply(sockets[0], conn.request({ op: "snapshot" }), "board");
+  Object.assign(said, { states: [], replies: [], lost: 0, ready: 0 });
+  return { conn, sockets, said, welcome, reply, freed: () => freed, made: () => Browser.n, identity };
+}
+
+test("a return to a live socket keeps it: its answer within 400 ms dials nothing (T-2087)", async (t) => {
+  const { conn, sockets, said, reply } = await returning(t);
+  conn.wake();
+  const asked = JSON.parse(sockets[0].sent.at(-1)).id;
+  t.mock.timers.tick(399);
+  await reply(sockets[0], asked, "board");
+  t.mock.timers.tick(60000);
+  assert.equal(sockets.length, 1);
+  assert.deepEqual([said.lost, said.swapped, said.states], [0, 0, []]);
+  assert.deepEqual(said.replies, [["board", asked]]);
+});
+
+test("a return to a silent socket dials another at 400 ms and moves to it with nothing lost or sent twice (T-2087)", async (t) => {
+  const { conn, sockets, said, welcome, freed, made } = await returning(t);
+  conn.request({ op: "prompt", text: "once" }, "draft", "op-1");
+  conn.wake();
+  t.mock.timers.tick(399);
+  assert.equal(sockets.length, 1);
+  t.mock.timers.tick(1);
+  assert.equal(sockets.length, 2);
+  assert(!sockets[0].closed, "the old one may still answer");
+  assert.deepEqual(said.states, [], "the page hears nothing of the attempt");
+  sockets[1].onopen();
+  assert.deepEqual(sockets[1].sent, ["auth known", "connect A"]);
+  await welcome(sockets[1], 1000);
+  assert(sockets[0].closed && conn.socket === sockets[1] && conn.online);
+  assert.deepEqual([said.lost, said.swapped, said.ready], [0, 1, 1]);
+  assert.deepEqual(said.dropped, [["prompt", "snapshot"]]);
+  assert.equal(conn.pending.size, 0);
+  assert.equal(sockets[1].sent.length, 2, "nothing is replayed");
+  assert.equal(conn.request({ op: "status", command: 2 }), 1000, "the new socket's own numbers");
+  // What the old one still says, and its late close, mean nothing.
+  const before = said.replies.length;
+  sockets[0].message({ kind: "packet", id: 2, reply: { result: "delivery" } });
+  sockets[0].message({ kind: "packet", id: 0, reply: { result: "revoked" } });
+  sockets[0].onclose();
+  t.mock.timers.tick(15000);
+  await Promise.resolve();
+  assert.equal(said.replies.length, before);
+  assert.equal(said.lost, 0);
+  assert.equal(sockets.length, 2);
+  assert.equal(made() - freed(), 1, "one key pair is held for the one socket");
+});
+
+test("a request made as the sockets swap carries the new socket's numbers and features (T-2087)", async (t) => {
+  const { conn, sockets, welcome } = await returning(t);
+  const asked = [];
+  conn.onDropped = conn.onSwapped = () => asked.push(conn.request({ op: "ticket_detail", ticket: "x" }));
+  conn.wake(true);
+  sockets[1].onopen();
+  await welcome(sockets[1], 5000);
+  assert.deepEqual(asked, [5000, 5001]);
+  assert.deepEqual([...conn.pending.keys()], [5000, 5001], "and is still waited for");
+  assert.deepEqual(sockets[1].sent.slice(2).map((p) => JSON.parse(p).id), [5000, 5001]);
+});
+
+test("after a long sleep the second socket is dialled at once, and the old one answering first closes it (T-2087)", async (t) => {
+  const { conn, sockets, said, welcome, reply, freed, made } = await returning(t);
+  conn.wake(true);
+  assert.equal(sockets.length, 2);
+  conn.wake(true);
+  conn.wake();
+  assert.equal(sockets.length, 2, "one attempt however often the page says it is back");
+  await reply(sockets[0], JSON.parse(sockets[0].sent.at(-1)).id, "board");
+  assert(sockets[1].closed);
+  await welcome(sockets[1], 9);
+  sockets[1].onclose();
+  t.mock.timers.tick(60000);
+  assert.equal(conn.socket, sockets[0]);
+  assert.equal(sockets.length, 2);
+  assert.deepEqual([said.lost, said.swapped, said.states], [0, 0, []]);
+  assert.equal(made() - freed(), 1);
+});
+
+test("frames from before the freeze never prove a socket or show its old board (T-2087)", async (t) => {
+  const { conn, sockets, said, welcome, reply } = await returning(t);
+  const old = conn.request({ op: "snapshot" });
+  conn.wake(true);
+  await reply(sockets[0], old, "board");
+  await reply(sockets[0], 0, "changed");
+  assert.deepEqual(said.replies, [["changed", 0]]);
+  assert(!sockets[1].closed);
+  await welcome(sockets[1], 50);
+  assert.equal(said.swapped, 1);
+});
+
+test("time asleep is not silence, and a truly silent socket still ends at ten seconds (T-2087)", async (t) => {
+  const { conn, sockets, said } = await returning(t);
+  conn.request({ op: "transcript" });
+  t.mock.timers.tick(3600000);
+  conn.wake();
+  conn.tick();
+  assert.equal(said.lost, 0, "the hour was the page's own");
+  t.mock.timers.tick(9999);
+  conn.tick();
+  assert.equal(said.lost, 0);
+  t.mock.timers.tick(1);
+  conn.tick();
+  assert.equal(said.lost, 1);
+  assert(conn.sure && sockets[0].closed);
+  // The one already on its way is the retry: no third is dialled.
+  assert.equal(conn.socket, sockets[1]);
+  t.mock.timers.tick(1500);
+  assert.equal(sockets.length, 2);
+});
+
+test("the old socket closing hands over to the one on its way (T-2087)", async (t) => {
+  const { conn, sockets, said, welcome } = await returning(t);
+  conn.wake(true);
+  sockets[0].onclose();
+  assert.deepEqual([said.lost, said.states, said.dropped], [1, ["reconnecting"], [["snapshot"]]]);
+  t.mock.timers.tick(100);
+  assert.equal(sockets.length, 2);
+  await welcome(sockets[1], 5);
+  assert(conn.online);
+  assert.equal(said.swapped, 0);
+  sockets[1].onclose();
+  t.mock.timers.tick(999);
+  assert.equal(sockets.length, 2, "it counts as an attempt: no tight loop");
+  t.mock.timers.tick(1);
+  assert.equal(sockets.length, 3);
+});
+
+test("a second socket the network refuses is tried again beside the old one; one refused past the relay ends both (T-2087)", async (t) => {
+  const { conn, sockets, said } = await returning(t);
+  conn.wake(true);
+  sockets[1].onclose();
+  t.mock.timers.tick(0);
+  assert.equal(sockets.length, 3);
+  sockets[2].onclose();
+  t.mock.timers.tick(999);
+  assert.equal(sockets.length, 3);
+  t.mock.timers.tick(1);
+  assert.equal(sockets.length, 4);
+  assert.equal(said.lost, 0);
+  sockets[3].message({ kind: "authenticated" });
+  sockets[3].message({ kind: "error", code: "unavailable" });
+  for (let i = 0; i < 12; i++) await Promise.resolve();
+  sockets[3].onclose();
+  assert.equal(said.lost, 1);
+  assert(sockets[0].closed);
+  t.mock.timers.tick(0);
+  assert.equal(sockets.length, 5);
+});
+
+for (const end of ["stop", "another board"]) test(`${end} ends both sockets and every timer (T-2087)`, async (t) => {
+  for (const at of ["asking", "dialling", "waiting to dial again"]) {
+    const { conn, sockets, said } = await returning(t);
+    conn.wake(at !== "asking");
+    if (at === "waiting to dial again") {
+      sockets[1].onclose();
+      t.mock.timers.tick(0);
+      sockets[2].onclose();
+    }
+    const n = sockets.length;
+    if (end === "stop") conn.stop();
+    else await conn.connect({ pin: { board: "B" } });
+    t.mock.timers.tick(5000);
+    assert.equal(sockets.length, end === "stop" ? n : n + 1, at);
+    assert(sockets.slice(0, n).filter((s, i) => i === 0 || at === "dialling").every((s) => s.closed), at);
+    assert.deepEqual(said.dropped, [], `${at}: the person left, nothing dropped`);
+    conn.stop();
+    t.mock.restoreAll();
+    t.mock.timers.reset();
+  }
+});
+
+test("a page put away again mid-dial starts the question over (T-2087)", async (t) => {
+  const { conn, sockets } = await returning(t);
+  conn.wake(true);
+  t.mock.timers.tick(2499);
+  conn.wake(true);
+  assert.equal(sockets.length, 2, "still fresh");
+  t.mock.timers.tick(3600000 - 2499);
+  const n = sockets.length;
+  conn.wake(true);
+  assert(sockets[1].closed);
+  assert.equal(sockets.length, n + 1);
+  assert(!sockets.at(-1).closed);
+});
+
+test("back online or on screen, a waiting retry goes now and a fresh handshake is left alone (T-2087)", async (t) => {
+  const { conn, sockets, said } = await returning(t);
+  for (let i = 0; i < 4; i++) {
+    sockets.at(-1).onclose();
+    if (i < 3) t.mock.timers.tick(5000);
+  }
+  const n = sockets.length;
+  t.mock.timers.tick(1);
+  assert.equal(sockets.length, n, "backing off");
+  conn.wake();
+  assert.equal(sockets.length, n + 1);
+  conn.wake(true);
+  conn.poke();
+  t.mock.timers.tick(2499);
+  conn.poke();
+  assert.equal(sockets.length, n + 1, "the one dialled is still fresh");
+  t.mock.timers.tick(1);
+  conn.poke();
+  assert.equal(sockets.length, n + 2, "begun before a freeze, it is started over");
+  sockets.at(-1).onclose();
+  t.mock.timers.tick(3999);
+  assert.equal(sockets.length, n + 2, "the backoff goes on from where it was");
+  assert(said.states.every((s) => s === "reconnecting"));
+});
+
+test("pairing keeps its own tries: a poke neither hurries nor restarts it (T-2087)", async (t) => {
+  const sockets = mockSockets(t);
+  const conn = new Connection({ Browser: FrameBrowser, identity: { boards: [] }, onState() {}, onLost() {}, onReady() {} });
+  t.after(() => conn.stop());
+  await conn.connect(undefined, invite);
+  t.mock.timers.tick(5000);
+  conn.wake(true);
+  assert.equal(sockets.length, 1);
+  sockets[0].onclose();
+  conn.wake(true);
+  assert.equal(sockets.length, 1);
+  t.mock.timers.tick(1000);
+  assert.equal(sockets.length, 2);
+});
+
+test("only a paired phone with a credential asks for its board ahead of the relay's answer (T-2087)", async (t) => {
+  const { conn, sockets, identity } = await returning(t);
+  assert.deepEqual(sockets[0].sent.slice(0, 2), ["auth known", "connect A"], "both at once, and the board asked for once");
+  assert.equal(sockets[0].sent.filter((s) => s === "connect A").length, 1);
+  // A refused credential heard: a new one is registered, a step at a time.
+  conn.stop();
+  await conn.connect({ pin: { board: "A" } });
+  sockets[1].onopen();
+  sockets[1].message({ kind: "error", code: "denied" });
+  for (let i = 0; i < 12; i++) await Promise.resolve();
+  assert.equal(identity.credential, undefined);
+  assert.equal(sockets.length, 3);
+  sockets[2].onopen();
+  assert.deepEqual(sockets[2].sent, ["register"]);
+  sockets[2].message({ kind: "authenticated", credential: "fresh" });
+  for (let i = 0; i < 12; i++) await Promise.resolve();
+  assert.deepEqual(sockets[2].sent, ["register", "connect A"]);
+  assert.equal(identity.credential, "fresh");
+});
+
+test("a refusal lost with its socket is heard on the next try (T-852, T-2087)", async (t) => {
+  const { conn, sockets, identity, welcome } = await returning(t);
+  conn.stop();
+  await conn.connect({ pin: { board: "A" } });
+  sockets[1].onopen();
+  sockets[1].onclose();
+  t.mock.timers.tick(0);
+  sockets[2].onopen();
+  assert.deepEqual(sockets[2].sent, ["auth known"], "alone, so its refusal is read");
+  sockets[2].message({ kind: "error", code: "denied" });
+  for (let i = 0; i < 12; i++) await Promise.resolve();
+  assert.equal(identity.credential, undefined);
+  sockets[3].onopen();
+  assert.deepEqual(sockets[3].sent, ["register"]);
+  sockets[3].message({ kind: "authenticated", credential: "fresh" });
+  await welcome(sockets[3], 1);
+  // Welcomed again, the next one goes ahead again; one the network never
+  // opened says nothing of the credential and changes nothing.
+  sockets[3].onclose();
+  t.mock.timers.tick(5000);
+  sockets[4].onclose();
+  t.mock.timers.tick(5000);
+  sockets[5].onopen();
+  assert.deepEqual(sockets[5].sent, ["auth fresh", "connect A"]);
+});
+
+test("a doubted mailbox takes no mail and is renewed after the board, or alone after a second (T-2087)", (t) => {
+  const sockets = mockSockets(t);
+  let ready = 0;
+  const mail = new Mailbox({ identity: { credential: "known" }, onReady() { ready++; }, onDown() {}, onFrame() {} });
+  mail.want(true);
+  sockets[0].message({ kind: "authenticated" });
+  assert(mail.send({ kind: "deposit" }));
+  mail.doubt();
+  assert.equal(mail.send({ kind: "deposit" }), false, "kept by the page, not lost in a dead socket");
+  mail.want(true);
+  assert.equal(sockets.length, 1, "the board's socket comes first");
+  mail.renew();
+  assert(sockets[0].closed);
+  assert.equal(sockets.length, 2);
+  sockets[0].onclose();
+  sockets[1].message({ kind: "authenticated" });
+  assert.equal(ready, 2);
+  mail.renew();
+  t.mock.timers.tick(5000);
+  assert.equal(sockets.length, 2, "renewed once");
+  // The host away, no board ever comes to say so.
+  mail.doubt();
+  t.mock.timers.tick(999);
+  assert.equal(sockets.length, 2);
+  t.mock.timers.tick(1);
+  assert.equal(sockets.length, 3);
+  // Put away for good, a doubt opens nothing.
+  mail.doubt();
+  mail.want(false);
+  mail.doubt();
+  t.mock.timers.tick(5000);
+  assert.equal(sockets.length, 3);
+});
+
+test("a mailbox frame unanswered for ten seconds ends its socket; any answer keeps it (T-2087)", (t) => {
+  const sockets = mockSockets(t);
+  let downs = 0;
+  const mail = new Mailbox({ identity: { credential: "known" }, onReady() {}, onDown() { downs++; }, onFrame() {} });
+  mail.want(true);
+  sockets[0].message({ kind: "authenticated" });
+  t.mock.timers.tick(60000);
+  mail.tick();
+  assert.equal(downs, 0, "idle is not silent");
+  mail.send({ kind: "sync" });
+  t.mock.timers.tick(9999);
+  sockets[0].message({ kind: "mailbox" });
+  t.mock.timers.tick(60000);
+  mail.tick();
+  assert.equal(downs, 0);
+  mail.send({ kind: "deposit" });
+  t.mock.timers.tick(9999);
+  mail.send({ kind: "deposit" });
+  mail.tick();
+  assert.equal(downs, 0);
+  t.mock.timers.tick(1);
+  mail.tick();
+  assert.equal(downs, 1);
+  t.mock.timers.tick(0);
+  assert.equal(sockets.length, 2);
+});
+
+// The store's side of it: the drop, the header's second, the held Send.
+function gapBox(t) {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000000 });
+  const box = liveBox(t);
+  const { store, base } = box;
+  t.after(() => [...store.held].forEach((e) => store.release(e)));
+  base.wake = (long) => (base.woken ||= []).push(long);
+  store.mailbox.doubt = () => (box.doubts = (box.doubts || 0) + 1);
+  store.mailbox.renew = () => (box.renewals = (box.renewals || 0) + 1);
+  store.readBuild = () => {};
+  const board = (session = "s1", extra = {}) => boardOf([card("u1", { ...working(session), ...extra })]);
+  return Object.assign(box, {
+    board,
+    back: (...args) => store.onReply(board(...args)),
+    prompts: () => base.sent.filter((r) => r.op === "prompt"),
+    deposits: () => box.mail.filter((f) => f.kind === "deposit"),
+  });
+}
+
+test("a return asks every computer, doubts the mailbox, and renews it only when the board is live (T-2087)", (t) => {
+  const box = gapBox(t);
+  const { store, base, back } = box;
+  document.hidden = true;
+  store.visibility();
+  t.mock.timers.tick(29999);
+  document.hidden = false;
+  store.visibility();
+  assert.deepEqual([base.woken, box.doubts, store.live, box.renewals], [[false], 1, false, undefined]);
+  back();
+  assert.deepEqual([store.live, box.renewals], [true, 1]);
+  document.hidden = true;
+  store.visibility();
+  t.mock.timers.tick(30000);
+  document.hidden = false;
+  store.visibility();
+  store.setOnline(true);
+  assert.deepEqual(base.woken, [false, true, true], "a long sleep and a returned network wait for nothing");
+  store.kept = true;
+  store.setOnline(true);
+  assert.equal(base.woken.length, 3);
+});
+
+test("the header says nothing for a second, then Checking; a known absence is said at once (T-2087)", (t) => {
+  const { store, back } = gapBox(t);
+  const emits = store.emit.mock;
+  store.recheck(false);
+  assert.deepEqual([store.link, store.calm, store.steady], ["connecting", true, true]);
+  t.mock.timers.tick(600);
+  back();
+  assert.deepEqual([store.live, store.calm], [true, false]);
+  store.recheck(false);
+  t.mock.timers.tick(999);
+  assert(store.calm);
+  // A drop inside the same gap starts no second one.
+  store.onLost();
+  const n = emits.callCount();
+  t.mock.timers.tick(1);
+  assert(!store.calm && store.steady, "the board stands, and only the header speaks");
+  assert(emits.callCount() > n, "and is drawn");
+  back();
+  store.onLost();
+  store.online = false;
+  assert.deepEqual([store.link, store.calm, store.steady], ["nonet", false, false]);
+  store.online = true;
+  knownAway(store);
+  assert.deepEqual([store.link, store.calm, store.steady], ["asleep", false, false]);
+  // Lost while nobody looked: the return begins calm.
+  Object.assign(store.base, { sure: false, relayReached: false });
+  back();
+  document.hidden = true;
+  store.visibility();
+  store.onLost();
+  t.mock.timers.tick(20000);
+  document.hidden = false;
+  store.visibility();
+  assert(store.calm);
+});
+
+test("a Send in the gap waits for the board and goes once, live, to the same session (T-2087)", (t) => {
+  const { store, base, e, back, prompts, deposits } = gapBox(t);
+  store.recheck(false);
+  store.setDraft("carry on");
+  assert(store.holdsSend(store.board.current));
+  store.submitPrompt();
+  store.submitPrompt();
+  t.mock.timers.tick(600);
+  store.submitPrompt();
+  assert.deepEqual([prompts().length, deposits().length, store.held.size], [0, 0, 1]);
+  back();
+  assert.deepEqual(prompts().map((p) => [p.text, p.session]), [["carry on", "s1"]]);
+  assert.equal(e.receipt.text, "carry on");
+  back();
+  t.mock.timers.tick(5000);
+  assert.deepEqual([prompts().length, deposits().length, store.held.size], [1, 0, 0]);
+  store.sessions.reply(e, { result: "delivery", status: "submitted" });
+  assert.equal(e.draft, "");
+});
+
+test("a held Send goes though its reader moved on, and a draft begun behind it is kept (T-2087)", (t) => {
+  const { store, base, e, prompts } = gapBox(t);
+  const two = () => boardOf([card("u1", working("s1")), card("u2", working("s2"))]);
+  store.onReply(two());
+  store.onLost();
+  store.setDraft("first");
+  store.submitPrompt();
+  store.setDraft("second");
+  store.submitPrompt();
+  store.board.selected = "u2";
+  store.sync();
+  store.onReply(two());
+  assert.deepEqual(prompts().map((p) => [p.ticket, p.session, p.text]), [["u1", "s1", "first"]]);
+  assert.equal(e.draft, "second");
+  store.sessions.reply(e, { result: "delivery", status: "submitted" });
+  assert.equal(e.draft, "second");
+  assert.equal(e.returned, undefined);
+});
+
+for (const [why, session, extra] of [["another session", "s9", {}], ["a parked agent", "s1", { state: "sleeping" }], ["one taking no words", "s1", { promptable: false }]])
+  test(`a held Send never goes to ${why}, and its words stay (T-2087)`, (t) => {
+    const { store, back, prompts, deposits } = gapBox(t);
+    store.recheck(false);
+    store.setDraft("for s1 alone");
+    store.submitPrompt();
+    back(session, extra);
+    t.mock.timers.tick(5000);
+    assert.deepEqual([prompts().length, deposits().length, store.held.size], [0, 0, 0]);
+    assert.equal(store.entry.draft, "for s1 alone");
+    assert.equal(store.entry.review, session !== "s1");
+    assert.match(store.entry.delivery, /^Not sent: .*kept in the box/);
+  });
+
+test("a Send held three seconds queues for later once, or gives its words back (T-2087)", (t) => {
+  const { store, e, back, prompts, deposits } = gapBox(t);
+  store.recheck(false);
+  store.setDraft("later then");
+  store.submitPrompt();
+  t.mock.timers.tick(2999);
+  assert.equal(deposits().length, 0);
+  t.mock.timers.tick(1);
+  assert.deepEqual(deposits().map((f) => f.envelope.body.text), ["later then"]);
+  assert.equal(e.draft, "");
+  back();
+  assert.equal(prompts().length, 0, "never both ways");
+});
+
+test("a held Send that runs out behind a newer draft, or off its ticket, seals nothing and loses nothing (T-2087)", (t) => {
+  for (const moved of [false, true]) {
+    const { store, e, said, deposits } = gapBox(t);
+    store.onReply(boardOf([card("u1", working("s1")), card("u2", working("s2"))]));
+    store.recheck(false);
+    store.setDraft("first");
+    store.submitPrompt();
+    if (moved) {
+      store.board.selected = "u2";
+      store.sync();
+    } else store.setDraft("second");
+    t.mock.timers.tick(3000);
+    assert.equal(deposits().length, 0);
+    if (moved) {
+      assert.equal(e.draft, "first");
+      assert.match(said.at(-1), /Not sent: your terminal did not answer/);
+    } else assert.deepEqual([e.draft, e.returned.text], ["second", "first"]);
+    t.mock.timers.reset();
+  }
+});
+
+test("a Send is held only for an awake agent on a board that was live (T-2087)", (t) => {
+  const { store, back } = gapBox(t);
+  const card = () => store.board.current;
+  assert(!store.holdsSend(card()), "live sends at once");
+  store.recheck(false);
+  assert(store.holdsSend(card()));
+  store.online = false;
+  assert(!store.holdsSend(card()));
+  store.online = true;
+  back("s1", { state: "sleeping" });
+  store.recheck(false);
+  assert(!store.holdsSend(card()));
+  back();
+  store.live = store.gap = false;
+  assert(!store.holdsSend(card()), "a remembered board queues, as before");
+});
+
+test("a drop says which card or key it cut off, once each, and nothing for a read (T-2087)", (t) => {
+  const { store, base, said } = gapBox(t);
+  store.edits.sent(1, { board: "ctl-a", ticket: "u1", key: "T-12", op: "rename", patch: {} });
+  store.typingLine = { ticket: "u1" };
+  store.onDropped([
+    { body: { op: "snapshot" } },
+    { body: { op: "rename", ticket: "u1" }, context: "edit" },
+    { body: { op: "tag", ticket: "u1" }, context: "edit" },
+    { body: { op: "keys", ticket: "u1", text: "ls" }, context: () => {} },
+    { body: { op: "prompt", ticket: "u1" }, context: "x" },
+  ]);
+  assert.deepEqual(said, [
+    "Connection dropped while changing T-12. Check the card.",
+    "Connection dropped. What you pressed may not have reached the terminal.",
+  ]);
+  assert.equal(store.typingLine, undefined);
+});
+
+test("a swap frees what waited on the old socket and leaves the board and the receipts (T-2087)", (t) => {
+  const { store, base, e } = gapBox(t);
+  store.setDraft("on its way");
+  store.submitPrompt();
+  const id = base.sent.length;
+  store.proposalLoading.set("p", "ctl-a");
+  store.edits.sent(7, { board: "ctl-a", ticket: "u1", key: "T-1", op: "rename", patch: {} });
+  let refused;
+  store.askings.add({ conn: base, reject: (error) => (refused = error.message) });
+  base.pending?.clear();
+  store.onSwapped("ctl-a");
+  assert(store.live, "a swap is no loss");
+  assert.equal(store.proposalLoading.size + store.edits.items.size + store.askings.size, 0);
+  assert.match(refused, /dropped/);
+  assert(e.receipt.waiting && e.receipt.unresolved, "still on its way until its status says");
+  const before = base.sent.length;
+  store.receipts();
+  assert(base.sent.slice(before).some((r) => r.op === "status" && r.command === e.receipt.id), "asked after by its command");
+  assert.equal(base.sent.filter((r) => r.op === "prompt").length, 1);
+});
+
+test("in the gap the board keeps its hands and keys on screen and sends none (T-2087)", (t) => {
+  const { store, base } = gapBox(t);
+  base.features.push("hand_decision_v1", "hand_answers_v2", "lower_hand_by_id");
+  const hand = { id: "h", session: "s1", kind: "decision", status: "waiting", waits: true, revision: 1, actions: ["answer"], action: "answer_decision" };
+  const plain = { ...hand, id: "p", action: "lower", actions: [] };
+  store.onReply(boardOf([card("u1", working("s1"), { person_hands: [hand, plain], hand_board: "ctl-a" })]));
+  const card1 = store.board.current;
+  assert.deepEqual(store.handActions(card1, hand), ["answer"]);
+  // A closed socket names no feature any more.
+  base.features = [];
+  store.onLost();
+  assert.deepEqual(store.handActions(card1, hand), ["answer"]);
+  assert(store.canLowerHand(card1, plain));
+  assert.equal(store.decisionConnection(card1), undefined);
+  const before = base.sent.length;
+  store.openDecision(card1, hand, "answer");
+  store.sendDecision(card1, hand);
+  store.lowerHand(card1, plain);
+  store.sendKeys({ key: "enter" });
+  assert.equal(base.sent.length, before);
+  assert(!store.keysReach(card1));
+  knownAway(store);
+  assert.deepEqual(store.handActions(card1, hand), []);
+});
+
+test("a Send cut off by the drop holds no other until its outcome is known (T-2087)", (t) => {
+  const { store, base, back, prompts } = gapBox(t);
+  store.setDraft("maybe arrived");
+  store.submitPrompt();
+  assert.equal(prompts().length, 1);
+  base.pending.clear();
+  store.onLost();
+  t.mock.timers.tick(600);
+  assert(store.steady && store.entry.receipt.unresolved);
+  assert(!store.holdsSend(store.board.current));
+  store.active.mailPrompts = false;
+  store.submitPrompt();
+  assert.equal(store.held.size, 0);
+  back();
+  assert.equal(prompts().length, 1, "asked after, never sent again by itself");
 });

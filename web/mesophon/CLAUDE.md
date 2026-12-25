@@ -37,6 +37,7 @@ MESOPHON_UX_FLOW=notes MESOPHON_UX_ENGINE=chromium MESOPHON_UX_SIZES=phone node 
 | --- | --- |
 | Board, lists, shell, awareness, drafts, settings and theme contrast | `navigation` |
 | Filing, delivery and Sent | `ticket`, `mail-prompt` |
+| Coming back: silent sockets, a held Send, what a drop cut off | `resume`, `mail-prompt` |
 | Starting, model/tier choice, terminal keys and resume | `start`, `tier`, `terminal` |
 | Ticket edits and drag, workspace, archive and crown | `edit`, `workspace`, `archive`, `crown` |
 | Questions, notes and pictures, conversation, offline shelf | `batch`, `notes`, `chat`, `shelf` |
