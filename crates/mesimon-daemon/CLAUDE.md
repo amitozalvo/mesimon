@@ -127,6 +127,9 @@ the file's. Classic-road, native-road and Codex sessions have no such report.
   2.1.358): its frame is built from `turn.start`, and words read at a tool step start no turn. The
   event that says so is `prompt.submit`, on the never-list. The ack there is the box read empty
   after the key (`fill_left_box`), read before the turn can end: a later ack wakes no crown.
+  A hand answer needs its own words back, so its receipt is the transcript's
+  `queue-operation` `enqueue`, appended at the Enter with the prompt in `content`,
+  `<pasted_content>` lines included (`answer_enqueued`, `tail::Enqueued`, T-2080).
 - **Claude's `prompt_id` names the turn, not the words** (2.1.310, T-983): it is on every hook
   frame and is every `user` record's `promptId`. Words typed mid-turn fire `UserPromptSubmit`
   under the running turn's id, and a prompt's own record lands 80–180 ms after its hook.

@@ -71948,3 +71948,36 @@ reverted the same day before any deploy, until the author has lived with the rec
 phone. Every load online is still the relay's own page (T-1864), and the kept copy opens after six
 seconds without an answer. To bring it back, revert the revert: `84aae2a0d` holds the code, its
 tests and what it measured.
+
+## A native seat's mid-turn answer is received from Claude Code's queue (T-2080, 2026-12-26)
+
+T-2076's known limit is closed. On the native road (a Team or Enterprise account, or managed
+settings) an answer typed into a running turn reached the agent, and its hand still read
+`delivery_unknown` after 30 s, with the next answer waiting those 30 s out.
+
+**What changed.** Claude Code appends a `queue-operation` `enqueue` to the transcript at the Enter,
+whose `content` is the prompt the hook would carry, `<pasted_content>` lines included. For a native
+seat the answer's paste worker opens the transcript at its end before the words go in, and a thread
+of its own reads what is appended, five times a second, for as long as the receipt is awaited
+(`tail::Enqueued`, `follow_enqueue`). Exactly the answer's words queued are its receipt
+(`answer_enqueued`): the hand closes `delivered` and the next answer goes. Nothing is read on the
+writer.
+
+- Only `enqueue` counts, and only one after the send: a resend carries the words of the attempt
+  before it.
+- Words queued with no tool step left begin the next turn, and that road sends a prompt frame for
+  it. The receipt leaves a board prompt behind (`remember_board_prompt`), so the frame is not heard
+  as the person's own prompt.
+- On the crown's own seat the running turn's cause becomes the person's, or the assistant's whose
+  answer it was, as the prompt hook makes it on the other roads.
+- The hook set, the classic mod road and a mod beside the hook set are untouched: their hook is the
+  receipt, and reading the queue as well would count one prompt twice.
+
+**Refuted.** (1) *`prompt.submit` in the mod*: promise 3's never-list, as in T-2077. (2) *The box
+read empty* (`fill_left_box`): it does not say whose words were taken. (3) *`remove` with
+`absorbed_mid_turn`*: it is written when the turn reads the words, 10 s after the Enter in one
+PH14 run, and the hand would read `sending` until then.
+
+**Known limits.** A daemon restarted inside the wait reads the hand `delivery_unknown`, as on every
+road. A Claude Code that stops writing the record puts this road back on the 30 s window. A crown's
+`now` on this road still goes by its box.

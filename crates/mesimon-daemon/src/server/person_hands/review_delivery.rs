@@ -2119,7 +2119,14 @@ fn every_queued_answer_reaches_an_asker_that_never_idles() {
             // No later answer goes while this one is out.
             d.drain_hand_answers();
             assert_eq!(d.hand_workers.get(&sid), Some(&HandWorker::Paste(*op)), "{road}");
-            hear_prompt(&mut d, sid, &words);
+            if road == "native" {
+                // That road sends no prompt frame into a running turn: the
+                // transcript's queue is the receipt (T-2080).
+                let b = d.batch(ticket, *op).unwrap();
+                d.answer_enqueued(&b);
+            } else {
+                hear_prompt(&mut d, sid, &words);
+            }
             assert_eq!(closed_status(&d, ticket, hand).as_deref(), Some("delivered"), "{road}");
             delivered.push(words);
             let Msg::AnswerPasted(b, pasted) = next_answer_job(&rx) else {
@@ -2139,6 +2146,55 @@ fn every_queued_answer_reaches_an_asker_that_never_idles() {
         assert_eq!(d.queued.len(), 1, "{road}: the peer's ask still waits for the idle");
         assert_eq!(d.seat_before(key).unwrap().queued, 1, "{road}");
     }
+}
+
+/// T-2080: the native road's receipt for an answer a running turn takes is
+/// Claude Code's own queue, read off the transcript. It is this send's
+/// alone, it ends the wait at once, and where the words go on to begin a
+/// turn, that turn's prompt frame is no second prompt.
+#[test]
+fn a_native_answer_is_received_from_the_transcripts_queue() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let (mut d, ticket, sid, rx) = busy_seat(dir.path(), "native");
+    d.board.crown = Some(ticket);
+    d.crown_cause = None;
+    let log = dir.path().join("conversation.jsonl");
+    std::fs::write(&log, "").unwrap();
+    let hand = open_ask(&mut d, sid, ticket, "Which stock?", json!({"kind":"question","why":"w"}));
+    let op = Uuid::new_v4();
+    d.send_hand_answers(ticket, op, vec![answer(&hand, "answer", "Matte", None)]);
+    d.drain_hand_answers();
+    let Msg::AnswerProbed(batch, pane, _) = next_answer_job(&rx) else { panic!("the probe") };
+    d.finish_answer_probe(batch, pane, Probe::Pane("%1".into()));
+    let b = d.batch(ticket, op).unwrap();
+    let receipt = Arc::downgrade(&d.hand_prompts[0].awaited);
+    let queue = crate::agents::claude::tail::Enqueued::from_end(log.clone());
+    follow_enqueue(queue, b.clone(), receipt.clone(), d.tx.clone());
+    let content = format!("<pasted_content id=\"1\">\n{}\n</pasted_content id=\"1\">", b.words);
+    let row = json!({"type":"queue-operation","operation":"enqueue","content":content});
+    std::fs::write(&log, format!("{row}\n")).unwrap();
+    let heard = loop {
+        match rx.recv_timeout(Duration::from_secs(3)).expect("the queue is reported") {
+            Msg::AnswerEnqueued(b) => break b,
+            _ => continue,
+        }
+    };
+    // From a pane the seat has left, it is no receipt.
+    let mut stale = heard.clone();
+    stale.pane = Some("100:%9".into());
+    d.answer_enqueued(&stale);
+    assert_eq!(closed_status(&d, ticket, &hand), None);
+
+    d.answer_enqueued(&heard);
+    assert_eq!(closed_status(&d, ticket, &hand).as_deref(), Some("delivered"));
+    assert_eq!(receipt.strong_count(), 0, "and its reader ends");
+    assert_eq!(d.crown_cause, Some(mesimon_core::crownact::Cause::Person));
+    // No tool step was left: the words begin the next turn.
+    let before = d.prompts_heard.get(&sid).copied();
+    hear_prompt(&mut d, sid, &content);
+    assert_eq!(d.prompts_heard.get(&sid).copied(), before, "the answer's own frame");
+    hear_prompt(&mut d, sid, &content);
+    assert_ne!(d.prompts_heard.get(&sid).copied(), before, "the same words typed are a prompt");
 }
 
 /// T-2076: what an answer into a running turn never does. A dialog or a

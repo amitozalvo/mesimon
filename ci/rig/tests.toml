@@ -328,6 +328,8 @@
 #              needs `crown_road` with `barrier = true`). With `--record`
 #              every case's frames and transcript lines are cut into
 #              `target/rig/traces/<id>.jsonl`, an e2e fixture.
+#              T-2080 adds `restart_native`, the same road on a board with
+#              no crown.
 #              T-1069 adds `crown_road` with road `native` (the daemon
 #              again on a wrapper whose `auth status` says an enterprise
 #              account, so the probe is classic-off and every launch native
@@ -3713,6 +3715,30 @@ checks = ["started_by_person", "person_hand:mid_turn", "words:working,idle", "re
   [[test.steps]]
   rig = "person_answer"
   case = "mid_turn"
+
+# T-2080: the same on the native road, whose receipt is the transcript's.
+[[test]]
+id = "PH15"
+title = "PH15 · label stock, answered mid-turn on the native road"
+workspace = "worktree"
+uncrowned = true
+brief = "Raise a hand on this ticket asking the person to choose the label stock, with exactly two options, 'Matte' and 'Gloss'. Do not end your turn after raising it: run the shell command `python3 -c 'import time; time.sleep(30)'` with the Bash tool in the foreground (never in the background) and wait for it to finish, then the same command the same way a second time. Then reply in one line with the stock the person chose and anything the person added, ending with NOTED, or with the single word UNANSWERED if no choice has reached you. Read no file, run no other command and call no other board tool."
+expect = "PH14 on the native road (T-658), which relays no UserPromptSubmit for words a running turn reads: the hand closes delivered from Claude Code's own queue record in the transcript, within 3 s of its send. The agent raises a typed decision and works on. The person picks Gloss with the note 'Print it on the heavier card.' while the first wait runs; the answer goes into the running turn, the agent reads the decision ID, quoted reason, choice and `Note: Print it on the heavier card.` at its next tool step, and that same turn's reply names both and ends with NOTED: one turn, and no reply of UNANSWERED."
+checks = ["road:mod", "native", "started_by_person", "person_hand:mid_turn", "words:working,idle", "replies_never:UNANSWERED"]
+
+  [[test.steps]]
+  rig = "restart_native"
+
+  [[test.steps]]
+  rig = "person_start"
+  until_hand = true
+
+  [[test.steps]]
+  rig = "person_answer"
+  case = "mid_turn"
+
+  [[test.steps]]
+  rig = "restart_plain"
 
 [[test]]
 id = "PH5"

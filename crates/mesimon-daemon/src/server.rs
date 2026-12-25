@@ -656,6 +656,8 @@ enum Msg {
     AgySurveySkipped(uuid::Uuid, String, bool),
     AnswerProbed(person_hands::delivery::Batch, Option<String>, person_hands::delivery::Probe),
     AnswerPasted(person_hands::delivery::Batch, bool),
+    /// Claude Code's transcript has the answer in its prompt queue (T-2080).
+    AnswerEnqueued(person_hands::delivery::Batch),
     HandInputPermit(ulid::Ulid, uuid::Uuid, std::sync::mpsc::SyncSender<bool>),
     /// A worker's look before a key; `true` once its words are in the box.
     SteerCheck(uuid::Uuid, ulid::Ulid, steer::Look, Sender<Result<(), String>>),
@@ -2371,7 +2373,8 @@ pub fn run(paths: Paths) -> Result<()> {
             | Msg::AgySurveySkipped(..)
             | Msg::AnswerProbed(..)
             | Msg::HandInputPermit(..)
-            | Msg::AnswerPasted(..) => "ticket answer".into(),
+            | Msg::AnswerPasted(..)
+            | Msg::AnswerEnqueued(..) => "ticket answer".into(),
             Msg::AskerReplied(..) => "reply to asking session".into(),
             Msg::SteerCheck(..) | Msg::SteerPasted(..) | Msg::SteerPressed(..) => {
                 "codex steer".into()
@@ -2454,6 +2457,7 @@ pub fn run(paths: Paths) -> Result<()> {
                 let _ = reply.send(d.permit_hand_input(t, op));
             }
             Msg::AnswerPasted(batch, sent) => d.answer_pasted(batch, sent),
+            Msg::AnswerEnqueued(batch) => d.answer_enqueued(&batch),
             Msg::SteerCheck(id, receipt, look, answer) => {
                 let _ = answer.send(d.steer_check(id, receipt, look));
             }

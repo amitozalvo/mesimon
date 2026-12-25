@@ -685,8 +685,8 @@ Keep the private evidence under `target/rig` and report all attempts.
 around its compaction window, on real Claude Code with the real mod, the crown on Opus and its
 workers on Sonnet. NX1 and NX2 put the daemon and every launch, the crown's included, on the native
 road (T-658): `crown_road` with road `native` runs Claude Code through a wrapper whose `auth status`
-says an enterprise account, so the probe's own verdict is classic-off. CX2 is the ordinary mod
-road's baseline.
+says an enterprise account, so the probe's own verdict is classic-off (`restart_native` is the same
+road on a board with no crown, for PH15). CX2 is the ordinary mod road's baseline.
 
 - **NX2** is that native road as it stands on an unmanaged account: Claude Code still hands the mod
   `session.compact`. Its frames are `PreCompact`, `SessionStart{compact}`, `PostCompact`, once each.

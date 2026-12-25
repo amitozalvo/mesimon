@@ -81,9 +81,14 @@ pub(in crate::server) struct HandPrompt {
     batch: Batch,
     sent: Instant,
     frame: Option<String>,
+    /// Held while the answer's receipt is awaited: `follow_enqueue` ends
+    /// with it.
+    awaited: Arc<()>,
 }
 
 const ANSWER_WINDOW: Duration = Duration::from_secs(30);
+/// How often a native seat's transcript is read for an answer's receipt.
+const ENQUEUE_POLL: Duration = Duration::from_millis(200);
 
 /// Only the writer transfers a live seat between these input stages.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -101,6 +106,26 @@ impl Drop for AnswerReport {
             let _ = self.0.send(message);
         }
     }
+}
+
+/// Report the answer once Claude Code's transcript has it queued (T-2080),
+/// for as long as its receipt is awaited. Off the writer: the read is the
+/// file's, five times a second.
+fn follow_enqueue(
+    mut queue: crate::agents::claude::tail::Enqueued,
+    b: Batch,
+    awaited: std::sync::Weak<()>,
+    tx: Sender<Msg>,
+) {
+    let _ = std::thread::Builder::new().spawn(move || {
+        while awaited.strong_count() > 0 {
+            if queue.took(&b.words) {
+                let _ = tx.send(Msg::AnswerEnqueued(b));
+                return;
+            }
+            std::thread::sleep(ENQUEUE_POLL);
+        }
+    });
 }
 
 pub(in crate::server) fn answer_worker(
@@ -528,9 +553,10 @@ impl Daemon {
     /// (T-2076): a Claude seat the board reads running, at no dialog or
     /// question, whose Enter would answer it. Claude Code queues an Enter
     /// there and fires the prompt's hook at once, on the hook set and under
-    /// a mod alike. A Stop held for async hooks reads running too, its
-    /// agent at the composer, and takes the same keys. Codex and agy give
-    /// words into a running turn no receipt of their own, and take an
+    /// a mod alike; on the native road the queue's own record is the receipt
+    /// (`answer_enqueued`, T-2080). A Stop held for async hooks reads running
+    /// too, its agent at the composer, and takes the same keys. Codex and agy
+    /// give words into a running turn no receipt of their own, and take an
     /// answer at their idle as before.
     pub(in crate::server) fn answer_goes_mid_turn(&self, id: Uuid) -> bool {
         self.board
@@ -979,7 +1005,12 @@ impl Daemon {
             if !self.set_batch(&b, HandStatus::Sending, HandStatus::Sending, Some(&frame)) {
                 self.mod_unqueue(id, &frame);
             } else {
-                self.hand_prompts.push(HandPrompt { batch: b, sent, frame: Some(frame) });
+                self.hand_prompts.push(HandPrompt {
+                    batch: b,
+                    sent,
+                    frame: Some(frame),
+                    awaited: Arc::default(),
+                });
             }
         } else if rec.kind == SessionKind::Codex {
             let Probe::Pane(pane) = probe else { unreachable!() };
@@ -995,10 +1026,25 @@ impl Daemon {
             let guarded = b.origin.is_some() || b.assistant.is_some();
             let sid = rec.sid16();
             let kind = rec.kind;
-            self.hand_prompts.push(HandPrompt { batch: b.clone(), sent, frame: None });
+            let prompt =
+                HandPrompt { batch: b.clone(), sent, frame: None, awaited: Arc::default() };
+            let receipt = Arc::downgrade(&prompt.awaited);
+            // The native road says nothing of words a running turn takes
+            // (T-2077): there the transcript's queue is their receipt. The
+            // other roads' hook is, and is never read ahead of.
+            let native = rec
+                .native
+                .then(|| (rec.transcript_path.clone(), rec.claude_session_id.unwrap_or(rec.id)));
+            self.hand_prompts.push(prompt);
             self.supersede_claude_command(id);
             self.hand_workers.insert(id, HandWorker::Paste(b.operation));
             answer_worker(tx.clone(), Msg::AnswerPasted(b.clone(), false), move || {
+                // Opened before the words go in.
+                let queue = native.and_then(|(path, identity)| {
+                    path.map(Into::into)
+                        .or_else(|| crate::agents::claude::locate_transcript(identity))
+                        .map(crate::agents::claude::tail::Enqueued::from_end)
+                });
                 let result = if guarded {
                     key.as_deref()
                         .ok_or_else(|| anyhow::anyhow!("original pane unavailable"))
@@ -1022,6 +1068,9 @@ impl Daemon {
                 } else {
                     backend.paste_text(&pane, &b.words)
                 };
+                if let Some(queue) = queue.filter(|_| result.is_ok()) {
+                    follow_enqueue(queue, b.clone(), receipt, tx);
+                }
                 Msg::AnswerPasted(b, result.is_ok())
             });
         }
@@ -1037,6 +1086,45 @@ impl Daemon {
                 self.answer_unknown(b);
             }
         }
+    }
+
+    /// Claude Code's queue has this answer (T-2080): the receipt its prompt
+    /// hook is on the other roads. A running turn reads the words at its
+    /// next tool step and says nothing more of them; where no step is left
+    /// they begin the next turn, whose prompt frame is then this answer's
+    /// and no second prompt.
+    pub(in crate::server) fn answer_enqueued(&mut self, b: &Batch) {
+        let id = b.dest.session;
+        if self.pane_of(id) != b.pane
+            || !self.asker_available(b)
+            || self.awaiting_hand_input.contains(&b.operation)
+        {
+            return;
+        }
+        let Some(i) = self.hand_prompts.iter().position(|p| p.batch.operation == b.operation)
+        else {
+            return;
+        };
+        self.hand_prompts.remove(i);
+        if !self.batch_at(b.ticket, b.operation, HandStatus::Sending) || !self.batch_received(b) {
+            return;
+        }
+        self.answer_attempts.remove(&b.operation);
+        // The crown's turn answers these words from here, as at the hook
+        // (`crown_prompted`). An assistant's cause stays owed for the turn
+        // they may still begin.
+        if self.board.crown_holder().is_some_and(|t| t.id == b.ticket)
+            && self.board.session(id).is_some_and(|s| s.seat_key().is_primary())
+        {
+            let key = mesimon_core::crownact::words_key(&b.words);
+            let owed = self.crown_cause_owed.as_ref().filter(|(words, _)| *words == key);
+            self.crown_cause =
+                Some(owed.map_or(mesimon_core::crownact::Cause::Person, |(_, c)| c.clone()));
+        }
+        let words = Some(mesimon_core::text::fnv1a(b.words.bytes()));
+        self.remember_board_prompt(id, Ulid::new(), words, None);
+        self.journal.line(&format!("session {id}: no prompt hook; its queue took the answer"));
+        self.persist_and_notify();
     }
 
     fn cancel_codex_answer(&mut self, b: &Batch) {

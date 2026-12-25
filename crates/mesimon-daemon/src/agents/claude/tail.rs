@@ -8,8 +8,11 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use mesimon_core::adopt::{
-    classify_tail_record, record_ms, turn_edge, TailEvent, TailTool, ToolLedger, TurnEdge,
+    classify_tail_record, pasted_content, record_ms, turn_edge, TailEvent, TailTool, ToolLedger,
+    TurnEdge,
 };
+
+use crate::agents::transcript::{read_bytes, whole_lines};
 
 /// Read a fork once per poll, preserving tool_use order within each message
 /// and across records. The attention machine owns the matching requests.
@@ -807,6 +810,48 @@ impl TailCursor {
     }
 }
 
+/// The prompts Claude Code queues from here on (T-2080). Words entered over
+/// a running turn are appended at the Enter as a `queue-operation` whose
+/// `operation` is `enqueue` and whose `content` is the prompt a
+/// `UserPromptSubmit` would carry, `<pasted_content>` lines included
+/// (2.1.358). Opened before the words go in, so an older queueing of the
+/// same words is never read as theirs.
+pub struct Enqueued {
+    path: PathBuf,
+    at: u64,
+}
+
+impl Enqueued {
+    pub fn from_end(path: PathBuf) -> Self {
+        let at = std::fs::metadata(&path).map_or(0, |m| m.len());
+        Self { path, at }
+    }
+
+    /// Were exactly `words` queued since the last look?
+    pub fn took(&mut self, words: &str) -> bool {
+        let Ok(meta) = std::fs::metadata(&self.path) else { return false };
+        // A file cut short is read on from its new end.
+        self.at = self.at.min(meta.len());
+        if self.at == meta.len() {
+            return false;
+        }
+        let Some(buf) = read_bytes(&self.path, self.at, meta.len()) else { return false };
+        // A record half written now is read whole at the next look.
+        let (text, whole) = whole_lines(&buf, false);
+        self.at += whole;
+        text.lines().any(|line| {
+            line.contains("\"queue-operation\"")
+                && serde_json::from_str::<serde_json::Value>(line).is_ok_and(|v| {
+                    v["type"] == "queue-operation"
+                        && v["operation"] == "enqueue"
+                        && v["content"]
+                            .as_str()
+                            .is_some_and(|c| c == words || pasted_content(c) == Some(words))
+                })
+        })
+    }
+}
+
 /// A failed turn's closing record as Claude Code 2.1.289 writes it (T-659,
 /// measured: `--model claude-no-such-model-0`, an invalid
 /// `ANTHROPIC_API_KEY`, `CLAUDE_CODE_MAX_OUTPUT_TOKENS=1`), trimmed of the
@@ -1175,6 +1220,56 @@ mod tests {
         write(&[stale, older]);
         assert!(!dialog_superseded(&path, "toolu_plan", since), "history before the spell");
         std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+    /// The records as Claude Code 2.1.358 wrote them for an answer typed
+    /// over a running turn (rig `PH14`, T-2076).
+    #[test]
+    fn a_queued_prompt_is_read_by_its_own_words_and_only_once_queued() {
+        let path = tmp("enqueued");
+        let row = |op: &str, content: &str| {
+            let v = serde_json::json!({"type": "queue-operation", "operation": op,
+                "timestamp": "2026-12-24T12:30:43.358Z", "sessionId": "s", "content": content});
+            format!("{v}\n")
+        };
+        let add = |text: &str| {
+            let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+            std::io::Write::write_all(&mut f, text.as_bytes()).unwrap();
+        };
+        let words = "decision hand 01M\n> Choose the \"stock\"\n\nThe person chose:\nGloss é";
+        let wrapped =
+            format!("<pasted_content id=\"b33a\">\n{words}\n</pasted_content id=\"b33a\">");
+        // The same words queued before the send are not this send's.
+        std::fs::write(&path, row("enqueue", &wrapped)).unwrap();
+        let mut queue = Enqueued::from_end(path.clone());
+        assert!(!queue.took(words));
+        for other in [
+            row("enqueue", "Something else"),
+            row("enqueue", &format!("{words} and more")),
+            row("remove", &wrapped),
+            serde_json::json!({"type": "user", "message": {"content": row("enqueue", words)}})
+                .to_string()
+                + "\n",
+            "\"queue-operation\" torn\n".into(),
+        ] {
+            add(&other);
+            assert!(!queue.took(words), "{other}");
+        }
+        // Read once its line is whole.
+        let line = row("enqueue", &wrapped);
+        let (head, tail) = line.split_at(line.len() - 9);
+        add(head);
+        assert!(!queue.took(words));
+        add(tail);
+        assert!(queue.took(words));
+        assert!(!queue.took(words), "each is read once");
+        add(&row("enqueue", words));
+        assert!(queue.took(words), "and a one-line paste is unwrapped");
+        std::fs::write(&path, "").unwrap();
+        assert!(!queue.took(words));
+        add(&row("enqueue", words));
+        assert!(queue.took(words), "a file cut short is read on");
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

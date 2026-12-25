@@ -4706,6 +4706,11 @@ responses = [{{kind = "answer", text = "{choice}", note = "{extra}", revision = 
                 'if [ "$1" = "--version" ]; then echo "2.1.286 (Claude Code)"; exit 0; fi\n')
             return self.restart_on(wrapper, "older than 2.1.287", record,
                                    "the daemon never came up with the old Claude Code")
+        if what == "restart_native":
+            # PH15 (T-2080): the native road on a board with no crown, by
+            # `crown_road`'s own wrapper.
+            return self.restart_on(self.enterprise_claude(), "hook events do not reach the mod", record,
+                                   "the daemon never came up on the native road")
         if what == "restart_mods_off":
             # R9 (T-598): a Claude Code whose mods are off. It runs the real
             # one, which validates the mod and passes the load probe, and

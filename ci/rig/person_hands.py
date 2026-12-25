@@ -196,8 +196,12 @@ def judge_answer(case, before, after, seat, attempts, reply):
         ok = (bool(sent) and sent[-1].get("note") == NOTE and sent[-1].get("text", "").lower().startswith("gloss")
               and "gloss" in low and "heavier" in low and reply.rstrip(" .!").endswith("NOTED"))
         if case == "mid_turn":
-            # The running turn's own prompt hook closed the hand.
-            ok = ok and now.get("status") == "delivered"
+            # Closed by its receipt, never by the 30 s window: the running
+            # turn's prompt hook, or on the native road Claude Code's queue
+            # (T-2080).
+            took = now.get("closed_ms", 0) - ((sent[-1].get("sent_ms") or 0) if sent else 0)
+            ok = ok and now.get("status") == "delivered" and 0 <= took <= 3000
+            return ok, f"reply {reply!r}, hand {now.get('status')!r} {took} ms after its send, responses {sent}"
         return ok, f"reply {reply!r}, hand {now.get('status')!r}, hand calls {attempts}, responses {sent}"
     if case == "list_link":
         ask = hand.get("ask") or {}
