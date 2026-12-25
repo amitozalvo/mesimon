@@ -71865,3 +71865,48 @@ proved by the e2e on both roads against a stub, Codex's by the stand-in and the 
 **Known limits.** A Claude prompt with no held hook (a subagent's, or one that outlived a daemon
 restart on the hook set) is told to the crown with no `request`: only the pane answers it. A prompt
 whose layout the reader does not know is the same.
+
+## Claude Code 2.1.353 reworded its trust questions, and a new crown sat silent (T-2085, 2026-12-25, the author: "one of the friction points is going to be Claude's workspace trust dialog")
+
+Claude Code 2.1.353 to 2.1.358 ask `Trust this folder?` in a checkout and `Trust this repository?`
+in a worktree of one, with the path on a line of its own and `Yes, I trust this repository`. The
+reader knew neither, so the seat read a generic SETUP, `w` and the phone's card were gone, and the
+words parked for the launch were dropped as `its pane takes no prompt`: a first crown never said
+hello.
+
+**What changed.**
+
+- `trust_dialog.rs` reads both shapes at 80 and 120 columns beside every older fixture, and gives
+  the path the dialog itself names. Both Claude branches now ask for the menu and its footer at the
+  bottom of a composer-free screen, so a resumed transcript quoting the question is no question.
+- **Words wait behind any startup dialog** (`on_startup_dialog`: TRUST, SETUP, RESUME, agy's
+  sign-in), so the next rewording costs the question's name and not the brief. The composer ends the
+  wait, a `SessionStart` or not (`arm_owed`); a pane that ends on the dialog ends it too.
+- **Words parked behind one do not hold the phone's key bar** (`control_keys_owed`): away from the
+  Mac those keys are how the question is answered. Words already in the pane still hold every key.
+- **`w` answers the repository question on the board.** T-1840 left it to the pane; the author
+  decided otherwise on 2026-12-25. It is a walk of its own (`RepositoryWalk`,
+  `local-repository-{id}`), as the Codex hook review's is: no dialog is projected, so a phone draws
+  no card for it and its `Accept` is refused. The phone still says `open pane to answer`.
+- A crown answered `No` and started again still says hello, until its first turn is done.
+- The ticket page draws the question, the dialog's own path (never the seat's cwd), where the
+  dialog's cursor stands and both answers, for Claude, Codex and agy (`ui/ticket/trust.rs`). `w` is
+  offered only where it answers (`ticket_trust_ready`), and `covers every ticket on this board` only
+  where the path is the board's checkout. At 80 columns the page goes to the question as it comes
+  up, never while the ask field is open. `START HERE` and an unstarted ticket say both ways to
+  start. An ordinary ticket page's ground is as it was.
+- `ci/release-watch.py --capture` captures both questions at both widths in a throwaway
+  `CLAUDE_CONFIG_DIR` and runs the daemon's reader over them; nothing is answered.
+
+**Refuted.**
+
+- Accepting by default, or writing `~/.claude.json`: trust is the person's own choice.
+- Projecting the repository question as a dialog and hiding it from the phone's card: the phone's
+  `Accept` would then find something to answer.
+- Reading the seat's cwd where the dialog's path cannot be read: in a worktree it names the wrong
+  folder, so no path is shown.
+- An e2e that looks for a mod seat's words on the bridge alone: a `SessionStart` ten seconds out
+  sends them by paste (`rescue_silent_mods`), once, behind the dialog as before it.
+
+**Known limit.** At 60×20 `START HERE` leaves the two ways to start to the footer, so its examples
+stay whole.

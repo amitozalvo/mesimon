@@ -1332,6 +1332,8 @@ const SHIN_BLINK: Duration = Duration::from_millis(200);
 /// The owed row's words while the ticket's agent stands on its folder trust
 /// dialog (T-844): the dialog's own question, the accept key beside it.
 pub(crate) const TRUST_ROW: &str = "trust folder?";
+/// The capture a trust question was read off, and the question.
+type TrustAsked = (std::rc::Rc<crate::live::Shot>, Option<crate::ui::TrustAsk>);
 
 /// How soon a second press on the cell a click was made counts as a
 /// double-click (T-1209): the common desktop default.
@@ -3190,6 +3192,9 @@ pub struct App {
     /// The newest capture as the page draws it (`live_page`), made once
     /// per capture, not once per frame.
     pub(crate) live_paged: std::cell::RefCell<Option<crate::live::Paged>>,
+    pub(crate) trust_asked: std::cell::RefCell<Option<TrustAsked>>,
+    /// The session whose trust question a narrow page has gone to.
+    trust_led: Option<uuid::Uuid>,
     /// A window the page waits for before it has started (`live_pending`):
     /// the session and when the wait began.
     pub live_wait: std::cell::Cell<Option<(uuid::Uuid, std::time::Instant)>>,
@@ -3940,6 +3945,8 @@ impl App {
             tip_pointed: std::cell::RefCell::new(None),
             live_last: std::collections::HashMap::new(),
             live_paged: std::cell::RefCell::new(None),
+            trust_asked: std::cell::RefCell::new(None),
+            trust_led: None,
             live_wait: std::cell::Cell::new(None),
             live_size: std::cell::Cell::new(None),
             page_ticket: None,
@@ -5928,6 +5935,7 @@ impl App {
         }
         self.terminals = terminals;
         self.follow_rail_key(held);
+        self.lead_to_trust();
         self.machine_tiers = machine_tiers;
         if settled_agy {
             self.agy_models_asked = None;
@@ -10859,14 +10867,48 @@ impl App {
 
     pub(crate) fn ticket_trust_ready(&self, ticket: ulid::Ulid) -> bool {
         self.board.pane_target(ticket).is_some_and(|s| {
-            s.on_trust_dialog()
-                && !s.on_repository_trust()
-                && (s.kind != SessionKind::Codex || s.codex_trust_ready)
+            s.on_trust_dialog() && (s.kind != SessionKind::Codex || s.codex_trust_ready)
         })
     }
 
-    pub(crate) fn repository_trust(&self, ticket: ulid::Ulid) -> bool {
-        self.board.pane_target(ticket).is_some_and(|s| s.on_repository_trust())
+    /// The trust question `rec`'s pane shows, read once a capture.
+    pub(crate) fn trust_ask(
+        &self,
+        rec: &mesimon_core::board::SessionRecord,
+    ) -> Option<crate::ui::TrustAsk> {
+        let shot = rec.on_trust_dialog().then(|| self.live_shot(rec.id)).flatten()?;
+        let mut kept = self.trust_asked.borrow_mut();
+        if !kept.as_ref().is_some_and(|(of, _)| std::rc::Rc::ptr_eq(of, &shot)) {
+            let ask = crate::ui::TrustAsk::read(&shot, &self.repo_root);
+            *kept = Some((shot, ask));
+        }
+        kept.as_ref().and_then(|(_, ask)| ask.clone())
+    }
+
+    /// A page with no room for a preview beside its list goes to the trust
+    /// question as it comes up under the cursor (T-2085), once: `tab` back
+    /// stays back. Never under an open field or dialog; it goes once that
+    /// closes.
+    pub(crate) fn lead_to_trust(&mut self) {
+        let asked = match self.rail_row() {
+            Some(RailRow::Session(s)) if s.on_trust_dialog() => Some(s.id),
+            _ => None,
+        };
+        let Some(session) = asked else {
+            let stands = |id| self.board.session(id).is_some_and(|s| s.on_trust_dialog());
+            self.trust_led = self.trust_led.filter(|id| stands(*id));
+            return;
+        };
+        if self.trust_led == Some(session)
+            || !matches!(self.mode, Mode::Normal)
+            || !self.full_page.narrow.get()
+        {
+            return;
+        }
+        self.trust_led = Some(session);
+        if !self.page_full() {
+            self.toggle_full_page();
+        }
     }
 
     /// The ticket's paned agent was launched in plan mode (T-420) and is
@@ -11274,9 +11316,6 @@ impl App {
     pub(crate) fn page_owed_row(&self, key: impl Into<SeatKey>) -> Option<(String, bool)> {
         let key = key.into();
         let words = self.owed_words(key, false, true, false)?;
-        if self.board.pane_of(key).is_some_and(|s| s.on_repository_trust()) {
-            return Some((words, false));
-        }
         let leads = self.board.pane_of(key).is_some_and(|s| s.agy_pane_review())
             || self.trust_row(key).is_some()
             || self.unsent_of(key).is_some()
@@ -11499,7 +11538,12 @@ impl App {
             return Some("review in agy's pane".into());
         }
         if let Some(row) = self.trust_row(key) {
-            return Some(if split { row.into() } else { row.replace('\n', " ∙ ") });
+            return Some(match (split, row) {
+                // Beside the card's `w confirm`, whole on a 120-column board.
+                (true, "trust repository?") => "trust repo?".into(),
+                (true, _) => row.into(),
+                _ => row.replace('\n', " ∙ "),
+            });
         }
         // The first prompt never went (T-570): nothing else waits on this
         // seat until it does, and the resend key rides under the words.
@@ -23203,7 +23247,8 @@ impl App {
 
     /// Opens `ticket`'s page on its home row (`rail_home`).
     /// A new crown's opens on `START HERE` where there is no room for it
-    /// beside the rail (T-2079); a page already open stays on its list.
+    /// beside the rail (T-2079), and so does an agent's trust question
+    /// (T-2085); a page already open stays on its list.
     pub(crate) fn open_page(&mut self, ticket: ulid::Ulid) {
         let arrives = self.ticket_page() != Some(ticket);
         self.full_page.on = None;
@@ -23212,13 +23257,14 @@ impl App {
         self.set_screen(Screen::Ticket { ticket, rail_idx: home });
         // Zero is no frame drawn yet.
         let width = self.crown_card.width.get();
-        if arrives
-            && width > 0
-            && crate::ui::page_is_narrow(width)
-            && matches!(self.rail_row(), Some(RailRow::NewAgent))
-            && self.start_here(ticket)
-        {
+        let asks = match self.rail_row() {
+            Some(RailRow::Session(s)) => s.on_trust_dialog().then_some(s.id),
+            _ => None,
+        };
+        let starts = matches!(self.rail_row(), Some(RailRow::NewAgent)) && self.start_here(ticket);
+        if arrives && width > 0 && crate::ui::page_is_narrow(width) && (starts || asks.is_some()) {
             self.full_page.on = Some(ticket);
+            self.trust_led = asks.or(self.trust_led);
         }
     }
 

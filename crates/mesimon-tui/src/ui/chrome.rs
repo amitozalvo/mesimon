@@ -965,6 +965,17 @@ pub(super) fn hint_spans(
     spell(items, ink, budget, false, ctx, |b| word_with_count(b, ctx))
 }
 
+/// One binding's key beside `word`, where the place says more than its hint.
+pub(super) fn worded_hint(
+    b: &Binding,
+    ctx: &Ctx,
+    ink: &Ramp,
+    word: &'static str,
+    budget: usize,
+) -> Vec<Span<'static>> {
+    spell(&[b], ink, budget, false, ctx, |_| word.into())
+}
+
 /// Keep the drill key visible at the board floor. Shorten the words
 /// beside Tab and then Esc, leaving the full keymap intact for help.
 pub(super) fn cost_hints(ctx: &Ctx, ink: &Ramp, budget: usize) -> Vec<Span<'static>> {

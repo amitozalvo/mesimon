@@ -1,0 +1,13 @@
+
+────────────────────────────────────────────────────────────────────────────────
+ Trust this folder?
+
+ │ /private/var/folders/xx/000000000000000000000000000000/T/msmn-trust-fixture0
+ │ /checkout
+
+ Files here can run code without asking. Learn more
+
+ ❯ No, exit
+   Yes, I trust this folder
+
+ enter to confirm · esc to cancel

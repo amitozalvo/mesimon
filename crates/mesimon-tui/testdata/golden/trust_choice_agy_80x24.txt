@@ -1,0 +1,24 @@
+ TICKET (T-1) - Decay treatments  mesimon › checkout  !1
+
+ TODO for >1y ∙ created >1y ago
+
+  ! ᐱ agy                                                             tab back
+
+    agy is waiting: do you trust this ticket's folder?
+    /repo/worktrees/T-1-fix
+
+    agy will read, edit and run files here.
+    Trust /repo/checkout once in agy and later tickets do not ask.
+
+    w trust it here           ∙ answers Yes ∙ this ticket only
+    enter answer it yourself  ∙ opens the session ∙ the cursor starts on Yes
+
+    Nothing is trusted until you choose.
+
+
+
+
+
+
+
+ enter focus ∙ shift+enter ask agent ∙ r rename               esc back ∙ ? keys

@@ -1,0 +1,30 @@
+ TICKET (T-1) - ♛ Crown  mesimon › checkout  !1
+
+ TODO for >1y ∙ created >1y ago
+
+  PREVIEW                                                               tab full screen    SESSIONS                  1
+
+    Claude is waiting: do you trust this folder?                                          ! ✻ claude
+    /private/var/folders/xx/000000000000000000000000000000/T/…/checkout                       trust folder?
+                                                                                           x sleep
+    Files here can run code without asking.
+                                                                                           NOTES                     0
+    w trust it here           ∙ answers Yes ∙ covers every ticket on this board
+    enter answer it yourself  ∙ opens the session ∙ the cursor starts on No                ♛ global CROWN.md  none yet
+                                                                                           ♛ board CROWN.md   none yet
+    Nothing is trusted until you choose. The crown says hello once it starts.              N new note
+
+
+
+
+
+
+
+
+                                                                                            ▀█ ▄▀▀    █▀
+                                                                                            ▄▀▀▀▄▄▄▄▄▀▀▄
+                                                                                            ██▀▀████▀▀██
+                                                                                            █▀███▀▀███▀█
+                                                                                            ▀▀▀▀▀▀▀▀▀▀▀▀
+
+ jk select session ∙ enter focus ∙ shift+enter ask agent ∙ r rename ∙ n describe                     esc board ∙ ? keys

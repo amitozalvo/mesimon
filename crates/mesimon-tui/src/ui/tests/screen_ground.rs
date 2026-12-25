@@ -802,7 +802,7 @@ fn closed_keycaps_match_the_footers_resolved_contrast() {
             ..Default::default()
         },
     ));
-    let (mut trust, trust_path) = app_live_trust("keycap-trust");
+    let (mut trust, trust_path) = app_live_hooks("keycap-trust");
     let black = Color::Rgb(0, 0, 0);
     let white = Color::Rgb(255, 255, 255);
     let ratio = |(fg, bg)| contrast(fixed_rgb(fg).unwrap(), fixed_rgb(bg).unwrap());
@@ -822,7 +822,7 @@ fn closed_keycaps_match_the_footers_resolved_contrast() {
                 let cases = [
                     ("shift+enter", "ask agent"),
                     ("shift+enter", "held"),
-                    ("w", "trust this folder"),
+                    ("w", "trust folder and hooks"),
                 ];
                 for (frame, (key, action)) in frames.iter().zip(cases) {
                     let cell = ticket_key_cell(frame, key, action);

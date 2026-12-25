@@ -1,0 +1,23 @@
+❯ why does the card say SETUP?
+
+⏺ Claude Code asks this before it starts:
+
+  Trust this folder?
+
+  /fixture/checkout
+
+  Files here can run code without asking. Learn more
+
+  ❯ No, exit
+    Yes, I trust this folder
+
+  enter to confirm · esc to cancel
+
+⏺ And in a worktree, `Trust this repository?` with `Yes, I trust this repository`.
+
+✻ Worked for 12s
+
+────────────────────────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────────────────────────
+  ? for shortcuts

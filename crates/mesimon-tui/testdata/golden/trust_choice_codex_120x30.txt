@@ -1,0 +1,30 @@
+ TICKET (T-1) - Decay treatments  mesimon › checkout  !1
+
+ TODO for >1y ∙ created >1y ago
+
+  PREVIEW                                                               tab full screen    SESSIONS                  1
+
+    Codex is waiting: do you trust this repository?                                       ! > codex
+    /repo/checkout                                                                            trust repository?
+                                                                                           x sleep
+    Folder settings can run code automatically, even without a request.
+
+    w trust it and the hooks  ∙ answers Yes ∙ mesimon's own hooks too
+    enter answer it yourself  ∙ opens the session ∙ the cursor starts on Yes
+
+    Nothing is trusted until you choose.
+
+
+
+
+
+
+
+
+                                                                                            ▀█ ▄▀▀    █▀
+                                                                                            ▄▀▀▀▄▄▄▄▄▀▀▄
+                                                                                            ██▀▀████▀▀██
+                                                                                            █▀███▀▀███▀█
+                                                                                            ▀▀▀▀▀▀▀▀▀▀▀▀
+
+ enter focus ∙ shift+enter ask agent ∙ r rename ∙ n describe                                         esc board ∙ ? keys

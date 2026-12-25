@@ -6117,33 +6117,253 @@ fn repository_trust_names_the_wider_question_on_the_card_and_page() {
     let mut app = trust_app();
     let rec = app.board_mut().sessions.iter_mut().find(|s| s.on_trust_dialog()).unwrap();
     rec.detail = Some(mesimon_core::board::CLAUDE_REPOSITORY_TRUST.into());
-    let session = rec.id;
     app.cursor_col = 0;
     app.cursor_row = Some(0);
     for (width, height) in [(80, 24), (120, 30)] {
         app.screen = crate::app::Screen::Board;
         let card = render(&app, width, height).join("\n");
-        assert!(card.contains("trust repository?") && !card.contains("w confirm"), "{card}");
+        assert!(card.contains("trust repo?") && card.contains("w confirm"), "{card}");
         app.screen = crate::app::Screen::Ticket { ticket: ulid_n(1), rail_idx: 0 };
-        let page = render(&app, width, height).join("\n");
-        assert!(page.contains("trust repository?") && !page.contains("trust folder?"), "{page}");
-        let rail_hint = if width == 80 {
-            "trust repository? ∙ open pane to answer"
-        } else {
-            "trust repo? ∙ open pane"
-        };
-        assert!(page.lines().any(|line| line.trim_end().ends_with(rail_hint)), "{page}");
+        let page = render(&app, width, height);
+        let all = page.join("\n");
+        assert!(all.contains("trust repository? ∙ w confirm"), "{all}");
+        assert!(!all.contains("trust folder?"), "{all}");
+        assert!(page.iter().any(|l| l.trim_end().ends_with("    trust repository?")), "{all}");
     }
+}
 
-    let frame =
-        include_str!("../../../mesimon-daemon/src/fixtures/trust-dialog-2.1.340/compact-80.txt");
-    app.live = Some(crate::live::Live::fixed(
-        session,
-        crate::live::Shot { rows: crate::live::parse(frame), cols: 80, ..Default::default() },
-    ));
+const CLAUDE_FOLDER: [&str; 2] = [
+    include_str!("../../../mesimon-daemon/src/fixtures/trust-dialog-2.1.358/folder-80.txt"),
+    include_str!("../../../mesimon-daemon/src/fixtures/trust-dialog-2.1.358/folder-120.txt"),
+];
+const CLAUDE_REPOSITORY: [&str; 2] = [
+    include_str!("../../../mesimon-daemon/src/fixtures/trust-dialog-2.1.358/repository-80.txt"),
+    include_str!("../../../mesimon-daemon/src/fixtures/trust-dialog-2.1.358/repository-120.txt"),
+];
+const CODEX_WORKTREE: &str = "
+  Folder access
+  /repo/worktrees/T-1-fix
+
+  Note: You’re in a subdirectory of a Git project. Trusting will apply to the
+  repository root:
+  /repo/checkout
+
+  Trust this folder? Codex can read, edit, and run files here.
+
+› 1. Trust and continue
+  2. Quit
+
+  enter continue · esc back
+";
+const AGY_WORKTREE: &str = "
+Accessing workspace:
+
+/repo/worktrees/T-1-fix
+
+Do you trust the contents of this project?
+
+Antigravity CLI requires permission to read, edit, and execute files here.
+
+> Yes, I trust this folder
+  No, exit
+
+  ↑/↓ Navigate · enter Confirm
+";
+
+/// `trust_app` on its ticket's page, the pane showing `screen`; the board's
+/// checkout is `checkout`.
+fn trust_page(kind: SessionKind, screen: &str, checkout: &str) -> App {
+    let mut app = trust_app();
+    app.rich_keys = true;
+    app.repo_root = checkout.into();
+    let rec = app.board_mut().sessions.iter_mut().find(|s| s.on_trust_dialog()).unwrap();
+    rec.kind = kind;
+    rec.codex_trust_ready = kind == SessionKind::Codex;
+    let shot =
+        crate::live::Shot { rows: crate::live::parse(screen), cols: 80, ..Default::default() };
+    app.live = Some(crate::live::Live::fixed(uuid_n(11), shot));
+    app.screen = Screen::Ticket { ticket: ulid_n(1), rail_idx: 0 };
+    app
+}
+
+fn trust_rec(app: &mut App) -> &mut SessionRecord {
+    app.board_mut().sessions.iter_mut().find(|s| s.id == uuid_n(11)).unwrap()
+}
+
+/// The page while an agent asks for trust (T-2085): what it asks and of
+/// which path, and both answers, in place of the pane's dialog.
+#[test]
+fn golden_trust_choice_on_the_ticket_page() {
+    let folder = "/private/var/folders/xx/000000000000000000000000000000/T/msmn-trust-fixture0";
+    for (i, (w, h)) in [(80, 24), (120, 30)].into_iter().enumerate() {
+        let draw = |app: &mut App, name: &str| {
+            render(app, w, h);
+            if w == 80 {
+                app.toggle_full_page();
+                app.end_full_slide();
+            }
+            let page = render(app, w, h);
+            let all = page.join("\n");
+            // The question is the zone's alone: no pane dialog, no second
+            // `w confirm` over it.
+            assert!(!all.contains("w confirm") && !all.contains("No, exit"), "{all}");
+            golden(&format!("trust_choice_{name}_{w}x{h}"), &page);
+            all
+        };
+        let mut app = trust_page(SessionKind::Claude, CLAUDE_FOLDER[i], "/repo/checkout");
+        let rec = trust_rec(&mut app).clone();
+        let named = app.trust_ask(&rec).unwrap().dialog.folder.unwrap();
+        assert!(named.starts_with(folder), "{named}");
+        app.repo_root = named.into();
+        app.trust_asked.take();
+        app.board_mut().crown = Some(ulid_n(1));
+        let t = app.board_mut().ticket_mut(ulid_n(1)).unwrap();
+        (t.title, t.notes) = (mesimon_core::board::CROWN_TITLE.into(), Vec::new());
+        let page = draw(&mut app, "claude_crown");
+        assert!(page.contains("do you trust this folder?"), "{page}");
+        assert!(page.contains("covers every ticket on this board"), "{page}");
+        assert!(page.contains("the cursor starts on No"), "{page}");
+        assert!(page.contains("The crown says hello once it starts."), "{page}");
+
+        let mut app = trust_page(SessionKind::Claude, CLAUDE_REPOSITORY[i], "/repo/checkout");
+        trust_rec(&mut app).detail = Some(mesimon_core::board::CLAUDE_REPOSITORY_TRUST.into());
+        let page = draw(&mut app, "claude_repository");
+        assert!(page.contains("do you trust this repository?"), "{page}");
+        assert!(page.contains("w trust it here"), "{page}");
+        assert!(!page.contains("covers every ticket"), "another checkout's path: {page}");
+        assert!(!page.contains("The crown"), "{page}");
+
+        let mut app = trust_page(SessionKind::Codex, CODEX_WORKTREE, "/repo/checkout");
+        let page = draw(&mut app, "codex");
+        assert!(page.contains("/repo/checkout") && !page.contains("T-1-fix"), "{page}");
+        assert!(page.contains("w trust it and the hooks"), "{page}");
+        assert!(page.contains("the cursor starts on Yes"), "{page}");
+
+        let mut app = trust_page(SessionKind::Agy, AGY_WORKTREE, "/repo/checkout");
+        trust_rec(&mut app).detail = Some(
+            "agy asks to trust this folder ∙ Trusting /repo/checkout once in agy covers this \
+             board's worktrees"
+                .into(),
+        );
+        let page = draw(&mut app, "agy");
+        assert!(page.contains("w trust it here") && page.contains("this ticket only"), "{page}");
+        assert!(page.contains("Trust /repo/checkout once in agy"), "{page}");
+    }
+}
+
+/// `w` is offered only for the session it answers, and only where the board
+/// can press it (T-2085).
+#[test]
+fn the_trust_choice_offers_w_only_where_it_answers() {
+    let mut app = trust_page(SessionKind::Codex, CODEX_WORKTREE, "/repo/checkout");
+    assert!(render(&app, 120, 30).join("\n").contains("w trust it and the hooks"));
+    trust_rec(&mut app).codex_trust_ready = false;
     let page = render(&app, 120, 30).join("\n");
-    assert!(page.contains("Yes, I trust this folder and its repository"), "{page}");
-    assert!(page.contains("-- enter  open pane to answer --"), "{page}");
+    assert!(page.contains("enter answer it yourself") && !page.contains("w trust"), "{page}");
+
+    let mut app = trust_page(SessionKind::Claude, CLAUDE_FOLDER[1], "/repo/checkout");
+    assert!(render(&app, 120, 30).join("\n").contains("w trust it here"));
+    trust_rec(&mut app).role = Some("review".into());
+    let page = render(&app, 120, 30).join("\n");
+    assert!(page.contains("do you trust this folder?"), "{page}");
+    assert!(page.contains("enter answer it yourself") && !page.contains("w trust"), "{page}");
+}
+
+/// The cursor's place is the screen's, not the harness's habit, and a press
+/// that did not take is said.
+#[test]
+fn the_trust_choice_follows_the_dialog_as_it_stands() {
+    let moved =
+        CLAUDE_FOLDER[1].replace("❯ No, exit", "  No, exit").replace("  Yes, I", "❯ Yes, I");
+    let mut app = trust_page(SessionKind::Claude, &moved, "/repo/checkout");
+    assert!(render(&app, 120, 30).join("\n").contains("the cursor starts on Yes"));
+    trust_rec(&mut app).detail = Some(mesimon_daemon::trust_dialog::NOT_ACCEPTED.into());
+    let page = render(&app, 120, 30).join("\n");
+    assert!(page.contains("The last press did not take. Nothing is trusted yet."), "{page}");
+    assert!(page.contains("could not accept"), "{page}");
+
+    // Pane text is drawn, never obeyed: no escape reaches the terminal.
+    let odd = CLAUDE_FOLDER[1].replace("msmn-trust", "ms\u{202e}n-trust");
+    let app = trust_page(SessionKind::Claude, &odd, "/repo/checkout");
+    let page = render(&app, 120, 30).join("\n");
+    assert!(page.contains("do you trust this folder?") && !page.contains('\u{202e}'), "{page}");
+}
+
+/// With no room beside the list, the page goes to the question as it comes
+/// up, once, and never under an open field (T-2085).
+#[test]
+fn a_narrow_page_goes_to_the_trust_question_as_it_comes_up() {
+    let mut app = trust_page(SessionKind::Claude, CLAUDE_FOLDER[0], "/repo/checkout");
+    let asking = trust_rec(&mut app).state.clone();
+    trust_rec(&mut app).set_state(SessionState::Spawning);
+    render(&app, 80, 24);
+    app.lead_to_trust();
+    assert!(!app.page_full(), "nothing asked yet");
+
+    ask_field_on(&mut app, ulid_n(1), "half a thought", false, false);
+    trust_rec(&mut app).set_state(asking.clone());
+    app.lead_to_trust();
+    assert!(!app.page_full(), "a field is open");
+    app.mode = Mode::Normal;
+    app.lead_to_trust();
+    assert!(app.page_full(), "and once it closes");
+    app.end_full_slide();
+    assert!(render(&app, 80, 24).join("\n").contains("do you trust this folder?"));
+
+    app.toggle_full_page();
+    app.lead_to_trust();
+    assert!(!app.page_full(), "back stays back");
+    trust_rec(&mut app).set_state(SessionState::Spawning);
+    app.lead_to_trust();
+    trust_rec(&mut app).set_state(asking);
+    app.lead_to_trust();
+    assert!(app.page_full(), "another question");
+
+    // Opened on it, the page starts there; with room beside, it stays.
+    app.screen = Screen::Board;
+    app.open_page(ulid_n(1));
+    assert!(app.page_full());
+    app.screen = Screen::Board;
+    render(&app, 120, 30);
+    app.open_page(ulid_n(1));
+    assert!(!app.page_full());
+}
+
+/// The words being typed stand under the question, which stays whole.
+#[test]
+fn an_ask_opens_under_the_trust_question() {
+    for (i, (w, h)) in [(80, 24), (120, 30)].into_iter().enumerate() {
+        let mut app = trust_page(SessionKind::Claude, CLAUDE_FOLDER[i], "/repo/checkout");
+        render(&app, w, h);
+        if w == 80 {
+            app.toggle_full_page();
+            app.end_full_slide();
+        }
+        ask_field_on(&mut app, ulid_n(1), "start with the parser", false, false);
+        let page = render(&app, w, h);
+        let at = |words: &str| {
+            page.iter().position(|l| l.contains(words)).unwrap_or_else(|| panic!("{page:#?}"))
+        };
+        assert!(at("Nothing is trusted until you choose.") < at("start with the parser"));
+    }
+}
+
+/// An unstarted ticket's page with no zone beside its list says what each
+/// start does, on the page's own ground (T-2085).
+#[test]
+fn golden_unstarted_ticket_80() {
+    let mut app = app_graphite(fixture(false));
+    app.rich_keys = true;
+    app.screen = Screen::Ticket { ticket: ulid_n(1), rail_idx: 0 };
+    let page = render(&app, 80, 24);
+    let all = page.join("\n");
+    assert!(all.contains("the title waits in its box, unsent"), "{all}");
+    golden("ticket_unstarted_80x24", &page);
+    let frame = cells(&app, 80, 24);
+    let y = page.iter().position(|l| l.contains("the title waits")).unwrap() as u16;
+    for x in 0..80 {
+        assert_eq!(frame[(x, y)].bg, frame[(x, 22)].bg, "the page's own ground at {x}");
+    }
 }
 
 /// The ticket page says the same on its owed row, the key beside it, and
@@ -17468,66 +17688,46 @@ fn app_live_trust(name: &str) -> (App, std::path::PathBuf) {
     (app, path)
 }
 
-/// The folder trust dialog in the live window (T-1167): Claude Code's
-/// question and folder as it draws them, the pointer off `No, exit` and the
-/// dialog's `Enter to confirm · Esc to cancel` replaced by the page's row —
-/// the key that trusts the folder, and what Enter does here. The author:
-/// "the user might be confused and think they can actually interact with
-/// the prompt even though we have a way to approve from inside".
+/// The folder trust question over a conversation (T-2085): the question in
+/// the pane's place, the conversation muted under it, as a wake's is.
 #[test]
 fn golden_ticket_live_trust_120() {
     let (app, path) = app_live_trust("tlive-trust");
     let lines = render(&app, 120, 30);
     let all = lines.join("\n");
-    assert!(all.contains("Accessing workspace:"), "the dialog is drawn: {all}");
-    assert!(all.contains("No, exit") && !all.contains("❯ No, exit"), "no pointer: {all}");
-    assert!(!all.contains("Enter to confirm"), "the dialog's keys are not the page's: {all}");
-    let row = lines.iter().find(|l| l.contains("trust this folder ∙")).expect("the page's row");
-    assert!(row.contains(" w  trust this folder ∙ enter answers it in its pane"), "{all}");
+    assert!(all.contains("Claude is waiting: do you trust this folder?"), "{all}");
+    assert!(!all.contains("No, exit") && !all.contains("Enter to confirm"), "{all}");
+    assert!(all.contains("Go on; measure"), "the conversation stays in sight: {all}");
     golden("ticket_live_trust_120x30", &lines);
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
 
-/// Codex 0.166's folder trust uses the same page key as the board (T-1169).
-#[test]
-fn golden_ticket_live_codex_trust_120() {
-    let (mut app, path) = app_live("tlive-codex-trust", false);
-    let mut rows: Vec<String> = [
-        "",
-        "  Folder access",
-        "  /repo/worktree",
-        "",
-        "  Trust this folder? Codex can read, edit, and run files here.",
-        "",
-        "› 1. Trust and continue",
-        "  2. Back to Agent Command Center",
-        "",
-        "  enter continue · esc back",
-    ]
-    .into_iter()
-    .map(String::from)
-    .collect();
-    rows.resize(24, String::new());
-    let shot = crate::live::Shot {
-        rows: crate::live::parse(&rows.join("\n")),
-        cols: 80,
-        cursor: Some((1, 23)),
-        ..Default::default()
-    };
+/// Codex's hook review is no question of a path: the page draws its screen,
+/// without its pointer and keys, over the page's own key row (T-1167).
+fn app_live_hooks(name: &str) -> (App, std::path::PathBuf) {
+    let (mut app, path) = app_live(name, false);
+    let screen =
+        include_str!("../../../mesimon-daemon/src/fixtures/codex-trust-0.177.3/hooks-80.txt");
+    let shot =
+        crate::live::Shot { rows: crate::live::parse(screen), cols: 80, ..Default::default() };
     app.live = Some(crate::live::Live::fixed(uuid_n(31), shot));
     let rec = app.board_mut().sessions.iter_mut().find(|s| s.id == uuid_n(31)).expect("the seat");
     rec.kind = SessionKind::Codex;
     rec.state = SessionState::RequiresAction { reason: mesimon_core::board::Reason::Trust };
     rec.codex_trust_ready = true;
-    rec.detail = Some("Codex asks to trust this folder".into());
+    rec.detail = Some("Codex asks to review hooks".into());
+    (app, path)
+}
+
+#[test]
+fn golden_ticket_live_codex_hooks_120() {
+    let (app, path) = app_live_hooks("tlive-codex-hooks");
     let lines = render(&app, 120, 30);
     let all = lines.join("\n");
-    assert!(all.contains("Folder access") && all.contains("/repo/worktree"), "{all}");
-    assert!(all.contains("Back to Agent Command Center"), "{all}");
-    assert!(all.contains("1. Trust and continue") && !all.contains("› 1."), "{all}");
-    assert!(!all.contains("enter continue · esc back"), "{all}");
+    assert!(all.contains("Hooks need review") && !all.contains("› 1."), "{all}");
+    assert!(!all.contains("enter confirm · esc skip"), "{all}");
     assert!(all.contains(" w  trust folder and hooks ∙ enter answers it in its pane"), "{all}");
-    golden("ticket_live_codex_trust_120x30", &lines);
+    golden("ticket_live_codex_hooks_120x30", &lines);
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
 

@@ -8,16 +8,16 @@
     It files tickets, starts agents, proposes changes to the board, and asks you to        ^r agent/tier
     decide.
                                                                                            NOTES                     0
-    For example:
-                                                                                           ♛ global CROWN.md  none yet
-      Break this goal into tickets: …                                                      ♛ board CROWN.md   none yet
-                                                                                           N new note
+    enter start agent              ∙ it says hello and asks what you want
+    shift+enter start + ask agent  ∙ your own first words instead                          ♛ global CROWN.md  none yet
+                                                                                           ♛ board CROWN.md   none yet
+    For example:                                                                           N new note
+
+      Break this goal into tickets: …
+
       Look at this project and propose the first five tickets.
 
       Suggest columns, merge rules and helpers for this project.
-
-
-
 
 
 

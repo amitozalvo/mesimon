@@ -346,13 +346,18 @@ make dev
 ```
 
 Claude Code asks whether to trust a folder before it works there for the first time, before
-any hook fires. The ticket's card then reads `TRUST`, and the brief waits. Move the cursor
-onto the card: its row asks `trust folder?` with `w confirm` beside it (the ticket page's
-row says the same). Press `w`, or tap **Yes, I trust this folder** on the ticket in Remote
-Control: mesimon presses the dialog's own keys in the pane,
-reading the screen before each, exactly as you would at the keyboard, and the brief goes in
-once Claude Code starts. `Enter` still attaches, and `No, exit` stays the pane's: it ends the
-agent. mesimon never answers the dialog by itself and never writes `~/.claude.json`.
+any hook fires. The ticket's card then reads `TRUST`, and the brief waits. The ticket page shows
+the question, the folder it names and both answers: `w` trusts it from the board, `Enter` opens
+the session to answer it yourself. The card's row asks `trust folder?` with `w confirm` beside
+it, and Remote Control has **Yes, I trust this folder** on the ticket. On your press mesimon
+presses the dialog's own keys in the pane, reading the screen before each, exactly as you would
+at the keyboard, and the brief goes in once Claude Code starts. `No, exit` stays the pane's: it
+ends the agent. mesimon never answers the dialog by itself and never writes `~/.claude.json`.
+
+In a worktree of a checkout you have not trusted, Claude Code asks to trust the whole
+repository instead. `w` answers that on the board too; Remote Control does not, and says to
+answer it in the pane. A startup question mesimon does not know reads `SETUP`: answer it in the
+pane, or with Remote Control's key bar, and the brief goes in after it.
 
 On a folder workspace (a root that is not a repository, holding nested repos), Claude Code asks
 to trust every ticket's worktree, each time: it keeps its answer per folder and carries it only

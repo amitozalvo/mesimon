@@ -5,6 +5,7 @@ mod detail_rows;
 mod full;
 mod ground;
 pub(crate) mod hand_words;
+pub(crate) mod trust;
 use ground::ScreenGround;
 use mesimon_core::board::{NoteMeta, Reason, SessionKind, SessionState, StopReason};
 use ratatui::layout::Rect;
@@ -664,7 +665,11 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
     // A wake the top-right corner already counts is not said again here
     // (T-1589, `App::page_owed_row`).
     fit_clause(&mut ident_spans, &mut cost_clause, usize::from(area.width).saturating_sub(1));
-    if let Some((row, keys)) = app.page_owed_row(page_seat).filter(|_| ask_boxed.is_none()) {
+    // The zone's own trust question says it whole (T-2085).
+    let asks_trust =
+        two_zone && matches!(row, Some(RailRow::Session(s)) if app.trust_ask(s).is_some());
+    let owed = app.page_owed_row(page_seat).filter(|_| ask_boxed.is_none() && !asks_trust);
+    if let Some((row, keys)) = owed {
         // A partial pane redraw can lose the composer for one capture. With no
         // workspace row, use the subtitle so the pane keeps its dimensions.
         let in_subtitle = wt_spans.is_empty() && matches!(placement, QueuedAskPlacement::Subtitle);
@@ -1553,6 +1558,9 @@ fn ask_width(app: &App, ticket: ulid::Ulid, row: Option<RailRow<'_>>, zone_w: u1
         }
         _ => None,
     };
+    // Over a trust question the field is the page's own, under the words.
+    let on_hand = matches!(row, Some(RailRow::Hand(_)));
+    let sel = sel.filter(|s| on_hand || app.trust_ask(s).is_none());
     let Some((rec, shot)) = sel.and_then(|s| Some((s, app.live_shot(s.id)?))) else { return own };
     let page = PanePage::of(app, rec, shot, zone_w);
     own.min(composer_budget(page.words_col(page.shot.prompt_row()), page.box_cols())).max(1)
@@ -1939,6 +1947,19 @@ fn draw_preview(
             }
         };
         app.set_ghost_drawn(Some(drawn));
+    } else if let Some((rec, ask)) =
+        record.filter(|_| !on_hand).and_then(|r| Some((r, app.trust_ask(r)?)))
+    {
+        // The trust question (T-2085): what is asked and how to answer it, in
+        // place of the pane's dialog. The ask field hangs under it, and a
+        // conversation there is stays in sight, as a wake's does.
+        word = Some("PREVIEW");
+        lines.push(Line::default());
+        lines.extend(trust::rows(app, rec, &ask, area.width as usize));
+        let height = (area.height as usize).saturating_sub(usize::from(editor_rows));
+        let room = height.saturating_sub(lines.len() + 1);
+        push_muted_conversation(app, rec, area, room, &mut lines);
+        lines.truncate(height.max(1));
     } else if let Some(l) = launch.filter(|_| record.map_or(seat.is_some(), launch::booting)) {
         // The launch (T-1156): from the press to the agent's box, what the
         // board is doing, step by step, with its seconds — in place of the
@@ -3113,8 +3134,9 @@ pub(super) fn quiet_words(rec: &mesimon_core::board::SessionRecord) -> (String, 
         // board can press its Yes: the clause says so, and the key beside
         // the rail says how.
         SessionState::RequiresAction { reason: Reason::Trust } if rec.on_repository_trust() => (
-            mesimon_core::board::CLAUDE_REPOSITORY_TRUST.into(),
-            vec!["answer in Claude's pane to start".into()],
+            rec.detail.clone().unwrap_or_else(|| word.to_lowercase()),
+            vec!["it cannot start until the repository is trusted ∙ accept it here or in its pane"
+                .into()],
         ),
         SessionState::RequiresAction { reason: Reason::Trust } => (
             rec.detail.clone().unwrap_or_else(|| word.to_lowercase()),
@@ -3214,22 +3236,24 @@ fn empty_seat(app: &App, ticket: &mesimon_core::board::Ticket, area: Rect) -> Ve
         Line::from(Span::styled("   no agent yet", theme.dim1())),
         Line::default(),
     ];
-    lines.extend(press_rows(
-        app,
-        w,
-        [
-            (keymap::Verb::Act, "the title waits in its box, unsent"),
-            (keymap::Verb::Prompt, "your words go as its first prompt"),
-        ],
-    ));
+    lines.extend(press_rows(app, w, START_PRESSES));
     lines.push(Line::default());
-    for row in seat_rows(app, ticket) {
-        lines.push(Line::from(vec![
-            Span::raw("   "),
-            Span::styled(truncate(&row, w.saturating_sub(4)), theme.dim2()),
-        ]));
-    }
+    lines.extend(seat_lines(app, ticket, w));
     lines
+}
+
+/// What each press does with the words of a ticket no agent has run.
+const START_PRESSES: [(keymap::Verb, &str); 2] = [
+    (keymap::Verb::Act, "the title waits in its box, unsent"),
+    (keymap::Verb::Prompt, "your words go as its first prompt"),
+];
+
+fn seat_lines(app: &App, ticket: &mesimon_core::board::Ticket, w: usize) -> Vec<Line<'static>> {
+    let line = |row: String| {
+        let words = Span::styled(truncate(&row, w.saturating_sub(4)), app.theme.dim2());
+        Line::from(vec![Span::raw("   "), words])
+    };
+    seat_rows(app, ticket).into_iter().map(line).collect()
 }
 
 /// `START HERE`'s lines, and the rows of each example among them.
@@ -3239,16 +3263,28 @@ type StartHere = (Vec<Line<'static>>, Vec<std::ops::Range<usize>>);
 /// for the board, and what might be written to it. The one in the box is
 /// marked, whether the arrows or a click put it there. Each example's rows
 /// come beside the lines; the blank over each goes where the zone, less its
-/// heading and the ask field's two rows, is too short for them.
+/// heading and the closed box under a blank, is too short for them.
 fn start_here(app: &App, ticket: ulid::Ulid, area: Rect) -> StartHere {
-    let airy = start_here_rows(app, ticket, area, true);
-    if airy.0.len() + 3 <= area.height as usize {
+    let airy = start_here_rows(app, ticket, area, true, true);
+    if airy.0.len() + 5 <= area.height as usize {
         return airy;
     }
-    start_here_rows(app, ticket, area, false)
+    let tight = start_here_rows(app, ticket, area, false, true);
+    if tight.0.len() < area.height as usize {
+        return tight;
+    }
+    start_here_rows(app, ticket, area, false, false)
 }
 
-fn start_here_rows(app: &App, ticket: ulid::Ulid, area: Rect, airy: bool) -> StartHere {
+/// `presses`: what each start does, left to the footer on a page too short
+/// for them and the examples both.
+fn start_here_rows(
+    app: &App,
+    ticket: ulid::Ulid,
+    area: Rect,
+    airy: bool,
+    presses: bool,
+) -> StartHere {
     let theme = &app.theme;
     let w = (area.width as usize).saturating_sub(5);
     let mut lines = vec![Line::default()];
@@ -3263,6 +3299,18 @@ fn start_here_rows(app: &App, ticket: ulid::Ulid, area: Rect, airy: bool) -> Sta
         &format!("It files tickets, starts agents,{changes} and asks you to decide."),
         theme.dim2(),
     );
+    if presses {
+        // The board's own first words go only to a crown nobody has written on.
+        let greets = app.board.ticket(ticket).is_some_and(|t| t.wants_greeting());
+        let hello =
+            if greets { "it says hello and asks what you want" } else { START_PRESSES[0].1 };
+        lines.push(Line::default());
+        lines.extend(press_rows(
+            app,
+            area.width as usize,
+            [(keymap::Verb::Act, hello), (keymap::Verb::Prompt, "your own first words instead")],
+        ));
+    }
     lines.push(Line::default());
     lines.push(Line::from(Span::styled("   For example:", theme.dim2())));
     let typed = match &app.mode {
@@ -3354,16 +3402,23 @@ const HELPER_PROMPT_ROWS: usize = 6;
 /// Each press, its key and verb in the footer's own spans, then what it
 /// does with the box's words; the two clauses line up.
 fn press_rows(app: &App, w: usize, presses: [(keymap::Verb, &str); 2]) -> Vec<Line<'static>> {
-    let theme = &app.theme;
     let ctx = app.frame_ctx();
+    let presses = presses.into_iter().filter_map(|(verb, what)| {
+        let b = keymap::binding_for(keymap::Scope::Ticket, verb, &ctx)?;
+        let hint = chrome::hint_spans(&[b], &ctx, &app.theme.rest, w.saturating_sub(3));
+        Some((hint, what.to_string()))
+    });
+    aligned_presses(app, w, presses.collect())
+}
+
+/// Each press's spelled hint, and what it does in a column of its own.
+fn aligned_presses(
+    app: &App,
+    w: usize,
+    presses: Vec<(Vec<Span<'static>>, String)>,
+) -> Vec<Line<'static>> {
+    let theme = &app.theme;
     let mut lines = Vec::new();
-    let presses: Vec<(Vec<Span<'static>>, &str)> = presses
-        .into_iter()
-        .filter_map(|(verb, what)| {
-            let b = keymap::binding_for(keymap::Scope::Ticket, verb, &ctx)?;
-            Some((chrome::hint_spans(&[b], &ctx, &theme.rest, w.saturating_sub(3)), what))
-        })
-        .collect();
     let col = presses.iter().map(|(spans, _)| super::spans_width(spans)).max().unwrap_or(0) + 2;
     for (spans, what) in presses {
         let used = super::spans_width(&spans);
@@ -3765,13 +3820,14 @@ const QUEUED_ROWS: usize = 3;
 /// the open field types them in, a space past the pane's `❯ `.
 const LIVE_WORDS: usize = 3;
 
-/// The folder trust dialog's key row on the page (T-1167), in the place of
-/// the dialog's own `Enter to confirm · Esc to cancel`: the closed box's
-/// rule, carrying the key that trusts the folder as a key cap — the same
-/// accept as the card's `trust folder? ∙ w confirm` — and what Enter does
-/// here, which is open the pane, where the dialog is answered by hand.
-/// Words that do not fit go from the right; the rule alone where even the
-/// cap does not.
+/// A trust screen's key row on the page (T-1167): Codex's hook review, and a
+/// folder dialog `trust::TrustAsk` cannot read (T-2085: one it reads is drawn
+/// as the page's own question). In the place of the dialog's own `Enter to
+/// confirm · Esc to cancel`: the closed box's rule, carrying the key that
+/// trusts the folder as a key cap — the same accept as the card's `trust
+/// folder? ∙ w confirm` — and what Enter does here, which is open the pane,
+/// where the dialog is answered by hand. Words that do not fit go from the
+/// right; the rule alone where even the cap does not.
 fn trust_rule(app: &App, width: usize, ink: Color) -> Line<'static> {
     let theme = &app.theme;
     let ctx = app.frame_ctx();
@@ -6929,12 +6985,9 @@ fn draw_rail(
         // item of its own.
         if matches!(s.state, SessionState::RequiresAction { .. }) {
             let room = w.saturating_sub(4);
-            let q = if s.on_repository_trust() {
-                let full = "trust repository? ∙ open pane to answer";
-                if full.width() <= room { full } else { "trust repo? ∙ open pane" }.into()
-            } else {
+            let q = trust::rail_label(app, s).map(str::to_string).unwrap_or_else(|| {
                 s.detail.clone().unwrap_or_else(|| glyphs::state_word(&s.state).to_lowercase())
-            };
+            });
             let text = format!("    {}", truncate(&q, room));
             let pad = w.saturating_sub(text.width());
             lines.push(
@@ -7040,6 +7093,29 @@ fn draw_rail(
         lines.push(Line::default());
     }
     lines.extend(keys);
+    // With no zone beside it, the rail says what each start does (T-2085):
+    // only where the notes keep their rows, and as blank rows under a cursor
+    // that has gone on to them, so nothing slides.
+    let unstarted = ticket.filter(|_| {
+        matches!(seat, Some(RailRow::NewAgent))
+            && !app.page_zone.get()
+            && !app.start_here(ticket_id)
+            && app.launch(ticket_id).is_none()
+    });
+    if let Some(ticket) = unstarted {
+        let mut rows = vec![Line::default()];
+        rows.extend(press_rows(app, w, START_PRESSES));
+        rows.extend(seat_lines(app, ticket, w));
+        let listed = crown_rows.len() + notes.len() + 1;
+        let under = if has_notes { 3 + listed.min(NOTES_MIN_ROWS) } else { 0 };
+        if lines.len() + rows.len() + under <= area.height as usize {
+            if offer_at == rail_idx {
+                lines.extend(rows);
+            } else if has_notes {
+                lines.extend(rows.iter().map(|_| Line::default()));
+            }
+        }
+    }
 
     // ---- the notes, under the sessions ------------------------------------
     // Same shape as the sessions: a heading with the regular note count, any

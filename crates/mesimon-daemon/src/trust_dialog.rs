@@ -30,6 +30,9 @@
 //! agy's (1.5.9, T-1233) is `Do you trust the contents of this project?`
 //! under `Accessing workspace:` and the folder, with `> Yes, I trust this
 //! folder` and `No, exit`, unnumbered, the cursor `>` opening on Yes.
+//! Claude Code 2.1.353 cut its dialog down (T-2085): `Trust this folder?` or
+//! `Trust this repository?` with the path under it, one warning, the same two
+//! rows. The heading is Codex's word for word; the option rows tell them apart.
 
 use mesimon_backend_tmux::InputScreen;
 
@@ -62,7 +65,8 @@ pub struct Dialog {
     pub selected: Selected,
     /// Whether the Yes row is drawn above the No row: which arrow reaches it.
     pub yes_first: bool,
-    /// The folder the dialog names, when the screen says.
+    /// The path the answer covers, as the dialog spells it, when the screen
+    /// says: the repository's where the dialog names one. Pane text.
     pub folder: Option<String>,
 }
 
@@ -88,6 +92,12 @@ impl Dialog {
 }
 
 const CLAUDE_YES: &str = "Yes, I trust this folder";
+/// 2.1.353's headings and the Yes row under each.
+const CLAUDE_ASKS: &[(&str, &str, Scope)] = &[
+    (" Trust this folder?", CLAUDE_YES, Scope::Folder),
+    (" Trust this repository?", "Yes, I trust this repository", Scope::Repository),
+];
+const CLAUDE_WARNING: &str = "Files here can run code without asking.";
 const REPOSITORY_YES: &str = "Yes, I trust this folder and its repository";
 const CLAUDE_NO: &[&str] = &["No, exit", "No, continue without these permissions"];
 const CLAUDE_HEADINGS: &[&str] =
@@ -155,56 +165,114 @@ fn rows_by(
     Some((yes_at? < no_at?, selected))
 }
 
-/// Claude Code's folder trust dialog.
+/// The menu a dialog ends on: what stands over it, and its two rows. `None`
+/// unless the confirm and cancel hints are the last words on the screen with
+/// both rows right over them, and no other row is marked: a conversation that
+/// quotes the dialog goes on under it, or holds a prompt of its own (T-2085).
+fn active_menu<'a>(lines: &[&'a str]) -> Option<(Vec<&'a str>, [&'a str; 2])> {
+    let visible: Vec<_> = lines.iter().copied().filter(|l| !l.trim().is_empty()).collect();
+    let [over @ .., first, second, footer] = visible.as_slice() else { return None };
+    // The hints' typography is not part of the question (2.1.341 lowercased
+    // both keys, 2.1.28x said `exit`).
+    let hints: Vec<_> = footer
+        .split(|c: char| c.is_whitespace() || c == '·')
+        .filter(|w| !w.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let hints: Vec<_> = hints.iter().map(String::as_str).collect();
+    let ["enter", "to", "confirm", "esc", "to", "cancel" | "exit"] = hints.as_slice() else {
+        return None;
+    };
+    (!over.iter().any(|line| row(line).0)).then(|| (over.to_vec(), [*first, *second]))
+}
+
+/// The path on `rows`, up to the first one `ends` names: wrapped rows are
+/// joined, without the `│` Claude Code draws beside them.
+fn path_on(rows: &[&str], ends: &[&str]) -> Option<String> {
+    let path: String = rows
+        .iter()
+        .map(|l| l.trim())
+        .map(|l| l.strip_prefix('│').map_or(l, str::trim))
+        .take_while(|l| !ends.iter().any(|e| l.starts_with(e)))
+        .collect();
+    (!path.is_empty()).then_some(path)
+}
+
+/// Claude Code's folder trust dialog, the active menu at the foot of the
+/// screen.
 pub fn claude(lines: &[&str]) -> Option<Dialog> {
-    if !lines.iter().any(|l| CLAUDE_HEADINGS.iter().any(|h| l.contains(h))) {
+    let (over, menu) = active_menu(lines)?;
+    // The heading stands one column in. A reply that quotes it is indented
+    // further, and a prompt carries its mark.
+    let asked = over.iter().enumerate().rev().find_map(|(at, line)| {
+        let ask = CLAUDE_ASKS.iter().find(|(heading, ..)| line.trim_end() == *heading)?;
+        Some((at, ask))
+    });
+    if let Some((at, (_, yes, scope))) = asked {
+        let under = &over[at + 1..];
+        if !under.last()?.trim().starts_with(CLAUDE_WARNING) {
+            return None;
+        }
+        let (yes_first, selected) = rows(&menu, yes, CLAUDE_NO)?;
+        if selected == Selected::Unknown {
+            return None;
+        }
+        let folder = path_on(under, &["Opened from", CLAUDE_WARNING]);
+        return Some(Dialog { scope: *scope, selected, yes_first, folder });
+    }
+    if !over.iter().any(|l| CLAUDE_HEADINGS.iter().any(|h| l.contains(h))) {
         return None;
     }
-    // 2.1.340's worktree menu grants trust to the entire repository. Match
-    // the active menu at the foot of the screen, including its warning,
-    // before considering any folder-only rows earlier in the pane.
-    if lines.iter().any(|line| row(line).1 == REPOSITORY_YES) {
-        let visible: Vec<_> =
-            lines.iter().copied().map(str::trim).filter(|l| !l.is_empty()).collect();
-        let [warning @ .., first, second, footer] = visible.as_slice() else {
-            return None;
-        };
-        // The completed confirm/cancel hints end the active menu. Their
-        // typography is not part of the grant (2.1.341 lowercased both keys).
-        let hints = footer.split(|c: char| c.is_whitespace() || c == '·').filter(|w| !w.is_empty());
-        if !hints.map(str::to_ascii_lowercase).eq(["enter", "to", "confirm", "esc", "to", "cancel"])
-        {
+    // 2.1.340's worktree menu grants trust to the entire repository: its
+    // warning is read before any folder-only row.
+    if menu.iter().any(|line| row(line).1 == REPOSITORY_YES) {
+        let (yes_first, selected) = rows(&menu, REPOSITORY_YES, &["No, exit"])?;
+        if selected == Selected::Unknown {
             return None;
         }
-        let (yes_first, selected) = rows(&[first, second], REPOSITORY_YES, &["No, exit"])?;
-        if selected == Selected::Unknown || warning.iter().any(|line| row(line).0) {
+        let warning = over.join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
+        const NAMES: [&str; 2] =
+            ["This folder is part of the repository at:", "Trust the whole repository:"];
+        if !NAMES.iter().any(|n| warning.contains(n)) {
             return None;
         }
-        let warning = warning.join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
-        if !warning.contains("This folder is part of the repository at:")
-            && !warning.contains("Trust the whole repository:")
-        {
-            return None;
-        }
-        return Some(Dialog { scope: Scope::Repository, selected, yes_first, folder: None });
+        let folder = over
+            .iter()
+            .rposition(|l| NAMES.contains(&l.trim()))
+            .and_then(|at| path_on(&over[at + 1..], &["Saying yes"]));
+        return Some(Dialog { scope: Scope::Repository, selected, yes_first, folder });
     }
-    let (yes_first, selected) = rows(lines, CLAUDE_YES, CLAUDE_NO)?;
-    let folder = lines
-        .iter()
-        .find_map(|l| l.trim().strip_prefix("Accessing workspace:"))
-        .map(str::trim)
-        .filter(|f| !f.is_empty())
-        .map(str::to_string);
+    let (yes_first, selected) = rows(&menu, CLAUDE_YES, CLAUDE_NO)?;
+    // Beside the heading (2.1.302) or under it.
+    let folder =
+        over.iter().rposition(|l| l.trim().starts_with("Accessing workspace:")).and_then(|at| {
+            let beside = over[at].trim().strip_prefix("Accessing workspace:")?.trim();
+            if beside.is_empty() {
+                path_on(&over[at + 1..], &["Quick safety check", "Do you trust"])
+            } else {
+                Some(beside.to_string())
+            }
+        });
     Some(Dialog { scope: Scope::Folder, selected, yes_first, folder })
 }
 
 /// Codex's folder trust dialog. Hook review requires a full input screen.
+/// From a subdirectory or a worktree it names the repository root its answer
+/// covers, under the folder it was opened in.
 pub fn codex(lines: &[&str]) -> Option<Dialog> {
-    if !lines.iter().any(|l| l.trim_start().starts_with(CODEX_HEADING)) {
-        return None;
-    }
+    let heading = lines.iter().position(|l| l.trim_start().starts_with(CODEX_HEADING))?;
     let (yes_first, selected) = rows(lines, CODEX_YES, CODEX_NO)?;
-    Some(Dialog { scope: Scope::Folder, selected, yes_first, folder: None })
+    let over = &lines[..heading];
+    let root = over.iter().rposition(|l| l.trim().ends_with("repository root:"));
+    let folder = root
+        .or_else(|| over.iter().rposition(|l| l.trim() == "Folder access"))
+        .and_then(|at| path_on(&over[at + 1..], &["Note:"]));
+    Some(Dialog { scope: Scope::Folder, selected, yes_first, folder })
+}
+
+/// Whether Codex's dialog says its answer covers the whole repository.
+pub fn codex_names_repository(lines: &[&str]) -> bool {
+    lines.iter().any(|l| l.trim().ends_with("repository root:"))
 }
 
 /// Only the local board can opt into the hook step. Keep it out of
@@ -313,6 +381,33 @@ impl CodexWalk {
     }
 }
 
+/// The board's own press on Claude Code's repository question (T-2085),
+/// which no phone is offered: one arrow at most, then one Enter, each off a
+/// screen that shows that question. A repaint repeats a frame for several
+/// passes, so nothing is sent twice.
+#[derive(Clone, Debug)]
+pub(crate) struct RepositoryWalk {
+    pub pane: Option<String>,
+    aimed: bool,
+    pub entered: bool,
+}
+
+impl RepositoryWalk {
+    pub fn new(pane: Option<String>) -> Self {
+        Self { pane, aimed: false, entered: false }
+    }
+
+    pub fn next_key(&mut self, dialog: &Dialog) -> Option<Step> {
+        let step = dialog.toward_yes().filter(|_| dialog.scope == Scope::Repository)?;
+        if self.entered || (self.aimed && step != Step::Enter) {
+            return None;
+        }
+        self.aimed = true;
+        self.entered = step == Step::Enter;
+        Some(step)
+    }
+}
+
 /// agy's folder trust dialog (1.5.9). The folder under `Accessing
 /// workspace:` wraps at the pane's edge, so its rows are joined up to the
 /// heading.
@@ -398,7 +493,9 @@ mod tests {
             include_str!("fixtures/trust-dialog-2.1.341/compact-80.txt"),
             include_str!("fixtures/trust-dialog-2.1.341/worktree-120.txt"),
         ] {
-            assert_eq!(read_text(screen).unwrap().scope, Scope::Repository);
+            let d = read_text(screen).unwrap();
+            assert_eq!(d.scope, Scope::Repository);
+            assert!(d.folder.as_deref().is_none_or(|f| f.ends_with("/fixture/checkout")), "{d:?}");
             let selected = screen.replace("❯ No", "  No").replace("   Yes", " ❯ Yes");
             assert_eq!(read_text(&selected).unwrap().selected, Selected::Yes);
         }
@@ -416,6 +513,84 @@ mod tests {
             format!("{menu}\n────────────\n❯ draft\n────────────"),
         ] {
             assert!(read_text(&bad).is_none(), "{bad}");
+        }
+    }
+
+    const FOLDER_80: &str = include_str!("fixtures/trust-dialog-2.1.358/folder-80.txt");
+    const FOLDER_120: &str = include_str!("fixtures/trust-dialog-2.1.358/folder-120.txt");
+    const REPO_80: &str = include_str!("fixtures/trust-dialog-2.1.358/repository-80.txt");
+    const REPO_120: &str = include_str!("fixtures/trust-dialog-2.1.358/repository-120.txt");
+
+    /// The dialog since 2.1.353 (T-2085): both questions, at both widths, the
+    /// wrapped path read whole and the worktree it was opened from left out.
+    #[test]
+    fn the_short_dialog_names_its_scope_and_its_path() {
+        let checkout =
+            "/private/var/folders/xx/000000000000000000000000000000/T/msmn-trust-fixture0/checkout";
+        for (screen, scope) in [
+            (FOLDER_80, Scope::Folder),
+            (FOLDER_120, Scope::Folder),
+            (REPO_80, Scope::Repository),
+            (REPO_120, Scope::Repository),
+        ] {
+            let d = read_text(screen).expect(screen);
+            assert_eq!((d.scope, d.selected, d.yes_first), (scope, Selected::No, false));
+            assert_eq!(d.folder.as_deref(), Some(checkout), "{screen}");
+            assert_eq!(d.toward_yes(), Some(Step::Down));
+            let moved = screen.replace(" ❯ No", "   No").replace("   Yes", " ❯ Yes");
+            assert_eq!(read_text(&moved).and_then(|d| d.toward_yes()), Some(Step::Enter));
+            for bad in [
+                screen.replace("❯ No", "  No"),
+                screen.replace("   Yes", " ❯ Yes"),
+                screen.replace("without asking", "when asked"),
+                screen.replace("enter to confirm", "enter to pick"),
+                screen.replace(" Trust this", " Trust that"),
+                screen.replace("❯ No, exit", "❯ No, quit"),
+                // Each heading goes with its own Yes.
+                screen.replace("I trust this folder", "I trust this place"),
+                screen.replace("I trust this repository", "I trust this folder"),
+            ] {
+                assert!(bad == screen || read_text(&bad).is_none(), "{bad}");
+            }
+        }
+    }
+
+    /// A resumed conversation that quotes the dialog repaints while its seat
+    /// is still starting: none of it is the question, composer or not.
+    #[test]
+    fn a_resumed_transcript_that_quotes_the_dialog_is_not_it() {
+        let quoted = include_str!("fixtures/trust-dialog-2.1.358/quoted-in-transcript.txt");
+        let lines: Vec<&str> = quoted.lines().collect();
+        assert!(lines.iter().any(|l| l.contains("Trust this folder?")));
+        // As each frame of the repaint could leave it, cut at any row.
+        for upto in 0..=lines.len() {
+            assert_eq!(read_text(&lines[..upto].join("\n")), None, "cut at {upto}");
+        }
+        for (dialog, more) in [
+            (FOLDER_80, "\n⏺ That is the dialog.\n"),
+            (CLAUDE_302, "\n⏺ That is the dialog.\n"),
+            (REPO_80, "\n❯ and then?\n"),
+        ] {
+            assert_eq!(read_text(&format!("{dialog}{more}")), None);
+        }
+    }
+
+    /// `ci/pane-capture.py`'s captures of the installed Claude Code, when it
+    /// names them (`release-watch.py --capture`): the wording moved three
+    /// times in twenty releases, and each time the card fell back to SETUP.
+    #[test]
+    fn observed_trust_screens() {
+        let Some(dir) = std::env::var_os("MESIMON_TRUST_CAPTURES") else { return };
+        let dir = std::path::PathBuf::from(dir);
+        for (name, scope) in [("folder", Scope::Folder), ("repository", Scope::Repository)] {
+            for cols in [80, 120] {
+                let path = dir.join(format!("{name}-{cols}.txt"));
+                let screen = std::fs::read_to_string(&path).expect("a trust question captured");
+                let d = read_text(&screen).unwrap_or_else(|| panic!("{name}-{cols}:\n{screen}"));
+                assert_eq!(d.scope, scope, "{name}-{cols}");
+                assert!(d.toward_yes().is_some(), "{name}-{cols}: no cursor read");
+                assert!(d.folder.is_some_and(|f| f.ends_with("/checkout")), "{name}-{cols}: path");
+            }
         }
     }
 
@@ -545,6 +720,20 @@ mod tests {
     }
 
     #[test]
+    fn a_repository_walk_sends_one_arrow_and_one_enter() {
+        let read = |s: &str| read_text(s).unwrap();
+        let yes = REPO_80.replace(" ❯ No", "   No").replace("   Yes", " ❯ Yes");
+        let mut walk = RepositoryWalk::new(None);
+        let keys: Vec<_> = [REPO_80, REPO_80, &yes, &yes, REPO_80]
+            .into_iter()
+            .filter_map(|s| walk.next_key(&read(s)))
+            .collect();
+        assert_eq!(keys, [Step::Down, Step::Enter]);
+        // The folder's question is the other road's.
+        assert_eq!(RepositoryWalk::new(None).next_key(&read(FOLDER_80)), None);
+    }
+
+    #[test]
     fn codex_opens_on_trust_and_continue() {
         let d = codex(&lines(CODEX)).expect("the dialog");
         assert_eq!(d.selected, Selected::Yes);
@@ -558,6 +747,20 @@ mod tests {
         // fixture; the real pane has them on their own lines.
         let unmarked = CODEX.replace("› 1.", "  1.");
         assert_eq!(codex(&lines(&unmarked)).and_then(|d| d.toward_yes()), None);
+    }
+
+    /// Codex 0.177.3 from a worktree: the answer goes to the repository root.
+    #[test]
+    fn codex_names_the_repository_its_answer_covers() {
+        let folder = "  Folder access\n  /repo/of/mine\n\n  Trust this folder? Codex can read.\n› 1. Trust and continue\n  2. Quit";
+        assert_eq!(read_text(folder).unwrap().folder.as_deref(), Some("/repo/of/mine"));
+        assert!(!codex_names_repository(&lines(folder)));
+        let tree = folder.replace(
+            "\n\n  Trust",
+            "\n\n  Note: You’re in a subdirectory of a Git project. Trusting will apply to the\n  repository root:\n  /repo/that/wraps\n  /here\n\n  Trust",
+        );
+        assert_eq!(read_text(&tree).unwrap().folder.as_deref(), Some("/repo/that/wraps/here"));
+        assert!(codex_names_repository(&lines(&tree)));
     }
 
     #[test]
@@ -596,6 +799,16 @@ Antigravity CLI requires permission to read, edit, and execute files here.
   ↑/↓ Navigate · enter Confirm
                                                     auto · Gemini 3.8 Flash · high
 ";
+
+    #[test]
+    fn an_older_claude_dialog_names_its_folder_beside_or_under_the_heading() {
+        let named = |s: &str| read_text(s).unwrap().folder;
+        assert_eq!(named(CLAUDE_302).as_deref(), Some("/Users/me/code/app"));
+        let under = CLAUDE_302
+            .replace("workspace: /Users/me/code/app", "workspace:\n\n /Users/me/\n code/app");
+        assert_eq!(named(&under).as_deref(), Some("/Users/me/code/app"));
+        assert_eq!(named(CLAUDE_28X), None);
+    }
 
     #[test]
     fn agy_opens_on_yes_and_an_up_reaches_it_from_no() {

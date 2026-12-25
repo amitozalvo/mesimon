@@ -6,7 +6,7 @@
   PREVIEW                                            tab full screen ∙ { } page preview    SESSIONS                  2
    • step 8 of the plan
    • step 9 of the plan                                                                   ! > codex                >1y
-   • step 10 of the plan                                                                      Codex asks to trust this~
+   • step 10 of the plan                                                                      Codex asks to review hoo~
    • step 11 of the plan                                                                  ◦ $ bash                 >1y
    • step 12 of the plan                                                                   x sleep
 
@@ -18,13 +18,13 @@
    facts so far: every agent pane is on tmux's alternate screen, an unattached pane
    sits at 80×24 while an attached one is 187×52.
 
-   Folder access
-   /repo/worktree
-
-   Trust this folder? Codex can read, edit, and run files here.                             ▀█ ▄▀▀    █▀
-                                                                                            ▄▀▀▀▄▄▄▄▄▀▀▄
-   1. Trust and continue                                                                    ██▀▀████▀▀██
-   2. Back to Agent Command Center                                                          █▀███▀▀███▀█
+   Hooks need review
+   2 hooks are new or changed.
+   Hooks can run outside the sandbox after you trust them.
+                                                                                            ▀█ ▄▀▀    █▀
+   1. Review hooks                                                                          ▄▀▀▀▄▄▄▄▄▀▀▄
+   2. Trust all and continue                                                                ██▀▀████▀▀██
+   3. Continue without trusting (hooks won't run)                                           █▀███▀▀███▀█
                                                                                             ▀▀▀▀▀▀▀▀▀▀▀▀
  -- w  trust folder and hooks ∙ enter answers it in its pane --------------------
  jk select session ∙ ^n link ∙ enter focus ∙ alt+enter ask agent ∙ r rename ∙ n describe             esc board ∙ ? keys

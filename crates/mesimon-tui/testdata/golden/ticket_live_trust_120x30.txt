@@ -1,30 +1,30 @@
  TICKET (T-3) - Fix OSC-11 detection  mesimon › kanban-tui  !1
 
  IN PROGRESS for >1y ∙ created >1y ago
- trust folder? ∙ w confirm
 
   PREVIEW                                            tab full screen ∙ { } page preview    SESSIONS                  2
+
+    Claude is waiting: do you trust this folder?                                          ! ✻ claude               >1y
+    /Users/x/.local/state/mesimon/ac41/worktrees/T-3-trust                                    trust folder?
+                                                                                          ◦ $ bash                 >1y
+    Files here can run code without asking.                                                x sleep
+
+    w trust it here           ∙ answers Yes
+    enter answer it yourself  ∙ opens the session ∙ the cursor starts on No
+
+    Nothing is trusted until you choose.
+
+   • step 8 of the plan
+   • step 9 of the plan
+   • step 10 of the plan
+   • step 11 of the plan
+   • step 12 of the plan
+
    you
- ❯ Go on; measure the pane sizes too.                                                     ! ✻ claude               >1y
-                                                                                              Claude Code asks to trus~
-   claude                                                                                 ◦ $ bash                 >1y
-   Research is mostly done, the write-up is at https://mesimon.dev/proposal. Measured      x sleep
-   facts so far: every agent pane is on tmux's alternate screen, an unattached pane
-   sits at 80×24 while an attached one is 187×52.
-
- ──────────────────────────────────────────────────────────────────────────────
-  Accessing workspace:
-
-  /Users/x/.local/state/mesimon/ac41/worktrees/T-3-trust
-
-  Quick safety check: Is this a project you created or one you trust?
-
-  Claude Code'll be able to read, edit, and execute files here.
-
-  Security guide                                                                            ▀█ ▄▀▀    █▀
+ ❯ Go on; measure the pane sizes too.                                                       ▀█ ▄▀▀    █▀
                                                                                             ▄▀▀▀▄▄▄▄▄▀▀▄
-    No, exit                                                                                ██▀▀████▀▀██
-    Yes, I trust this folder                                                                █▀███▀▀███▀█
-                                                                                            ▀▀▀▀▀▀▀▀▀▀▀▀
- -- w  trust this folder ∙ enter answers it in its pane -------------------------
- jk select session ∙ ^n link ∙ enter focus ∙ alt+enter ask agent ∙ r rename ∙ n describe             esc board ∙ ? keys
+   claude                                                                                   ██▀▀████▀▀██
+   Research is mostly done, the write-up is at https://mesimon.dev/proposal. Measured       █▀███▀▀███▀█
+   facts so far: every agent pane is on tmux's alternate screen, an unattached pane         ▀▀▀▀▀▀▀▀▀▀▀▀
+   sits at 80×24 while an attached one is 187×52.
+ jk select session ∙ enter focus ∙ alt+enter ask agent ∙ r rename ∙ n describe                       esc board ∙ ? keys

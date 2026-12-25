@@ -3981,6 +3981,10 @@ impl Daemon {
                 self.deliver_codex_trust(id, pending);
                 continue;
             }
+            if pending.walk.repository_trust.is_some() {
+                self.deliver_repository_trust(id, pending);
+                continue;
+            }
             // Its last key is in: the answer crossed before any hold, and
             // only its confirmation is read (T-1669, Carbon B4).
             if let Some(until) = pending.confirm {
@@ -4633,11 +4637,15 @@ impl Daemon {
         // board's `w` has no receipt of its own, and the phone's card reads
         // the same line in its awareness.
         // Local hook review deliberately has no matching phone dialog.
-        let codex = pending.walk.codex_trust.is_some()
+        let local = (pending.walk.codex_trust.is_some() || pending.walk.repository_trust.is_some())
             && self.board.session(id).is_some_and(|s| s.on_trust_dialog());
-        if (trust || codex) && waiting && status == "unknown" {
+        if (trust || local) && waiting && status == "unknown" {
             if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
-                rec.detail = Some(crate::trust_dialog::NOT_ACCEPTED.into());
+                rec.detail = Some(if rec.on_repository_trust() {
+                    mesimon_core::board::CLAUDE_REPOSITORY_NOT_ACCEPTED.into()
+                } else {
+                    crate::trust_dialog::NOT_ACCEPTED.into()
+                });
             }
         }
         let by = pending.by.principal();
@@ -8337,6 +8345,63 @@ impl Daemon {
         self.control.dialog_deliveries.insert(id, pending);
     }
 
+    /// The board's `w` on Claude Code's repository question (T-2085), its
+    /// own walk as Codex's hook review has: the question has no projection,
+    /// so no phone draws a card for it and no phone's answer finds it.
+    fn deliver_repository_trust(&mut self, id: uuid::Uuid, mut pending: DialogDelivery) {
+        use crate::agents::claude::composer;
+        use crate::trust_dialog::Step;
+        use mesimon_backend_tmux::DialogKey;
+        let settle = |d: &mut Self, pending, outcome: &str, reason: Option<&str>| {
+            d.control_settle_dialog(id, pending, outcome, reason.map(Into::into), "");
+        };
+        let Some(walk) = pending.walk.repository_trust.as_ref() else { return };
+        let entered = walk.entered;
+        let Some(rec) = self.board.pane_target(pending.ticket).filter(|s| {
+            s.id == id && s.pane_key == walk.pane && matches!(pending.by, Deliverer::Board)
+        }) else {
+            return settle(self, pending, "unknown", Some("session changed"));
+        };
+        let sid = rec.sid16();
+        if !rec.on_trust_dialog() {
+            let ran = matches!(rec.state, SessionState::Idle { .. } | SessionState::Running);
+            let outcome = if entered && ran { "answered" } else { "unknown" };
+            return settle(self, pending, outcome, None);
+        }
+        if Instant::now() >= pending.deadline || self.person_at_pane(&sid) {
+            let outcome = if entered { "input_sent" } else { "unknown" };
+            return settle(self, pending, outcome, None);
+        }
+        if let Ok(screen) = self.backend.capture_input_screen(&sid) {
+            let dialog = crate::trust_dialog::read(&screen);
+            if entered && composer::read(&screen) != composer::Composer::Absent {
+                return settle(self, pending, "answered", None);
+            }
+            // A dialog mid-repaint reads as none; before the first key it is
+            // not the question the person pressed `w` on.
+            if dialog.is_none() && pending.steps == 0 {
+                return settle(self, pending, "unknown", Some("shape_unrecognised"));
+            }
+            let now = Instant::now();
+            let step = dialog
+                .filter(|_| now < pending.deadline)
+                .and_then(|d| pending.walk.repository_trust.as_mut()?.next_key(&d));
+            if let Some(step) = step {
+                let sent = match step {
+                    Step::Enter => self.backend.send_enter(&sid),
+                    Step::Down => self.backend.dialog_key(&sid, DialogKey::Down),
+                    Step::Up => self.backend.dialog_key(&sid, DialogKey::Up),
+                };
+                if sent.is_err() {
+                    return settle(self, pending, "unknown", Some("pane_unreachable"));
+                }
+                pending.steps += 1;
+            }
+        }
+        pending.next = Instant::now() + Duration::from_millis(250);
+        self.control.dialog_deliveries.insert(id, pending);
+    }
+
     /// The board's `w` (T-844): the trust dialog `ticket`'s agent stands on,
     /// accepted by the walk a phone's card asks for, with a feed line of its
     /// own and the card's state for a receipt. Refuses in words, and the
@@ -8349,12 +8414,29 @@ impl Daemon {
         if rec.state != (SessionState::RequiresAction { reason: Reason::Trust }) {
             return Response::Err { message: "no trust dialog waiting".into() };
         }
-        if rec.on_repository_trust() {
-            return Response::Err { message: "answer repository trust in its pane".into() };
-        }
         let id = rec.id;
         if self.control.dialog_deliveries.contains_key(&id) {
             return Response::Err { message: "already trusting the workspace".into() };
+        }
+        // Claude's repository question is the board's alone (T-2085, the
+        // person's decision, over T-1840's): its answer is the same entry in
+        // Claude's own settings as the folder's at the checkout.
+        if rec.on_repository_trust() {
+            use crate::trust_dialog::RepositoryWalk;
+            let mut pending = DialogDelivery::new(
+                Deliverer::Board,
+                ticket,
+                format!("local-repository-{id}"),
+                DeliveryAnswer::Dialog(api::DialogAnswer::Accept),
+                ONE_WALK,
+            );
+            pending.walk.repository_trust = Some(RepositoryWalk::new(rec.pane_key.clone()));
+            if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
+                rec.detail = Some(mesimon_core::board::CLAUDE_REPOSITORY_TRUST.into());
+            }
+            self.control.dialog_deliveries.insert(id, pending);
+            self.feed.board("local", "trust_accept", Some(ticket));
+            return Response::Ok;
         }
         let folder = self.trust_dialog(id);
         let mut pending = DialogDelivery::new(
@@ -8445,13 +8527,20 @@ impl Daemon {
     /// (words parked for their paste, a mod fill not yet reported, an Enter
     /// still to press, a Codex steer, a paste waiting for its ack), a
     /// Codex submit not yet seen taken, and a start or resume whose first
-    /// words are still on their way.
+    /// words are still on their way. Not words parked behind a startup dialog
+    /// (T-2085): none goes in until it is answered, and away from the Mac
+    /// these keys are how it is.
     fn control_keys_owed(&self, id: uuid::Uuid) -> Option<&'static str> {
         if self.control.dialog_deliveries.contains_key(&id) {
             return Some("an answer is still going in to the agent's dialog");
         }
         if self.crown_denying(id) {
             return Some("the crown's denial is still going in to the agent");
+        }
+        let behind_dialog = self.board.session(id).is_some_and(|s| s.on_startup_dialog())
+            && self.owed.get(&id).is_none_or(|o| o.parked.is_some());
+        if behind_dialog {
+            return None;
         }
         if self.control_input_in_flight(id) {
             return Some("your words are still going in to the agent");
@@ -11656,6 +11745,8 @@ enum DialogStep {
 #[derive(Clone, Debug, Default)]
 struct Walk {
     codex_trust: Option<crate::trust_dialog::CodexWalk>,
+    /// The board's `w` on Claude Code's repository question (T-2085).
+    repository_trust: Option<crate::trust_dialog::RepositoryWalk>,
     review_pane: Option<String>,
     decision_seen: bool,
     artifacts_opened: bool,
@@ -19517,6 +19608,64 @@ mod keys_resume_tests {
         assert!(starting.starts_with("the agent is still starting"), "{starting}");
         d.control.starts.clear();
         assert_eq!(refusal(d.control_keys(&phone(), &ticket, &session, tab, None)), went);
+    }
+
+    /// T-2085: words parked behind a startup question go in only once it is
+    /// answered, so the keys that answer it do not wait for them, nor for the
+    /// phone's own start. Words already in the pane still hold every key.
+    #[test]
+    fn a_phone_s_keys_reach_a_startup_question_the_words_wait_behind() {
+        use super::super::{Ack, Owed, Parked};
+        use mesimon_core::board::Reason;
+        let (_dir, mut d, _rx, t, id) = bed(false);
+        let (ticket, session) = (t.to_string(), id.to_string());
+        let press = |d: &mut Daemon| {
+            refusal(d.control_keys(&phone(), &ticket, &session, Some(api::PaneKey::Down), None))
+        };
+        let went = "the pane did not take it";
+        let owed = "words are still going in to the agent: send keys once they are in";
+        let to = (BoardId::random(), mesimon_team::crypto::DeviceKeys::generate().id(), 1);
+        d.control
+            .starts
+            .insert(t, StartWait { grant: to.0, device: to.1, command: to.2, session: Some(id) });
+        d.board.sessions[0].pending_submit = true;
+        for reason in [Reason::Trust, Reason::StartupModal, Reason::ResumeDialog] {
+            d.board.sessions[0].set_state(SessionState::RequiresAction { reason });
+            let brief = Parked { text: String::new(), brief: true, title: true };
+            d.owed.insert(id, Owed::launch(SeatKey::primary(t), brief, Ack::PROMPT));
+            assert_eq!(press(&mut d), went, "{reason:?}");
+            d.owed.insert(id, Owed::pasted(SeatKey::primary(t), Ack::PROMPT, now_ms()));
+            assert_eq!(press(&mut d), owed, "{reason:?}");
+        }
+        d.board.sessions[0].set_state(SessionState::Spawning);
+        let brief = Parked { text: String::new(), brief: true, title: true };
+        d.owed.insert(id, Owed::launch(SeatKey::primary(t), brief, Ack::PROMPT));
+        assert_eq!(press(&mut d), owed, "past the question the words hold the keys");
+    }
+
+    /// T-2085: the board's `w` on Claude's repository question is a walk of
+    /// its own, with no dialog a phone could answer; one that sent no key
+    /// says so and still names the question.
+    #[test]
+    fn the_board_s_repository_walk_has_no_card_and_says_when_it_failed() {
+        use mesimon_core::board::{
+            Reason, CLAUDE_REPOSITORY_NOT_ACCEPTED, CLAUDE_REPOSITORY_TRUST,
+        };
+        let (_dir, mut d, _rx, t, id) = bed(true);
+        d.board.sessions[0].kind = SessionKind::Claude;
+        d.board.sessions[0].set_state(SessionState::RequiresAction { reason: Reason::Trust });
+        d.board.sessions[0].detail = Some(CLAUDE_REPOSITORY_TRUST.into());
+        assert!(matches!(d.accept_trust(t, false), Response::Ok));
+        assert!(d.control.dialogs.is_empty(), "nothing for a phone to answer");
+        assert!(matches!(d.accept_trust(t, false), Response::Err { .. }), "one walk at a time");
+        d.control.dialog_deliveries.get_mut(&id).unwrap().deadline = Instant::now();
+        d.control_deliver_dialogs();
+        assert!(d.control.dialog_deliveries.is_empty());
+        let rec = &d.board.sessions[0];
+        assert_eq!(rec.detail.as_deref(), Some(CLAUDE_REPOSITORY_NOT_ACCEPTED));
+        assert!(rec.on_repository_trust(), "still the repository's question");
+        assert!(matches!(d.accept_trust(t, false), Response::Ok), "and `w` can go again");
+        assert_eq!(d.board.sessions[0].detail.as_deref(), Some(CLAUDE_REPOSITORY_TRUST));
     }
 
     #[test]

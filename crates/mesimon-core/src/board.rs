@@ -445,6 +445,10 @@ pub const CODEX_RESUME_FAILED: &str = "resume failed ∙ no thread selected";
 pub const AGY_SIGN_IN: &str = "agy asks you to sign in";
 
 pub const CLAUDE_REPOSITORY_TRUST: &str = "Claude Code asks to trust this repository";
+/// A board press on that question that sent no key (T-2085): it still says
+/// whose question stands (`SessionRecord::on_repository_trust`).
+pub const CLAUDE_REPOSITORY_NOT_ACCEPTED: &str =
+    "Claude Code asks to trust this repository ∙ could not accept it ∙ answer it in its pane";
 pub const AGY_FOLDER_TRUST: &str = "agy asks to trust this folder";
 
 /// A single delivery in this daemon's pane. Never replay its hook receipt after a restart.
@@ -1413,7 +1417,25 @@ impl SessionRecord {
     pub fn on_repository_trust(&self) -> bool {
         self.kind == SessionKind::Claude
             && self.on_trust_dialog()
-            && self.detail.as_deref() == Some(CLAUDE_REPOSITORY_TRUST)
+            && self.detail.as_deref().is_some_and(|d| {
+                d == CLAUDE_REPOSITORY_TRUST || d == CLAUDE_REPOSITORY_NOT_ACCEPTED
+            })
+    }
+
+    /// Stopped before its first prompt by a question of the harness's own:
+    /// folder trust, agy's sign-in, a startup screen nothing here reads
+    /// (SETUP) or a resume's (RESUME). It can take a person arbitrarily long,
+    /// and a launch's words wait behind all of them alike (T-2085).
+    pub fn on_startup_dialog(&self) -> bool {
+        self.on_trust_dialog() || self.on_agy_sign_in() || self.on_startup_modal()
+    }
+
+    /// A startup screen nothing here reads.
+    pub fn on_startup_modal(&self) -> bool {
+        matches!(
+            self.state,
+            SessionState::RequiresAction { reason: Reason::StartupModal | Reason::ResumeDialog }
+        )
     }
 
     /// agy's measured startup stop, distinct from a turn that failed on authentication.

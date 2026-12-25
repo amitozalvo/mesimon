@@ -7382,7 +7382,9 @@ impl Daemon {
     /// (`control_offer_trust`), and the words keep waiting (`settle_owed`).
     /// The dialog's leave is `SessionStart`'s; a composer seen in its place
     /// says the same (`Ready`), as Codex's `input_ready` does. A startup
-    /// modal this does not recognise reads SETUP as before.
+    /// modal this does not recognise reads SETUP (a resume's, RESUME): the
+    /// words wait behind that too, and the composer ends it the same way
+    /// (T-2085), so a reworded dialog costs its name and not the brief.
     fn want_claude_startup(&mut self) {
         if !self.ticks.is_multiple_of(4) {
             return;
@@ -7412,7 +7414,7 @@ impl Daemon {
                     s.sid16(),
                     s.on_trust_dialog(),
                     s.on_repository_trust(),
-                    s.on_agy_sign_in(),
+                    s.on_agy_sign_in() || s.on_startup_modal(),
                     s.cwd.clone(),
                     s.kind,
                     s.ticket,
@@ -7420,7 +7422,7 @@ impl Daemon {
             })
             .collect();
         let mut dirty = false;
-        for (id, sid, at_trust, was_repository, at_sign_in, cwd, kind, ticket) in candidates {
+        for (id, sid, at_trust, was_repository, at_other, cwd, kind, ticket) in candidates {
             let principal = Principal::Automation { rule: "claude_startup".into() };
             if authorize(&principal, &Action::Mutate, &Resource::Session { id }).denied() {
                 continue;
@@ -7428,12 +7430,15 @@ impl Daemon {
             let Some(screen) = screens.get(&sid) else { continue };
             let (signal, detail) = match crate::trust_dialog::read(screen) {
                 Some(dialog) => {
-                    let folder = dialog.folder.unwrap_or_else(|| cwd.clone());
+                    // Claude's own word for the folder, or none: a worktree
+                    // seat's folder is not always what the answer covers.
+                    let folder =
+                        dialog.folder.or_else(|| (kind == SessionKind::Agy).then(|| cwd.clone()));
                     let repository = dialog.scope == crate::trust_dialog::Scope::Repository;
                     dirty |= if repository {
                         self.control_drop_trust(id)
                     } else {
-                        self.control_offer_trust(id, Some(folder.clone()))
+                        self.control_offer_trust(id, folder.clone())
                     };
                     if at_trust && was_repository == repository {
                         continue;
@@ -7445,7 +7450,7 @@ impl Daemon {
                         crate::agents::agy::trust_detail(
                             &self.paths.repo_root,
                             self.managed_git_worktree(ticket, cwd).then_some(cwd),
-                            std::path::Path::new(&folder),
+                            folder.as_deref().map_or(cwd, std::path::Path::new),
                             &crate::agents::agy::home(),
                         )
                     } else {
@@ -7470,12 +7475,16 @@ impl Daemon {
                 // The dialog went and the composer paints: the seat is up. A
                 // projection nothing walks goes with it; one a delivery is
                 // still walking settles the delivery first (`trust_taken`).
-                None if (at_trust || at_sign_in)
+                None if (at_trust || at_other)
                     && crate::agents::read_box(kind, screen) != Composer::Absent =>
                 {
                     if !self.control_trust_walking(id) {
                         dirty |= self.control_drop_trust(id);
                     }
+                    // The words behind it go by the box from here, whether
+                    // or not a `SessionStart` was heard (T-2085): one that
+                    // never came would leave them parked for ever.
+                    dirty |= self.arm_owed(id, now);
                     (Signal::Ready, None)
                 }
                 None => {
@@ -11142,10 +11151,11 @@ impl Daemon {
                 self.owed.remove(&id);
                 continue;
             };
-            // A folder trust decision or agy's sign-in can take arbitrarily
-            // long. Keep the launch parked until the composer is visible.
+            // A startup dialog can take arbitrarily long (T-1840, T-2085: one
+            // the board cannot name too). Keep the launch parked until the
+            // composer is visible; a pane that dies on it falls through.
             if crate::agents::pastes(rec.kind)
-                && (rec.on_trust_dialog() || rec.on_agy_sign_in())
+                && rec.on_startup_dialog()
                 && self.owed.get(&id).is_some_and(|o| o.parked.is_some())
             {
                 if let Some(owed) = self.owed.get_mut(&id) {
@@ -11157,9 +11167,9 @@ impl Daemon {
                 }
                 continue;
             }
-            // A pane that died, or one showing a startup modal, is not a pane
-            // to keep pressing Enter into — the modal's Enter is an ANSWER,
-            // and mesimon does not answer dialogs on the user's behalf.
+            // A pane that died, or one showing a modal, is not a pane to keep
+            // pressing Enter into — the modal's Enter is an ANSWER, and
+            // mesimon does not answer dialogs on the user's behalf.
             if !rec.pressable() {
                 let ticket = rec.ticket;
                 let claude = crate::agents::pastes(rec.kind);
@@ -29150,6 +29160,17 @@ impl Daemon {
             && !rec.codex_has_run_turn
             && !self.queued.iter().any(|q| matches!(q.seat, QueuedSeat::Wake(w) if w == id))
             && !(self.board.is_crowned(ticket) && !self.crown_wakes.is_empty());
+        // A crown that never had a turn still owes its hello (T-2085): one
+        // whose person said No to the folder and came back starts as its
+        // first Enter did (`Ticket::wants_greeting`), its title sent.
+        let greets = rec.role.is_none()
+            && fresh.is_some()
+            && crate::agents::pastes(rec.kind)
+            && rec.completion_seq == 0
+            && self.board.is_crowned(ticket)
+            && self.board.ticket(ticket).is_some_and(|t| t.wants_greeting())
+            && self.crown_wakes.is_empty()
+            && !self.queued.iter().any(|q| matches!(q.seat, QueuedSeat::Wake(w) if w == id));
         let takeover = match cause {
             ResumeCause::CrownTakeover(crown) if self.board.is_crowned(crown) => Some(crown),
             _ => None,
@@ -29261,6 +29282,13 @@ impl Daemon {
         if first_brief {
             let brief = Parked { text: String::new(), brief: true, title: true };
             self.owed.insert(id, Owed::launch(self.seat_key_of(id, ticket), brief, Ack::PROMPT));
+        }
+        if greets {
+            if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
+                rec.unsent = None;
+            }
+            let hello = Parked { text: String::new(), brief: true, title: true };
+            self.park(id, ticket, hello, Ack::PROMPT);
         }
         let agent_on = self.board.sessions.iter().find(|s| s.id == id && s.kind.is_agent());
         if let Some(ticket) = agent_on.map(|s| s.ticket) {
@@ -30498,11 +30526,7 @@ fn idle_at_prompt(state: &SessionState) -> bool {
 fn claude_startup_candidate(s: &SessionRecord) -> bool {
     crate::agents::pastes(s.kind)
         && s.state.has_pane()
-        && (matches!(
-            s.state,
-            SessionState::Spawning
-                | SessionState::RequiresAction { reason: Reason::StartupModal | Reason::Trust }
-        ) || s.on_agy_sign_in())
+        && (matches!(s.state, SessionState::Spawning) || s.on_startup_dialog())
 }
 
 /// The offer and its bulk action use persisted session states, never snapshot decorations.

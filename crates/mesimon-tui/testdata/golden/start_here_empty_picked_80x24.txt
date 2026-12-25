@@ -8,12 +8,12 @@
     It files tickets, starts agents, proposes changes to the board, and asks
     you to decide.
 
+    enter start agent              ∙ it says hello and asks what you want
+    shift+enter start + ask agent  ∙ your own first words instead
+
     For example:
-
       Break this goal into tickets: …
-
     › Look at this project and propose the first five tickets.
-
       Suggest columns, merge rules and helpers for this project.
 
 

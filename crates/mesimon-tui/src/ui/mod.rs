@@ -38,7 +38,7 @@ pub(crate) mod cost;
 pub(crate) mod usage;
 
 pub(crate) use card::{CrownMark, Land};
-pub(crate) use ticket::{hand_words::Fold, latest_answer, notes_window};
+pub(crate) use ticket::{hand_words::Fold, latest_answer, notes_window, trust::TrustAsk};
 pub(crate) use tip::TipArea;
 
 use ratatui::layout::{Constraint, Direction, Layout, Rect};

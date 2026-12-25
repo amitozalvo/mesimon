@@ -1,0 +1,24 @@
+ TICKET (T-1) - Decay treatments  mesimon › kanban-tui
+
+ TODO for >1y ∙ created >1y ago
+
+  SESSIONS                                                                   0
+
+  + agent session                                                    on claude
+  ^r agent/tier
+
+    enter start agent              ∙ the title waits in its box, unsent
+    shift+enter start + ask agent  ∙ your words go as its first prompt
+    starts in the checkout
+    another agent is already writing in this checkout
+
+
+
+
+
+
+
+
+
+
+ enter start agent ∙ tab full screen                         esc board ∙ ? keys

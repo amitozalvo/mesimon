@@ -9,8 +9,8 @@
 //! the dialog's own keys, Down and then Enter, the screen read before each;
 //! the stub then paints its composer and the brief goes in by itself.
 //!
-//! The older folder test pins hooks. The 2.1.340 repository tests use the
-//! selected road and record mod submissions separately from composer input.
+//! The older folder test pins hooks. The rest use the selected road and record
+//! mod submissions separately from composer input.
 //!
 //! A Codex seat's dialog takes the same `w` (T-871): the synthetic runtime
 //! (`fake_codex_runtime.py`) paints Codex 0.163's `Trust this folder?`, the
@@ -32,76 +32,7 @@ const HOOKS: (&str, &str) = ("MESIMON_CLAUDE_ROAD", "hooks");
 
 const BRIEF: &str = "## Brief\n\nmesimon-trust-11 the description waits for the dialog\n";
 
-/// Claude Code 2.1.302's folder trust dialog, as a pane shows it, then the
-/// keys it takes: Down and Up move the cursor between the two rows and
-/// repaint; Enter on `Yes, I trust this folder` clears the screen, asks for
-/// bracketed paste and paints the composer, as Claude Code does once it
-/// starts; from there every byte read is kept in `got.bin`. Every key read
-/// before that is appended to `keys.txt`, and `trusted` marks the accept.
-const STUB: &str = r##"#!/usr/bin/env python3
-import os, sys, tty
-d = os.path.dirname(os.path.abspath(sys.argv[0]))
-fd = sys.stdin.fileno()
-tty.setcbreak(fd)
-sel = "no"
-repository = os.path.isfile(os.path.join(d, "repository-trust"))
-def paint():
-    if repository:
-        with open(os.path.join(d, "repository-trust")) as fixture:
-            screen = fixture.read()
-        if sel == "yes":
-            screen = screen.replace(" ❯ No, exit", "   No, exit").replace("   Yes,", " ❯ Yes,")
-        rows = screen.splitlines()
-    else:
-        rows = [
-            " Accessing workspace: " + os.getcwd(), "",
-            " Quick safety check: Is this a project you created or one you trust? (Like",
-            " your own code, a well-known open source project, or work from your team).",
-            " If not, take a moment to review what's in this folder first.", "",
-            " Claude Code'll be able to read, edit, and execute files here.", "",
-        ]
-        rows += [" ❯ No, exit", "   Yes, I trust this folder"] if sel == "no" else ["   No, exit", " ❯ Yes, I trust this folder"]
-        rows += ["", " Enter to confirm · Esc to cancel"]
-    sys.stdout.write("\x1b[2J\x1b[H" + "\r\n".join(rows))
-    sys.stdout.flush()
-paint()
-open(os.path.join(d, "painted"), "w").close()
-log = open(os.path.join(d, "keys.txt"), "a")
-buf = b""
-while True:
-    b = os.read(fd, 1)
-    if not b:
-        sys.exit(0)
-    buf += b
-    if repository and buf == b"q":
-        sys.exit(0)
-    if buf in (b"\x1b", b"\x1b["):
-        continue
-    key = {b"\x1b[B": "Down", b"\x1b[A": "Up", b"\r": "Enter", b"\n": "Enter"}.get(buf, repr(buf))
-    buf = b""
-    log.write(key + "\n")
-    log.flush()
-    if key == "Down":
-        sel = "yes"
-        paint()
-    elif key == "Up":
-        sel = "no"
-        paint()
-    elif key == "Enter":
-        if sel == "yes":
-            break
-        sys.exit(0)
-sys.stdout.write("\x1b[?2004h\x1b[2J\x1b[H\x1b[999;1H\x1b[3A────────────────────\r\n❯ \r\n────────────────────\r\n  ? for shortcuts\x1b[H")
-sys.stdout.flush()
-open(os.path.join(d, "trusted"), "w").close()
-got = open(os.path.join(d, "got.bin"), "ab")
-while True:
-    b = os.read(fd, 4096)
-    if not b:
-        break
-    got.write(b)
-    got.flush()
-"##;
+const STUB: &str = include_str!("../common/fake_claude_trust.py");
 
 fn keys(h: &Harness) -> String {
     std::fs::read_to_string(h.dir.join("keys.txt")).unwrap_or_default()
@@ -229,7 +160,7 @@ fn repository_start(
     let env = [("MESIMON_MOD_BRIDGE_WAIT_MS", "5000")];
     let h = Harness::boot_staged("repotrust", Some(STUB), &env, |owner, repo| {
         init_repo(repo, "file", "fixture");
-        std::fs::write(owner.dir.join("repository-trust"), frame).unwrap();
+        std::fs::write(owner.dir.join("startup-screen"), frame).unwrap();
         std::fs::write(owner.dir.join("mod-submit-aside"), "").unwrap();
         if !bridge.is_empty() {
             std::fs::write(owner.dir.join(bridge), "").unwrap();
@@ -401,6 +332,151 @@ fn repository_trust_decline_quit_and_plain_start_submit_nothing() {
         assert!(aside(&h).is_empty() && got(&h).is_empty());
         assert!(!c.record(id).pending_submit);
     }
+}
+
+const FOLDER_358: &str =
+    include_str!("../../../mesimon-daemon/src/fixtures/trust-dialog-2.1.358/folder-80.txt");
+const REPOSITORY_358: &str =
+    include_str!("../../../mesimon-daemon/src/fixtures/trust-dialog-2.1.358/repository-80.txt");
+
+/// The brief is in, whole and once: down the mod, or by paste. A mod seat
+/// whose `SessionStart` is over ten seconds out takes the paste road too.
+fn await_brief(h: &Harness, c: &mut TestClient, id: uuid::Uuid) {
+    wait_until(Duration::from_secs(20), "one submitted brief", || {
+        !aside(h).is_empty()
+            || got(h).split_once("\x1b[201~").is_some_and(|(_, after)| after.contains(['\r', '\n']))
+    });
+    hook_send(&h.paths.hook_sock(), &id.to_string(), "UserPromptSubmit", "{}");
+    wait_until(Duration::from_secs(4), "receipt", || !c.record(id).pending_submit);
+    let words = aside(h) + &got(h);
+    assert_eq!(words.matches("A second paragraph.").count(), 1, "{words:?}");
+    assert!(!h.feed().contains("prompt_submit_abandoned"), "{}", h.feed());
+}
+
+/// Claude Code 2.1.358's two questions, reworded (T-2085): the board names
+/// each, and one `w` answers it with its own keys, the repository's included.
+#[test]
+fn one_board_press_trusts_the_reworded_folder_and_repository() {
+    for (screen, detail) in [
+        (FOLDER_358, "Claude Code asks to trust this folder"),
+        (REPOSITORY_358, mesimon_core::board::CLAUDE_REPOSITORY_TRUST),
+    ] {
+        let Some((h, mut c, id)) = repository_start(screen, "", true) else { return };
+        c.await_state(id, "trust", |s| {
+            *s == (SessionState::RequiresAction { reason: Reason::Trust })
+        });
+        let rec = c.record(id);
+        assert_eq!(rec.detail.as_deref(), Some(detail));
+        assert_eq!(keys(&h), "", "a key went in with nobody asking");
+        let accept = Command::AcceptTrust { ticket: rec.ticket, hooks: false };
+        assert!(matches!(c.request(accept.clone()), Response::Ok));
+        err_containing(c.request(accept), "already trusting");
+        wait_until(Duration::from_secs(10), "the dialog's Yes", || h.dir.join("trusted").exists());
+        let hooks = h.paths.hook_sock();
+        hook_send(&hooks, &id.to_string(), "SessionStart", r#"{"source":"startup"}"#);
+        await_brief(&h, &mut c, id);
+        assert_eq!(keys(&h), "Down\nEnter\n", "one arrow, one Enter");
+        wait_until(Duration::from_secs(10), "the accept's feed line", || {
+            h.feed().contains(r#""outcome":"answered""#)
+        });
+    }
+}
+
+/// A startup screen the board cannot name (T-2085) reads SETUP once the
+/// ten-second probe has looked, and the words wait behind it as behind trust.
+/// The composer ends the wait, a `SessionStart` or not.
+#[test]
+fn the_brief_waits_behind_a_startup_screen_nothing_reads() {
+    for heard in [true, false] {
+        let odd = FOLDER_358.replace("Trust this folder?", "A question of a later release");
+        let Some((h, mut c, id)) = repository_start(&odd, "", true) else { return };
+        let setup = SessionState::RequiresAction { reason: Reason::StartupModal };
+        wait_until(Duration::from_secs(20), "SETUP", || c.record(id).state == setup);
+        std::thread::sleep(Duration::from_secs(3));
+        let rec = c.record(id);
+        assert!(rec.pending_submit && rec.unsent.is_none(), "still owed: {:?}", rec.unsent);
+        assert!(keys(&h).is_empty() && got(&h).is_empty() && aside(&h).is_empty());
+        // The board has no answer for a screen it cannot read.
+        err_containing(
+            c.request(Command::AcceptTrust { ticket: rec.ticket, hooks: false }),
+            "no trust dialog",
+        );
+        person_keys(&h, &mut c, id, &["Down", "Enter"]);
+        wait_until(Duration::from_secs(3), "answered in its pane", || {
+            h.dir.join("trusted").exists()
+        });
+        if heard {
+            let hooks = h.paths.hook_sock();
+            hook_send(&hooks, &id.to_string(), "SessionStart", r#"{"source":"startup"}"#);
+        }
+        await_brief(&h, &mut c, id);
+        assert_eq!(keys(&h), "Down\nEnter\n");
+    }
+}
+
+/// A pane that ends on that screen ends the wait too: nothing is held.
+#[test]
+fn a_startup_screen_that_dies_holds_nothing() {
+    let odd = FOLDER_358.replace("Trust this folder?", "A question of a later release");
+    let Some((h, mut c, id)) = repository_start(&odd, "", true) else { return };
+    let setup = SessionState::RequiresAction { reason: Reason::StartupModal };
+    wait_until(Duration::from_secs(20), "SETUP", || c.record(id).state == setup);
+    person_keys(&h, &mut c, id, &["Enter"]);
+    c.await_state(id, "pane exit", |s| !s.has_pane());
+    wait_until(Duration::from_secs(5), "nothing owed", || !c.record(id).pending_submit);
+    assert!(got(&h).is_empty() && aside(&h).is_empty());
+}
+
+/// A new crown whose person says No to the folder still says hello once it is
+/// started again and trusted (T-2085).
+#[test]
+fn a_crown_declined_once_still_says_hello() {
+    let env = [("MESIMON_MOD_BRIDGE_WAIT_MS", "5000")];
+    let Some(h) = Harness::boot_staged("trusthello", Some(STUB), &env, |owner, _| {
+        std::fs::write(owner.dir.join("startup-screen"), FOLDER_358).unwrap();
+        std::fs::write(owner.dir.join("mod-submit-aside"), "").unwrap();
+    }) else {
+        return;
+    };
+    let mut c = h.client("trusthello");
+    let ticket = c.create_ticket(mesimon_core::board::CROWN_TITLE);
+    assert!(matches!(c.request(Command::CrownTicket { id: ticket }), Response::Ok));
+    let trust = SessionState::RequiresAction { reason: Reason::Trust };
+    let id = match c.request(Command::SpawnSession {
+        ticket,
+        kind: SessionKind::Claude,
+        submit_prompt: true,
+        plan: false,
+    }) {
+        Response::Spawned { id, .. } => id,
+        other => panic!("spawn failed: {other:?}"),
+    };
+    c.await_state(id, "trust", |s| *s == trust);
+    person_keys(&h, &mut c, id, &["Enter"]);
+    c.await_state(id, "pane exit", |s| !s.has_pane());
+    assert!(got(&h).is_empty() && aside(&h).is_empty());
+
+    let back = c.request(Command::ResumeSession { id, confirm: true });
+    assert!(!matches!(back, Response::Err { .. }), "{back:?}");
+    let mut again = None;
+    wait_until(Duration::from_secs(15), "the question again", || {
+        again = c.board().sessions.into_iter().find(|s| s.ticket == ticket && s.state == trust);
+        again.is_some()
+    });
+    let id = again.unwrap().id;
+    assert!(matches!(c.request(Command::AcceptTrust { ticket, hooks: false }), Response::Ok));
+    wait_until(Duration::from_secs(10), "the dialog's Yes", || h.dir.join("trusted").exists());
+    let hooks = h.paths.hook_sock();
+    hook_send(&hooks, &id.to_string(), "SessionStart", r#"{"source":"startup"}"#);
+    let title = mesimon_core::board::CROWN_TITLE;
+    wait_until(Duration::from_secs(20), "its hello sent", || {
+        if test_road() == "mod" {
+            aside(&h).contains(title)
+        } else {
+            let got = got(&h);
+            got.contains(title) && got.ends_with(['\r', '\n'])
+        }
+    });
 }
 
 #[test]

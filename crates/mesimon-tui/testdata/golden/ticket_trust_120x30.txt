@@ -6,7 +6,7 @@
   PREVIEW                                                               tab full screen    SESSIONS                  1
 
     Claude Code asks to trust this folder                                                 ! ✻ claude
-    it cannot start until the folder is trusted ∙ accept it here or in its pane               Claude Code asks to trus~
+    it cannot start until the folder is trusted ∙ accept it here or in its pane               trust folder?
                                                                                            x sleep
 
 

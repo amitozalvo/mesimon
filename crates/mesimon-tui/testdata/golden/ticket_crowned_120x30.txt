@@ -8,16 +8,16 @@
     It files tickets, starts agents, proposes changes to the board, and asks you to        ^r agent/tier
     decide.
                                                                                            NOTES                     0
-    For example:
-                                                                                           ♛ global CROWN.md  none yet
-      Look through TODO and tell me what to start first.                                   ♛ board CROWN.md   none yet
-                                                                                           N new note
+    enter start agent            ∙ the title waits in its box, unsent
+    alt+enter start + ask agent  ∙ your own first words instead                            ♛ global CROWN.md  none yet
+                                                                                           ♛ board CROWN.md   none yet
+    For example:                                                                           N new note
+
+      Look through TODO and tell me what to start first.
+
       Work through TODO. Ask me only when you need a decision.
 
       Suggest columns, merge rules and helpers for this project.
-
-
-
 
 
 

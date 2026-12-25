@@ -8,6 +8,11 @@ with its versions. This launches each installed CLI in a private tmux server, pu
 each shape the page reads, captures it with its colours and cursor, and runs the
 page's reader over the captures (`cargo test -p mesimon-tui every_capture`).
 
+Claude Code's two launch trust questions (T-2085) are captured too, a repository's own
+folder and a worktree of it, at 80 and 120 columns, and the daemon's reader is run over
+them. They come up in a throwaway `CLAUDE_CONFIG_DIR` and are never answered: the real
+`~/.claude.json` is neither read nor written, and no model is asked.
+
 Captures land under ~/.local/state/mesimon/release-watch/captures/<cli>-<version>/,
 never in the repository: a real banner can carry the account's name. One tiny Haiku
 turn per prompted shape; a wall-clock deadline per shape; no retries.
@@ -44,10 +49,13 @@ CODEX = {
 }
 
 
-def run_shape(tmux, argv, repo, want, deadline, prompt_after=None, pending_title=None):
+def run_shape(tmux, argv, repo, want, deadline, prompt_after=None, pending_title=None,
+              dialog_env=None, cols=COLS):
     """Start `argv` in a private server, answer a fresh folder's trust prompt, type
     `prompt_after` once its box is drawn, and capture the screen once `want` (a
-    `|`-separated list of alternatives) is on it. Returns (screen, cursor) or None."""
+    `|`-separated list of alternatives) is on it. With `dialog_env`, added to the
+    environment, the screen wanted is a dialog itself: no key is sent.
+    Returns (screen, cursor) or None."""
     with tempfile.TemporaryDirectory(prefix="msmn-pane-") as scratch:
         sock = str(Path(scratch) / "t.sock")
 
@@ -56,8 +64,9 @@ def run_shape(tmux, argv, repo, want, deadline, prompt_after=None, pending_title
 
         env = {k: v for k, v in os.environ.items() if not k.startswith("MESIMON_")
                and k not in ("CLAUDECODE", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_ENTRYPOINT", "TMUX", "TMUX_PANE")}
+        env.update(dialog_env or {})
         start = subprocess.run([tmux, "-S", sock, "-f", "/dev/null", "new-session", "-d", "-s", "p",
-                                "-x", str(COLS), "-y", str(ROWS), "-c", str(repo), "sleep 300"],
+                                "-x", str(cols), "-y", str(ROWS), "-c", str(repo), "sleep 300"],
                                env=env, capture_output=True, text=True, timeout=10)
         if start.returncode:
             raise RuntimeError(start.stderr)
@@ -65,20 +74,22 @@ def run_shape(tmux, argv, repo, want, deadline, prompt_after=None, pending_title
         tm("respawn-pane", "-k", "-t", "p", shlex.join(argv))
         pane_pid = int(tm("display-message", "-p", "-t", "p", "#{pane_pid}").stdout.strip())
         started, typed, trusted_at, got = time.monotonic(), False, 0.0, None
+        answers = not (pending_title or dialog_env)
 
         def up(screen):
-            return any(w in screen for w in want.split("|")) and (pending_title or prompt_after or box_drawn(screen))
+            return any(w in screen for w in want.split("|")) and (
+                pending_title or prompt_after or dialog_env or box_drawn(screen))
         try:
             while time.monotonic() - started < deadline:
                 screen = tm("capture-pane", "-p", "-t", "p").stdout
                 now = time.monotonic() - started
-                if not pending_title and "rust this folder" in screen and now - trusted_at > 0.7:
+                if answers and "rust this folder" in screen and now - trusted_at > 0.7:
                     # Claude Code lists `❯ No, exit` first; Codex 0.166's
                     # `Trust this folder?` selects `› 1. Trust and continue`.
                     key = "Down" if "❯ No, exit" in screen else "Enter"
                     tm("send-keys", "-t", "p", key)
                     trusted_at = now
-                elif not pending_title and "esc skip" in screen and now - trusted_at > 0.7:
+                elif answers and "esc skip" in screen and now - trusted_at > 0.7:
                     # Codex's "Update available" offer: skipped, never taken.
                     tm("send-keys", "-t", "p", "Escape")
                     trusted_at = now
@@ -96,6 +107,8 @@ def run_shape(tmux, argv, repo, want, deadline, prompt_after=None, pending_title
                     # draws its box, then an update offer over it.
                     again = tm("capture-pane", "-p", "-t", "p").stdout
                     if up(again):
+                        if dialog_env:
+                            raw = again
                         if pending_title:
                             # An unchanging menu can stop invoking the title command.
                             while not pending_title.exists() and time.monotonic() - seen_at < 5:
@@ -143,6 +156,36 @@ def shoot(out, name, tmux, argv, repo, want, deadline, prompt):
     (out / f"{name}.txt").write_text(raw)
     (out / f"{name}.cursor").write_text(f"{x} {y} {COLS}\n")
     print(f"  {name}: captured")
+
+
+def claude_trust(exe, out, tmux, deadline):
+    """Claude Code's trust question on a repository's own folder and on a worktree of it
+    (T-2085), as the pane's plain rows, into `out`/trust. Reworded in 2.1.340, .341 and
+    .353: a wording this script does not know is still captured, and the check names it."""
+    dest = out / "trust"
+    dest.mkdir()
+    with tempfile.TemporaryDirectory(prefix="msmn-trust-") as scratch:
+        root = Path(scratch).resolve()
+        config, checkout, worktree = root / "config", root / "checkout", root / "worktree"
+        config.mkdir()
+        (config / ".claude.json").write_text(json.dumps({"hasCompletedOnboarding": True, "theme": "dark"}))
+
+        def git(*a):
+            subprocess.run(["git", *a], check=True, capture_output=True, timeout=10)
+
+        git("init", "-q", str(checkout))
+        git("-C", str(checkout), "-c", "user.name=fixture", "-c", "user.email=fixture@example.com",
+            "commit", "-q", "--allow-empty", "-m", "fixture")
+        git("-C", str(checkout), "worktree", "add", "-q", str(worktree), "-b", "fixture")
+        for name, folder in (("folder", checkout), ("repository", worktree)):
+            for cols in (80, 120):
+                shot = run_shape(tmux, [exe], folder, "esc to cancel|Esc to cancel", deadline,
+                                 dialog_env={"CLAUDE_CONFIG_DIR": str(config)}, cols=cols)
+                if not shot:
+                    print(f"  trust/{name}-{cols}: no trust question within {deadline} s")
+                    continue
+                (dest / f"{name}-{cols}.txt").write_text(shot[0])
+                print(f"  trust/{name}-{cols}: captured")
 
 
 def agy_file_access(exe, repo, out, tmux, deadline):
@@ -209,6 +252,7 @@ def main():
                     if name == "working":
                         argv += ["--allowedTools", "Bash(sleep*)"]
                     shoot(out, name, tmux, argv, repo, want, args.deadline, prompt)
+                claude_trust(exe, out, tmux, args.deadline)
             elif cli == "agy":
                 if not agy_file_access(exe, repo, out, tmux, args.deadline):
                     return 1
@@ -222,6 +266,12 @@ def main():
     for out in dirs:
         env = dict(os.environ, MESIMON_PANE_CAPTURES=str(out))
         crate, case = "mesimon-tui", "every_capture"
+        if out.name.startswith("claude-"):
+            trust = subprocess.run(["cargo", "test", "-q", "-p", "mesimon-daemon", "--lib",
+                                    "observed_trust_screens"],
+                                   cwd=ROOT, env=dict(env, MESIMON_TRUST_CAPTURES=str(out / "trust")))
+            print(f"{out.name} trust: {'ok' if trust.returncode == 0 else 'THE DAEMON MISREADS IT'}")
+            failed |= trust.returncode
         if out.name.startswith("agy-"):
             env["MESIMON_AGY_FILE_CAPTURE"] = str(out / "file-access.txt")
             crate, case = "mesimon-daemon", "observed_file_access_screen"

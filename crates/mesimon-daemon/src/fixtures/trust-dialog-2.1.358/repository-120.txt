@@ -1,0 +1,13 @@
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Trust this repository?
+
+ /private/var/folders/xx/000000000000000000000000000000/T/msmn-trust-fixture0/checkout
+ Opened from /private/var/folders/xx/000000000000000000000000000000/T/msmn-trust-fixture0/worktree
+
+ Files here can run code without asking. Learn more
+
+ ❯ No, exit
+   Yes, I trust this repository
+
+ enter to confirm · esc to cancel

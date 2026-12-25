@@ -472,7 +472,7 @@ def main(argv=None):
     mode.add_argument("--dry-run", action="store_true", help="offline synthetic fixtures; never updates last-read")
     mode.add_argument("--mark-read", action="store_true", help="print and checkpoint installed versions and API captures after reading")
     parser.add_argument("--claude-decls", action="store_true", help="separate offline installed-Claude declaration comparison (Python 3.14)")
-    parser.add_argument("--capture", action="store_true", help="capture the installed CLIs' screens and check the ticket page reads them (ci/pane-capture.py; two tiny Haiku turns and one agy file-access prompt)")
+    parser.add_argument("--capture", action="store_true", help="capture the installed CLIs' screens and check the ticket page reads them (ci/pane-capture.py; two tiny Haiku turns, one agy file-access prompt, and Claude's folder and repository trust questions, left unanswered)")
     args = parser.parse_args(argv)
     if args.capture and (args.dry_run or args.mark_read or args.claude_decls):
         parser.error("--capture cannot be combined with --dry-run, --mark-read or --claude-decls")
