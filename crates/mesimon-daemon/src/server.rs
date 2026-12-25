@@ -11525,6 +11525,10 @@ impl Daemon {
     fn reseat_pane(&mut self, id: uuid::Uuid, pane: String) {
         let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) else { return };
         self.turn_since.remove(&id);
+        // The staged launch was the old pane's (T-2086). This one is plain:
+        // its token names no pane, so a restart would call the seat crashed
+        // and every paste would be refused.
+        rec.agy_startup = None;
         let Some(old) = rec.pane_key.replace(pane.clone()).filter(|old| *old != pane) else {
             return;
         };

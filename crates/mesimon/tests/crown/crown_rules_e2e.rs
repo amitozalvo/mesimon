@@ -362,6 +362,9 @@ fn live_agy_seat() -> Option<(Harness, TestClient, uuid::Uuid)> {
     wait_until(std::time::Duration::from_secs(15), "agy's first conversation", || {
         c.record(id).agy_conversation_id.is_some()
     });
+    // It reads idle from its first paint too: only in its first turn can a
+    // caller end that turn and park it (T-2086).
+    c.await_state(id, "agy's first turn", |s| *s == mesimon_core::board::SessionState::Running);
     Some((h, c, id))
 }
 
@@ -380,6 +383,46 @@ fn agy_crown_wakes_with_rules_only_when_history_is_missing() {
     h.restart();
     let mut shim = Shim::ready(&h.paths.orch_sock(), id);
     assert_eq!(shim.call_ok("get_ticket", serde_json::json!({}))["crown_rules_at"], CROWN_RULES_AT);
+}
+
+/// A staged start's token outlived its pane (T-2086): a seat parked before its
+/// first prompt was heard kept it through the wake, and the next daemon,
+/// finding no pane that carried it, called the live seat crashed.
+#[test]
+fn a_restart_keeps_an_agy_seat_whose_first_launch_token_outlived_its_pane() {
+    use mesimon_core::board::SessionState;
+
+    let Some((h, mut c, id)) = live_agy_seat() else { return };
+    let leave_token = || {
+        let file = h.paths.sessions_file();
+        let mut saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let seats = saved["sessions"].as_array_mut().unwrap();
+        let seat = seats.iter_mut().find(|s| s["id"] == id.to_string()).unwrap();
+        seat["agy_startup"] = serde_json::json!(uuid::Uuid::new_v4());
+        std::fs::write(file, saved.to_string()).unwrap();
+    };
+    std::fs::create_dir_all(h.dir.join("agy-cue")).unwrap();
+    std::fs::write(h.dir.join("agy-cue/stop"), "").unwrap();
+    c.await_state(id, "ready to park", |s| matches!(s, SessionState::Idle { .. }));
+    assert!(matches!(c.request(Command::SleepSession { id }), Response::Ok));
+    drop(c);
+
+    // Parked: still parked, so it can be woken.
+    h.restart_after(leave_token);
+    let mut c = h.client("agy-stale-token");
+    assert_eq!(c.record(id).state, SessionState::Sleeping);
+    let wake = c.request(Command::WakeSession { id });
+    assert!(matches!(wake, Response::Spawned { .. }), "{wake:?}");
+    let pane = c.record(id).pane_key;
+    drop(c);
+
+    // Awake: the pane is the seat's own, and its agent is still served.
+    h.restart_after(leave_token);
+    let rec = h.client("agy-stale-token").record(id);
+    assert!(rec.state.has_pane(), "{:?} {:?}", rec.state, rec.detail);
+    assert_eq!((rec.pane_key, rec.agy_startup), (pane, None));
+    Shim::ready(&h.paths.orch_sock(), id).call_ok("get_ticket", serde_json::json!({}));
 }
 
 #[test]

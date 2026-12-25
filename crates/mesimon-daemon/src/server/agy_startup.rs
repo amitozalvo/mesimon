@@ -840,8 +840,19 @@ pub(super) fn recover(tm: &TmuxBackend, board: &mut Board) -> Vec<String> {
     for rec in &mut board.sessions {
         let Some(token) = rec.agy_startup else { continue };
         let seat = stage(rec.id, token);
+        if !rec.state.has_pane() {
+            // Parked or ended since: how it ended stands (T-2086).
+            seat.discard_private(tm);
+            rec.agy_startup = None;
+            continue;
+        }
         if seat.publish(tm).is_ok() || seat.published(tm) {
             rec.pane_key = tm.pane_key(&rec.sid16()).ok();
+        } else if rec.pane_key.is_some() && tm.pane_key(&rec.sid16()).ok() == rec.pane_key {
+            // The very pane the record holds: a wake's plain one, saved with
+            // the first launch's token by a daemon before T-2086.
+            rec.agy_startup = None;
+            continue;
         } else {
             rec.agy_startup = None;
             // Never claim a replacement merely because it has our public name.
@@ -993,6 +1004,20 @@ mod tests {
         assert_eq!(entries[0].text, words);
         assert!(matches!(&entries[0].seat, crate::askqueue::PersistedSeat::Staged {
             recipient: Some(original), .. } if original.pane == "123:%2" && original.conversation.as_deref() == Some("a111")));
+    }
+
+    #[test]
+    fn a_replacement_pane_ends_the_first_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _, _rx) = super::super::queued_person_push_tests::daemon(dir.path());
+        let rec = &mut d.board.sessions[0];
+        let id = rec.id;
+        rec.kind = SessionKind::Agy;
+        rec.agy_startup = Some(Uuid::new_v4());
+        rec.pane_key = Some("123:%1".into());
+        d.reseat_pane(id, "123:%2".into());
+        let rec = d.board.session(id).unwrap();
+        assert_eq!((rec.pane_key.as_deref(), rec.agy_startup), (Some("123:%2"), None));
     }
 
     #[test]

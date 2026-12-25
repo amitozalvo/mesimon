@@ -71981,3 +71981,28 @@ PH14 run, and the hand would read `sending` until then.
 **Known limits.** A daemon restarted inside the wait reads the hand `delivery_unknown`, as on every
 road. A Claude Code that stops writing the record puts this road back on the 30 s window. A crown's
 `now` on this road still goes by its box.
+## A restart no longer calls a woken or parked agy seat crashed (T-2086, 2026-12-26)
+
+- **What was wrong.** A staged agy start's token (`agy_startup`) is cleared when its first prompt is
+  heard. A seat parked before that kept it, and its wake spawns a plain pane that carries no token.
+  The next daemon's `agy_startup::recover` then found no pane with the token and wrote `Exited{Crashed}`
+  over a live seat, so `get_ticket` answered `session has exited`; a seat still parked was written
+  crashed too. Until its next prompt was heard, any restart did it, not one in the milliseconds after
+  a wake. Pastes into the woken pane also took the staged road, whose guard refuses a plain pane.
+- **What changed.** `reseat_pane` ends the startup with the pane it replaces. `recover` leaves a record
+  with no pane as it ended, and keeps a pane whose key is the one the record holds: a record an older
+  daemon saved is not lost by the `U` that brings this fix.
+- **Refuted.** That the restart beat tmux to the woken pane: a wake spawns on the writer and saves the
+  pane's key before it answers, and the test passed with that spawn slowed.
+- **Not changed.** A fresh staged start's private pane is made off the writer, after the save, and a
+  shutdown does not wait for it. Read in the code, never reproduced.
+- **Tests.** `a_restart_keeps_an_agy_seat_whose_first_launch_token_outlived_its_pane` plants the token
+  parked and awake; `a_replacement_pane_ends_the_first_launch`. The flaky e2e's helper returned while
+  the seat still read idle from its first paint, so the park could meet the first prompt
+  (`only idle sessions sleep`, 1 of 40 with the fix); it now waits for the first turn.
+- **Checks.** `cargo ut`. The flaky test 40 of 40 (1 of 12 and 1 of 20 failed before), the new e2e 12
+  of 12, red without the fix. 225 e2es (crown rules, agy, restart, wake, shutdown), beside those
+  repeats: 221 passed; `crown_accepts_and_requests_changes_on_agy_artifact_plan_with_manual_note`,
+  `a_phone_restarts_the_board_onto_its_binary_e2e`,
+  `a_merge_while_the_daemon_is_down_wakes_the_crown_after_the_restart` and
+  `a_worker_s_unwritten_dialog_outlives_a_restart_and_a_second` passed alone.
