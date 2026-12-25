@@ -9,7 +9,9 @@
 // Each direction is one link shared by every socket: a piece waits for the
 // link to be free, takes its bytes' time at the profile's rate, then half
 // the round trip. A new connection pays one round trip before its first
-// byte goes up, as a TCP handshake does. The control port (HTTP, loopback):
+// byte goes up, as a TCP handshake does. Within a socket each direction is one
+// queue: pieces, then the end, leave in the order they came, as TCP keeps them.
+// The control port (HTTP, loopback):
 //
 //   GET  /state                      profile, sockets, bytes, events
 //   POST /profile?name=3g            switch profile (PROFILES below)
@@ -82,31 +84,49 @@ export class Shaper {
     link.bytes += bytes;
     let at = link.busy + this.p.rtt / 2;
     if (dir === "up") at = Math.max(at, conn.openAt);
-    at = Math.max(at, this.stallUntil, conn.last[dir]);
-    conn.last[dir] = at;
     return at;
   }
 
   pipe(conn, dir, chunk) {
     const to = dir === "up" ? conn.server : conn.client;
-    if (conn.host) return void (to.destroyed || to.write(chunk));
+    if (to.destroyed) return;
     for (let i = 0; i < chunk.length; i += PIECE) {
       const piece = chunk.subarray(i, i + PIECE);
-      const at = this.schedule(dir, piece.length, conn);
-      const go = () => {
-        if (Date.now() < this.stallUntil) return void setTimeout(go, this.stallUntil - Date.now());
-        if (!to.destroyed) to.write(piece);
-      };
-      const wait = at - Date.now();
-      if (wait <= 0 && !conn.pending[dir]) go();
-      else {
-        conn.pending[dir]++;
-        setTimeout(() => {
-          conn.pending[dir]--;
-          go();
-        }, Math.max(0, wait));
-      }
+      const at = conn.host ? 0 : this.schedule(dir, piece.length, conn);
+      this.enqueue(conn, dir, at, () => to.destroyed || to.write(piece));
     }
+  }
+
+  // Behind everything already queued that way, and no sooner than `at`.
+  enqueue(conn, dir, at, act) {
+    const lane = conn.lanes[dir];
+    lane.queue.push({ at, act });
+    if (!lane.timer) this.drain(conn, dir);
+  }
+
+  // Lets go what is due, from the head only, and sets the lane's one timer for
+  // the first that is not: a later piece waits even when its own time came.
+  drain(conn, dir) {
+    const lane = conn.lanes[dir];
+    lane.timer = null;
+    while (lane.queue.length) {
+      const due = conn.host ? 0 : Math.max(lane.queue[0].at, this.stallUntil);
+      const wait = due - Date.now();
+      if (wait > 0) {
+        // Whole milliseconds, rounded up: a timer drops the fraction.
+        lane.timer = setTimeout(() => this.drain(conn, dir), Math.ceil(wait));
+        return;
+      }
+      lane.queue.shift().act();
+    }
+  }
+
+  // What was queued that way is lost, and its timer with it.
+  drop(conn, dir) {
+    const lane = conn.lanes[dir];
+    clearTimeout(lane.timer);
+    lane.timer = null;
+    lane.queue = [];
   }
 
   accept(client) {
@@ -114,23 +134,18 @@ export class Shaper {
     const conn = {
       id: ++this.seq,
       client,
-      server: net.connect(this.upstream.port, this.upstream.host),
+      // Half open, as the client's side is: one side's end leaves the other
+      // to finish, where Node would end both and lose what is still queued.
+      server: net.connect({ port: this.upstream.port, host: this.upstream.host, allowHalfOpen: true }),
       // SYN, SYN-ACK, then the first bytes ride the ACK: 1.5 round trips.
       openAt: Date.now() + this.p.rtt * 1.5,
-      last: { up: 0, down: 0 },
-      pending: { up: 0, down: 0 },
+      lanes: { up: { queue: [], timer: null }, down: { queue: [], timer: null } },
       head: "",
       ws: false,
       host: false,
       path: "",
     };
     this.conns.add(conn);
-    const end = () => {
-      if (!this.conns.delete(conn)) return;
-      client.destroy();
-      conn.server.destroy();
-      if (conn.ws) this.event("ws-close", { id: conn.id, path: conn.path });
-    };
     client.on("data", (chunk) => {
       if (!conn.head) {
         conn.head = chunk.subarray(0, 2048).toString("latin1");
@@ -143,28 +158,40 @@ export class Shaper {
         const armed = this.armed;
         this.armed = null;
         this.event("cut-on-send", { id: conn.id, path: conn.path, mode: armed.mode, bytes: chunk.length });
-        if (armed.mode === "forward") conn.server.write(chunk);
+        if (armed.mode === "forward") {
+          // Now, but still behind what this socket sent before it.
+          for (const { act } of conn.lanes.up.queue) act();
+          conn.server.write(chunk);
+        }
         this.cut(armed.secs);
         return;
       }
       this.pipe(conn, "up", chunk);
     });
     conn.server.on("data", (chunk) => this.pipe(conn, "down", chunk));
-    // A close follows the bytes already on their way, not ahead of them.
-    const later = (fn) => () => setTimeout(fn, Math.max(0, Math.max(conn.last.up, conn.last.down) - Date.now()));
-    client.on("end", later(() => conn.server.end()));
-    conn.server.on("end", later(() => client.end()));
-    client.on("close", later(end));
-    conn.server.on("close", later(end));
-    client.on("error", end);
-    conn.server.on("error", end);
+    // An end or a close follows the bytes already on their way, not ahead of
+    // them. A closed side takes no more, so what was queued for it is dropped.
+    client.on("end", () => this.enqueue(conn, "up", 0, () => conn.server.end()));
+    conn.server.on("end", () => this.enqueue(conn, "down", 0, () => client.end()));
+    const closed = (toward, away, other) => () => {
+      if (!this.conns.has(conn)) return; // cut
+      this.drop(conn, toward);
+      if (!other.destroyed) return this.enqueue(conn, away, 0, () => other.destroySoon());
+      this.conns.delete(conn);
+      if (conn.ws) this.event("ws-close", { id: conn.id, path: conn.path });
+    };
+    client.on("close", closed("down", "up", conn.server));
+    conn.server.on("close", closed("up", "down", client));
+    // A reset is followed by its close.
+    client.on("error", () => {});
+    conn.server.on("error", () => {});
   }
 
   async listen(port, hosts = ["127.0.0.1", "::1"]) {
     this.port = port;
     this.hosts = hosts;
     for (const host of hosts) {
-      const server = net.createServer((c) => this.accept(c));
+      const server = net.createServer({ allowHalfOpen: true }, (c) => this.accept(c));
       await new Promise((ok, fail) => {
         server.once("error", fail);
         server.listen(port, host, ok);
@@ -183,6 +210,8 @@ export class Shaper {
     const phone = [...this.conns].filter((c) => !c.host);
     this.event("cut", { secs, sockets: phone.length });
     for (const conn of phone) {
+      this.drop(conn, "up");
+      this.drop(conn, "down");
       conn.client.resetAndDestroy();
       conn.server.destroy();
       this.conns.delete(conn);

@@ -2,6 +2,7 @@
 // claims to: a round trip near the profile's, a download near its rate,
 // sockets shared on one link, a cut that resets and refuses, a stall, and
 // a host's socket (a WebSocket upgrade with no Origin) left alone by all.
+// And it only delays: every byte arrives, in the order it was sent.
 import test from "node:test";
 import assert from "node:assert/strict";
 import net from "node:net";
@@ -183,4 +184,174 @@ test("a host's socket is not shaped, cut or stalled", async () => {
   s.destroy();
   await new Promise((ok) => setTimeout(ok, 400));
   done();
+});
+
+// Bytes that name their own position: a piece moved, lost or doubled anywhere
+// makes the whole unequal.
+function payload(bytes) {
+  const out = Buffer.alloc(bytes);
+  let x = 2463534242;
+  for (let i = 0; i < bytes; i++) {
+    x ^= x << 13;
+    x ^= x >>> 17;
+    x ^= x << 5;
+    out[i] = x;
+  }
+  return out;
+}
+
+// Equal, or where they part (a diff of a megabyte helps no one).
+function same(got, sent, what) {
+  if (got.equals(sent)) return;
+  let at = 0;
+  while (at < got.length && got[at] === sent[at]) at++;
+  assert.fail(`${what}: ${got.length} of ${sent.length} bytes, first wrong at ${at}`);
+}
+
+const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+
+// Uneven writes a few at a time, so pieces come in every size and their
+// waits are computed in different milliseconds.
+async function dribble(socket, bytes) {
+  const sizes = [1, 700, 8192, 8193, 333, 20000, 4097, 57, 12289];
+  for (let i = 0, n = 0; i < bytes.length; n++) {
+    const size = sizes[n % sizes.length];
+    socket.write(bytes.subarray(i, i + size));
+    i += size;
+    if (n % 3 === 2) await sleep(1);
+  }
+}
+
+// A shaper in front of `serve`, both ends of every connection kept open for
+// the other side after one finishes, as TCP allows.
+async function between(t, profile, serve) {
+  const up = net.createServer({ allowHalfOpen: true }, (s) => {
+    s.on("error", () => {});
+    serve(s);
+  });
+  await new Promise((ok) => up.listen(0, "127.0.0.1", ok));
+  const shaper = new Shaper({ upstream: { host: "127.0.0.1", port: up.address().port }, profile });
+  await shaper.listen(0, ["127.0.0.1"]);
+  const s = net.connect({ port: shaper.port, host: "127.0.0.1", allowHalfOpen: true });
+  s.on("error", () => {});
+  t.after(() => {
+    s.destroy();
+    clearTimeout(shaper.reopen);
+    up.close();
+    for (const l of shaper.servers) l.close();
+  });
+  return { shaper, s };
+}
+
+// Everything a socket receives, up to the other side's end.
+function collect(socket) {
+  const got = { chunks: [], bytes: 0, ended: false };
+  got.all = () => Buffer.concat(got.chunks);
+  got.done = new Promise((ok) => {
+    socket.on("data", (d) => {
+      got.chunks.push(d);
+      got.bytes += d.length;
+    });
+    socket.on("end", () => {
+      got.ended = true;
+      ok();
+    });
+    socket.on("close", ok);
+  });
+  return got;
+}
+
+for (const [profile, down, up] of [["4g", 1_000_000, 250_000], ["3g", 100_000, 25_000]]) {
+  test(`every byte crosses ${profile} in order, both ways at once, and the end comes last`, async (t) => {
+    const page = payload(down);
+    const sent = payload(up);
+    let received;
+    const { s } = await between(t, profile, (server) => {
+      received = collect(server);
+      dribble(server, page).then(() => server.end());
+    });
+    const got = collect(s);
+    await dribble(s, sent);
+    s.end();
+    await got.done;
+    await received.done;
+    same(got.all(), page, "down");
+    same(received.all(), sent, "up");
+    assert.ok(got.ended && received.ended, "each side saw the other finish");
+  });
+}
+
+test("an answer still arrives whole after the asker finished sending", async (t) => {
+  const page = payload(200_000);
+  const { s } = await between(t, "4g", (server) => {
+    server.on("data", () => {});
+    server.on("end", () => server.end(page));
+  });
+  const got = collect(s);
+  s.end("GET");
+  await got.done;
+  same(got.all(), page, "down");
+});
+
+test("a stall mid-transfer keeps the order and holds the end behind the bytes", async (t) => {
+  const page = payload(600_000); // 400 ms on 4g
+  const { shaper, s } = await between(t, "4g", (server) => {
+    server.on("data", () => {});
+    server.end(page); // finished long before its bytes are through
+  });
+  const got = collect(s);
+  while (got.bytes < 100_000) await sleep(5);
+  shaper.stall(0.8);
+  await sleep(50); // what was written before the stall lands
+  const held = got.bytes;
+  assert.ok(held < page.length, "the stall came too late to test anything");
+  await sleep(600);
+  assert.equal(got.bytes, held, "bytes crossed a stall");
+  assert.equal(got.ended, false, "the end crossed a stall");
+  assert.equal(s.destroyed, false);
+  await got.done;
+  same(got.all(), page, "down");
+  assert.ok(got.ended);
+});
+
+test("a cut drops what is queued: no timer left, no write after it", async (t) => {
+  const { shaper, s } = await between(t, "3g", (server) => {
+    server.on("data", () => {});
+    server.write(payload(200_000)); // 2 s on 3g
+  });
+  const got = collect(s);
+  s.write(payload(50_000));
+  while (got.bytes < 20_000) await sleep(5);
+  const [conn] = shaper.conns;
+  const timers = () => process.getActiveResourcesInfo().filter((r) => r === "Timeout").length;
+  const before = timers();
+  shaper.cut(0.2);
+  // Down's and up's went; the address's reopening is the one new timer.
+  assert.equal(timers(), before - 1);
+  let late = 0;
+  conn.client.write = conn.server.write = () => void late++;
+  await got.done;
+  assert.equal(got.ended, false, "a cut is a reset, not an end");
+  const cut = got.bytes;
+  await sleep(2500);
+  assert.equal(late, 0, "a write to a cut socket");
+  assert.equal(got.bytes, cut);
+  assert.equal(shaper.conns.size, 0);
+});
+
+test("a cut armed on send forwards that send behind the bytes before it", async (t) => {
+  let received;
+  const { shaper, s } = await between(t, "3g", (server) => {
+    received = collect(server);
+  });
+  const head = "GET /control HTTP/1.1\r\nOrigin: http://localhost\r\nUpgrade: websocket\r\n\r\n";
+  s.write(head);
+  await sleep(50);
+  s.write("first ");
+  await sleep(50);
+  shaper.armed = { secs: 0.1, mode: "forward" };
+  s.write("second");
+  await collect(s).done;
+  await received.done;
+  assert.equal(received.all().toString(), `${head}first second`);
 });

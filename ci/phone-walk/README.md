@@ -31,6 +31,7 @@ around each tap), `shots/` and `video/`. Videos stay on this machine.
   0.75/0.2 Mbit/s). Its control port (`18455`) switches profile, cuts every socket and refuses
   new ones for a while (now, or as the next browser frame on a WebSocket leaves: `forward`
   lets that frame reach the relay, `drop` loses it), and stalls every byte.
+  It only delays: within a socket every byte, then the end, leaves in the order it came.
 - `probe.js` runs in the page before its own scripts and only reads. Each animation frame it
   records what shows of the words being followed: in the box, as a sent ghost, as a real row,
   queued, held for an away terminal; the send button, the connection words, focus, the

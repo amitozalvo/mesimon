@@ -72025,3 +72025,22 @@ the daemon's restart, with nothing to migrate.
 
 **Left alone.** `context.rs` reads its windows with `matches_id`, fallback included: a new version of
 a 1M model reads as 1M, and Opus 5.6 and Sonnet 5.6 do.
+## The phone walk's shaper keeps TCP's byte order (T-2090, 2026-12-26)
+
+- **What was wrong.** `ci/phone-walk/shaper.mjs` gave every 8 KiB piece a timer of its own. Node drops
+  a wait's fraction and keeps one list per duration, so timers due together could fire either way
+  round, and a page's JS or Wasm could arrive scrambled: 20 of 20 transfers of 400 kB on `4g`,
+  written unevenly. The end and the close had timers too, which a stall did not hold.
+- **What changed.** Each socket has one queue and at most one timer per direction, let go from the
+  head only; the end and the close wait in it behind the bytes. A cut empties both queues and their
+  timers. A host's socket takes the same queue and never waits.
+- **Found on the way.** Both sockets are `allowHalfOpen` now: Node ended a socket's writing as soon as
+  its peer finished sending, so an answer still queued was lost. A cut armed `forward` wrote its
+  frame ahead of the pieces queued before it; they go first now.
+- **Not changed.** The link's `busy` time is not given back by a cut, so a socket opened right after
+  one still waits out the bytes the cut dropped.
+- **Checks.** `node --test ci/phone-walk/shaper.test.mjs`, 15 passed, three runs; its six new tests
+  fail on the old shaper. The same 400 kB transfers: 0 of 20 out of order. The page's files, loaded
+  by headless Chromium (`4g`, `3g`) and WebKit (`4g`), each equal to the file on disk.
+- **Known, not the shaper's.** `replay.mjs` never gets past pairing: `probe.js` calls
+  `addEventListener` on `ux.test.js`'s fixture socket, which has none.
