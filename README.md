@@ -86,7 +86,8 @@ phone reads a copy that the relay keeps for up to 7 days and cannot open.
 ## Your board, from the Claude app
 
 Ask Claude what needs you, have it file a ticket, or let it talk to your crown. It's part of
-Remote Control, and you choose what it may do.
+Remote Control, and you choose what it may do. To connect, open *Remote Control › Connect an
+assistant*.
 
 Claude can read your cards and notes and file tickets from the start. Talking to the crown,
 answering its raised hands, starting agents and keeping an offline copy are off until you turn
