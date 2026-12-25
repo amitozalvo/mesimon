@@ -32,6 +32,12 @@ The argument names a tape in this directory; the tape's `Output` line says where
 Every take is the board as it is installed: four columns, `enter` on a card opening its ticket
 page, and a crown on the shared checkout, in a CROWN column of its own stacked under TODO.
 
+**Never open every card (`"peek": "all"`, Shift+P) in a recording or a still unless someone
+asked for it by name.** A board opens with the peek at `"cursor"`: the cursor's card alone is
+open, and every capture shows that, in this folder or outside it. When someone did ask,
+`MESIMON_DEMO_PEEK_ALL=1` in front of a `reddit` or `prs` line is the opt-in; any other take
+refuses it.
+
 The two Remote Control pictures, `remote.png` (the Inbox with a permission on its card)
 and `remote-conversation.png` (a ticket's chat with a raised hand and its two choices), are not tapes:
 they are the real Remote Control page, driven on its own UX-test fixture with a seeded board,
@@ -68,11 +74,11 @@ What each file does:
   10 s, so the merge offer appears soon after the agent finishes. The link opener is `true`,
   so a link a take opens reads `opening …` on the board and starts no browser. The two Reddit
   takes and `pull-requests` keep the merge train (the `reddit` take's ending is its merge; a
-  pull-request board merges on its forge). The two Reddit takes alone run with the `P` peek
-  on, so every card shows its tags and its agent's latest words: a feed clip, not how a
-  board opens. What the stand-ins read (`DEMO_TAPE`, `DEMO_GO`, `DEMO_WAKES`,
-  `DEMO_PACED`, a forge take's PATH, `MSMN_FORGE` and `MSMN_FORGE_RUN_S`) goes through the
-  sandbox's `.profile`: a pane's environment is the login shell's, not the script's. For `prs`
+  pull-request board merges on its forge). The two Reddit takes open every card (the `P`
+  peek) only with `MESIMON_DEMO_PEEK_ALL=1`, when someone asked for it by name. What the
+  stand-ins read (`DEMO_TAPE`, `DEMO_GO`, `DEMO_WAKES`, `DEMO_PACED`, a forge take's PATH,
+  `MSMN_FORGE` and `MSMN_FORGE_RUN_S`) goes through the sandbox's `.profile`: a pane's
+  environment is the login shell's, not the script's. For `prs`
   and `pull-requests` it also gives the repo a github.com remote, puts `forge.py` on PATH as
   `gh`, and reads the forge every 2 s (1.5 s while a pipeline runs) instead of every minute;
   for `columns` the remote is gitlab.com's and `forge.py` is on PATH as `glab`.

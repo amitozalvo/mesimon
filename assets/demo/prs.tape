@@ -6,8 +6,10 @@
 # PRODUCTION as the merge reaches each. The other worker's pipeline fails;
 # the crown hears it, sends the worker back, and the fix goes the same way.
 # The person types nothing until the end: ^h on a card lists its pull
-# request, its pipeline and where it is deployed. The peek is on, so each
-# agent's latest words sit under its title.
+# request, its pipeline and where it is deployed. The peek is the board's
+# default: the cursor's card alone is open. Never open every card (`P`,
+# "peek":"all") unless someone asked for it by name;
+# MESIMON_DEMO_PEEK_ALL=1 is that opt-in.
 # Run through record.sh, never alone:
 #
 #   assets/demo/record.sh prs

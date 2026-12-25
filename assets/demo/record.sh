@@ -24,6 +24,12 @@
 # Sonnet unless MESIMON_DEMO_MODEL names another. It has to be one with
 # claude's auto mode: without it (Haiku) claude asks before its first edit,
 # and the take stalls on the question.
+#
+# Never record with every card open (`"peek":"all"`, Shift+P) unless someone
+# asked for it by name: a board opens with the cursor's card alone open, and
+# a take shows that. When it was asked for, on a Reddit take:
+#
+#   MESIMON_DEMO_PEEK_ALL=1 assets/demo/record.sh reddit
 set -eu
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -40,6 +46,12 @@ FORGE=
 case $TAPE in prs | pull-requests | columns) FORGE=1 ;; esac
 [ -f "$HERE/$TAPE.tape" ] || { echo "record: no tape $HERE/$TAPE.tape" >&2; exit 1; }
 
+# Read here: every MESIMON_* variable is unset below, before the prefs.
+PEEK_ALL=${MESIMON_DEMO_PEEK_ALL:-}
+case $PEEK_ALL:$TAPE in
+    1:reddit | 1:prs | :* | 0:*) ;;
+    *) echo "record: MESIMON_DEMO_PEEK_ALL=1 is for the reddit and prs takes" >&2; exit 1 ;;
+esac
 KEY_FILE=${MESIMON_DEMO_KEY_FILE:-}
 MODEL=${MESIMON_DEMO_MODEL:-sonnet}
 if [ -n "$KEY_FILE" ]; then
@@ -122,17 +134,20 @@ mkdir -p "$HOME/.local/state/mesimon" \
 # a finished card in REVIEW with no merge at all. The Reddit clips
 # (reddit.tape, prs.tape) and the README's pull-request take keep the
 # train, since the first one's ending is the train's own merge and a
-# pull-request board merges on its forge. The two Reddit clips also show
-# every card's latest reply (the `P` peek), so a feed viewer can read what
-# each agent is doing. Every other take has the board's default, the `p`
-# peek: the cursor's card alone is open, with its tags and what its agent
-# asked or did, and the rest are closed. Every take keeps
+# pull-request board merges on its forge. Every take has the board's
+# default peek, `p`: the cursor's card alone is open, with its tags and
+# what its agent asked or did, and the rest are closed. The two Reddit
+# takes open every card (`P`) only for MESIMON_DEMO_PEEK_ALL=1, which is
+# for when someone asked for that by name. Every take keeps
 # the default Enter, which opens a card's ticket page. A take that crowns
 # a ticket with ^o says the starter playbook was declined (`crown_offer`):
 # the first crown on a machine is offered one, in a dialog that takes the
 # take's next keys.
 case $TAPE in
-    reddit | prs) prefs='{"schema_version":1,"peek":"all","crown_offer":false}' ;;
+    reddit | prs)
+        prefs='{"schema_version":1,"crown_offer":false}'
+        [ "$PEEK_ALL" != 1 ] || prefs='{"schema_version":1,"peek":"all","crown_offer":false}'
+        ;;
     pull-requests) prefs='{"schema_version":1,"crown_offer":false}' ;;
     demo | agent | hands-on) prefs='{"schema_version":1,"merge_train":false,"peek":"cursor"}' ;;
     crown) prefs='{"schema_version":1,"merge_train":false,"peek":"cursor","crown_offer":false}' ;;
