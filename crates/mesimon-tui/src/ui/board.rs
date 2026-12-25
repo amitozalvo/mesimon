@@ -54,22 +54,31 @@ pub(super) fn draw_columns(f: &mut Frame, area: Rect, app: &App) {
                 // of what is under its column's last ticket.
                 let card = app.crown_card().filter(|(at, _)| *at == ci || Some(*at) == lower);
                 let room = area.height.saturating_sub(FOOTER_CLEAR);
+                // One column in `at`, over the card where it has it (`own`).
+                // The blank row over the card is where the last ticket's
+                // second tag hangs (T-1592).
+                let member = |f: &mut Frame,
+                              c: usize,
+                              at: Rect,
+                              flat: Flat,
+                              clear: u16,
+                              own: Option<bool>| {
+                    let Some(own) = own else {
+                        return draw_flat(f, at, app, c, &cols[c], flat, clear);
+                    };
+                    let rows = super::crown_card::rows(own);
+                    let h = flat.need(app.cursor_col == c).min(at.height - clear - rows);
+                    draw_flat(f, Rect { height: h + 1, ..at }, app, c, &cols[c], flat, 1);
+                    let foot = Rect { y: at.y + h, height: rows, ..at };
+                    super::crown_card::draw(f, foot, app, own);
+                };
                 let Some(lo) = lower else {
                     open_spots(app, ci, name, place);
                     let flat = flatten(app, ci, name, width);
                     let fits =
                         |own: &bool| super::crown_card::fits(app, *own, room, flat.need(true));
-                    let Some(own) = card.map(|(_, own)| own).filter(fits) else {
-                        draw_flat(f, place, app, ci, name, flat, FOOTER_CLEAR);
-                        continue;
-                    };
-                    let rows = super::crown_card::rows(own);
-                    let h = flat.need(app.cursor_col == ci).min(room - rows);
-                    // The blank row over the card is where the last ticket's
-                    // second tag hangs (T-1592).
-                    draw_flat(f, Rect { height: h + 1, ..place }, app, ci, name, flat, 1);
-                    let under = Rect { y: place.y + h, height: rows, ..place };
-                    super::crown_card::draw(f, under, app, own);
+                    let own = card.map(|(_, own)| own).filter(fits);
+                    member(f, ci, place, flat, FOOTER_CLEAR, own);
                     continue;
                 };
                 // One place, two columns: the footer's clearance is kept once,
@@ -99,26 +108,13 @@ pub(super) fn draw_columns(f: &mut Frame, area: Rect, app: &App) {
                 open_spots(app, ci, name, upper);
                 // The blank row under each member is where its last card's second
                 // tag hangs (T-1592): draw into it, the body staying as tall.
-                let member = |f: &mut Frame,
-                              c: usize,
-                              name: &str,
-                              at: Rect,
-                              flat: Flat,
-                              clear: u16| {
-                    let Some((_, own)) = card.filter(|(at, _)| *at == c) else {
-                        return draw_flat(f, at, app, c, name, flat, clear);
-                    };
-                    let rows = super::crown_card::rows(own);
-                    let h = flat.need(app.cursor_col == c).min(at.height - clear - rows);
-                    draw_flat(f, Rect { height: h + 1, ..at }, app, c, name, flat, 1);
-                    super::crown_card::draw(f, Rect { y: at.y + h, height: rows, ..at }, app, own);
-                };
+                let own = |c: usize| card.filter(|(at, _)| *at == c).map(|(_, own)| own);
                 let upper_draw = Rect { height: th + 1, ..upper };
-                member(f, ci, name, upper_draw, top, 1);
+                member(f, ci, upper_draw, top, 1, own(ci));
                 if under.height > 0 {
                     open_spots(app, lo, &cols[lo], under);
                     let under_draw = Rect { height: under.height + FOOTER_CLEAR, ..under };
-                    member(f, lo, &cols[lo], under_draw, bottom, FOOTER_CLEAR);
+                    member(f, lo, under_draw, bottom, FOOTER_CLEAR, own(lo));
                 }
             }
             Slot::Spine { x } => {

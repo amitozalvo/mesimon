@@ -50,7 +50,7 @@ pub(super) fn rail_label(app: &App, rec: &SessionRecord) -> Option<&'static str>
         return None;
     }
     let repository = rec.on_repository_trust() || ask.is_some_and(|a| a.repository);
-    Some(if repository { "trust repository?" } else { crate::app::TRUST_ROW })
+    Some(if repository { crate::app::REPOSITORY_TRUST_ROW } else { crate::app::TRUST_ROW })
 }
 
 /// The question, and each way to answer it, `width` columns wide.
@@ -105,10 +105,7 @@ pub(super) fn rows(
     lines.push(Line::default());
     lines.extend(answers(app, rec, ask, width));
     lines.push(Line::default());
-    let greets = app.board.is_crowned(rec.ticket)
-        && rec.role.is_none()
-        && rec.completion_seq == 0
-        && app.board.ticket(rec.ticket).is_some_and(|t| t.wants_greeting());
+    let greets = rec.role.is_none() && rec.completion_seq == 0 && app.greets_on_start(rec.ticket);
     let last = match (missed(rec), greets) {
         (true, _) => "The last press did not take. Nothing is trusted yet.",
         (_, true) => "Nothing is trusted until you choose. The crown says hello once it starts.",

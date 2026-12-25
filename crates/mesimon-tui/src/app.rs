@@ -1332,6 +1332,8 @@ const SHIN_BLINK: Duration = Duration::from_millis(200);
 /// The owed row's words while the ticket's agent stands on its folder trust
 /// dialog (T-844): the dialog's own question, the accept key beside it.
 pub(crate) const TRUST_ROW: &str = "trust folder?";
+/// The same row where the answer covers the whole repository (T-2085).
+pub(crate) const REPOSITORY_TRUST_ROW: &str = "trust repository?";
 /// The capture a trust question was read off, and the question.
 type TrustAsked = (std::rc::Rc<crate::live::Shot>, Option<crate::ui::TrustAsk>);
 
@@ -10862,7 +10864,7 @@ impl App {
                 (false, false) => "open pane to answer",
             });
         }
-        Some(if seat.on_repository_trust() { "trust repository?" } else { TRUST_ROW })
+        Some(if seat.on_repository_trust() { REPOSITORY_TRUST_ROW } else { TRUST_ROW })
     }
 
     pub(crate) fn ticket_trust_ready(&self, ticket: ulid::Ulid) -> bool {
@@ -10885,16 +10887,20 @@ impl App {
         kept.as_ref().and_then(|(_, ask)| ask.clone())
     }
 
+    /// The session under the page's cursor, while it is on a trust question.
+    fn rail_trust(&self) -> Option<uuid::Uuid> {
+        match self.rail_row() {
+            Some(RailRow::Session(s)) => s.on_trust_dialog().then_some(s.id),
+            _ => None,
+        }
+    }
+
     /// A page with no room for a preview beside its list goes to the trust
     /// question as it comes up under the cursor (T-2085), once: `tab` back
     /// stays back. Never under an open field or dialog; it goes once that
     /// closes.
     pub(crate) fn lead_to_trust(&mut self) {
-        let asked = match self.rail_row() {
-            Some(RailRow::Session(s)) if s.on_trust_dialog() => Some(s.id),
-            _ => None,
-        };
-        let Some(session) = asked else {
+        let Some(session) = self.rail_trust() else {
             let stands = |id| self.board.session(id).is_some_and(|s| s.on_trust_dialog());
             self.trust_led = self.trust_led.filter(|id| stands(*id));
             return;
@@ -11540,7 +11546,7 @@ impl App {
         if let Some(row) = self.trust_row(key) {
             return Some(match (split, row) {
                 // Beside the card's `w confirm`, whole on a 120-column board.
-                (true, "trust repository?") => "trust repo?".into(),
+                (true, REPOSITORY_TRUST_ROW) => "trust repo?".into(),
                 (true, _) => row.into(),
                 _ => row.replace('\n', " ∙ "),
             });
@@ -23257,10 +23263,7 @@ impl App {
         self.set_screen(Screen::Ticket { ticket, rail_idx: home });
         // Zero is no frame drawn yet.
         let width = self.crown_card.width.get();
-        let asks = match self.rail_row() {
-            Some(RailRow::Session(s)) => s.on_trust_dialog().then_some(s.id),
-            _ => None,
-        };
+        let asks = self.rail_trust();
         let starts = matches!(self.rail_row(), Some(RailRow::NewAgent)) && self.start_here(ticket);
         if arrives && width > 0 && crate::ui::page_is_narrow(width) && (starts || asks.is_some()) {
             self.full_page.on = Some(ticket);

@@ -46,6 +46,9 @@ const WORDS_CONFIRM_MS: u64 = 25_000;
 
 const STILL_SHOWN: &str = "prompt_still_shown";
 
+/// The state of an agent that stands at a permission.
+const AT_PERMISSION: SessionState = SessionState::RequiresAction { reason: Reason::Permission };
+
 /// The permission prompt an agent the crown started stands at.
 pub(super) struct StandingPermission {
     /// What names it, where the board can tell which prompt it is.
@@ -100,8 +103,7 @@ impl Daemon {
     /// Codex pane, so never on the tick.
     pub(super) fn standing_permission(&self, id: uuid::Uuid) -> Option<StandingPermission> {
         let rec = self.board.session(id)?;
-        let stopped = SessionState::RequiresAction { reason: Reason::Permission };
-        if rec.started_by.is_none() || !rec.kind.is_agent() || rec.state != stopped {
+        if rec.started_by.is_none() || !rec.kind.is_agent() || rec.state != AT_PERMISSION {
             return None;
         }
         let call = self.permission_call(id);
@@ -205,14 +207,13 @@ impl Daemon {
         }
         // Last, and nothing between it and the denial: the prompt now
         // standing is the one the crown read.
-        let standing = self.standing_permission(id).and_then(|p| p.handle);
-        if standing.is_none() {
+        let Some(standing) = self.standing_permission(id).and_then(|p| p.handle) else {
             return Err(format!(
                 "the board cannot tell which permission prompt {who} shows, so only its pane \
                  answers it"
             ));
-        }
-        if standing.as_deref() != Some(handle.as_str()) {
+        };
+        if standing != *handle {
             return Err("permission changed; read get_ticket again".into());
         }
         let step = if kind == SessionKind::Claude {
@@ -372,10 +373,9 @@ impl Daemon {
                 None
             }
             Step::Told => {
-                let stopped = SessionState::RequiresAction { reason: Reason::Permission };
                 // The wait went with the denial: one there now is the next
                 // permission, asked before the first settled away.
-                if rec.state != stopped || self.permission_call(id).is_some() {
+                if rec.state != AT_PERMISSION || self.permission_call(id).is_some() {
                     return Some(("redirected", None));
                 }
                 (waited >= DENY_CONFIRM_MS).then_some(("input_sent", None))
@@ -463,9 +463,7 @@ impl Daemon {
         self.feed.board_outcome("agent", "deny_permission", Some(seat.ticket), status);
         let by = self.board.ticket(crown).map(|t| t.short_key.clone()).unwrap_or_default();
         let said = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        let shown = mesimon_core::text::cap_bytes(&said, 160);
-        let tail = if shown.len() < said.len() { "…" } else { "" };
-        let line = format!("permission denied by {by}: {shown}{tail}");
+        let line = format!("permission denied by {by}: {}", capped(said, 160));
         // A prompt that stands was denied by nobody.
         if status != "unknown" && reason.as_deref() != Some(STILL_SHOWN) {
             if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
@@ -493,8 +491,8 @@ impl Daemon {
     /// the person answered it, and it left nothing to read. The news it was
     /// folded over is said instead.
     pub(super) fn drop_passed_permissions(&mut self) -> bool {
-        let stopped = SessionState::RequiresAction { reason: Reason::Permission };
-        let stands = |seat: SeatKey| self.board.seat(seat).is_some_and(|s| s.state == stopped);
+        let stands =
+            |seat: SeatKey| self.board.seat(seat).is_some_and(|s| s.state == AT_PERMISSION);
         // Asked before it is written: a `&mut` marks the ledger (T-839).
         let passed =
             |w: &CrownWake| w.cause == crownwake::WakeCause::Permission && !stands(w.worker);
@@ -515,9 +513,8 @@ impl Daemon {
     /// attention settle, and a person's answer can uncover the next call's.
     /// Heard by the provider's own id of the call, so a redraw is not news.
     pub(super) fn hear_permissions(&mut self) -> bool {
-        let stopped = SessionState::RequiresAction { reason: Reason::Permission };
         let standing: Vec<(uuid::Uuid, SeatKey, SessionKind)> = (self.board.sessions.iter())
-            .filter(|s| s.started_by.is_some() && s.state == stopped)
+            .filter(|s| s.started_by.is_some() && s.state == AT_PERMISSION)
             .map(|s| (s.id, s.seat_key(), s.kind))
             .collect();
         self.permissions_told.retain(|id, _| standing.iter().any(|(s, ..)| s == id));
@@ -526,7 +523,7 @@ impl Daemon {
             let Some((request, ..)) = self.permission_call(id) else { continue };
             let told = self.permissions_told.insert(id, request.clone());
             if told.is_some_and(|told| told != request) {
-                if let Some(cause) = crownwake::stop_cause(kind, &stopped) {
+                if let Some(cause) = crownwake::stop_cause(kind, &AT_PERMISSION) {
                     self.note_crown_wake(seat, cause, None, None);
                     woke = true;
                 }
@@ -549,8 +546,12 @@ fn handle_of(session: uuid::Uuid, request: &str, since: Option<u64>, shown: &str
 }
 
 fn bounded(s: &str) -> String {
-    let s = mesimon_core::text::scrub_lines(s);
-    let head = mesimon_core::text::cap_bytes(&s, FIELD_MAX_BYTES);
+    capped(mesimon_core::text::scrub_lines(s), FIELD_MAX_BYTES)
+}
+
+/// The first `max` bytes of `s`, marked `…` where there was more.
+fn capped(s: String, max: usize) -> String {
+    let head = mesimon_core::text::cap_bytes(&s, max);
     if head.len() < s.len() {
         format!("{head}…")
     } else {

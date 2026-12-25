@@ -3133,16 +3133,15 @@ pub(super) fn quiet_words(rec: &mesimon_core::board::SessionRecord) -> (String, 
         // The folder trust dialog (T-844) comes before the session and the
         // board can press its Yes: the clause says so, and the key beside
         // the rail says how.
-        SessionState::RequiresAction { reason: Reason::Trust } if rec.on_repository_trust() => (
-            rec.detail.clone().unwrap_or_else(|| word.to_lowercase()),
-            vec!["it cannot start until the repository is trusted ∙ accept it here or in its pane"
-                .into()],
-        ),
-        SessionState::RequiresAction { reason: Reason::Trust } => (
-            rec.detail.clone().unwrap_or_else(|| word.to_lowercase()),
-            vec!["it cannot start until the folder is trusted ∙ accept it here or in its pane"
-                .into()],
-        ),
+        SessionState::RequiresAction { reason: Reason::Trust } => {
+            let what = if rec.on_repository_trust() { "repository" } else { "folder" };
+            (
+                rec.detail.clone().unwrap_or_else(|| word.to_lowercase()),
+                vec![format!(
+                    "it cannot start until the {what} is trusted ∙ accept it here or in its pane"
+                )],
+            )
+        }
         SessionState::RequiresAction { .. } => (
             // The rail's own fallback for a question nothing recorded, not a
             // Debug-printed enum: one vocabulary, and this is not its home.
@@ -3301,9 +3300,11 @@ fn start_here_rows(
     );
     if presses {
         // The board's own first words go only to a crown nobody has written on.
-        let greets = app.board.ticket(ticket).is_some_and(|t| t.wants_greeting());
-        let hello =
-            if greets { "it says hello and asks what you want" } else { START_PRESSES[0].1 };
+        let hello = if app.greets_on_start(ticket) {
+            "it says hello and asks what you want"
+        } else {
+            START_PRESSES[0].1
+        };
         lines.push(Line::default());
         lines.extend(press_rows(
             app,

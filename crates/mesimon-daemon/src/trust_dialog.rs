@@ -263,7 +263,7 @@ pub fn codex(lines: &[&str]) -> Option<Dialog> {
     let heading = lines.iter().position(|l| l.trim_start().starts_with(CODEX_HEADING))?;
     let (yes_first, selected) = rows(lines, CODEX_YES, CODEX_NO)?;
     let over = &lines[..heading];
-    let root = over.iter().rposition(|l| l.trim().ends_with("repository root:"));
+    let root = over.iter().rposition(|l| codex_root_follows(l));
     let folder = root
         .or_else(|| over.iter().rposition(|l| l.trim() == "Folder access"))
         .and_then(|at| path_on(&over[at + 1..], &["Note:"]));
@@ -272,7 +272,12 @@ pub fn codex(lines: &[&str]) -> Option<Dialog> {
 
 /// Whether Codex's dialog says its answer covers the whole repository.
 pub fn codex_names_repository(lines: &[&str]) -> bool {
-    lines.iter().any(|l| l.trim().ends_with("repository root:"))
+    lines.iter().any(|l| codex_root_follows(l))
+}
+
+/// The row over the repository root in Codex's dialog.
+fn codex_root_follows(line: &str) -> bool {
+    line.trim().ends_with("repository root:")
 }
 
 /// Only the local board can opt into the hook step. Keep it out of
