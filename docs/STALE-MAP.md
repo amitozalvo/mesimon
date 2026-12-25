@@ -72088,3 +72088,27 @@ passed, and beta.24's wrapped refusal gave the crown its rules. Rig MR1 failed o
 the refusal and left it in its pane. The words now say the board does not tell the person, and it
 passed. Codex `mcp-handover` has the new probe and was not run live. The full workspace suite is
 owed after merge (`server.rs`).
+
+## A phone button that would refuse a press says so (T-2091, 2026-12-26)
+
+Back on a hand's Reply sometimes did nothing on a slow phone. The press guard (T-1970) refused it,
+rightly, while Back looked ready.
+
+**Cause.** `gone` refuses a press for 500 ms where something just left, but `data-wait` followed only
+a control's own seat. A control that rides a scroll keeps its seat. So when the conversation moved
+Back under Jump to latest, which hides over a hand's control (T-1888), Back was refused with nothing
+to show it. Speed only decided how often: scrolling any hand's button under the pill did it.
+
+**What changed.** `look` in `web/mesophon/app.js` asks of every control in sight what `allowed` asks
+at the press (`leftAt`, one function for both). If something left a spot the control now has, it
+wears `data-wait` until that spot's 500 ms are over. What is refused, and for how long, is as before.
+A control only partly on such a spot waits as a whole.
+
+**Proof.** The guard's fake page in `state.test.js` replays it. `pillOverWalk` in `ux.test.js` scrolls
+Send under the pill, wants the wait worn, and presses the moment it ends; its fixed 510 ms sleep had
+covered this. Without the fix that check fails at any CPU speed.
+
+**Refuted.** (1) *`popstate`, `history.back()` or the field's blur*: the hand's Back uses none of
+them, and the click arrived and was cancelled by the guard. (2) *A longer wait in the test*: the
+person has no such wait. (3) *Letting the press through*: the second tap of a double tap on Jump to
+latest would go Back.

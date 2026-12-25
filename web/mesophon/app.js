@@ -128,7 +128,8 @@ navigator.serviceWorker?.register("./sw.js").catch(() => {});
 // control, in the same place and in sight, as it was 500 ms earlier, or
 // unchanged since the page's first draw. One record per control says when
 // it last took its seat (`sameSeat`); `gone` keeps for 500 ms the boxes
-// that left the glass, so what they uncover waits too. Nothing here knows
+// that left the glass, so what they uncover waits too, and so does what
+// scrolls onto their spot (T-2091). Nothing here knows
 // why a control changed: it appeared, moved, was replaced, or came with a
 // cached board's live one. A waiting control wears `data-wait`.
 //
@@ -180,7 +181,8 @@ function guardPresses(win) {
   const doc = win.document, clock = () => win.performance.now();
   // Every control: its seat, since when, the part of its box in sight
   // (`box`), that box cut into parts with who owns each (`parts`), and what
-  // was found over it (`covers`).
+  // was found over it (`covers`). `vacated` is when something last left a spot
+  // it now has.
   const recs = new Map(), ranges = new WeakMap(), waiting = new Set();
   let gone = [], drawn = false, raf = 0, sweeper = 0, idle = 0, dirtyAt, press = null;
   let ox = 0, oy = 0;
@@ -199,7 +201,7 @@ function guardPresses(win) {
     win.clearTimeout(sweeper);
     let next = Infinity;
     for (const node of waiting) {
-      const left = (recs.get(node)?.since ?? -Infinity) + TAP_WAIT_MS - clock();
+      const rec = recs.get(node), left = (rec ? Math.max(rec.since, rec.vacated) : -Infinity) + TAP_WAIT_MS - clock();
       if (left > 0) next = Math.min(next, left);
       else {
         node.removeAttribute("data-wait");
@@ -207,6 +209,16 @@ function guardPresses(win) {
       }
     }
     if (waiting.size) sweeper = win.setTimeout(sweep, Math.ceil(next));
+  }
+
+  // What left this spot uncovered the control unless it is part of it, is
+  // around it, or still lies under it. `x` and `y` are on the glass.
+  function leftAt(control, x, y) {
+    const here = gone.filter((g) => g.l <= x && x < g.r && g.t <= y && y < g.b);
+    if (!here.length) return here;
+    const stack = doc.elementsFromPoint(x + ox, y + oy), top = stack.findIndex((el) => controlOf(el) === control);
+    const under = new Set(top < 0 ? [] : stack.slice(top + 1));
+    return here.filter(({ node }) => node !== control && !node.contains(control) && !control.contains(node) && !under.has(node));
   }
 
   function look(stamp = clock()) {
@@ -273,7 +285,7 @@ function guardPresses(win) {
       if (kept) rec.seat = kept;
       else {
         if (rec) leave(node, rec);
-        else recs.set(node, (rec = { parts: [], covers: new Map() }));
+        else recs.set(node, (rec = { parts: [], covers: new Map(), vacated: -Infinity }));
         rec.seat = seat;
         rec.parts = [];
         reseat(node, rec);
@@ -309,6 +321,18 @@ function guardPresses(win) {
     }
     const at = clock();
     gone = gone.filter((g) => at - g.at < TAP_WAIT_MS);
+    // A control that rode a scroll keeps its seat, yet a press on it is refused
+    // where something else just was (`allowed`), so it wears the wait too: Back
+    // came to rest where Jump to latest had hidden, and looked ready (T-2091).
+    for (const [node, rec] of recs) {
+      let vacated = -Infinity;
+      for (const part of rec.parts) if (part.mine) for (const g of gone) {
+        const both = meet(part, g);
+        if (both) for (const left of leftAt(node, (both.l + both.r) / 2, (both.t + both.b) / 2)) vacated = Math.max(vacated, left.at);
+      }
+      if (vacated > Math.max(rec.since, rec.vacated) || (vacated > rec.since && !waiting.has(node))) fresh.add(node);
+      rec.vacated = vacated;
+    }
     // A control in sight wears the wait, and its fade starts over with it
     // (style.css, `tap-ready`).
     for (const node of fresh) if (node.matches(VIEW) || !recs.get(node).parts.some((part) => part.mine)) fresh.delete(node);
@@ -356,12 +380,8 @@ function guardPresses(win) {
     if (control.matches(VIEW)) return true;
     const rec = recs.get(control);
     if (!rec) return false;
-    // What left this spot uncovered the control unless it is part of it, is
-    // around it, or still lies under it.
-    const stack = doc.elementsFromPoint(x, y), top = stack.findIndex((el) => controlOf(el) === control);
-    const under = new Set(top < 0 ? [] : stack.slice(top + 1));
-    const left = gone.filter(({ node }) => node !== control && !node.contains(control) && !control.contains(node) && !under.has(node));
-    return pressAllowed(rec.since, left, { x: x - ox, y: y - oy }, at);
+    const point = { x: x - ox, y: y - oy };
+    return pressAllowed(rec.since, leftAt(control, point.x, point.y), point, at);
   }
 
   // What a press covers: the point, and for a touch its contact's corners and

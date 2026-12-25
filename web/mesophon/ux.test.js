@@ -17412,12 +17412,20 @@ async function pillOverWalk(context, size) {
     await page.evaluate(() => document.activeElement?.blur());
     await sendAt(140, "Send above the strip");
     assert(await pillShown(), "the pill shows with no control in its strip");
+    const ready = () => until(page, () => document.querySelector('#chat [data-hand="lane"] [data-press="send"]')?.hasAttribute("data-wait") === false);
+    await ready();
+    await send.evaluate((el) => {
+      window.sendWaits = 0;
+      new MutationObserver(() => { if (el.hasAttribute("data-wait")) window.sendWaits++; }).observe(el, { attributeFilter: ["data-wait"] });
+    });
     await sendAt(12, "Send in the strip");
     assert(!(await pillShown()), "the pill hides over Send");
     assert(!(await fade()), "no fade where the pill hides over a hand's control");
     assert.equal(await hit(await centre(send)), sendName, "Send in the strip is Send's");
-    // The pill left this spot: what it uncovered sits out its 500 ms.
-    await page.waitForTimeout(510);
+    // The pill left this spot, so a press here is refused for 500 ms. Send
+    // says so while it lasts, and acts as soon as it looks ready (T-2091).
+    await until(page, () => window.sendWaits > 0, undefined, 3000);
+    await ready();
     assert.equal(await tapAt(await centre(send)), sendName, "a tap on Send in the strip is Send's");
     await page.screenshot({ path: path.join(output, size + "-pill-over-send.png"), animations: "disabled" });
     await tapAt(await centre(note));

@@ -10649,6 +10649,55 @@ test("a control rides the person's scroll and slides from under a cover that sta
   assert.equal(h.tap(...h.at(below)), below);
 });
 
+test("a control that scrolls onto a spot something just left wears the wait it is refused for (T-2091)", () => {
+  const h = makeGuardHarness();
+  const list = h.el({ control: false, rect: seatBox(0, 100, 320, 273), overflow: "auto", scrollHeight: 1805 });
+  const back = h.el({ press: "back", actsOn: '["hand","A","h-step",1]', parent: list, rect: seatBox(206, 229, 72, 44) });
+  const more = h.el({ press: "more", actsOn: '["hand","A","h-step",1]', parent: list, rect: seatBox(20, 229, 72, 44) });
+  const jump = h.el({ id: "latest", rect: seatBox(190, 331, 106, 44) });
+  h.firstDraw();
+  const scroll = (by) => {
+    list.scrollTop += by;
+    for (const node of [back, more]) node.rect = seatBox(node.rect.left, node.rect.top - by, 72, 44);
+  };
+
+  // The chat is put back 88 px: Back comes under Jump to latest, which hides over a hand's control.
+  h.advance(1000);
+  scroll(-88);
+  jump.hidden = true;
+  h.mutate();
+  h.advance(1016);
+  assert.equal(back.hasAttribute("data-wait"), true, "Back is refused here, so it wears the wait");
+  assert.equal(more.hasAttribute("data-wait"), false, "a neighbour on a spot nothing left does not");
+  h.advance(1200);
+  assert.equal(h.tap(...h.at(back)), null, "a second press meant for Jump to latest does not go Back");
+  assert.equal(h.tap(...h.at(more)), more);
+  h.mutate();
+  h.advance(1499);
+  assert.equal(back.hasAttribute("data-wait"), true, "a look between does not end it early");
+  assert.equal(h.tap(...h.at(back)), null);
+  h.advance(1500);
+  assert.equal(back.hasAttribute("data-wait"), false, "nor start it over");
+  assert.equal(h.tap(...h.at(back)), back, "ready to look at is ready to press");
+
+  // Scrolled clear of the spot while waiting: ready at the next look.
+  h.advance(3000);
+  jump.hidden = false;
+  scroll(88);
+  h.mutate();
+  h.advance(4000);
+  scroll(-88);
+  jump.hidden = true;
+  h.mutate();
+  h.advance(4016);
+  assert.equal(back.hasAttribute("data-wait"), true);
+  scroll(88);
+  h.mutate();
+  h.advance(4050);
+  assert.equal(back.hasAttribute("data-wait"), false);
+  assert.equal(h.tap(...h.at(back)), back);
+});
+
 test("an Inbox card is pressed through the card its open button is stretched over (T-1939)", () => {
   const h = makeGuardHarness();
   const article = h.el({ control: false, rect: seatBox(22, 100, 349, 310) });
