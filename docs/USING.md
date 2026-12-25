@@ -69,7 +69,8 @@ mesimon` builds it from source (Rust 1.88+).
 **A board tells you.** Every half hour it asks the releases repo whether a newer version is out,
 and when there is one the header says so: `◦ v0.1.0-beta.29 available (esc)`. Esc opens the menu,
 `Install v0.1.0-beta.29` downloads it and checks it against the published checksum, and then the
-offer becomes the one below — nothing restarts until you press `U`.
+offer becomes the one below — nothing restarts until you press `U`. Until then your agents keep
+their board tools; only one the running version does not have yet is refused, and says so.
 
 Nothing about that is automatic except the question. mesimon never installs a version you did not
 ask for, and never restarts a board you did not tell it to.

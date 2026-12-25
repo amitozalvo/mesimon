@@ -4732,7 +4732,13 @@ fn client_loop(stream: UnixStream, tx: Sender<Msg>, diff_ctx: Arc<DiffCtx>) {
                     tx.send(Msg::Request(env, request.mcp_protocol, rtx, writer.clone())).ok()?;
                     Some(rrx)
                 };
+                let dropped = matches!(env.principal, Principal::Agent { .. })
+                    .then(|| mcpcompat::dropped(&line, &env.command))
+                    .flatten();
                 match env.command {
+                    // Before dispatch: a newer shim's argument this build does
+                    // not know is refused by name, never ignored (T-1889).
+                    _ if dropped.is_some() => dropped.expect("just read"),
                     // Read-only diff service: answered here, never forwarded —
                     // a slow git must not stall the single writer (M4b).
                     Command::DiffList { .. } | Command::DiffFile { .. } => {

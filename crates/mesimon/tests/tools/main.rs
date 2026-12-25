@@ -24,6 +24,7 @@ mod phase1_contract_e2e;
 mod phase2_answers_e2e;
 mod proposal_e2e;
 mod raise_hand_e2e;
+mod skew_e2e;
 mod tags_e2e;
 mod ticket_create_e2e;
 mod told_hand_e2e;

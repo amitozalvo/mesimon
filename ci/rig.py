@@ -5939,7 +5939,7 @@ responses = [{{kind = "answer", text = "{choice}", note = "{extra}", revision = 
                     message = response.get("message", "")
                     check(c, receipt["unchanged"] and response.get("resp") == "err"
                           and "not applied" in message and "raise_hand" in message
-                          and "Pressing U on the board hands over the daemon" in message
+                          and "`only_if`" in message and "U on the board" in message
                           and "sleep" not in message.lower(), str(response))
                 except (OSError, KeyError, ValueError) as error:
                     check(c, False, str(error))

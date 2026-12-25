@@ -21,6 +21,20 @@ here.**
 4. The sender: a `Verb` in the TUI (next recipe) or a tool in `mesimon/src/mcp.rs`.
 5. An e2e if it touches a pane or the disk.
 
+**An agent command's field, or a field of its answer** (T-1889): an install replaces the binary
+under a running daemon, so a shim meets a daemon older and newer than itself. The rule is on
+`MCP_PROTOCOL` (`core/src/command.rs`), the floor `v0.1.0-beta.24`.
+1. A request field whose loss would change what the request does goes in a **command of its own**
+   (`AgentRevisePlan`, `AgentHandDetail`): beta.24 to beta.32 drop a field they do not know and run
+   the rest. `core/src/command/frozen_fields.rs` turns red on a field added to a command they have:
+   list it in `LOSSY` with its reason only if the loss is harmless. No field ever leaves a command.
+2. A later daemon refuses an unknown field by name (`daemon/src/server/mcpcompat.rs::dropped`). A
+   field that is left out when it is `false` or `[]` joins `LEFT_OUT_AT_DEFAULT` there.
+3. An answer gains only fields with `#[serde(default)]`, and loses or retypes none. A new answer
+   variant or a shortened answer raises `MCP_PROTOCOL`, keeps the old shape for a lower number
+   (`mcpcompat::wire_reply`, `handle_agent_for_reader`), and adds
+   `crates/mesimon/testdata/mcp_replies/<n>.jsonl`, captured from a daemon.
+
 **An MCP tool** (T-1573 named the places): the `tools()` entry (lint-clean, inside
 `MAX_TOOL_BYTES`), a `ToolCall` variant and its `parse_tool_call` arm, `agent_allows`,
 `tier_needed_by` and `tier_needed_by_tool`, and the registry tests (`tool_catalog_names_and_order`'s

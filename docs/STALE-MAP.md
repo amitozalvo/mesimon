@@ -72044,3 +72044,47 @@ a 1M model reads as 1M, and Opus 5.6 and Sonnet 5.6 do.
   by headless Chromium (`4g`, `3g`) and WebKit (`4g`), each equal to the file on disk.
 - **Known, not the shaper's.** `replay.mjs` never gets past pairing: `probe.js` calls
   `addEventListener` on `ux.test.js`'s fixture socket, which has none.
+## Agents keep their board tools when the binary is replaced under a daemon (T-1889, 2026-12-26)
+
+On 17 Dec a merge raised `MCP_PROTOCOL` and the rebuild replaced the binary under a running daemon.
+Every per-call shim was refused all but `raise_hand` for 14 minutes, until the daemon restarted.
+The number says what a reader can decode, so refusing a NEWER reader guarded nothing. Supersedes
+T-1525's handover refusal. The person's two decisions: an older daemon serves newer sessions, and
+only the person restarts it.
+
+- **Daemon** (`mcpcompat::prepare`): any protocol from 1 up is admitted, a newer one answered in the
+  newest shape this build has. Protocol 0 is as before.
+- **Unknown arguments are refused by name** (`mcpcompat::dropped`, called in `client_loop` before
+  dispatch). Serde drops a field it does not know and runs the rest, which the old refusal hid. The
+  raw `command` is compared with the decoded one written back, nested objects too. A raise and the
+  mod's bridge are exempt.
+- **Daemons already out there** (`oneshot::step_down`): on beta.24 to beta.32's exact refusal the
+  shim asks again a number lower, down to the daemon's own. That refusal is before dispatch, so the
+  request runs once. beta.24 wraps it in the crown's rules and counts them told; the shim carries
+  them onto the answer.
+- **`bad envelope:` reads as plain words** in the shim. The phone's Restart is named only to a build
+  from beta.30 (T-1994), read by the agent's own `list_board` at protocol 0, which leaves a crown's
+  rules untold. beta.29 and beta.30 have the same commands, so nothing in the error tells them apart.
+- **The rule** is on `MCP_PROTOCOL`, the floor `v0.1.0-beta.24` with it.
+  `command/frozen_fields.rs` holds today's requests against `testdata/agent_fields.tsv` (what beta.24
+  to beta.32 read) and lists beta.24's losses, a typed ask and a withdrawal's guards.
+  `mesimon/testdata/mcp_replies/<n>.jsonl` are real daemons' answers, one file owed per number.
+
+**Refuted.** *Resending flat at protocol 1:* beta.29 to beta.32 would lose a note's `rev`, the
+compact crown read and `ask_board`'s `unknown`. *`deny_unknown_fields`:* it does not go with the
+flattened `HandEdit` and `WireRequest`. *A list of commands safe across a raise:* kept by hand, and a
+forgotten entry is the incident again. *Pinning a session to its first binary:* copies of old
+binaries on disk, and a woken session is refused all the same. *A daemon that restarts itself when
+idle:* new code nobody asked it to run.
+
+**Limit.** beta.23 and before tell a newer reader to sleep and wake, which does not help. When
+beta.24 refuses the request itself after the step-down, the shim shows the error without the rules
+it carried, as it always has for that release; a full `get_ticket` has them.
+
+**Tests.** `skew_e2e` (the file replaced under a real daemon, and a refusing daemon, a line proxy
+playing the other build) and `mcp_e2e` on both roads. Live, on throwaway daemons from the released
+beta.24 and beta.32 binaries, both roads, with this shim and with one built at protocol 7: all
+passed, and beta.24's wrapped refusal gave the crown its rules. Rig MR1 failed once: the worker read
+the refusal and left it in its pane. The words now say the board does not tell the person, and it
+passed. Codex `mcp-handover` has the new probe and was not run live. The full workspace suite is
+owed after merge (`server.rs`).

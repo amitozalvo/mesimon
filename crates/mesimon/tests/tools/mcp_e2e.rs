@@ -30,11 +30,18 @@ fn compatibility_call(
     command: Command,
     protocol: Option<u32>,
 ) -> Value {
-    let mut wire = serde_json::to_value(mesimon_core::command::Envelope {
-        principal: Principal::Agent { session },
-        command,
-    })
-    .unwrap();
+    compatibility_send(c, session, serde_json::to_value(command).unwrap(), protocol)
+}
+
+/// [`compatibility_call`], the command as another build spells it.
+fn compatibility_send(
+    c: &mut TestClient,
+    session: uuid::Uuid,
+    command: Value,
+    protocol: Option<u32>,
+) -> Value {
+    let principal = serde_json::to_value(Principal::Agent { session }).unwrap();
+    let mut wire = json!({ "principal": principal, "command": command });
     if let Some(protocol) = protocol {
         wire["mcp_protocol"] = json!(protocol);
     }
@@ -159,8 +166,11 @@ fn old_mcp_receipts_remain_readable_and_incompatible_writes_do_not_happen() {
             assert_eq!(ticket.get(field).is_some(), protocol < 6, "protocol {protocol} {field}");
         }
     }
-    let future = compatibility_call(&mut c, sid, Command::AgentGetTicket { full: false }, Some(7));
-    assert_eq!(future["resp"], "err");
+    // A reader newer than the daemon (T-1889) gets the newest shape it has.
+    let newer = Some(mesimon_core::command::MCP_PROTOCOL + 1);
+    let future = compatibility_call(&mut c, sid, Command::AgentGetTicket { full: false }, newer);
+    assert_eq!(future["inner"]["resp"], "agent_ticket", "{future}");
+    assert!(future["inner"]["ticket"].get("allowed_tags").is_none(), "{future}");
 
     // Own-ticket writes from an older shim still get the plain receipt.
     let p4 = compatibility_call(
@@ -181,23 +191,24 @@ fn old_mcp_receipts_remain_readable_and_incompatible_writes_do_not_happen() {
     assert_eq!(p5["inner"]["resp"], "agent_note_written");
     assert!(p5["inner"]["rev"].is_string() && p5["inner"].get("seen").is_none());
 
-    // With a contract the daemon cannot speak, the same authorized write
-    // is refused before dispatch, not after its result becomes unreadable.
-    let newer = Some(mesimon_core::command::MCP_PROTOCOL + 1);
-    let refused = compatibility_call(
+    // An argument a newer shim has and this daemon does not is refused by
+    // name before dispatch, where serde alone would drop it and rename.
+    let refused = compatibility_send(
         &mut c,
         sid,
-        Command::AgentRenameTicket {
-            key: key.clone(),
-            title: "must not happen".into(),
-            seen: Some(renamed["ticket"]["seen"].as_str().unwrap().into()),
-        },
+        json!({
+            "cmd": "agent_rename_ticket",
+            "key": key,
+            "title": "must not happen",
+            "seen": renamed["ticket"]["seen"],
+            "only_if": "still open",
+        }),
         newer,
     );
     let LegacyResponse::Err { message } = legacy(&refused) else { panic!("{refused}") };
     assert!(message.contains("daemon is older than this session's Mesimon binary"));
-    assert!(message.contains("not applied"));
-    assert!(message.contains("Pressing U on the board hands over the daemon"));
+    assert!(message.contains("`only_if`") && message.contains("not applied"));
+    assert!(message.contains("U on the board"));
     assert!(message.contains("raise_hand"));
     assert!(!message.to_lowercase().contains("sleep"));
     assert_eq!(c.board().ticket(other).unwrap().title, "legacy rename");

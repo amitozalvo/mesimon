@@ -2533,7 +2533,7 @@ def adapter(base):
             message = probe(str(self.runtime / "orch.sock"), ticket["id"], receipt_path)
             receipt = json.loads(receipt_path.read_text())
             if not receipt["unchanged"] or "not applied" not in message:
-                raise AssertionError("the newer MCP request must be refused before writing a note")
+                raise AssertionError("the newer request must be refused before writing a note")
             self.ask(sid, "The note helper returned this Mesimon error. Handle its result, "
                           f"then end your turn.\n\n{message}")
             _, final, _ = self.completed(sid, "")
@@ -2544,7 +2544,7 @@ def adapter(base):
                 raise AssertionError(f"the worker did not raise a hand asking for daemon handover with U: {reasons}")
             if final.get("notes", []) != ticket.get("notes", []):
                 raise AssertionError("the worker changed the ticket notes after the refusal")
-            self.mark(assertion="the worker raised a hand asking for U after the daemon refused the newer protocol",
+            self.mark(assertion="the worker raised a hand asking for U after the daemon refused the newer request",
                       reason=handover, passed=True)
 
         def run(self):

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """MR1: deliver the daemon's actual compatibility refusal to a real agent.
 
-The fixture advertises a newer reader while attempting one note write
-as this test's worker. It prints the unedited refusal and retains the wire
+The fixture stands for the next build's shim: a newer reader whose note write
+carries an argument this daemon does not know, sent as this test's worker. It prints the unedited refusal and retains the wire
 evidence. No production seam and no simulated error wording.
 """
 import json
@@ -21,7 +21,8 @@ def probe(sock_path, ticket, receipt):
             raise RuntimeError("expected exactly the test worker's session")
         request = {
             "principal": {"kind": "agent", "session": sessions[0]["id"]},
-            "command": {"cmd": "agent_write_note", "text": "MR1 must not be written"},
+            "command": {"cmd": "agent_write_note", "text": "MR1 must not be written",
+                        "only_if": "still open"},
             "mcp_protocol": 4294967295,
         }
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:

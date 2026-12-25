@@ -1,14 +1,74 @@
 //! MCP reader compatibility, before dispatch and at the response boundary.
 use super::*;
-use mesimon_core::command::MCP_PROTOCOL;
 
 const REFRESH: &str = "this session's Mesimon tools need refreshing after an update; \
     this request was not applied. Sleeping and waking this agent from its card reloads \
     its tools. raise_hand remains available to tell the person that this session needs \
     sleep and wake";
-const HANDOVER: &str = "The running Mesimon daemon is older than this session's Mesimon binary. \
-    This request was not applied. Pressing U on the board hands over the daemon to the newer binary. \
-    raise_hand remains available to tell the person that the daemon needs a handover.";
+/// What an agent reads of [`dropped`]: the key, and the person's two ways onto
+/// the newer binary. This daemon's phone has Restart (T-1994).
+fn dropped_words(key: &str) -> String {
+    format!(
+        "The running Mesimon daemon is older than this session's Mesimon binary and does not know \
+         `{key}` in this request. This request was not applied. Restarting onto the newer binary is \
+         the person's: U on the board, or Restart in Remote Control's Settings. The board does not \
+         tell the person of this refusal; raise_hand remains available to tell them that the daemon \
+         needs that restart."
+    )
+}
+
+/// Not judged here: what is no board tool, and a raise, which must reach the
+/// person from any reader. Its receipt has used the same shape since
+/// raise_hand was introduced.
+fn exempt(command: &Command) -> bool {
+    !mcp::agent_allows(command)
+        || matches!(
+            command,
+            Command::ModNext { .. }
+                | Command::ModPing { .. }
+                | Command::AgentRaiseHand { .. }
+                | Command::AgentHand { id: None, .. }
+                | Command::AgentHandDetail { id: None, .. }
+        )
+}
+
+/// The refusal for an agent's request carrying a key this build dropped while
+/// decoding it (T-1889). Readers newer than this daemon are admitted, and
+/// serde ignores a field it does not know, so without this a newer tool's
+/// argument would vanish and the rest would run. `deny_unknown_fields` cannot
+/// say it: it does not go with the flattened `HandEdit` and envelope.
+pub(super) fn dropped(line: &str, command: &Command) -> Option<Response> {
+    if exempt(command) {
+        return None;
+    }
+    let raw: serde_json::Value = serde_json::from_str(line).ok()?;
+    let kept = serde_json::to_value(command).ok()?;
+    let key = dropped_key(raw.get("command")?, &kept)?;
+    Some(Response::Err { message: dropped_words(&key) })
+}
+
+/// The first key of `raw`, by its path, that `kept` lacks. A null says
+/// nothing was given, and the fields a command leaves out at their default
+/// are no loss at it.
+fn dropped_key(raw: &serde_json::Value, kept: &serde_json::Value) -> Option<String> {
+    use serde_json::Value;
+    const LEFT_OUT_AT_DEFAULT: [&str; 3] = ["full", "plan", "options"];
+    match (raw, kept) {
+        (Value::Object(raw), Value::Object(kept)) => raw.iter().find_map(|(key, value)| {
+            let Some(kept) = kept.get(key) else {
+                let default = *value == Value::Bool(false) || *value == serde_json::json!([]);
+                let nothing =
+                    value.is_null() || (default && LEFT_OUT_AT_DEFAULT.contains(&key.as_str()));
+                return (!nothing).then(|| key.chars().take(64).collect());
+            };
+            dropped_key(value, kept).map(|inner| format!("{key}.{inner}"))
+        }),
+        (Value::Array(raw), Value::Array(kept)) => {
+            raw.iter().zip(kept).find_map(|(raw, kept)| dropped_key(raw, kept))
+        }
+        _ => None,
+    }
+}
 
 /// A reader contract is not a permission: the ordinary agent allowlist,
 /// session binding and authorization still judge every admitted command.
@@ -18,23 +78,14 @@ fn prepare(protocol: u32, command: &mut Command) -> Result<(), &'static str> {
     if matches!(command, Command::AgentReadShell { .. } | Command::AgentRequestCloseShell { .. }) {
         return Err(mcp::SHELL_TOOLS_RETIRED);
     }
-    if !mcp::agent_allows(command)
-        || matches!(command, Command::ModNext { .. } | Command::ModPing { .. })
-    {
-        return Ok(());
-    }
-    // A mismatched reader must still be able to reach the person. Its
-    // receipt has used the same shape since raise_hand was introduced.
-    if matches!(
-        command,
-        Command::AgentRaiseHand { .. }
-            | Command::AgentHand { id: None, .. }
-            | Command::AgentHandDetail { id: None, .. }
-    ) {
+    if exempt(command) {
         return Ok(());
     }
     match protocol {
-        1..=MCP_PROTOCOL => Ok(()),
+        // A reader newer than this daemon too (T-1889): it reads every answer
+        // an older daemon gives (the rule on `MCP_PROTOCOL`), and is answered
+        // in the newest shape this one knows.
+        1.. => Ok(()),
         0 => match command {
             Command::AgentGetTicket { full } => {
                 *full = true;
@@ -69,8 +120,6 @@ fn prepare(protocol: u32, command: &mut Command) -> Result<(), &'static str> {
             | Command::AgentTagTicket { .. } => Ok(()),
             _ => Err(REFRESH),
         },
-        newer if newer > MCP_PROTOCOL => Err(HANDOVER),
-        _ => Err(REFRESH),
     }
 }
 
@@ -137,6 +186,7 @@ pub(super) fn wire_reply(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mesimon_core::command::MCP_PROTOCOL;
 
     #[test]
     fn a_legacy_reader_gets_full_reads_and_new_commands_stop_before_dispatch() {
@@ -205,15 +255,85 @@ mod tests {
     }
 
     #[test]
-    fn a_newer_reader_is_told_the_daemon_needs_a_handover() {
-        let mut read = Command::AgentGetTicket { full: false };
-        let refusal = prepare(MCP_PROTOCOL + 1, &mut read).unwrap_err();
-        assert_eq!(refusal, HANDOVER);
-        assert!(refusal.contains("daemon is older than this session's Mesimon binary"));
-        assert!(refusal.contains("not applied"));
-        assert!(refusal.contains("Pressing U on the board hands over the daemon"));
-        assert!(refusal.contains("raise_hand"));
-        assert!(!refusal.to_lowercase().contains("sleep"));
+    fn a_newer_reader_is_admitted() {
+        for protocol in [MCP_PROTOCOL + 1, u32::MAX] {
+            let mut read = Command::AgentGetTicket { full: false };
+            assert_eq!(prepare(protocol, &mut read), Ok(()));
+            assert!(matches!(read, Command::AgentGetTicket { full: false }), "read as sent");
+            let mut sample = Command::AgentSampleTicket { key: "T-1".into() };
+            assert_eq!(prepare(protocol, &mut sample), Ok(()));
+        }
+    }
+
+    /// One agent's line as a newer shim writes it, through the decode and
+    /// the fence as `client_loop` runs them.
+    fn fenced(command: serde_json::Value) -> Option<String> {
+        let line = serde_json::json!({
+            "principal": { "kind": "agent", "session": uuid::Uuid::nil() },
+            "command": command,
+            "mcp_protocol": MCP_PROTOCOL + 1,
+        })
+        .to_string();
+        let request: mesimon_core::command::WireRequest = serde_json::from_str(&line).unwrap();
+        match dropped(&line, &request.envelope.command)? {
+            Response::Err { message } => Some(message),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_key_the_decode_drops_refuses_the_request_by_name() {
+        use serde_json::json;
+        let ask = |extra: serde_json::Value| {
+            let mut c = json!({ "cmd": "agent_ask_ticket", "key": "T-1", "text": "x" });
+            c.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            c
+        };
+        for value in
+            [json!("x"), json!(true), json!(false), json!(0), json!(""), json!([]), json!({})]
+        {
+            let message = fenced(ask(json!({ "only_if": value }))).expect("refused");
+            assert!(message.contains("`only_if`"), "{message}");
+            assert!(message.contains("not applied") && message.contains("U on the board"));
+            assert!(message.contains("raise_hand") && !message.to_lowercase().contains("sleep"));
+            mesimon_core::mcp::lint_tool_text(&message).unwrap();
+        }
+        assert_eq!(fenced(ask(json!({ "only_if": null }))), None, "a null gives nothing");
+        // Inside a nested request too, and in a reworded or withdrawn hand.
+        let start = json!({ "start": { "text": "x", "only_if": true } });
+        let helper = json!({ "cmd": "agent_helper", "key": "T-1", "helper": "r", "act": start });
+        assert!(fenced(helper).unwrap().contains("`act.start.only_if`"));
+        for hand in [
+            json!({ "cmd": "agent_hand", "reason": "r", "id": "h", "revision": 1, "only_if": 1 }),
+            json!({ "cmd": "agent_lower_hand", "id": "h", "only_if": 1 }),
+        ] {
+            assert!(fenced(hand).unwrap().contains("`only_if`"));
+        }
+    }
+
+    #[test]
+    fn what_today_s_and_older_shims_send_passes_the_fence() {
+        use serde_json::json;
+        for command in [
+            json!({ "cmd": "agent_list_board" }),
+            // An older shim writes the defaults out.
+            json!({ "cmd": "agent_get_ticket", "full": false }),
+            json!({ "cmd": "agent_read_ticket", "key": "T-1", "full": false, "plan": false }),
+            json!({ "cmd": "agent_ask_ticket", "key": "T-1", "text": "x", "seen": null,
+                "plan": false, "deliver": "immediately", "expect_secs": null }),
+            // The flattened edit's keys are the command's own.
+            json!({ "cmd": "agent_hand", "reason": "r", "id": "h", "revision": 1,
+                "operation": uuid::Uuid::nil(),
+                "ask": { "kind": "step", "why": "w", "options": [] } }),
+            // A raise reaches the person whatever it carries.
+            json!({ "cmd": "agent_hand", "reason": "r", "only_if": true }),
+            json!({ "cmd": "agent_raise_hand", "reason": "r", "only_if": true }),
+            // A proposal's changes are kept as sent, and judged as proposals.
+            json!({ "cmd": "agent_propose_change", "reason": "r", "why": "",
+                "changes": [{ "anything": { "at": "all" } }] }),
+        ] {
+            assert_eq!(fenced(command.clone()), None, "{command}");
+        }
     }
 
     #[test]

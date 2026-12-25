@@ -43,6 +43,7 @@ use serde_json::{json, Value};
 /// Long enough that a writer thread busy with a provisioning burst still
 /// answers, short enough that a wedged daemon does not hold the agent's turn.
 const READ_TIMEOUT_SECS: u64 = 20;
+const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(READ_TIMEOUT_SECS);
 
 /// How long `answer_agent`'s receipt is waited for (T-569, T-571): it comes
 /// once the delivery settles, after the key walk (8 s for one question, up
@@ -303,6 +304,12 @@ fn tool_result(params: &Value, sock: &std::path::Path, session: uuid::Uuid) -> V
                 && message.contains("agent_hand_detail") =>
         {
             tool_error(OLDER_DAEMON_DETAIL)
+        }
+        // The line did not decode there, so nothing ran: a command, a value
+        // or a field from after that daemon (T-1889).
+        Ok(Response::Err { message }) if message.starts_with("bad envelope:") => {
+            let build = mesimon_daemon::oneshot::daemon_build(sock, env.principal, READ_TIMEOUT);
+            tool_error(&older_daemon(build.as_deref()))
         }
         Ok(Response::Note { text: body, meta }) if with_rev => {
             let rev = mesimon_core::board::note_revision(meta.rev, &body);
@@ -807,6 +814,35 @@ const OLDER_DAEMON_DETAIL: &str = "The running Mesimon daemon is older than this
     Mesimon binary and keeps no hand detail or command; no hand was raised. Pressing U on the \
     board hands over the daemon to the newer binary. raise_hand without detail and command \
     remains available.";
+
+/// What a request the daemon could not decode reads as. The phone's Restart
+/// is named only to a daemon whose build is known to have it.
+fn older_daemon(build: Option<&str>) -> String {
+    let phone = if build.is_some_and(phone_restarts) {
+        ", or Restart in Remote Control's Settings"
+    } else {
+        ""
+    };
+    format!(
+        "The running Mesimon daemon is older than this session's Mesimon binary and does not know \
+         this request, or a part of it. It was not applied; other tools still work. Restarting onto \
+         the newer binary is the person's: U on the board{phone}. The board does not tell the \
+         person of this refusal; raise_hand with a reason alone remains available to tell them \
+         that the daemon needs that restart."
+    )
+}
+
+/// Whether `build` ("0.1.0-beta.32 (62d04005, 2026-12-24)") restarts from the
+/// phone (T-1994): from 0.1.0-beta.30 on.
+fn phone_restarts(build: &str) -> bool {
+    let version = build.split([' ', '+']).next().unwrap_or_default();
+    match version.strip_prefix("0.1.0-beta.") {
+        Some(beta) => {
+            beta.split('.').next().and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| n >= 30)
+        }
+        None => version.split('.').count() == 3 && !version.contains('-'),
+    }
+}
 
 fn tool_error(message: &str) -> Value {
     json!({ "content": [{ "type": "text", "text": message }], "isError": true })
@@ -1474,6 +1510,97 @@ mod hand_detail_wire {
         let (sent, _) =
             through(json!({"reason": "Run?", "ask": {"kind": "step", "why": "w"}}), false);
         assert_eq!(sent["command"]["cmd"], "agent_hand", "{sent}");
+    }
+
+    /// One call to a daemon of `build` that cannot decode it, then the build
+    /// asked for as the agent's own board read.
+    fn undecoded(build: Option<&str>, error: &str) -> String {
+        let sock =
+            std::path::PathBuf::from(format!("/tmp/hd-{}.sock", uuid::Uuid::new_v4().simple()));
+        let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        let answers = [
+            json!({"resp": "err", "message": format!("bad envelope: {error}")}),
+            match build {
+                Some(build) => json!({"resp": "agent_board", "board": {
+                    "board_version": 1, "columns": [], "tickets": [], "daemon": {
+                        "build": build, "started_at": "@1", "binary": "differs", "about": "",
+                    },
+                }}),
+                None => json!({"resp": "err", "message": "denied: not this session's"}),
+            },
+        ];
+        let daemon = std::thread::spawn(move || {
+            answers.map(|answer| {
+                let (stream, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                (&stream).write_all(format!("{answer}\n").as_bytes()).unwrap();
+                serde_json::from_str::<Value>(&line).unwrap()
+            })
+        });
+        let params = json!({"name": "sample_agent", "arguments": {"key": "T-1"}});
+        let answer = tool_result(&params, &sock, uuid::Uuid::nil());
+        std::fs::remove_file(&sock).ok();
+        let [_, read] = daemon.join().unwrap();
+        assert_eq!(read["command"], json!({"cmd": "agent_list_board"}));
+        assert_eq!(read["mcp_protocol"], 0, "a crown's rules stay untold");
+        assert_eq!(answer["isError"], true);
+        answer["content"][0]["text"].as_str().unwrap().into()
+    }
+
+    #[test]
+    fn a_request_the_daemon_cannot_decode_says_who_restarts_it_and_where() {
+        let phone = "U on the board, or Restart in Remote Control's Settings.";
+        for error in [
+            "unknown variant `agent_sample_ticket`, expected one of `hello`",
+            "unknown variant `immediately`, expected `idle` or `now`",
+            "unknown field `detail`, expected `kind`",
+            "missing field `key` at line 1 column 9",
+        ] {
+            let said = undecoded(Some("0.1.0-beta.32 (62d04005, 2026-12-24)"), error);
+            assert!(said.contains("not applied") && said.contains(phone), "{said}");
+            assert!(!said.contains("bad envelope") && !said.contains("expected"), "{said}");
+            mesimon_core::mcp::lint_tool_text(&said).unwrap();
+        }
+        for build in [Some("0.1.0-beta.24 (6626289c, 2026-11-28)"), None] {
+            let said = undecoded(build, "unknown variant `x`");
+            assert!(said.contains("the person's: U on the board. "), "{build:?}: {said}");
+        }
+    }
+
+    #[test]
+    fn the_phone_restarts_a_daemon_from_beta_30_on() {
+        for (build, has) in [
+            ("0.1.0-beta.24.unstable.2", false),
+            ("0.1.0-beta.29", false),
+            ("0.1.0-beta.30.unstable.1", true),
+            ("0.1.0-beta.100 (x)", true),
+            ("0.1.0", true),
+            ("0.0.1-fake", false),
+            ("", false),
+        ] {
+            assert_eq!(phone_restarts(build), has, "{build}");
+        }
+    }
+
+    /// Answers real daemons gave, kept per protocol (`MCP_PROTOCOL`'s rule):
+    /// this build reads every one, whatever it has changed since. 1 and 2 are
+    /// beta.24's, 3 to 6 beta.32's to a reader of that number, long words cut.
+    #[test]
+    fn answers_of_every_protocol_still_decode() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/mcp_replies");
+        for protocol in 1..=mesimon_core::command::MCP_PROTOCOL {
+            let file = dir.join(format!("{protocol}.jsonl"));
+            let lines = std::fs::read_to_string(&file)
+                .unwrap_or_else(|e| panic!("protocol {protocol} has no sample answers: {e}"));
+            assert!(lines.lines().count() >= 5, "{}", file.display());
+            for line in lines.lines() {
+                let answer: Response = serde_json::from_str(line)
+                    .unwrap_or_else(|e| panic!("protocol {protocol}: {e}: {line}"));
+                let shown = render(answer);
+                assert_eq!(shown["isError"], false, "protocol {protocol}: {shown}");
+            }
+        }
     }
 
     #[test]

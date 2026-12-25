@@ -96,6 +96,19 @@ pub struct Envelope {
 /// Four also understands a worker's shortened self and peer indexes.
 /// Five understands AgentNoteWritten on own-ticket writes, with no seen stamp.
 /// Six understands the compact crown self-read and its resolved ask count.
+///
+/// The number says what a session's binary can READ. An installed binary is
+/// replaced under a running daemon, so both skews are ordinary (T-1889):
+/// - A newer reader reads every answer an older daemon gives. An answer gains
+///   only fields that default when absent, and loses or retypes none. A raise
+///   of the number adds `testdata/mcp_replies/<n>.jsonl` in `mesimon`.
+/// - A request keeps every field it ever had. A field whose loss would change
+///   what the request does goes in a command of its own, which an older
+///   daemon refuses by name. `command/frozen_fields.rs` holds the daemons
+///   beta.24 to beta.32 to this; a later one refuses an unknown field.
+///
+/// The floor is v0.1.0-beta.24: an older daemon tells a newer reader to sleep
+/// and wake, which does not help, and only `U` does.
 pub const MCP_PROTOCOL: u32 = 6;
 
 /// Per-request capabilities: MCP opens a new socket for every call, and a
@@ -2443,6 +2456,9 @@ impl Command {
         }
     }
 }
+
+#[cfg(test)]
+mod frozen_fields;
 
 #[cfg(test)]
 mod meta_tests {
