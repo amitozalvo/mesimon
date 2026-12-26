@@ -6,7 +6,7 @@ import { Sessions, answerBusy, answerWords, ghostOf, ghostsOf, receiptTick, reas
 import { afterWords, harnessName, modeHelp, queueWords, sendRefused, shellLine, waitingWords, waitsOnYou } from "./queue.js";
 import { BoardState, RECENT_MS, omittedWords, refusedBoardWords, stoppedUnasked, withTicketDetail } from "./board.js";
 import { THEMES, barColours, paintBar, wornTheme } from "./themes.js";
-import { crownTouch, worktreeWords } from "./lists.js";
+import { crownTouch, exitWords, stoppedWhen, worktreeWords } from "./lists.js";
 import { crownSentence } from "./detail.js";
 import { actsOn, answerable, cardAnswers, dialogForm, formAnswers, measured, pickedOption, requestFields } from "./dialogs.js";
 import { arrivalPlan, land, foldWords, LINE_MS, MAX_STEPS, splitThoughts, nowWords, lastSentence, turnRows, turnWords, liveWords, LIVE_MAX_BYTES, groupRows, mergePage, stepParts, tailAsk, withActs, withAnswers, withHand, withLines, wordsKey, ANSWER_AFTER_MS } from "./transcript.js";
@@ -15340,4 +15340,23 @@ test("helper selection, Sessions isolation, sleep/wake survival, vanished helper
   store.onRerouted({ id: "mail-h1", removed: true });
   assert.equal(hEntry.draft, "newer helper draft");
   assert.equal(hEntry.returned?.text, "held helper letter");
+});
+
+test("person-closed exits read Ended in stoppedWhen while crashes keep Crashed", () => {
+  const now = 1_700_000_000_000;
+  const board = { clockOffset: 0 };
+  const origNow = Date.now;
+  Date.now = () => now;
+  try {
+    assert.equal(exitWords({ state: "exited", exit: { reason: "killed", at: now } }), "Ended");
+    assert.equal(stoppedWhen(board, { state: "exited", exit: { reason: "killed", at: now } }), "Ended just now");
+    assert.equal(stoppedWhen(board, { state: "exited", exit: { reason: "killed", at: now - 5 * 60_000 } }), "Ended 5m ago");
+    assert.equal(stoppedWhen(board, { state: "exited", exit: { reason: "user_quit", at: now } }), "Ended just now");
+    assert.equal(stoppedWhen(board, { state: "exited", exit: { at: now } }), "Ended just now");
+    assert.equal(stoppedWhen(board, { state: "exited", exit: { reason: "crashed", at: now } }), "Crashed just now");
+    assert.equal(stoppedWhen(board, { state: "exited", exit: { reason: "crashed", at: now - 10 * 60_000 } }), "Crashed 10m ago");
+    assert.equal(stoppedWhen(board, { state: "exited", exit: { reason: "logged_out", at: now } }), "Logged out just now");
+  } finally {
+    Date.now = origNow;
+  }
 });

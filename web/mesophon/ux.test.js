@@ -8585,7 +8585,8 @@ async function terminalFlow(browser, engineName, size, viewport) {
     await page.waitForTimeout(510);
     await page.locator('.ticket[data-id="crashed"]').first().click();
     await page.locator("#stopped-line").waitFor();
-    assert.match(await page.locator("#stopped-line").textContent(), /Killed just now/);
+    assert.match(await page.locator("#stopped-line").textContent(), /Ended just now/);
+    assert.doesNotMatch(await page.locator("#stopped-line").textContent(), /Killed/);
     if (size === "phone") {
       assert.equal(await page.locator(".agent-row .shin").count(), 1);
       assert.equal(await page.locator(".agent-row .shin").getAttribute("data-anim"), "ended");
@@ -8649,6 +8650,7 @@ async function terminalFlow(browser, engineName, size, viewport) {
       fixture.update();
     });
     await page.locator("#stopped-line").waitFor();
+    assert.match(await page.locator("#stopped-line").textContent(), /Crashed just now/);
     if (size === "phone") {
       assert.equal(await page.locator(".agent-row .shin").getAttribute("data-anim"), "failed");
       assert.equal(await page.locator(".agent-row .sh-eye-x").count(), 1, "crashed agent wears X eyes");
@@ -22371,7 +22373,18 @@ async function helpersFlow(browser, engineName, size, viewport) {
     assert(await page.locator("#tab-terminal").isHidden(), "Terminal tab hidden on helper-only ticket");
     await until(page, () => document.querySelector("#chat")?.textContent.includes("Prepared the release notes cleanup plan."));
     assert.match(await page.locator(".attention").textContent(), /Answer this helper at your terminal/);
-    assert.equal(await page.locator("#helper-what").textContent(), "To reviewer · Fable · prompt at your terminal");
+    const assertHelperFooterAligned = async (where) => {
+      assert.equal(await page.locator("#helper-what").textContent(), "prompt at your terminal", `${where}: helper footer does not repeat recipient`);
+      const align = await page.evaluate(() => {
+        const prompt = document.querySelector("#prompt");
+        const helperText = document.querySelector("#helper-what > span");
+        const promptLeft = prompt.getBoundingClientRect().left + parseFloat(getComputedStyle(prompt).paddingLeft);
+        const helperLeft = helperText.getBoundingClientRect().left;
+        return { promptLeft, helperLeft, delta: Math.abs(helperLeft - promptLeft) };
+      });
+      assert(align.delta <= 1, `${where}: #helper-what left (${align.helperLeft}) aligns with #prompt placeholder left (${align.promptLeft})`);
+    };
+    await assertHelperFooterAligned("helper-only view");
     await assertNoBarBetweenMascotAndComposer("helper-only view");
     if (size === "phone") {
       await page.locator("#back").click();
@@ -22473,6 +22486,7 @@ async function helpersFlow(browser, engineName, size, viewport) {
       "scoped ticket_detail requested for h-astra",
     );
     assert.equal(await page.locator("#prompt").getAttribute("placeholder"), "To reviewer · Astra…");
+    await assertHelperFooterAligned("helper h-astra view");
     assert.equal(await page.locator("#prompt").inputValue(), "", "main draft never leaks into helper");
     assert(await page.locator("#prompt").isDisabled(), "Slice 4 helper composer is read-only");
     assert.equal(
@@ -22549,6 +22563,7 @@ async function helpersFlow(browser, engineName, size, viewport) {
       fixture.update();
     });
     await page.locator("#stopped-line").waitFor();
+    assert.match(await page.locator("#stopped-line").textContent(), /Crashed just now/);
     assert.equal(await page.locator("#prompt").inputValue(), "Keep my words across crash", "typed words stay in input on crash");
     await assertNoBarBetweenMascotAndComposer("crashed main view");
     if (size === "phone") {
@@ -22557,12 +22572,14 @@ async function helpersFlow(browser, engineName, size, viewport) {
       assert.equal(await page.locator(".agent-activity").textContent(), "Crashed");
     }
 
-    // Person-closed main agent -> normal mascot face (no X eyes) + "Ended", NO bar!
+    // Person-closed main agent -> normal mascot face (no X eyes) + "Ended", top card says "Ended just now", NO bar!
     await page.evaluate(() => {
       const t = fixture.tickets[0];
       t.stopped = { session: "session-0", provider: "claude", state: "exited", promptable: false, since: Date.now(), exit: { reason: "killed", at: Date.now() } };
       fixture.update();
     });
+    await until(page, () => /Ended just now/.test(document.querySelector("#stopped-line")?.textContent || ""));
+    assert.doesNotMatch(await page.locator("#stopped-line").textContent(), /Killed/);
     if (size === "phone") {
       await until(page, () => document.querySelector(".agent-activity")?.textContent === "Ended");
       assert.equal(await page.locator(".agent-row .shin").getAttribute("data-anim"), "ended");

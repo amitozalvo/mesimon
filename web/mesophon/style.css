@@ -7815,6 +7815,7 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
   .composer-area { padding: 4px 12px; }
   .composer { gap: 2px; padding: 6px; border-radius: 26px; }
   #prompt { margin: 0; padding: 9.5px 12px; }
+  .helper-what { padding-inline-start: 12px; }
   .hand-bar { margin: -6px -6px 0; border-radius: 25px 25px 0 0; }
   :root[data-keyboard="up"] { --pill: 36px; --send: 36px; }
   :root[data-keyboard="up"] .chat { padding-block: 4px; }

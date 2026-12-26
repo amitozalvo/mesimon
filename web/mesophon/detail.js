@@ -685,7 +685,7 @@ function Composer({ store, ticket, entry, live, agentRow }) {
           ${attaches && html`<button id="attach" type="button" class="attach-press" aria-label="Attach" aria-expanded=${String(!!attach)}
             aria-controls="attach-menu" onClick=${() => setAttach(attach ? "" : "menu")}><${Icon} name=${attach ? "x" : "plus"} size=${17} /></button>`}
           ${isHelper
-            ? html`<p id="helper-what" class="start-what"><span dir="auto">${`To ${recipient} · ${active?.gone ? "gone" : active?.blocked || "prompt at your terminal"}`}</span></p>`
+            ? html`<p id="helper-what" class="start-what helper-what"><span dir="auto">${active?.gone ? "gone" : active?.blocked || "prompt at your terminal"}</span></p>`
             : phoneWaits && !waitStatus && (!kept || waitingLetter(kept))
             ? null
             : mails || waitStatus

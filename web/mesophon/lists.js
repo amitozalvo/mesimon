@@ -249,14 +249,14 @@ function InboxMark({ ticket, board }) {
 // Why an agent's process ended (T-1208), in the card's words.
 const EXIT_WORDS = {
   crashed: "Crashed",
-  killed: "Killed",
+  killed: "Ended",
   logged_out: "Logged out",
-  user_quit: "Quit",
+  user_quit: "Ended",
   cleared: "Cleared",
   dismissed: "Dismissed",
   resumed: "Resumed elsewhere",
 };
-export const exitWords = (agent) => EXIT_WORDS[agent?.exit?.reason] || "Stopped";
+export const exitWords = (agent) => EXIT_WORDS[agent?.exit?.reason] || "Ended";
 // How a stopped agent's line opens: how it ended and how long ago.
 export function stoppedWhen(board, agent) {
   const ago = agoWords(board, agent.exit?.at);
