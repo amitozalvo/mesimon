@@ -700,6 +700,9 @@ impl Daemon {
         if matches!(command, ModCommand::Submit { .. } | ModCommand::Fill { .. }) {
             self.supersede_claude_command(session);
         }
+        // An answer is judged against its delivery, which names this frame
+        // only once it is queued (T-2106): its road hands it out.
+        let answer = matches!(command, ModCommand::Answer { .. });
         let id = ulid::Ulid::new().to_string();
         let pane = self.board.session(session).and_then(|s| s.pane_key.clone());
         let frame = ModFrame { id: id.clone(), command };
@@ -713,7 +716,7 @@ impl Daemon {
         // frame's owed entry is not written yet, so `mod_frames` could not
         // tell the phone's from another's. The tick hands it out once served
         // (`mod_hand_withheld`).
-        if hand.is_some() || self.control_delivery_held(session) {
+        if hand.is_some() || answer || self.control_delivery_held(session) {
             return id;
         }
         if let Some(waiter) = self.modroad.waiters.remove(&session) {
@@ -721,6 +724,16 @@ impl Daemon {
             reply_now(waiter.reply, Response::ModFrames { frames });
         }
         id
+    }
+
+    /// The answers queued for `session`, each with whether a bridge was
+    /// handed it.
+    pub(super) fn mod_answers(&self, session: uuid::Uuid) -> Vec<(String, bool)> {
+        let queue = self.modroad.outbox.get(&session).into_iter().flatten();
+        queue
+            .filter(|q| matches!(q.frame.command, ModCommand::Answer { .. }))
+            .map(|q| (q.frame.id.clone(), q.sent))
+            .collect()
     }
 
     /// Whether a frame queued for `session` now is handed out at once.
@@ -735,9 +748,10 @@ impl Daemon {
     /// An assistant's words to the crown (T-2062) are judged here, where
     /// they leave the daemon: a frame whose ask ended, or whose grant,
     /// switch, crown or session changed since it was queued, is taken back
-    /// and never handed out.
+    /// and never handed out. An answer to a dialog is too (T-2106).
     fn mod_frames(&mut self, session: uuid::Uuid) -> Vec<serde_json::Value> {
         self.assistant_owed_allowed(session);
+        let waits = self.judge_queued_answers(session);
         // Only the phone's own words' frame (T-1679, Carbon B1): a board
         // frame beside a phone's queued words is no delivery of the phone's.
         let phone = self
@@ -751,6 +765,7 @@ impl Daemon {
         let at = self.modroad.outbox.get(&session).and_then(|q| {
             q.iter().position(|f| {
                 !(held && phone.as_ref() == Some(&f.frame.id))
+                    && !waits.contains(&f.frame.id)
                     && f.hand.is_none_or(|(ticket, op)| {
                         self.answers_by_submit(session) && self.hand_input_allowed(ticket, op)
                     })

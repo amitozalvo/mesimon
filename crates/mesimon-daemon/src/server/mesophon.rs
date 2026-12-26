@@ -3854,13 +3854,29 @@ impl Daemon {
         // An answer the mod carries (T-576) is confirmed by the mod's
         // own report alone: the engine's `PostToolUse`, or a refusal,
         // is the person's answer winning the race in the pane.
-        if pending.by_mod.is_some() {
+        if let Some(frame) = &pending.by_mod {
+            // No bridge took the frame yet: nothing of the answer went in,
+            // and it goes back with the receipt (`control_settle_seen`).
+            let queued = !self.mod_frame_handed(id, frame);
+            let gone = queued.then(|| self.queued_answer_goes(id, &pending).err()).flatten();
             match edge {
                 Some(DialogEdge::ModAnswered) => {
                     self.control_settle_dialog(id, pending, "answered", None, "")
                 }
                 Some(DialogEdge::Answered | DialogEdge::Dismissed) => {
                     let reason = Some("a_person_answered".into());
+                    self.control_settle_dialog(id, pending, "unknown", reason, "")
+                }
+                Some(DialogEdge::Closed) if queued => {
+                    let reason = Some("state_changed".into());
+                    self.control_settle_dialog(id, pending, "unknown", reason, "")
+                }
+                None if gone.is_some() => {
+                    let reason = gone.map(str::to_string);
+                    self.control_settle_dialog(id, pending, "unknown", reason, "")
+                }
+                None if Instant::now() >= until && queued => {
+                    let reason = Some("pane_unreachable".into());
                     self.control_settle_dialog(id, pending, "unknown", reason, "")
                 }
                 None if Instant::now() >= until => {
@@ -4071,40 +4087,8 @@ impl Daemon {
                 continue;
             }
             // Why a plan sent back may not take its next key (T-943).
-            let mut held = "state_changed";
-            let allowed = match &pending.by {
-                Deliverer::Phone { grant, device, .. } => {
-                    let by = pending.by.principal();
-                    let (action, waiting) = match pending.answer {
-                        DeliveryAnswer::Dialog(_)
-                        | DeliveryAnswer::Revise { .. }
-                        | DeliveryAnswer::AcceptArtifactWithText { .. } => {
-                            (Action::PromptExisting, self.dialog_waiting(id))
-                        }
-                        DeliveryAnswer::Approval { .. } => {
-                            (Action::ApproveExisting, self.approval_waiting(id))
-                        }
-                    };
-                    self.control_admits(*grant, *device)
-                        && !authorize(&by, &action, &Resource::Session { id }).denied()
-                        && self.control_target(&pending.ticket.to_string(), &id.to_string())
-                            == Some(id)
-                        && waiting
-                }
-                Deliverer::Crown { crown, session, .. } => match &pending.answer {
-                    DeliveryAnswer::Revise { pane, .. } => {
-                        match self.crown_revise_held(*crown, *session, pending.ticket, id, pane) {
-                            Some(why) => {
-                                held = why;
-                                false
-                            }
-                            None => true,
-                        }
-                    }
-                    _ => self.crown_answer_allowed(*crown, *session, pending.ticket, id),
-                },
-                Deliverer::Board | Deliverer::BoardReview { .. } => self.dialog_waiting(id),
-            };
+            let refused = self.delivery_refused(id, &pending);
+            let (allowed, held) = (refused.is_none(), refused.unwrap_or("state_changed"));
             let standing = self.delivery_standing(id, &pending);
             if allowed && Instant::now() < pending.deadline {
                 let bound = self
@@ -4165,6 +4149,8 @@ impl Daemon {
                 pending.next = Instant::now() + Duration::from_millis(100);
                 self.crown_takes_turn(id, &mut pending);
                 self.control.dialog_deliveries.insert(id, pending);
+                // Only now has the frame an owner to be judged by.
+                self.mod_hand_withheld();
                 continue;
             }
             // A plan sent back tells a capture that failed from an empty
@@ -4357,6 +4343,7 @@ impl Daemon {
                     // receipt says why, as before.
                     if matches!(pending.answer, DeliveryAnswer::Approval { .. })
                         && matches!(reason, "label_not_found" | "shape_unrecognised")
+                        && self.delivery_standing(id, &pending).is_some()
                         && self.control.permissions.remove(&id).is_some()
                     {
                         self.control_changed();
@@ -4545,6 +4532,38 @@ impl Daemon {
         Ok(true)
     }
 
+    /// Why whoever sent `pending` may not answer `id` now, `None` when they
+    /// may: a phone's grant and the crown's reach, read again before each act.
+    fn delivery_refused(&self, id: uuid::Uuid, pending: &DialogDelivery) -> Option<&'static str> {
+        let allowed = match &pending.by {
+            Deliverer::Phone { grant, device, .. } => {
+                let by = pending.by.principal();
+                let (action, waiting) = match pending.answer {
+                    DeliveryAnswer::Dialog(_)
+                    | DeliveryAnswer::Revise { .. }
+                    | DeliveryAnswer::AcceptArtifactWithText { .. } => {
+                        (Action::PromptExisting, self.dialog_waiting(id))
+                    }
+                    DeliveryAnswer::Approval { .. } => {
+                        (Action::ApproveExisting, self.approval_waiting(id))
+                    }
+                };
+                self.control_admits(*grant, *device)
+                    && !authorize(&by, &action, &Resource::Session { id }).denied()
+                    && self.control_target(&pending.ticket.to_string(), &id.to_string()) == Some(id)
+                    && waiting
+            }
+            Deliverer::Crown { crown, session, .. } => match &pending.answer {
+                DeliveryAnswer::Revise { pane, .. } => {
+                    return self.crown_revise_held(*crown, *session, pending.ticket, id, pane)
+                }
+                _ => self.crown_answer_allowed(*crown, *session, pending.ticket, id),
+            },
+            Deliverer::Board | Deliverer::BoardReview { .. } => self.dialog_waiting(id),
+        };
+        (!allowed).then_some("state_changed")
+    }
+
     fn delivery_standing<'a>(
         &'a self,
         id: uuid::Uuid,
@@ -4682,6 +4701,11 @@ impl Daemon {
         reason: Option<String>,
         screen: Option<&str>,
     ) {
+        // The claim ends here, and so does a frame no mod acked (T-2106): it
+        // would answer after the next answer's claim.
+        if let Some(frame) = &pending.by_mod {
+            self.mod_unqueue(id, frame);
+        }
         let waiting = self.dialog_waiting(id);
         let kind = self.session_kind(id);
         let mut standing = false;
@@ -4731,6 +4755,8 @@ impl Daemon {
         if status != "answered" {
             self.note_text_left(id, &pending);
         }
+        let approved = matches!(pending.answer, DeliveryAnswer::Approval { .. })
+            && self.delivery_standing(id, &pending).is_some();
         let by = pending.by.principal();
         match pending.by {
             Deliverer::Phone { grant, command, .. } => {
@@ -4739,7 +4765,8 @@ impl Daemon {
                     | DeliveryAnswer::Revise { .. }
                     | DeliveryAnswer::AcceptArtifactWithText { .. } => "mesophon_dialog_answer",
                     DeliveryAnswer::Approval { .. } => {
-                        if status != "unknown" {
+                        // The one it answered: the next may be up already.
+                        if status != "unknown" && approved {
                             self.control.permissions.remove(&id);
                         }
                         "mesophon_permission_answer"
@@ -19194,7 +19221,7 @@ mod keys_resume_tests {
         assert_eq!(refusal(d.control_keys(&phone(), &ticket, &session, None, line)), went);
     }
 
-    fn pair_phone(d: &mut Daemon) -> (BoardId, DeviceId) {
+    pub(super) fn pair_phone(d: &mut Daemon) -> (BoardId, DeviceId) {
         let (grant, keys) = pair_phone_keys(d);
         (grant, keys.id())
     }

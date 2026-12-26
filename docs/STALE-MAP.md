@@ -72358,6 +72358,17 @@ dialog that stands when the walk settles*: a replan retires the walk with the
 new plan already up, so the new plan was held and its accept refused
 (`a_refused_ask_and_a_plan_sent_back_are_not_the_outstanding_ask`).
 
+*Checking a mod's answer only as it is queued* (cold review): a bridge may poll
+long after, and the mod knows an answer by its call id alone. With polling
+paused the crown's Red settled, the phone claimed Blue, and the first poll still
+returned Red; a frame also outlived its card and its grant. Now the frame is
+judged where it leaves (`judge_queued_answers`: its delivery, `shown`, the
+sender's authority, the window), and `control_settle_seen` takes it off the
+queue with the claim. One no bridge took settles `unknown`, never `input_sent`.
+*Dropping a settled approval by its session*: Codex's approval 10 was up before
+9's receipt, went with it, and its repeated snapshot was skipped as seen. Only
+the card the answer was bound to goes.
+
 Left as they were: the Terminal tab's keys go into a held dialog, since the
 person sees the screen, and the crown's identical plan change may still press
 Enter on its own words (T-1432). `text_left` is memory only; after a restart

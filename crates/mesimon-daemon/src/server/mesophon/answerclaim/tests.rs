@@ -555,3 +555,204 @@ fn an_empty_field_is_read_on_every_shape_a_paste_goes_into() {
     assert!(field_empty(Claude, &batch, 0, tab));
     assert!(!field_empty(Claude, &batch, 1, tab), "another question's tab");
 }
+
+/// `bed` at a question with the mod up, and a paired phone. No bridge polls
+/// until the test does.
+fn mod_bed() -> (Bed, BoardId, DeviceId) {
+    let mut b = bed(Claude, questions("Which color?"));
+    let (grant, device) = keys_resume_tests::pair_phone(&mut b.d);
+    b.d.board.sessions[0].road = mesimon_core::road::Road::Mod;
+    b.d.modroad.seat_bridge(b.id, &["answer"]);
+    (b, grant, device)
+}
+
+impl Bed {
+    /// The paired phone picks `index`, and the answer goes to the mod's queue.
+    fn phone_picks(&mut self, (grant, device): (BoardId, DeviceId), command: u64, index: usize) {
+        let (ticket, session) = (self.ticket.to_string(), self.id.to_string());
+        let answer = api::DialogAnswer::Choice { index };
+        let shown = self.d.dialog_shown(self.id);
+        refused(self.d.control_dialog_answer(
+            &Principal::Local,
+            grant,
+            device,
+            command,
+            &ticket,
+            &session,
+            "9",
+            answer,
+            shown.as_deref(),
+        ))
+        .unwrap();
+        self.d.control_tick_dialogs();
+    }
+
+    /// The labels the session's bridge is handed at a poll.
+    fn poll(&mut self) -> Vec<String> {
+        match self.d.mod_next(self.id, None, None, vec!["answer".into()]) {
+            Response::ModFrames { frames } => labels(&frames),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The answer's confirmation window is over.
+    fn run_out(&mut self) {
+        let now = Instant::now();
+        let walk = self.d.control.dialog_deliveries.get_mut(&self.id).unwrap();
+        (walk.confirm, walk.next) = (Some(now), now);
+    }
+
+    fn receipt(&self, grant: BoardId, command: u64) -> (&str, Option<&str>) {
+        match &self.d.control.receipts[&grant][&command] {
+            Reply::Delivery { status, reason, .. } => (status, reason.as_deref()),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+fn labels(frames: &[serde_json::Value]) -> Vec<String> {
+    let answers = frames.iter().filter_map(|f| f["answers"].as_object());
+    answers.flat_map(|a| a.values()).map(|v| v.as_str().unwrap().to_string()).collect()
+}
+
+/// Nobody polled while the crown's answer waited out its window: it went
+/// nowhere and says so, and the bridge that comes back carries the person's
+/// alone. The poll may come before the tick that settles, or after it.
+#[test]
+fn an_answer_no_bridge_took_in_time_is_never_handed_out() {
+    for polled_first in [false, true] {
+        let (mut b, grant, device) = mod_bed();
+        let receipt = b.crown().unwrap();
+        b.d.control_tick_dialogs();
+        assert_eq!(b.phone().unwrap_err(), CROWN_ANSWERING, "the frame is queued");
+        b.run_out();
+        if polled_first {
+            assert_eq!(b.poll(), [""; 0]);
+        } else {
+            b.d.control_tick_dialogs();
+        }
+        assert!(b.d.mod_answers(b.id).is_empty() && !b.walks());
+        assert_eq!(b.outcome(&receipt), ("unknown".into(), Some("pane_unreachable".into())));
+        b.phone_picks((grant, device), 1, 0);
+        assert_eq!(b.poll(), ["Blue"]);
+    }
+}
+
+/// A frame handed out whose ack never came is handed out again, and goes with
+/// its receipt too: the next answer's claim stands alone.
+#[test]
+fn a_handed_answer_is_repeated_only_while_its_claim_stands() {
+    let (mut b, grant, device) = mod_bed();
+    let receipt = b.crown().unwrap();
+    b.d.control_tick_dialogs();
+    assert_eq!(b.poll(), ["Green"]);
+    assert_eq!(b.poll(), ["Green"], "the first reply was lost");
+    b.run_out();
+    b.d.control_tick_dialogs();
+    assert_eq!(b.outcome(&receipt), ("input_sent".into(), None));
+    b.phone_picks((grant, device), 1, 0);
+    assert_eq!(b.poll(), ["Blue"]);
+}
+
+/// The card, the grant and the crown are read again where the frame leaves.
+#[test]
+fn an_answer_is_judged_again_at_the_bridge() {
+    type Change = fn(&mut Bed, BoardId, DeviceId);
+    let changes: [(&str, Change); 5] = [
+        ("another question, one request", |b, _, _| b.stand(questions("Which file?"))),
+        ("the pane a wake opened", |b, _, _| b.d.board.sessions[0].pane_key = Some("1:%2".into())),
+        ("the dialog gone", |b, _, _| b.d.board.sessions[0].set_state(SessionState::Running)),
+        ("the grant revoked", |b, grant, _| {
+            b.d.control.stored.as_mut().unwrap().grants.retain(|g| g.id != grant);
+        }),
+        ("the phone withheld", |b, _, device| _ = b.d.control.withheld.insert(device)),
+    ];
+    for (what, change) in changes {
+        for handed in [false, true] {
+            let (mut b, grant, device) = mod_bed();
+            b.phone_picks((grant, device), 1, 0);
+            if handed {
+                assert_eq!(b.poll(), ["Blue"], "{what}");
+            }
+            change(&mut b, grant, device);
+            assert_eq!(b.poll(), [""; 0], "{what}, handed {handed}");
+            assert!(b.d.mod_answers(b.id).is_empty(), "{what}");
+            if !handed {
+                assert!(!b.walks(), "{what}");
+                assert_eq!(b.receipt(grant, 1), ("unknown", Some("state_changed")), "{what}");
+            }
+        }
+    }
+
+    let (mut b, ..) = mod_bed();
+    let receipt = b.crown().unwrap();
+    b.d.control_tick_dialogs();
+    b.d.board.crown = None;
+    assert_eq!(b.poll(), [""; 0], "the crown taken off");
+    assert_eq!(b.outcome(&receipt), ("unknown".into(), Some("state_changed".into())));
+}
+
+/// A bridge already waiting gets the answer in the pass that queues it.
+#[test]
+fn a_parked_bridge_is_handed_the_answer_at_once() {
+    let (mut b, grant, device) = mod_bed();
+    assert_eq!(b.poll(), [""; 0]);
+    let park = b.d.mod_park.take().expect("the poll parks");
+    let (tx, rx) = channel();
+    assert!(b.d.mod_park_reply(park, tx).is_none());
+    b.phone_picks((grant, device), 1, 0);
+    let Response::ModFrames { frames } = rx.try_recv().unwrap().response else { panic!("frames") };
+    assert_eq!(labels(&frames), ["Blue"]);
+}
+
+/// Codex goes from one approval to the next while the first one's receipt
+/// waits: settling the first leaves the second's card, and its answer goes.
+#[test]
+fn an_approvals_receipt_leaves_the_next_approval() {
+    use crate::agents::codex::{Ask, AskKind};
+    let ask = |id: &str, command: &str| Ask {
+        id: id.into(),
+        kind: AskKind::Approval {
+            what: "command".into(),
+            command: Some(command.into()),
+            cwd: Some("/w".into()),
+            reason: None,
+            decisions: Vec::new(),
+        },
+    };
+    // The next approval's id, and whether the pane is another one: a wake
+    // starts the count again.
+    for (next, woken) in [("10", false), ("9", true)] {
+        let mut b = bed(Codex, plan("x"));
+        let (grant, _) = keys_resume_tests::pair_phone(&mut b.d);
+        let reason = Reason::Permission;
+        b.d.board.sessions[0].set_state(SessionState::RequiresAction { reason });
+        b.d.control_codex_ask(b.id, Some(&ask("9", "/bin/zsh -lc ls")), None);
+        let approve = |b: &mut Bed, command: u64, request: &str| {
+            let (ticket, session) = (b.ticket.to_string(), b.id.to_string());
+            let shown = b.d.permission_shown(b.id);
+            let allow = api::PermissionDecision::Allow;
+            let by = Principal::Local;
+            let shown = shown.as_deref();
+            b.d.control_permission_answer(
+                &by, "p", command, &ticket, &session, request, allow, shown,
+            )
+        };
+        refused(approve(&mut b, 1, "9")).unwrap();
+        // Its key went in, and the receipt waits.
+        let walk = b.d.control.dialog_deliveries.get_mut(&b.id).unwrap();
+        walk.confirm = Some(Instant::now() + DIALOG_CONFIRM);
+        if woken {
+            b.d.board.sessions[0].pane_key = Some("1:%2".into());
+            b.d.control_codex_ask(b.id, None, None);
+        }
+        let second = ask(next, "/bin/zsh -lc pwd");
+        b.d.control_codex_ask(b.id, Some(&second), None);
+        b.d.control_tick_dialogs();
+        assert_eq!(b.receipt(grant, 1), ("answered", None), "{next}");
+        b.d.control_codex_ask(b.id, Some(&second), None);
+        let card = b.d.control.permissions.get(&b.id).expect("the next approval's card");
+        assert_eq!(card.projection.input["command"], "/bin/zsh -lc pwd");
+        refused(approve(&mut b, 2, next)).unwrap();
+    }
+}

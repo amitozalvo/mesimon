@@ -233,6 +233,52 @@ impl Daemon {
         self.crown_denial_yields(id);
     }
 
+    /// Whether the answer `pending` queued for `id`'s mod may be handed out:
+    /// `Ok(false)` while the seat holds Remote Control, as a walk waits, and
+    /// `Err` once its card or its sender's authority is gone.
+    pub(super) fn queued_answer_goes(
+        &self,
+        id: uuid::Uuid,
+        pending: &DialogDelivery,
+    ) -> std::result::Result<bool, &'static str> {
+        if self.delivery_standing(id, pending).is_none() {
+            return Err("state_changed");
+        }
+        if matches!(pending.by, Deliverer::Phone { .. }) && !self.control_live() {
+            return Ok(false);
+        }
+        self.delivery_refused(id, pending).map_or(Ok(true), Err)
+    }
+
+    /// Judge the answers queued for `id`'s mod where they leave the daemon: a
+    /// bridge may poll long after the answer was given, and the mod knows an
+    /// answer by its call alone. One that may not go in is taken back, its
+    /// receipt settled; the frames returned wait.
+    pub(in crate::server) fn judge_queued_answers(&mut self, id: uuid::Uuid) -> Vec<String> {
+        let mut waits = Vec::new();
+        for (frame, handed) in self.mod_answers(id) {
+            let owner = self.control.dialog_deliveries.get(&id);
+            let Some(pending) = owner.filter(|p| p.by_mod.as_ref() == Some(&frame)) else {
+                self.mod_unqueue(id, &frame);
+                continue;
+            };
+            let until = pending.confirm.unwrap_or(pending.deadline);
+            match self.queued_answer_goes(id, pending) {
+                Ok(true) if Instant::now() < until => {}
+                Ok(false) if Instant::now() < until => waits.push(frame),
+                // A bridge that was handed it may have lost it: not again,
+                // and the receipt waits for the mod's report as before.
+                _ if handed => _ = self.mod_unqueue(id, &frame),
+                _ => {
+                    if let Some(pending) = self.control.dialog_deliveries.remove(&id) {
+                        self.control_confirm_delivery(id, pending, until);
+                    }
+                }
+            }
+        }
+        waits
+    }
+
     /// The words an earlier answer left in the field of the dialog `id`
     /// stands at now.
     fn text_left(&self, id: uuid::Uuid) -> Option<&TextLeft> {
