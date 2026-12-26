@@ -30,7 +30,7 @@ pub struct NoteSummary {
     /// Rich layouts can change even when the source revision stays put.
     layout: u64,
     /// What in the body can be followed (T-1132), from the same read: the
-    /// card's `↗` and the footer's `^k`. A path is kept only when it was a
+    /// footer's `^k`. A path is kept only when it was a
     /// file at the read; a ticket key is resolved when asked, against the
     /// board then.
     pub links: Vec<mesimon_core::links::Found>,
@@ -377,7 +377,7 @@ impl App {
     /// must not make the board stat `/net/…`, `~/…` or a mount on the draw
     /// thread; such a path is `^k`'s to look up when the person asks.
     /// A shell command (T-1141) leads nowhere: `^k` lists it to copy, and
-    /// the card's `↗` does not count it.
+    /// the footer's `^k` does not count it.
     fn followable(
         &self,
         owner: Option<ulid::Ulid>,
@@ -411,7 +411,7 @@ impl App {
 
     /// `Ctx::ticket_note_links`: does a note of this ticket hold a link that
     /// leads somewhere (T-1132)? Reads the cache whatever revision each
-    /// entry is at, as `cached_count` does, so the mark holds still while a
+    /// entry is at, as `cached_count` does, so the hint holds still while a
     /// changed note is read again. Never the disk — asked once a frame.
     pub(crate) fn ticket_note_links(&self, ticket: ulid::Ulid) -> bool {
         use mesimon_core::links::Found;

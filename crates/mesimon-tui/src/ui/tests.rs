@@ -17507,10 +17507,9 @@ fn golden_hook_wait_uses_the_existing_background_park() {
     golden("ticket_hook_wait_120x30", &render(&app, 120, 30));
 }
 
-/// A ticket whose notes lead somewhere (T-1132): `↗` before the key on the
-/// open card's row, `^k ↗ links` in the board's footer in every hint's own
-/// look — the key bold, the word quiet — and the same mark on the dialog it
-/// opens. A note with no link, a path that is not a file and
+/// A ticket whose notes lead somewhere (T-1132): `^k links` in the board's
+/// footer in every hint's own look — the key bold, the word quiet. Neither
+/// the card, the footer nor the dialog draws a mark. A note with no link, a path that is not a file and
 /// a key naming the ticket itself leave all of it off.
 #[test]
 fn golden_board_ticket_links_120() {
@@ -17523,11 +17522,8 @@ fn golden_board_ticket_links_120() {
     app.cursor_row = Some(0);
     let marked = |app: &App| {
         let lines = render(app, 120, 30);
-        let columns = &lines[..lines.len() - 2];
-        (
-            columns.iter().any(|l| l.contains("↗  T-3")),
-            lines.last().is_some_and(|l| l.contains("^k ↗ links")),
-        )
+        assert!(!lines.iter().any(|l| l.contains('↗')), "{lines:#?}");
+        lines.last().is_some_and(|l| l.contains("^k links"))
     };
     // A path outside the checkout is never looked up unasked (`/bin/sh`
     // exists, and is read as a path): `^k` still finds it when pressed.
@@ -17542,33 +17538,32 @@ fn golden_board_ticket_links_120() {
         "see ../../../../../../bin/sh",
     ] {
         app.remember_note(ulid_n(90), 1, Some(nothing.into()));
-        assert_eq!(marked(&app), (false, false), "{nothing:?}");
+        assert!(!marked(&app), "{nothing:?}");
         assert!(!app.ctx().ticket_note_links, "{nothing:?}");
     }
     for something in ["the run: https://ci.test/9", "after T-1 lands"] {
         app.remember_note(ulid_n(90), 1, Some(something.into()));
-        assert_eq!(marked(&app), (true, true), "{something:?}");
+        assert!(marked(&app), "{something:?}");
     }
     app.remember_note(ulid_n(90), 1, Some("the run: https://ci.test/9".into()));
     let rows = render(&app, 120, 30);
     golden("board_ticket_links_120x30", &rows);
     let buf = cells(&app, 120, 30);
-    // The card's mark is a step quieter than the key beside it, so it never
-    // reads as part of a tier word there (`claude ∙ T-3`).
-    let row = rows.iter().position(|l| l.contains("↗  T-3")).expect("the key row");
-    let line = &rows[row];
-    let mark_x = line[..line.find('↗').expect("mark")].width() as u16;
-    let key_x = line[..line.find("T-3").expect("key")].width() as u16;
-    let (mark, key) = (&buf[(mark_x, row as u16)], &buf[(key_x, row as u16)]);
-    assert_eq!(mark.fg, app.theme.sel.dim3, "the faint ink");
-    assert_ne!(mark.fg, key.fg, "quieter than the key");
+    // No gap where a mark stood: the key row is the tier and key alone.
+    let without = {
+        app.remember_note(ulid_n(90), 1, Some("plain words".into()));
+        let rows = render(&app, 120, 30);
+        app.remember_note(ulid_n(90), 1, Some("the run: https://ci.test/9".into()));
+        rows
+    };
+    assert_eq!(rows[..28], without[..28]);
     let y = 29u16;
     let footer = &rows[29];
     // One look for the whole row (author: "the hint line needs uniform
     // styling"): `^k` and its word wear what `enter` and its word do.
     let at = |words: &str| footer[..footer.find(words).expect(words)].width() as u16;
     let (k, enter) = (at("^k"), at("enter"));
-    for (a, b) in [(k, enter), (at("↗ links") + 2, at("ticket"))] {
+    for (a, b) in [(k, enter), (at("links"), at("ticket"))] {
         assert_eq!(
             (buf[(a, y)].fg, buf[(a, y)].modifier),
             (buf[(b, y)].fg, buf[(b, y)].modifier),
@@ -17578,7 +17573,8 @@ fn golden_board_ticket_links_120() {
     assert!(buf[(k, y)].modifier.contains(Modifier::BOLD), "the key is bold");
     app.handle_key(KeyCode::Char('k'), KeyModifiers::CONTROL).unwrap();
     assert!(matches!(app.mode, Mode::Links { .. }), "{:?}", app.mode);
-    assert!(render(&app, 120, 30).iter().any(|l| l.contains("↗ LINKS ∙ T-3")));
+    assert!(render(&app, 120, 30).iter().any(|l| l.contains(" LINKS ∙ T-3")));
+    assert!(!render(&app, 120, 30).iter().any(|l| l.contains('↗')));
 }
 
 /// The board's footer (T-1132): `o`, `r` and `t` leave a card's footer for
@@ -23448,11 +23444,10 @@ fn wake_board(mut b: Board) -> App {
     app
 }
 
-/// The open card says a wake waits with `↯` beside `↗` (T-1589), in the
-/// owed mark's grey — a step louder than `↗`, never the crown's tint — and
-/// the words the mark stands for leave its rows: the crown's held wake's
-/// two rows, the worker's `queued ∙ after T-3`. A card without links wears
-/// `↯` alone; the ASCII tier spells it `~`.
+/// The open card says a wake waits with `↯` (T-1589), in the owed mark's
+/// grey, never the crown's tint — and the words the mark stands for leave
+/// its rows: the crown's held wake's two rows, the worker's
+/// `queued ∙ after T-3`. The ASCII tier spells it `~`.
 #[test]
 fn golden_board_wake_open() {
     let mut app = wake_board(fixture(false));
@@ -23460,18 +23455,17 @@ fn golden_board_wake_open() {
     app.cursor_row = Some(0);
     let rows = render(&app, 120, 30);
     let columns = &rows[..rows.len() - 2];
-    assert!(columns.iter().any(|l| l.contains("↯ ↗  T-3")), "{rows:#?}");
+    assert!(columns.iter().any(|l| l.contains("↯  T-3")), "{rows:#?}");
     assert!(
         !columns.iter().any(|l| l.contains("crown wakes") || l.contains("10m idle")),
         "{rows:#?}"
     );
-    let at = columns.iter().position(|l| l.contains("↯ ↗  T-3")).unwrap();
+    let at = columns.iter().position(|l| l.contains("↯  T-3")).unwrap();
     let line = &rows[at];
     let x = |s: &str| line[..line.find(s).unwrap()].width() as u16;
     let buf = cells(&app, 120, 30);
-    let (bolt, link) = (&buf[(x("↯"), at as u16)], &buf[(x("↗"), at as u16)]);
+    let bolt = &buf[(x("↯"), at as u16)];
     assert_eq!(bolt.fg, app.theme.sel.dim2, "the owed mark's grey on the cursor card");
-    assert_eq!(link.fg, app.theme.sel.dim3, "`↗` keeps its faint ink");
     assert!(!bolt.modifier.contains(Modifier::BOLD));
     assert_ne!(Some(bolt.fg), app.theme.crown_text().fg, "never the crown's tint");
     golden("board_wake_open_120x30", &rows);
@@ -23489,11 +23483,11 @@ fn golden_board_wake_open() {
     let rows = render(&app, 120, 30);
     assert!(rows.iter().any(|l| l.trim_end().ends_with("↯  T-5")), "{rows:#?}");
     assert!(!rows[..rows.len() - 2].iter().any(|l| l.contains("queued")), "{rows:#?}");
-    // ASCII: one cell each, `~` and `@`.
+    // ASCII: one cell, `~`.
     app.cursor_col = 1;
     app.theme = Theme::new(Flavor::Graphite, Profile::Mono);
     let rows = render(&app, 120, 30);
-    assert!(rows.iter().any(|l| l.contains("~ @  T-3")), "{rows:#?}");
+    assert!(rows.iter().any(|l| l.contains("~  T-3")), "{rows:#?}");
 }
 
 #[test]
@@ -23543,7 +23537,7 @@ fn golden_board_held_crown_wake() {
     }
 }
 
-/// A table row carries the marks in a slot before its tier (T-1589): the
+/// A table row carries the wake's mark in a slot before its tier (T-1589): the
 /// tier, bar and age columns stand where they did on every row, lit or not,
 /// tagged or not, and the cursor row's second line falls to the peek. Under
 /// 63 columns the row has no fields and so no slot: its second line keeps
@@ -23563,11 +23557,11 @@ fn golden_board_wake_table() {
             .collect();
         assert!(tier_x.len() >= 6 && tier_x.windows(2).all(|p| p[0] == p[1]), "{w}: {rows:#?}");
         let crown = rows.iter().find(|l| l.contains("Fix OSC-11")).unwrap();
-        assert!(crown.contains("↯ ↗ claude"), "{w}: {crown:?}");
+        assert!(crown.contains("↯ claude"), "{w}: {crown:?}");
         let worker = rows.iter().find(|l| l.contains("Grapheme")).unwrap();
-        assert!(worker.contains("↯   claude"), "{w}: {worker:?}");
+        assert!(worker.contains("↯ claude"), "{w}: {worker:?}");
         let links = rows.iter().find(|l| l.contains("Flaky")).unwrap();
-        assert!(links.contains("  ↗ claude"), "{w}: {links:?}");
+        assert!(links.contains("  claude") && !links.contains('↗'), "{w}: {links:?}");
         assert!(!rows.iter().any(|l| l.contains("crown wakes")), "{w}: {rows:#?}");
         golden(&format!("board_wake_table_{w}x{h}"), &rows);
     }

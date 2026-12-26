@@ -1,7 +1,7 @@
  BOARD   mesimon › kanban-tui   6 tickets
 
   TODO  2
-▋ Decay treatments                           ↗ claude            1/3        >1y
+▋ Decay treatments                             claude            1/3        >1y
 ▋ [ ] T-2  Prepare launch  1/1
 ▋ Prepare launch                               claude            1/1        >1y
 
@@ -21,4 +21,4 @@
 
 
  T-1 Decay treatments ∙ created >1y ago
- enter ticket ∙ alt+enter start + ask agent ∙ ^k ↗ links      esc menu ∙ ? keys
+ enter ticket ∙ alt+enter start + ask agent ∙ ^k links        esc menu ∙ ? keys

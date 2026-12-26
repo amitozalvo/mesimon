@@ -1668,7 +1668,7 @@ pub struct Ctx {
     /// never an empty dialog.
     pub ticket_linkable: bool,
     /// The subject ticket's notes hold a link that leads somewhere (T-1132)
-    /// — what the card's `↗` says and what names `^k` in the board's footer.
+    /// — what names `^k` in the board's footer.
     /// Read off the bodies the summaries already fetch, so unlike
     /// `ticket_linkable` it is an answer, not a proxy; the agent's words
     /// and the pull requests `^k` also lists are not counted.

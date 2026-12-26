@@ -6,7 +6,7 @@
    [ ] T-2  Prepare launch  1/1                                          E   O
    [ ] Approve T-2                     Adopt drawer import         >1y   V   N
    [✓] T-7  Doctor T-4 *~  archived                                      I   E
-                             ↗  T-1                                      E
+                                T-1                                      E
                                                                          W
    Prepare launch               >1y
 
@@ -21,4 +21,4 @@
 
 
  T-1 Decay treatments ∙ created >1y ago
- enter ticket ∙ alt+enter start + ask agent ∙ ^k ↗ links      esc menu ∙ ? keys
+ enter ticket ∙ alt+enter start + ask agent ∙ ^k links        esc menu ∙ ? keys

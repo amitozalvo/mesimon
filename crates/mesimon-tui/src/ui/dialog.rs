@@ -602,9 +602,7 @@ pub(super) fn draw_links(
             }
         })
         .collect();
-    // The card's `↗` names the dialog it opens (T-1132).
-    let mark = crate::glyphs::links_mark(app.theme.glyph_tier());
-    list(f, app, &format!("{mark} LINKS ∙ {key}"), true, Scope::Links, idx, &rows);
+    list(f, app, &format!("LINKS ∙ {key}"), true, Scope::Links, idx, &rows);
 }
 
 /// The summary dialog (T-696): one row per box of the ticket's `Summary`

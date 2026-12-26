@@ -64,8 +64,8 @@ const ROW_WT: usize = 3;
 const ROW_TAGS_FROM: usize = 90;
 /// And this narrow, nothing but the card's own line.
 const ROW_FIELDS_FROM: usize = 60;
-/// The marks' slot before the tier (T-1589): `↯ ↗ `, blank where unlit.
-const ROW_MARKS: usize = 4;
+/// The mark's slot before the tier (T-1589): `↯ `, blank where unlit.
+const ROW_MARKS: usize = 2;
 
 /// Does a table row this wide draw its fields, the `↯` slot among them
 /// (T-1589)? Where it does not, the row's second line keeps the wake's
@@ -77,10 +77,9 @@ pub(super) fn row_fields_drawn(width: u16) -> bool {
 /// The fields a table row names between its title and its marks (T-1240):
 /// its tags, each in its own tint, the tier it runs on, and how many of
 /// its summary's boxes are ticked, as a bar and a count — each in a slot of
-/// its own width, so the rows read as columns. Before the tier, the marks'
-/// slot (T-1589): `↯` while a wake waits for the ticket's agent in `quiet`,
-/// `↗` while its notes lead somewhere in `faint`. Empty below
-/// `ROW_FIELDS_FROM`.
+/// its own width, so the rows read as columns. Before the tier, the mark's
+/// slot (T-1589): `↯` while a wake waits for the ticket's agent in `quiet`.
+/// Empty below `ROW_FIELDS_FROM`.
 #[allow(clippy::too_many_arguments)]
 fn row_fields(
     theme: &Theme,
@@ -88,8 +87,8 @@ fn row_fields(
     tags: &[crate::tags::Painted],
     tier: Option<&str>,
     summary: Option<&crate::app::TicketSummary>,
-    (quiet, faint): (Style, Style),
-    (wake, links): (bool, bool),
+    quiet: Style,
+    wake: bool,
     cursorish: bool,
 ) -> Vec<Span<'static>> {
     if t_cells < ROW_FIELDS_FROM {
@@ -119,10 +118,8 @@ fn row_fields(
         spans.push(Span::raw(" ".repeat(ROW_TAGS + 1 - used.min(ROW_TAGS))));
     }
     let tier_mark = crate::glyphs::bolt(theme.glyph_tier());
-    let links_mark = crate::glyphs::links_mark(theme.glyph_tier());
     spans.push(Span::styled(if wake { format!("{tier_mark} ") } else { "  ".into() }, quiet));
-    spans.push(Span::styled(if links { format!("{links_mark} ") } else { "  ".into() }, faint));
-    debug_assert_eq!(super::spans_width(&spans[spans.len() - 2..]), ROW_MARKS);
+    debug_assert_eq!(super::spans_width(&spans[spans.len() - 1..]), ROW_MARKS);
     let tier = truncate(tier.unwrap_or(""), ROW_TIER);
     spans.push(Span::styled(format!("{tier:<w$} ", w = ROW_TIER), quiet));
     let count = summary.map(|s| s.count).filter(|c| c.total > 0);
@@ -1007,7 +1004,6 @@ pub(super) fn render(
     fresh: Option<(&str, u64, bool)>,
     prs: &[(String, Register)],
     pr_words: Option<(&str, Option<u64>)>,
-    links: bool,
     wake: bool,
     moved: bool,
     ghost: bool,
@@ -1175,7 +1171,6 @@ pub(super) fn render(
     // A table row's fields, and its worktree slot kept whether or not it
     // has a mark, so every row's fields stand in the same cells.
     let row_quiet = if cursorish { Style::default().fg(theme.sel.dim2) } else { theme.dim2() };
-    let row_faint = if cursorish { Style::default().fg(theme.sel.dim3) } else { theme.dim3() };
     let fields = if ctx.row {
         row_fields(
             theme,
@@ -1183,8 +1178,8 @@ pub(super) fn render(
             tags,
             tier_word,
             summary,
-            (row_quiet, row_faint),
-            (wake, links),
+            row_quiet,
+            wake,
             cursorish,
         )
     } else {
@@ -1818,10 +1813,10 @@ pub(super) fn render(
     // The ticket's agent tier (T-443) is one of its own facts, and rides
     // the same row where it is not the default, or for a moment after `^r`
     // (`App::card_tier_word`).
-    // Its marks open it too (T-1589): a search preview names no key, and an
-    // untagged card on the default tier there would say nothing of them.
+    // Its mark opens it too (T-1589): a search preview names no key, and an
+    // untagged card on the default tier there would say nothing of it.
     let meta_row =
-        open && (ctx.names_key || !tags.is_empty() || tier_word.is_some() || links || wake);
+        open && (ctx.names_key || !tags.is_empty() || tier_word.is_some() || wake);
     // The cursor card's accordion, or — under `P` (T-237) — a resting card
     // open on its own ground: the tag row and the reply, on the resting ramp,
     // no surface. The session list, the armed snooze and the owed row stay
@@ -2101,25 +2096,15 @@ pub(super) fn render(
                 Some(t) => format!("{t} ∙ {key}"),
                 None => key,
             };
-            // Its notes lead somewhere (T-1132): `↗` before the key, a fact
-            // about the ticket on the ticket's row, a step quieter than the
-            // key so it never reads as part of the tier word beside it
-            // (author: "looks like it's a part of the model tier name").
-            // Before it, `↯` while words or news wait to land in the ticket's
-            // session (T-1589, `App::wake_mark`): the owed mark's grey, a
-            // step louder than `↗`, never the crown's tint.
+            // `↯` before the key while words or news wait to land in the
+            // ticket's session (T-1589, `App::wake_mark`): the owed mark's
+            // grey, never the crown's tint.
             let mut marks: Vec<Span<'static>> = Vec::new();
             if wake {
                 marks.push(Span::styled(glyphs::bolt(tier).to_string(), quiet));
-            }
-            if links {
-                if wake {
-                    marks.push(Span::raw(" "));
+                if !key.is_empty() {
+                    marks.push(Span::raw("  "));
                 }
-                marks.push(Span::styled(glyphs::links_mark(tier).to_string(), faint));
-            }
-            if !marks.is_empty() && !key.is_empty() {
-                marks.push(Span::raw("  "));
             }
             let marks_w = super::spans_width(&marks);
             let key = truncate(&key, inner.saturating_sub(marks_w));

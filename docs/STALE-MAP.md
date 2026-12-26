@@ -72303,3 +72303,11 @@ Push name helpers. In-page awareness stays primary-only until Slice 7 adds
 without showing the helper's conversation. A person's queued wake takes effect
 when accepted, with or without words. Waiting for the checkout to clear
 could let the next crown inherit a helper the person woke between crowns.
+
+## The links-available `↗` is gone from cards, open rows, the footer and the dialog title (T-2115, 2026-12-26, owner decision)
+
+Removed T-1132's mark, with no gap left where it stood: the open card's key row, the table row's
+slot (now `↯ ` alone), `^k links` in the footer and the links dialog's title, which only echoed
+the card. `glyphs::links_mark` (`↗`, `@` in ASCII) is deleted. `^k`, `ticket_note_links` as the
+footer's gate and `↯` (T-1589) are unchanged. The `↗` on a published page's link is another mark
+and stays. T-1132's and T-1589's blocks describing the card mark are history.

@@ -5,12 +5,12 @@
 ▋ Keymap validator                             claude                       >1y
 
   IN PROGRESS  2
-▋▎⠋ ♛ Fix OSC-11 detection                 ↯ ↗ claude                       >1y
+▋▎⠋ ♛ Fix OSC-11 detection                   ↯ claude                       >1y
 ▋ ⠋ Adopt drawer import                        claude                       >1y
 
   REVIEW  2
-▋▎⠑ Grapheme truncation                    ↯   claude                       >1y
-▋ x Flaky e2e on runner                      ↗ claude                       >1y
+▋▎⠑ Grapheme truncation                      ↯ claude                       >1y
+▋ x Flaky e2e on runner                        claude                       >1y
 
   DONE  1
 ▋ z Painted accent bar                         claude                       >1y
@@ -21,4 +21,4 @@
 
 
  T-3 Fix OSC-11 detection ∙ created >1y ago
- enter ticket ∙ alt+enter ask agent ∙ ^k ↗ links              esc menu ∙ ? keys
+ enter ticket ∙ alt+enter ask agent ∙ ^k links                esc menu ∙ ? keys

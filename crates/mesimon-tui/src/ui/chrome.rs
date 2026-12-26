@@ -930,24 +930,9 @@ pub(super) fn hand_lines(app: &App, width: usize) -> Vec<Line<'static>> {
 /// after it never takes the gap, so what shows is always the top of the
 /// list (author: "it's all over the place"). Every hint wears the one look,
 /// the cursor card's own dialogs (`keymap::ticket_fact`) included (author:
-/// "the hint line needs uniform styling"); `^k`'s word carries the card's
-/// `↗`.
-fn footer_spans(
-    items: &[&Binding],
-    ctx: &Ctx,
-    ink: &Ramp,
-    tier: crate::glyphs::Tier,
-    budget: usize,
-) -> Vec<Span<'static>> {
-    spell(items, ink, budget, true, ctx, |b| {
-        let fact = b.prio == 0 && keymap::ticket_fact(b, ctx).is_some();
-        match (b.verb, fact) {
-            (keymap::Verb::Links, true) => {
-                format!("{} {}", crate::glyphs::links_mark(tier), (b.hint)(ctx)).into()
-            }
-            _ => (b.hint)(ctx).into(),
-        }
-    })
+/// "the hint line needs uniform styling").
+fn footer_spans(items: &[&Binding], ctx: &Ctx, ink: &Ramp, budget: usize) -> Vec<Span<'static>> {
+    spell(items, ink, budget, true, ctx, |b| (b.hint)(ctx).into())
 }
 
 /// Bindings as hint spans — `key` in `ink.base` + bold (06 §5.1 clause 3:
@@ -1305,8 +1290,7 @@ fn footer_on(app: &App, width: u16, surface: Option<ratatui::style::Color>) -> L
     }
     let right_w: usize = super::spans_width(&right);
     let reserved = if right_w == 0 { 1 } else { right_w + 4 };
-    let tier = theme.glyph_tier();
-    spans.extend(footer_spans(&own, &ctx, ink, tier, width.saturating_sub(lead + reserved)));
+    spans.extend(footer_spans(&own, &ctx, ink, width.saturating_sub(lead + reserved)));
     if right_w > 0 {
         let used: usize = super::spans_width(&spans);
         spans.push(Span::raw(" ".repeat(width.saturating_sub(used + right_w + 1))));

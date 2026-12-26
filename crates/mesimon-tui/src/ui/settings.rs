@@ -665,7 +665,6 @@ fn sample_card(
         false,
         false,
         false,
-        false,
         None,
         None,
         None,

@@ -6,7 +6,7 @@
                                    ✻ claude ⠋  $ bash ◦
    Keymap validator       >1y                           T-3    x Flaky e2e on runner  >1y
 
-            ╭─ ↗ LINKS ∙ T-3 ∙ 3 ────────────┴───────────────────────────────╮
+            ╭─ LINKS ∙ T-3 ∙ 3 ──────────────┴───────────────────────────────╮
             │ url  the Jira ticket ∙ https://jira.example.com/browse/ABC-123 │
             │ T-1  Decay treatments                                          │
             │ file crates/mesimon-core/src/board.rs:42                       │

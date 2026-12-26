@@ -524,7 +524,6 @@ fn column_groups(app: &App, ci: usize, name: &str, width: u16, row: bool) -> (Ve
                     let shimmer = (*running && app.page_motion()).then(app.now);
                     (w.as_str(), shimmer)
                 }),
-                app.ticket_note_links(t.id),
                 wake,
                 !left && app.moved_unseen(t.id),
                 glide,
