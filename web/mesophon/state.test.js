@@ -913,14 +913,15 @@ test("take-back receipts preserve a newer draft and stay bound to the original t
   assert.equal(other.draft, "other ticket's words");
   assert.equal(entry.receipt.unresolved, false);
 });
-test("late take-back after session replacement retains the text for review", () => {
+test("late take-back after session replacement returns only to the original entry", () => {
   const sessions = new Sessions();
   const old = sessions.get("board", ticket("one", "old"));
   sessions.sent(old, 44, "incarnation", "take_back", "old session's words");
   const current = sessions.get("board", ticket("one", "new"));
   sessions.reply(old, { result: "taken_back", text: "old session's words" });
-  assert.equal(current.draft, "old session's words");
-  assert.equal(current.review, true);
+  assert.equal(old.draft, "old session's words");
+  assert.equal(current.draft, "");
+  assert.equal(current.review, false);
 });
 test("a queue cancelled by the host returns the unsent words to the draft", () => {
   const sessions = new Sessions();
@@ -1918,12 +1919,12 @@ test("words for an away terminal wait one per ticket, keep their seal only while
   mail.deposited(lost);
   mail.gone(lost);
   assert.equal(lost.status, "unknown");
-  assert.match(letterWords(lost), /unknown/);
+  assert.match(letterWords(lost), /could not confirm/);
   const reloaded = new PromptMail();
   reloaded.restore("board", [
     ...JSON.parse(JSON.stringify(mail.stored("board"))),
     { id: "letter-3", ticket: "c", text: "sealed copy lost", status: "local", at: 3 },
-    { id: "letter-4", ticket: "a", text: "a second for a", status: "relay", at: 4 },
+    { id: "letter-4", ticket: "a", session: "s1", text: "a second for a", status: "relay", at: 4 },
     { id: "letter-5", ticket: "d", text: "settled", status: "queued", at: 5 },
   ]);
   assert.deepEqual(
@@ -6010,6 +6011,7 @@ test("a session held out of reach takes no live action, no prompt and no away-ma
   store.cluster.remembered(HEX("9"), boardOf([card("u1", working("uuid-mini"), takenOver(HEX("d")))], { host_device: HEX("d") }), Date.now() - 1000);
   store.onReply(macbook);
   assert.equal(store.mailsPrompt(store.board.current), true);
+  reviewInheritedMail(store, mail);
   store.submitPrompt();
   const letter = store.promptMail.of("ctl-a", "u1");
   assert.equal(letter?.host, HEX("9"));
@@ -6120,6 +6122,7 @@ test("a shelf read on a board on one computer is held for routing and learns the
   assert.equal(store.mailsPrompt(store.board.tickets.find((x) => x.id === "u1")), false, "MacBook's s1 is not Mini's");
   store.onShelf(shelfOf(Date.now(), [card("u1", working("uuid-mini"), takenOver(HEX("d")))], { host_device: HEX("d") }), HEX("9"));
   assert.equal(store.mailsPrompt(store.board.tickets.find((x) => x.id === "u1")), true);
+  reviewInheritedMail(store, mail);
   store.submitPrompt();
   assert.equal(store.promptMail.of("ctl-a", "u1")?.host, HEX("9"));
   assert.equal(mail.at(-1).envelope.pin.board, HEX("9"), "sealed to Mini's pin");
@@ -6230,12 +6233,21 @@ async function rememberedStudioNewerMini(t, { since = 50 } = {}) {
   return made;
 }
 
+function reviewInheritedMail(store, mail) {
+  assert.equal(store.entry.review, true);
+  const count = mail.length;
+  store.submitPrompt();
+  assert.equal(mail.length, count, "a new agent needs review before away-mail too");
+  store.reviewDraft();
+}
+
 function sealsFor(store, mail, pin) {
   const u1 = store.board.tickets.find((x) => x.id === "u1");
   assert.equal(store.mailsPrompt(u1), true);
   store.board.selected = "u1";
   store.sync();
   store.entry.draft = "carry on";
+  if (store.entry.review) reviewInheritedMail(store, mail);
   store.submitPrompt();
   assert.equal(store.promptMail.of("ctl-a", "u1")?.host, pin, "waits for that computer");
   assert.equal(mail.at(-1).envelope.pin.board, pin, "sealed to that computer's pin");
@@ -6744,6 +6756,7 @@ test("Studio's own session never rides on, or is sealed to, Mini's holder; Mini'
   store.onShelf(shelfOf(85, [card("u1", working("uuid-mini"), takenOver(HEX("d"), 50))], { host_device: HEX("d") }), HEX("9"));
   u1 = store.board.tickets.find((x) => x.id === "u1");
   assert.equal(u1.agent?.session, "uuid-mini");
+  reviewInheritedMail(store, mail);
   store.submitPrompt();
   assert.equal(store.promptMail.of("ctl-a", "u1")?.host, HEX("9"));
   assert.equal(mail.at(-1).envelope.pin.board, HEX("9"));
@@ -12191,7 +12204,7 @@ test("T-1980 (4): a live computer lacking the feature gets update/U advice with 
   store.entry.draft = "Plain words while away";
   store.entry.sendUntil = undefined;
   store.submitPrompt();
-  assert.deepEqual(store.awayAsk, { ticket: "u1" });
+  assert.equal(store.awayAsk.entry, store.entry);
 
   base.online = true;
   base.features = ["start", "keys", "transcript", "preview", "create", "notes", "pictures", "ask_pictures", "ask_files", "mailbox", "mail_prompts", "filed_pictures"];
@@ -12199,7 +12212,7 @@ test("T-1980 (4): a live computer lacking the feature gets update/U advice with 
   store.onReply(boardOf([card("u1", working("s2"))], { host_name: "WSL" }));
   store.sync();
   store.confirmAway();
-  assert.equal(s2Entry.delivery, "Not sent: WSL is live now. Send again.");
+  assert.equal(s2Entry.delivery, "", "a confirmation for s1 cannot touch s2");
   assert(!/newer mesimon|press U/i.test(s2Entry.delivery));
   assert.deepEqual(mail.filter((f) => f.kind === "deposit"), []);
   assert.equal(s2Entry.draft, "Look [Image #1]");
@@ -14458,4 +14471,251 @@ test("merged pairings clear displaced relay group before PushSet and honor expli
   store.base.stop();
   store.mailbox.stop();
   clearTimeout(store.calmTimer);
+});
+
+// A queued letter knows its operation but never the host's command number.
+function deliveryBox(t) {
+  const box = phoneWrites(t);
+  const { store, entry, base } = box;
+  entry.collects = true;
+  base.features.push("delivery_outcome_v1");
+  store.rememberOutcomes(entry.pin.board, base);
+  base.online = store.live = false;
+  store.setDraft("only for s");
+  store.submitPrompt();
+  const item = store.letterOf(store.board.current);
+  store.onPromptMail({ kind: "deposited" }, item);
+  base.online = store.live = true;
+  const queued = () => store.onPromptReply(item, { result: "delivery", status: "queued" });
+  const outcome = (status, reason) => {
+    const request = box.last("status");
+    assert.deepEqual(request.body, { op: "status", operation: item.operation });
+    assert.equal(request.operation, undefined);
+    request.reply({ result: "delivery", status, reason });
+  };
+  return { ...box, item, queued, outcome };
+}
+
+test("confirmation and sealing cannot retarget an inherited main draft or its original entry", t => {
+  const { store, base, entry, target, mail } = phoneWrites(t);
+  entry.collects = true;
+  base.online = store.live = false;
+  globalThis.localStorage.getItem = () => null;
+  store.setDraft("first");
+  store.submitPrompt();
+  assert.equal(store.awayAsk.entry, target);
+  store.onReply(boardOf([card("x", working("replacement"))]));
+  base.online = store.live = false;
+  assert.equal(store.entry.review, true);
+  store.confirmAway();
+  store.sealPrompt(target, store.board.current);
+  store.sealPrompt(store.entry, store.board.current);
+  assert.equal(mail.filter(m => m.kind === "deposit").length, 0);
+  assert.equal(target.draft, "first");
+  assert.equal(store.entry.draft, "first");
+});
+
+test("operation status survives a reconnect and a reload, never deposits twice or reopens a queued receipt", async t => {
+  const { store, base, item, queued, outcome, mail, target } = deliveryBox(t);
+  queued();
+  outcome("awaiting_delivery");
+  queued();
+  assert.equal(item.status, "awaiting_delivery");
+  base.incarnation = "new";
+  store.onReady(store.active);
+  outcome("starting");
+  const saved = store.promptMail.stored(item.board);
+  assert.equal(saved[0].operation, item.operation);
+  assert.equal(saved[0].envelope, undefined);
+  store.promptMail.purge(item.board);
+  store.promptsLoaded.clear();
+  store.storage.readPrompts = async () => ({ items: saved });
+  await store.restorePrompts(item.board);
+  const restored = store.promptMail.get(item.id);
+  assert.equal(restored.status, "starting");
+  outcome("unknown");
+  assert.equal(restored.status, "unknown");
+  assert.equal(restored.text, "only for s");
+  const { letterWords } = await import("./letters.js");
+  assert.match(letterWords(restored), /could not confirm/);
+  assert.doesNotMatch(letterWords(restored), /not sent/i);
+  assert.equal(target.draft, "");
+  assert.equal(mail.filter(m => m.kind === "deposit").length, 1);
+  assert.equal(base.sent.filter(m => m.op === "prompt").length, 0);
+});
+
+for (const reason of ["the agent ended", "board policy changed", "a newer message took its place"]) {
+  test("a late refusal returns queued words beside a newer draft when " + reason, t => {
+    const { store, item, target, queued, outcome, said } = deliveryBox(t);
+    queued();
+    store.setDraft("more");
+    outcome("submitted");
+    assert.equal(store.promptMail.get(item.id), item);
+    store.receipts(item.nextCheck);
+    outcome("rejected", reason);
+    assert.equal(target.draft, "more");
+    assert.equal(target.returned.text, "only for s");
+    assert.equal(said.at(-1), reason);
+    assert.equal(store.promptMail.get(item.id), undefined);
+  });
+}
+for (const end of ["ticket gone", "agent replaced", "take back"]) {
+  test("Sent keeps the original letter for copy or discard after " + end, t => {
+    const { store, item, target, queued, outcome } = deliveryBox(t);
+    if (end === "ticket gone") queued();
+    store.onReply(boardOf(end === "ticket gone" ? [] : [card("x", working("replacement"))]));
+    if (end === "ticket gone") outcome("rejected", "gone");
+    else if (end === "take back") store.onPromptMail({ kind: "withdrawn", removed: true }, item);
+    else store.onPromptReply(item, { result: "rejected", message: "gone" });
+    assert.equal(target.draft, "");
+    assert.ok(!store.entry?.draft);
+    assert.equal(store.letterOf(store.board.current), undefined);
+    assert.equal(store.promptMail.get(item.id).status, "returned");
+    const [saved] = store.promptMail.stored(item.board);
+    assert.deepEqual([saved.text, saved.session, saved.grant], ["only for s", "s", "g"]);
+    store.retractPrompt(item.id);
+    assert.deepEqual(store.promptMail.stored(item.board), []);
+  });
+}
+
+test("a letter needs submitted and its own row or one last check after the late window", t => {
+  const { store, item, queued, outcome } = deliveryBox(t);
+  queued();
+  outcome("submitted");
+  store.receipts(item.submittedAt + 299999);
+  outcome("submitted");
+  assert.equal(store.promptMail.get(item.id), item);
+  store.receipts(item.nextCheck);
+  outcome("submitted");
+  assert.equal(store.promptMail.get(item.id), undefined);
+});
+
+test("a matching transcript row from before the send cannot settle it", t => {
+  const { store, item, queued, outcome, target } = deliveryBox(t);
+  Object.assign(item, { from: 10, conversation: "original" });
+  target.chat = { conversation: "original", rows: [{ at: 8, kind: "prompt", text: item.text }] };
+  queued();
+  outcome("submitted");
+  assert.equal(store.promptMail.get(item.id), item);
+  target.chat.rows.push({ at: 10, kind: "prompt", text: item.text });
+  store.receipts(item.nextCheck);
+  outcome("submitted");
+  assert.equal(store.promptMail.get(item.id), undefined);
+});
+
+test("a live operation retains attachments through queued, reconnect and a late refusal", t => {
+  const { store, base, last, target, lost } = phoneWrites(t);
+  base.features.push("delivery_outcome_v1");
+  const image = { n: 1, bytes: new Uint8Array([1]), thumb: { close: () => assert.fail("still needed") } };
+  target.pictures.push(image);
+  target.draft = "[Image #1]";
+  store.sendPrompt(target, target.draft, ["id"], false);
+  const sent = last("prompt");
+  sent.reply({ result: "delivery", status: "queued" });
+  lost();
+  base.incarnation = "another";
+  store.onReady(store.active);
+  const ask = last("status");
+  assert.deepEqual(ask.body, { op: "status", operation: sent.operation });
+  ask.reply({ result: "delivery", status: "submitted" });
+  store.receipts(target.receipt.nextCheck);
+  last("status").reply({ result: "delivery", status: "rejected", reason: "ended" });
+  assert.equal(target.draft, "[Image #1]");
+  assert.deepEqual(target.pictures, [image]);
+  assert.match(target.delivery, /ended/);
+});
+
+test("a refused take-back leaves the original queued operation and pictures recoverable", t => {
+  const { store, base, last, target } = phoneWrites(t);
+  base.features.push("delivery_outcome_v1");
+  const image = { n: 1, bytes: new Uint8Array([1]) };
+  target.pictures.push(image);
+  target.draft = "[Image #1]";
+  store.sendPrompt(target, target.draft, ["id"], false);
+  const sent = last("prompt");
+  sent.reply({ result: "delivery", status: "queued" });
+  store.queueAction("take_back");
+  last("take_back").reply({ result: "rejected", message: "queue changed" });
+  store.receipts();
+  const original = last("status");
+  assert.equal(original.body.operation, sent.operation);
+  original.reply({ result: "delivery", status: "rejected", reason: "replaced" });
+  assert.deepEqual(target.pictures, [image]);
+  assert.ok([target.draft, target.returned?.text].includes("[Image #1]"));
+});
+
+test("a late outcome cannot restore cleared words even after re-pairing the same board", t => {
+  const { store, base, item, queued, last } = deliveryBox(t);
+  queued();
+  const reply = last("status");
+  store.clearPrompts(item.board);
+  base.entry.pin.grant = "other";
+  store.sync();
+  reply.reply({ result: "delivery", status: "rejected", reason: "ended" });
+  store.onPromptReply(item, { result: "rejected" });
+  assert.equal(store.entry.draft, "");
+  assert.deepEqual(store.promptMail.items, []);
+});
+
+test("a held upload and a wake sheet cannot follow a replacement session", async t => {
+  const { store, base, target } = phoneWrites(t);
+  const upload = Promise.withResolvers();
+  t.mock.method(store, "sendPictures", () => upload.promise);
+  target.pictures = [{ n: 1 }];
+  target.draft = "[Image #1]";
+  const done = store.sendPicturedPrompt(target, target.pictures, false);
+  const sleeping = s => ({ ...working(s), state: "sleeping" });
+  store.onReply(boardOf([card("x", sleeping("next"))]));
+  upload.resolve(new Map([[1, "pic"]]));
+  await done;
+  assert.equal(target.draft, "[Image #1]");
+  store.reviewDraft();
+  store.openStart("x");
+  assert.equal(store.startAsk.entry, store.entry);
+  store.setStartText("wake just this one");
+  store.onReply(boardOf([card("x", sleeping("last"))]));
+  store.confirmStart();
+  assert.equal(store.startAsk.text, "wake just this one");
+  assert.ok(!base.sent.some(r => ["prompt", "start", "resume"].includes(r.op)));
+});
+
+test("a refused wake puts text and pictures only in the sleeping session's box", t => {
+  const { store, target, last } = phoneWrites(t, { ...working("s"), state: "sleeping" });
+  target.draft = "[Image #1]";
+  target.pictures.push({ n: 1 });
+  store.sendPrompt(target, target.draft, ["id"], true);
+  const wake = last("start");
+  store.onReply(boardOf([card("x", working("next"))]));
+  wake.reply({ result: "rejected", message: "agent replaced" });
+  assert.equal(target.draft, "[Image #1]");
+  assert.equal(target.pictures.length, 1);
+  assert.equal(store.entry.draft, "");
+  assert.equal(store.entry.pictures.length, 0);
+});
+
+test("a silent status request leaves the message unconfirmed and reconnect only checks delivery", async t => {
+  const { store, base, queued, item, outcome } = deliveryBox(t);
+  queued();
+  base.pending.clear();
+  base.online = false;
+  store.onLost();
+  const { letterWords } = await import("./letters.js");
+  assert.match(letterWords(item), /could not confirm/);
+  base.online = true;
+  store.onReady(store.active);
+  outcome("queued");
+  assert.match(letterWords(item), /Queued/);
+  assert.equal(store.promptMail.get(item.id), item);
+});
+
+test("mail for two helpers on one ticket stays separate from its main agent across reload", async () => {
+  const { PromptMail } = await import("./letters.js");
+  const mail = new PromptMail();
+  for (const session of ["a", "b", "c"])
+    mail.add("board", { ticket: "t", session, helper: session === "a" ? undefined : "reviewer",
+      text: "for " + session }, { id: session });
+  const restored = new PromptMail();
+  restored.restore("board", mail.stored("board"));
+  for (const session of ["a", "b", "c"]) assert.equal(restored.of("board", "t", session).text, "for " + session);
+  assert.equal(restored.of("board", "t", "replacement"), undefined);
 });

@@ -72373,3 +72373,25 @@ Left as they were: the Terminal tab's keys go into a held dialog, since the
 person sees the screen, and the crown's identical plan change may still press
 Enter on its own words (T-1432). `text_left` is memory only; after a restart
 each walk's own field check still refuses to paste over words.
+
+## Keep words with the session shown at Send (T-2107, T-2104 slice 3, 2026-12-26)
+
+A held Send, confirmation, upload, wake or take-back keeps the original
+entry. Looking up the ticket again could seal the old draft for a replacement
+agent. A main agent's inherited draft needs review. Returned mail with no
+matching box stays in Sent, even after the ticket leaves the board.
+
+A sealed `queued` reply proves admission only. A replay can give that same
+answer after a drop, and a letter never learned a connection's command number.
+With `delivery_outcome_v1`, Status by operation reads the device and grant's
+current receipt, including why a pending delivery stopped. Mailed prompts
+check execution policy again while pending. Keep the words until submission
+and a matching conversation row or the end of late checks. Missing evidence
+after eviction or restart means unconfirmed. Never resend on that evidence.
+
+Older pages rewrite the exact board key, so leave unanswered main letters
+there and move answered and helper letters to the grant key atomically.
+The moved id wins over an older page's stale copy. Reading identity before
+opening the transaction left a gap for forget or re-pair to race a late
+reply. Check it inside every prompt transaction and sweep orphaned records
+on open and return, including boards an older page already forgot.

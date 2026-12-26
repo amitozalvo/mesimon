@@ -136,9 +136,17 @@ When your terminal is back, the words are queued for the ticket's agent, as **Qu
 queues them: they go when its turn ends, and the queued row shows them meanwhile. They
 take the place of words already queued on that ticket, and the message says whose. If
 the agent is asleep or gone by then, another agent has taken the ticket, or other words
-are still going in to it, the terminal refuses them and the words come back to the box. A ticket holds one such prompt at a time, and it is delivered at most once.
-A parked agent cannot be woken this way, and a prompt with pictures needs the terminal
-live. A terminal older than this version never offers it.
+are still going in, the terminal refuses the message. The words come back to that
+agent's box, beside any newer draft. If the agent or ticket is gone, open **Sent**
+to copy or discard the words. One message can wait per session. A parked agent
+cannot be woken this way, and pictures need a live connection.
+
+**Queued** means the message still has to reach the agent. With a terminal that
+supports delivery outcomes, the browser keeps the words through a reload and
+checks again after reconnecting. After submission it keeps them until it sees
+the message in the conversation or finishes checking for a late refusal. If the
+terminal cannot confirm delivery, the words stay in **Sent**. Check the conversation
+before sending them again. Older terminals only confirm that the message queued.
 
 ## Filing a ticket
 
@@ -499,8 +507,8 @@ relay also records that id in its own `ticket.toml`, and, once it is picked up, 
 how (`[picked]`: opened at the desk or an agent started). Pairing
 secrets and live command receipts stay in memory. The browser stores device keys,
 credentials, remembered grants and, per grant, the last board it saw, the tickets
-it sent, the notes it read and the note edits it sent, and the prompts waiting for an
-away terminal (with their words, until it answers), in IndexedDB. The remembered board holds ticket keys, titles, columns (with
+it sent, the notes it read and the note edits it sent, and messages sent while
+the terminal was away, in IndexedDB. The remembered board holds ticket keys, titles, columns (with
 their descriptions), tags, the board’s tag names, agent states and when each agent
 entered its state. A crown also keeps its last known held-wake reason, drawn from eight fixed phrases.
 The browser shows it as of the saved board and measures no wake time offline. The saved board excludes output, an agent’s step or reply line, prompt or queued text,
@@ -511,7 +519,23 @@ The remembered board may come from your terminal's copy at the relay, with the s
 fields and nothing more.
 The notes kept are those of the 40 tickets whose notes were read most recently: each note's
 name, author and time, and the bodies read; a note edit is kept, with its words, until the
-terminal answers it. Revocation and **Forget this browser** delete all three, and forgetting one board deletes its own. The page’s service worker keeps a
+terminal answers it.
+
+Away messages stay in IndexedDB until delivery settles, including up to five minutes
+of checks after submission. The terminal keeps pending operations and the most recent
+128 settled operations per grant in memory. A restart or an older operation can
+leave delivery unconfirmed. The browser keeps unconfirmed words until you discard
+them, and refused words until they return to their box or you discard them in **Sent**.
+Live prompts and attachments stay in the tab's memory.
+
+**Forget this browser** deletes all boards' saved data. Forgetting a board or
+losing access deletes that board's data. An older page left open can forget a
+board or learn of a revocation without deleting the newer record of kept messages.
+The current page removes that record when it opens, returns to the screen or reads
+the board's messages. Pairing again gives the board a new grant that cannot read
+the old record.
+
+The page’s service worker keeps a
 copy of the page’s own files (HTML, scripts, styles, fonts, icons and the Wasm module)
 in the browser’s Cache Storage, and nothing of the board. The conversation, the screen and unsent prompts remain in memory. The relay routes encrypted content and stores routing metadata for
 Mesophon, plus the tickets, note edits and prompts that wait for an away terminal and the terminal’s answers:

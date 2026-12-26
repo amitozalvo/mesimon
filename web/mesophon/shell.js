@@ -168,7 +168,7 @@ const modeTab = (store, mode, id, m, icon, label, extra) => html`<button id=${id
 function ModeButtons({ store, board }) {
   const mode = board?.mode || "agents";
   const needs = needsCount(board);
-  const unsettled = store.sent.unsettled(store.active?.pin.board);
+  const unsettled = store.unsettledCount;
   return html`
     ${modeTab(store, mode, undefined, "agents", "inbox", "Inbox", needs > 0 && html`<span class="badge">${needs}</span>`)}
     ${modeTab(store, mode, undefined, "board", "kanban", "Board", board && html`<span class="count">${board.tickets.length}</span>`)}
@@ -662,7 +662,7 @@ function useSwipe(on, step) {
 function WorkList({ store, bp }) {
   const board = store.board;
   const mode = board?.mode || "agents";
-  const sent = mode === "sent" ? store.sent.forBoard(store.active?.pin.board) : [];
+  const sent = mode === "sent" ? store.sentCount : 0;
   const list = useRef();
   // A page narrowed to a phone shows no search field outside Find, so its
   // words go: they would narrow the list unseen (`Store.setMode` alike).
@@ -676,7 +676,7 @@ function WorkList({ store, bp }) {
     const node = list.current;
     if (!node || !board || !node.getClientRects().length) return;
     node.scrollTop = mode === "sent" ? node.scrollHeight : board.scroll[mode];
-  }, [board, mode, store.detailOpen, bp, sent.length]);
+  }, [board, mode, store.detailOpen, bp, sent]);
   const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
   // Now counts its agents, and the tickets in Recently created as new (T-668).
   const now = mode === "agents" && board?.sections();
@@ -690,7 +690,7 @@ function WorkList({ store, bp }) {
         ? plural(board.visible().length, "ticket")
         : mode === "find"
           ? "tickets"
-          : `${sent.length} sent`;
+          : `${sent} sent`;
   const loading = store.screen === "shell" && store.active && !board;
   const swipe = useSwipe(mode === "board" && bp === "phone" && !!board, (step) => store.stepColumn(step));
   return html`<section id="work-list" aria-label="Work list">

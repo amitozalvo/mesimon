@@ -1,11 +1,8 @@
-// Words for an agent written while the terminal is away (T-881), sealed for
-// the relay's mailbox as a ticket is (T-497): one per ticket, a clock while
-// it is in this browser, one tick at the relay, and gone once the terminal
-// queued it, its words then the ticket's queued row. A refusal gives the
-// words back to the box; a letter the relay lost reads unknown until it is
-// dismissed, since it may have reached the agent.
-
-const kept = ["local", "relay", "unknown"];
+// Unanswered mail stays readable by older pages. Only identity.js decides
+// which of the pairing's two records owns a letter.
+export const waitingLetter = item => ["local", "relay"].includes(item?.status);
+export const trackingLetter = item => ["queued", "awaiting_delivery", "starting", "submitted"].includes(item?.status);
+export const unconfirmed = "We could not confirm it got your message.";
 
 export class PromptMail {
   constructor() {
@@ -17,12 +14,12 @@ export class PromptMail {
   forBoard(board) {
     return this.items.filter((i) => i.board === board).sort((a, b) => a.at - b.at);
   }
-  // The letter a ticket's composer shows, if one is on its way or lost.
-  of(board, ticket) {
-    return this.items.find((i) => i.board === board && i.ticket === ticket);
+  of(board, ticket, session) {
+    const anySession = arguments.length < 3;
+    return this.items.find(i => i.board === board && i.ticket === ticket && (anySession || i.session === session));
   }
-  add(board, { ticket, key = "", session, provider = "", text }, envelope, at = Date.now()) {
-    const item = { id: envelope.id, board, ticket, key, session, provider, text, at, status: "local", envelope };
+  add(board, { ticket, key = "", session, provider = "", text, helper }, envelope, at = Date.now()) {
+    const item = { id: envelope.id, board, ticket, key, session, provider, text, at, status: "local", envelope, helper };
     this.items.push(item);
     return item;
   }
@@ -46,50 +43,38 @@ export class PromptMail {
   purge(board) {
     this.items = this.items.filter((i) => i.board !== board);
   }
+  record(item) {
+    const { id, ticket, key, session, provider, text, at, status, envelope, host, grant, hostGrant,
+      operation, helper, reason, submittedAt, conversation, from, outcomes } = item;
+    return { id, ticket, key, session, provider, text, at, status, host, grant, hostGrant, operation,
+      helper, reason, submittedAt, conversation, from, outcomes, envelope: status === "local" ? envelope : undefined };
+  }
   stored(board) {
-    return this.forBoard(board).map(({ id, ticket, key, session, provider, text, at, status, envelope, host }) => ({
-      id,
-      ticket,
-      key,
-      session,
-      provider,
-      text,
-      at,
-      status,
-      envelope: status === "local" ? envelope : undefined,
-      // The computer whose mailbox holds it: the session's (T-1618).
-      ...(host ? { host } : {}),
-    }));
+    return this.forBoard(board).map(item => this.record(item));
   }
   restore(board, stored) {
     if (!Array.isArray(stored)) return;
     for (const s of stored) {
       if (!s || typeof s.id !== "string" || typeof s.ticket !== "string" || typeof s.text !== "string") continue;
-      if (!kept.includes(s.status) || this.get(s.id) || this.of(board, s.ticket)) continue;
-      const envelope = s.envelope && typeof s.envelope.id === "string" ? s.envelope : undefined;
-      // A sealed copy lost from storage cannot go out any more.
-      const status = s.status === "local" && !envelope ? "unknown" : s.status;
-      this.items.push({
-        id: s.id,
-        board,
-        ticket: s.ticket,
-        key: typeof s.key === "string" ? s.key : "",
-        session: typeof s.session === "string" ? s.session : undefined,
-        provider: typeof s.provider === "string" ? s.provider : "",
-        text: s.text,
-        at: Number.isFinite(s.at) ? s.at : 0,
-        status,
-        envelope: status === "local" ? envelope : undefined,
-        ...(typeof s.host === "string" ? { host: s.host } : {}),
-      });
+      if (!waitingLetter(s) && !["unknown", "returned"].includes(s.status) && !(trackingLetter(s) && s.operation)) continue;
+      if (this.get(s.id) || this.of(board, s.ticket, s.session)) continue;
+      const item = this.record(s);
+      if (item.status === "local" && typeof item.envelope?.id !== "string") item.status = "unknown";
+      this.items.push({ ...item, board, key: s.key || "", provider: s.provider || "", at: Number.isFinite(s.at) ? s.at : 0 });
     }
   }
 }
 
-// What the waiting bubble says under the words.
-export const letterWords = (item) =>
-  item.status === "local"
-    ? "Waits in this browser · goes to the relay when it answers"
-    : item.status === "relay"
-      ? "Waits at the relay · queues when your terminal is back"
-      : "Delivery unknown · check the agent before sending again";
+export function letterWords(item) {
+  if (item.unconfirmed && trackingLetter(item)) return unconfirmed;
+  switch (item.status) {
+    case "local": return "Waits in this browser · goes to the relay when it answers";
+    case "relay": return "Waits at the relay · queues when your terminal is back";
+    case "queued": return "Queued for the agent";
+    case "starting": return "Waiting to wake";
+    case "awaiting_delivery": return "On its way to the agent";
+    case "submitted": return "Submitted · checking delivery";
+    case "returned": return item.reason || "Your words came back.";
+    default: return unconfirmed;
+  }
+}

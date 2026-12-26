@@ -457,7 +457,10 @@ mod tests {
     #[test]
     fn interactive_request_classifier_filters_background_polls_notes_and_reconnect_foreground() {
         assert!(!is_interactive_request(&Request::Snapshot, None));
-        assert!(!is_interactive_request(&Request::Status { command: 1 }, None));
+        assert!(!is_interactive_request(
+            &Request::Status { command: Some(1), operation: None },
+            None
+        ));
         assert!(!is_interactive_request(
             &Request::Preview { ticket: "t".into(), session: "s".into() },
             None

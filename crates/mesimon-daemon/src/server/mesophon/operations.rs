@@ -63,12 +63,22 @@ pub(super) struct Entry {
     pub command: u64,
     pub saving: bool,
     pending: bool,
+    // Only the new outcome read carries the explanation. Command receipts
+    // and the sealed answer to a replayed letter keep their old shape.
+    pub drop_reason: Option<&'static str>,
     aliases: VecDeque<u64>,
 }
 
 impl Entry {
     pub fn new(write: Write, command: u64, saving: bool) -> Self {
-        Self { write, command, saving, pending: saving, aliases: VecDeque::new() }
+        Self {
+            write,
+            command,
+            saving,
+            pending: saving,
+            drop_reason: None,
+            aliases: VecDeque::new(),
+        }
     }
 
     pub fn matches(&self, write: &Write) -> bool {
@@ -86,7 +96,7 @@ impl Entry {
         self.aliases.push_back(alias);
     }
 
-    /// A letter has no status poll. Acknowledge accepted words in the
+    /// A letter never learns its command number. Acknowledge accepted words in the
     /// mailbox vocabulary, and let the page restore refused words.
     pub fn mailed(&self, write: &Write, control: &Control, grant: &Grant) -> Reply {
         if self.write.letter != write.letter {
@@ -130,6 +140,35 @@ impl Control {
     ) {
         let entries = self.operations.entry(from).or_default();
         entries.insert(write.id, Entry::new(write, command, saving));
+    }
+
+    /// The durable envelope answer is only admission. Read the mutable
+    /// receipt instead, restricted to delivery results for this pairing.
+    pub(super) fn delivery_outcome(&self, from: Origin, id: Uuid) -> Reply {
+        let Some(entry) = self.operation(from, &id) else { return Reply::delivery("unknown") };
+        match self.receipt(from.1, from.0, entry.command) {
+            Reply::Delivery { status, reason, replaced } if status == "rejected" => {
+                Reply::Delivery {
+                    status,
+                    reason: reason.or_else(|| {
+                        Some(entry.drop_reason.unwrap_or("the agent refused the message").into())
+                    }),
+                    replaced,
+                }
+            }
+            Reply::Delivery { status, reason, replaced }
+                if matches!(
+                    status.as_str(),
+                    "queued" | "awaiting_delivery" | "starting" | "submitted" | "unknown"
+                ) =>
+            {
+                Reply::Delivery { status, reason, replaced }
+            }
+            Reply::Rejected { message } => {
+                Reply::Delivery { status: "rejected".into(), reason: Some(message), replaced: None }
+            }
+            _ => Reply::delivery("unknown"),
+        }
     }
 
     /// Replays and status polls share the original command's current receipt.

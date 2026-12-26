@@ -13,7 +13,7 @@ import { startWaiting } from "./starts.js";
 import { modeHelp, queueWords, sendRefused, shellLine, waitingWords, waitsOnYou } from "./queue.js";
 import { TicketHands, Chat, turnWords } from "./transcript.js";
 import { DetailsPane, ShellNote, editScope, useTapPause } from "./compose.js";
-import { letterWords } from "./letters.js";
+import { letterWords, waitingLetter, trackingLetter } from "./letters.js";
 import { KEYS_TEXT_MAX_BYTES, hostState } from "./store.js";
 import { swipeAway, swipePanes } from "./swipe.js";
 import { enterSends, keepAtEnd } from "./viewport.js";
@@ -382,7 +382,8 @@ function Composer({ store, ticket, entry, live, agentRow }) {
   // Pressed while the connection is remade, Send waits for it (T-2087).
   const holds = !starts && !entry?.pictures.length && store.holdsSend(ticket);
   const mails = !starts && !holds && store.mailsPrompt(ticket);
-  const letter = store.letterOf(ticket);
+  const kept = store.letterOf(ticket);
+  const letter = kept?.status === "queued" && !kept.unconfirmed && ticket?.queued === kept.text ? undefined : kept;
   const acting = entry?.receipt?.waiting && entry.receipt.status !== "queued";
   // The queued row is the person's own words, or words held for their
   // send that someone else wrote: those say who, never the words (T-1872).
@@ -413,7 +414,7 @@ function Composer({ store, ticket, entry, live, agentRow }) {
   const draft = mask ? "" : entry?.draft || "";
   const shownPictures = draftPictures(entry);
   const waitStatus = !starts ? store.attachmentWaitStatus(ticket, shownPictures) : "";
-  const sendOff = !!mask || !!entry?.held || sending || reading || !!letter || (starts
+  const sendOff = !!mask || !!entry?.held || sending || reading || !!kept || !!entry?.review || (starts
     ? startOff
     : mails
       ? !entry?.draft.trim()
@@ -504,8 +505,8 @@ function Composer({ store, ticket, entry, live, agentRow }) {
         <p class="bubble-meta"><${Icon} name=${letter?.status === "unknown" ? "shield" : "moon"} size=${13} /><span id="letter-meta">${letter ? letterWords(letter) : ""}</span>${letter
           && html`<${Tick} state=${letter.status === "local" ? "clock" : letter.status === "relay" ? "one" : ""} />`}</p>
       </div>
-      <div class="bubble-actions" data-acts-on=${letter ? JSON.stringify(["letter", letter.id]) : undefined}>
-        <button id="letter-back" type="button" class="btn btn-quiet" onClick=${() => store.retractPrompt(letter.id)}>${letter?.status === "unknown" ? "Dismiss" : "Take back"}</button>
+      <div class="bubble-actions" hidden=${trackingLetter(letter)} data-acts-on=${letter ? JSON.stringify(["letter", letter.id, letter.status]) : undefined}>
+        <button id="letter-back" type="button" class="btn btn-quiet" onClick=${() => store.retractPrompt(letter.id)}>${waitingLetter(letter) ? "Take back" : "Discard"}</button>
       </div>
     </section>
     <section id="waiting-row" class="bubble-row" aria-label="Queued by others" hidden=${!waiting.length}>
@@ -534,10 +535,6 @@ function Composer({ store, ticket, entry, live, agentRow }) {
       store.sendPress = undefined;
       store.submitPrompt(began);
     }}>
-      <p id="session-warning" hidden=${!!mask || !entry?.review || !agent}>
-        <span>Session changed. Review the retained draft before sending to this session.</span>
-        <button id="review-draft" type="button" class="btn" onClick=${() => store.reviewDraft()}>Use draft for this session</button>
-      </p>
       <p id="target" class="sr-only">${agent
         ? `Message ${agent.provider} on ${ticket.key} · session ${agent.session.slice(0, 8)}`
         : starts
@@ -545,6 +542,10 @@ function Composer({ store, ticket, entry, live, agentRow }) {
           : "No agent selected"}</p>
       <div class="composer" data-starts=${String(starts)} data-shell=${String(shell)}>
         ${hands && html`<${HandBar} store=${store} />`}
+        <p id="session-warning" hidden=${!!mask || !entry?.review}>
+          <span>Session changed. Review the retained draft before sending to this session.</span>
+          <button id="review-draft" type="button" class="btn" onClick=${() => store.reviewDraft()}>Use draft for this session</button>
+        </p>
         <${ShellNote} id="shell-note" text=${draft} />
         <textarea id="prompt" ref=${field} aria-label=${starts ? "First prompt" : "Prompt"} aria-describedby="target" rows="1" dir="auto"
           placeholder=${entry?.why && agent ? "Say what to do differently…" : mails ? `Message ${agent.provider}…` : stopping ? `${agent.provider} is stopping · words wait here…` : agent ? `Message ${agent.provider}…` : starts ? (stopped && store.resumes ? `Resume ${ticket.agent.provider} with these words…` : startPlaceholder(store, ticket, asleep)) : "No agent to message"}
@@ -584,7 +585,7 @@ function Composer({ store, ticket, entry, live, agentRow }) {
           ${attaches && html`<button id="attach" type="button" class="attach-press" aria-label="Attach" aria-expanded=${String(!!attach)}
             aria-controls="attach-menu" onClick=${() => setAttach(attach ? "" : "menu")}><${Icon} name=${attach ? "x" : "plus"} size=${17} /></button>`}
           ${mails || waitStatus
-            ? html`<p id="away-what" class="start-what"><${Icon} name="moon" size=${13} /><span>${mails && letter
+            ? html`<p id="away-what" class="start-what"><${Icon} name="moon" size=${13} /><span>${mails && kept && !waitingLetter(kept) ? letterWords(kept) : mails && letter
                 ? "One message waits for this ticket · take it back to change it."
                 : waitStatus || "Queues when your terminal is back"}</span></p>`
             : starts

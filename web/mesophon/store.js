@@ -3,7 +3,7 @@
 // requests and the theme attribute. Transport stays in connection.js.
 import { Connection } from "./connection.js";
 import { BoardState, handCount, handCounts, needsYou, newHands, refusedBoardWords, withTicketDetail } from "./board.js";
-import { LATE_STATUS_MS, Sessions, answerBusy, answerWords, cardKey, nextAnswer, draftPictures, dropPictures, editPrompt, maskedBy, ghostly, receiptTick } from "./sessions.js";
+import { LATE_STATUS_MS, LATE_STATUS_LIMIT, Sessions, answerBusy, answerWords, cardKey, nextAnswer, draftPictures, dropPictures, editPrompt, maskedBy, ghostly, receiptTick } from "./sessions.js";
 import { replacedWords, sendRefused, waitsOnYou } from "./queue.js";
 import { Sent } from "./sent.js";
 import { Mailbox, PushControl, extractSubscriptionKeys, parsePushInfo, randomObjectId, subscriptionDigest } from "./mailbox.js";
@@ -17,7 +17,7 @@ import { handDone, handDraftContent, handSource, land, landTail, mergePage, newe
 import { ANSWER_MAX_BYTES, answerLines, byteCount, noteLimit, oneLine } from "./fields.js";
 import { Peeks, shelfItem } from "./shelf.js";
 import { Cluster, TIES, claimsOf, groupBoards, isMoment, joinRosters, ledgerOf, membersOf, mergeBoards, mergePeers, mergeShelves, ownSeats, pairingsOf, peerSeenAt, peersOf, reroutes, withClaims } from "./cluster.js";
-import { PromptMail } from "./letters.js";
+import { PromptMail, waitingLetter, trackingLetter } from "./letters.js";
 import { paintBar, wornTheme } from "./themes.js";
 
 const narrow = () => matchMedia("(max-width: 700px)").matches;
@@ -347,7 +347,7 @@ export class Store {
     // Words for agents sealed while the terminal is away (T-881), and the
     // sheet that says so before the first one goes ({ ticket }).
     this.promptMail = new PromptMail();
-    this.promptsLoaded = new Set(); // boards whose stored letters are read
+    this.promptsLoaded = new Map(); // boards whose stored letters are read
     this.awayAsk = undefined;
     // The shelf (T-698): the boards this away spell asked the relay about.
     this.peeks = new Peeks();
@@ -485,6 +485,7 @@ export class Store {
       this.board && this.active
         ? this.sessions.get(this.active.pin.board, this.board.current)
         : undefined;
+    if (this.awayAsk && this.awayAsk.entry !== this.entry) this.awayAsk = undefined;
     this.visitHands();
     this.emit();
   }
@@ -619,11 +620,18 @@ export class Store {
     if (this.proposalOpen?.board === board) this.proposalOpen = undefined;
     this.noteMail.purge(board);
     this.notesLoaded.delete(board);
-    this.promptMail.purge(board);
-    this.promptsLoaded.delete(board);
+    this.clearPrompts(board);
     if (this.noteDraft?.board === board) this.noteDraft = undefined;
     this.reading = undefined;
     return this.storage?.dropBoards(board).catch(() => {});
+  }
+  get sentCount() {
+    const board = this.active?.pin.board;
+    return this.sent.forBoard(board).length + this.promptMail.forBoard(board).length;
+  }
+  get unsettledCount() {
+    const board = this.active?.pin.board;
+    return this.sent.unsettled(board) + this.promptMail.forBoard(board).length;
   }
   async restoreSent(board) {
     if (!board || this.sentLoaded.has(board)) return;
@@ -679,23 +687,53 @@ export class Store {
       });
   }
 
+  clearPrompts(board) {
+    for (const entry of this.held) if (entry.board === board) this.release(entry);
+    if (this.awayAsk?.entry?.board === board) this.awayAsk = undefined;
+    if (this.startAsk?.entry?.board === board) this.startAsk = undefined;
+    this.promptMail.purge(board);
+    this.promptsLoaded.delete(board);
+    this.sessions.purge(board);
+    this.starts.purge(board);
+    for (const [slot, write] of this.operations || [])
+      if (write.board === board) this.operations.delete(slot);
+    if (this.entry?.board === board) this.entry = undefined;
+  }
   async restorePrompts(board) {
-    if (!board || this.promptsLoaded.has(board)) return;
-    this.promptsLoaded.add(board);
+    if (!board) return;
+    const grant = this.active?.pin.grant;
+    const previous = this.promptsLoaded.get(board);
+    if (previous) {
+      if (previous.grant === grant) return;
+      this.clearPrompts(board);
+    }
+    const load = { grant };
+    this.promptsLoaded.set(board, load);
     let saved;
     try {
-      saved = await this.storage.readPrompts(board);
+      saved = await this.storage.readPrompts(board, grant);
     } catch {
+      if (this.promptsLoaded.get(board) === load) this.promptsLoaded.delete(board);
       return;
     }
-    if (!this.promptsLoaded.has(board)) return;
+    if (this.promptsLoaded.get(board) !== load) return;
+    if (saved === null) return this.checkPairings();
     this.promptMail.restore(board, saved?.items);
-    if (this.active?.pin.board === board && this.mailbox?.ready) this.mailReady({ peekAgain: false });
+    for (const item of this.promptMail.forBoard(board)) item.grant ??= grant;
+    if (this.active?.pin.board === board) {
+      if (this.mailbox?.ready) this.mailReady({ peekAgain: false });
+      this.restoreReturned();
+      this.pollLetters(Date.now());
+    }
     this.sync();
   }
-  persistPrompts(board = this.active?.pin.board) {
-    if (!board || !this.storage) return;
-    this.storage.savePrompts(board, { items: this.promptMail.stored(board) }).catch(() => {
+  persistPrompt(letter) {
+    if (!this.storage?.savePrompts) return;
+    const { board, id, grant } = letter;
+    const item = this.promptMail.get(id) === letter ? this.promptMail.record(letter) : undefined;
+    this.storage.savePrompts(board, grant, { id, item }).then(saved => {
+      if (saved === null) return this.checkPairings();
+    }).catch(() => {
       this.status = "Could not save your waiting messages in this browser. They may be lost on reload.";
       this.emit();
     });
@@ -1253,7 +1291,121 @@ export class Store {
     for (const [slot, write] of this.operations || [])
       if (write.operation === operation) this.operations.delete(slot);
   }
+  // Keep a live prompt in this tab, tied to the original entry and host.
+  // Neither a moved ticket nor the new socket's command numbers identify it.
+  trackPrompt(entry, c, id) {
+    if (!c.features?.includes("delivery_outcome_v1")) return;
+    const host = this.keyOf(c);
+    const write = this.pendingWrite(host, c.incarnation, id, entry.key);
+    if (write) Object.assign(entry.receipt, { operation: write.operation, host, grant: write.grant });
+  }
+  pollPrompt(entry, r, now) {
+    if (!r.unresolved && r.status !== "submitted") return;
+    if (r.status === "submitted" && (r.landed || !r.checksLeft)) {
+      dropPictures(r);
+      return;
+    }
+    const host = this.outcomeHost(r.host);
+    if (!this.online || document.hidden || !host?.online || now < r.nextCheck) return;
+    const pin = host.entry?.pin || this.pinOf(r.host);
+    const settle = reply => {
+      if (this.sessions.entries.get(entry.key) !== entry || this.outcomeHost(r.host) !== host) return;
+      if (reply.result !== "delivery") reply = { result: "delivery", status: "unknown" };
+      if (definitive(reply)) this.retire(r.operation);
+      if (r.status === "submitted" && reply.status === "submitted") {
+        if (--r.checksLeft === 0) dropPictures(r);
+        return;
+      }
+      if (this.sessions.reply(entry, reply, r.id, r.incarnation, { board: r.host, grant: r.grant })) {
+        this.tell(entry);
+        this.sync();
+      }
+    };
+    if (this.goneHost(r.host) || pin?.grant !== r.grant || !host.features?.includes("delivery_outcome_v1"))
+      return settle({ result: "delivery", status: "unknown" });
+    if ([...host.pending.values()].some(p => p.operation === r.operation ||
+        (p.body.op === "status" && p.body.operation === r.operation))) return;
+    r.nextCheck = now + LATE_STATUS_MS;
+    host.request({ op: "status", operation: r.operation }, settle);
+  }
+
+  // The greeting belongs to one computer. Its letter can be answered
+  // while only the mailbox socket is up.
+  rememberOutcomes(key, conn) {
+    if (!this.active || !conn) return;
+    const hosts = this.active.deliveryHosts ||= {};
+    const on = !!conn.features?.includes("delivery_outcome_v1");
+    if (hosts[key] !== on) {
+      hosts[key] = on;
+      this.persist();
+    }
+    for (const entry of this.sessions.entries.values())
+      for (const r of [entry.receipt, ...(entry.ghosts || [])])
+        if (r?.operation && r.host === key) r.nextCheck = 0;
+    for (const item of this.promptMail.forBoard(this.active.pin.board))
+      if (this.mailHost(item) === key) item.nextCheck = 0;
+  }
+  outcomeHost(key) {
+    return this.cluster.host(key)?.conn || (key === this.active?.pin.board ? this.base : undefined);
+  }
+  unansweredLetters(key) {
+    for (const item of this.promptMail.forBoard(this.active?.pin.board))
+      if (trackingLetter(item) && (!key || this.mailHost(item) === key)) item.unconfirmed = true;
+  }
+  pollLetters(now) {
+    const board = this.active?.pin.board;
+    for (const item of this.promptMail.forBoard(board)) {
+      if (!trackingLetter(item) || !item.operation) continue;
+      const key = this.mailHost(item);
+      const host = this.outcomeHost(key);
+      if (this.goneHost(key)) {
+        this.letterOutcome(item, "unknown", now);
+        continue;
+      }
+      if (!host?.online) {
+        item.unconfirmed = true;
+        continue;
+      }
+      if (now < item.nextCheck) continue;
+      if (!host.features?.includes("delivery_outcome_v1") ||
+          (item.hostGrant && (host.entry?.pin || this.pinOf(key))?.grant !== item.hostGrant)) {
+        this.letterOutcome(item, "unknown", now);
+        continue;
+      }
+      if ([...host.pending.values()].some(p => p.body.op === "status" && p.body.operation === item.operation)) continue;
+      item.nextCheck = now + LATE_STATUS_MS;
+      host.request({ op: "status", operation: item.operation }, reply => {
+        if (this.promptMail.get(item.id) !== item || !trackingLetter(item) ||
+            this.active?.pin.board !== board || host !== this.outcomeHost(key)) return;
+        this.letterOutcome(item, reply.result === "delivery" ? reply.status : "unknown", now, reply.reason);
+      });
+    }
+  }
+  letterOutcome(item, status, now, reason) {
+    const before = item.status;
+    item.unconfirmed = false;
+    if (status === "rejected") {
+      this.giveBack(item, reason || "The agent refused the message.", true);
+      this.say(item.status === "returned" ? `${item.reason}. Copy your words in Sent.` : item.reason, undefined, undefined, this.aboutMail(item, true));
+    } else if (status === "submitted") {
+      item.submittedAt ??= now;
+      item.status = status;
+      const entry = this.letterEntry(item);
+      // Without a saved cursor, an identical old row proves nothing.
+      if (entry && item.conversation != null && item.from != null) {
+        const receipt = { ...item, op: "prompt", wireText: item.text.trim() };
+        land({ receipt, chat: entry.chat, chatPendingTail: entry.chatPendingTail });
+        if (receipt.landed) this.promptMail.remove(item.id);
+      }
+      if (now - item.submittedAt >= LATE_STATUS_MS * LATE_STATUS_LIMIT) this.promptMail.remove(item.id);
+    } else if (trackingLetter({ status })) item.status = status;
+    else item.status = "unknown";
+    if (before !== item.status || !this.promptMail.get(item.id)) this.persistPrompt(item);
+    this.sync();
+  }
+
   receipts(now = Date.now()) {
+    this.pollLetters(now);
     const c = this.connection;
     if (!c) return;
     for (const session of this.sessions.entries.values()) {
@@ -1263,6 +1415,10 @@ export class Store {
       // The prompt's receipt and the answer's (T-568), each asked after
       // while no request about it is on its way.
       for (const receipt of [session.receipt, session.answer, ...(session.earlierAnswers || []), ...(session.ghosts || [])]) {
+        if (receipt?.operation) {
+          this.pollPrompt(session, receipt, now);
+          continue;
+        }
         if (receipt?.status === "submitted") this.pollSubmitted(session, receipt, now);
         if (!receipt?.unresolved || ((c.nowhere || this.cluster.size > 1) && !c.online)) continue;
         if (receipt.incarnation !== c.incarnation) {
@@ -1309,6 +1465,8 @@ export class Store {
     for (const [slot, write] of this.operations || []) {
       if (write.board !== board) continue;
       const { host, operation, command } = write;
+      if ([...this.sessions.entries.values()].some(e => e.receipt?.operation === operation) ||
+          this.promptMail.items.some(i => i.operation === operation && trackingLetter(i))) continue;
       const at = this.cluster.host(host)?.conn || (host === board ? this.base : undefined);
       if (this.goneHost(host) || (!at && this.peersKnown(board)) || (at?.online && (at.incarnation !== write.incarnation ||
           (at.entry?.pin ?? this.pinOf(host))?.grant !== write.grant))) {
@@ -1383,7 +1541,7 @@ export class Store {
   openStart(id) {
     const ticket = this.board?.tickets.find((t) => t.id === id);
     if (!this.startable(ticket) || !this.canStart || startWaiting(this.startOf(ticket))) return;
-    this.startAsk = { ticket: id, text: "", tier: ticket.tier || "" };
+    this.startAsk = { ticket: id, entry: this.entryFor(ticket), text: "", tier: ticket.tier || "" };
     this.emit();
   }
   closeStart() {
@@ -1404,8 +1562,11 @@ export class Store {
   confirmStart() {
     const ask = this.startAsk;
     if (!ask) return;
+    const ticket = this.board?.tickets.find(t => t.id === ask.ticket);
+    if (!this.pinned(ask.entry, ticket)) return;
     this.startAsk = undefined;
-    this.startAgent(ask.ticket, ask.text, ask.tier);
+    if (this.startAgent(ask.ticket, ask.text, ask.tier) && ask.entry.session && ask.text.trim())
+      this.startOf(ticket).sentDraft = { entry: ask.entry, words: ask.text, pictures: [] };
   }
   // The host picks the provider from the ticket's tier; the words ride only
   // when there are any, so an older host, which knows no `prompt`, still
@@ -1636,16 +1797,23 @@ export class Store {
     if (!item) return;
     const before = item.status;
     this.starts.reply(item, reply);
+    if (item.sentDraft && !startWaiting(item)) {
+      const draft = item.sentDraft;
+      if (item.status === "started") dropPictures(draft);
+      else {
+        this.sessions.retain(draft.entry, draft.words);
+        if (draft.entry.draft === draft.words) draft.entry.pinnedDraft = draft.words;
+        draft.entry.pictures.push(...draft.pictures);
+      }
+      delete item.sentDraft;
+    }
     if (item.fileDraft && ["started", "starting", "provisioning"].includes(item.status)) {
       const { entry, words } = item.fileDraft;
-      const current = this.sessions.get(item.board, this.board?.tickets.find(t => t.id === id));
-      for (const draft of new Set([entry, current])) {
-        if (draft?.draft === words) {
-          draft.draft = "";
-          draft.tier = undefined;
-          draft.delivery = "";
-          dropPictures(draft);
-        }
+      if (entry.draft === words) {
+        entry.draft = "";
+        entry.tier = undefined;
+        entry.delivery = "";
+        dropPictures(entry);
       }
       delete item.fileDraft;
     }
@@ -3382,7 +3550,7 @@ export class Store {
         if (state.stage === "answered" && state.receipt) this.onReceipt(mine, state.receipt);
         else if (state.stage === "gone" && this.promptMail.get(mine.id)) {
           this.promptMail.gone(mine);
-          this.persistPrompts(mine.board);
+          this.persistPrompt(mine);
         } else if (state.stage === "gone" && this.noteMail.get(mine.id)) {
           this.noteMail.gone(mine);
           this.persistNotes(mine.board);
@@ -4128,8 +4296,10 @@ export class Store {
         return undefined;
       }
       if (made) {
-        const n = nextNumber(draft[field], draft.pictures.map((p) => p.n));
-        if (asFile) made.label = fileLabel(made.name, draft[field], draft.pictures);
+        const reserved = [draft.receipt, ...(draft.ghosts || [])].flatMap(r => r?.pictures || []);
+        const held = [...draft.pictures, ...reserved];
+        const n = nextNumber(draft[field], held.map((p) => p.n));
+        if (asFile) made.label = fileLabel(made.name, draft[field], held);
         const placed = insertToken(draft[field], at, n, made.label);
         Object.assign(draft, { [field]: placed.text, error: "", confirmDelete: false });
         at = placed.at;
@@ -4676,6 +4846,7 @@ export class Store {
     this.proposalOpen = undefined;
     this.noteMail = new NoteMail();
     this.notesLoaded.clear();
+    for (const entry of this.held) this.release(entry);
     this.promptMail = new PromptMail();
     this.promptsLoaded.clear();
     this.awayAsk = undefined;
@@ -5129,6 +5300,7 @@ export class Store {
   onPeerReady(key) {
     const h = this.cluster.host(key);
     if (!h) return;
+    this.rememberOutcomes(key, h.conn);
     h.conn._pushStatus = undefined;
     this.macPushStates.delete(key);
     h.conn.request({ op: "snapshot" });
@@ -5152,6 +5324,7 @@ export class Store {
   // One computer went away. While another is awake the board stays live on
   // it: what was on its way to the lost one is unknown until asked again.
   hostLost(key) {
+    this.unansweredLetters(key);
     const h = this.cluster.host(key);
     if (h?.conn) h.conn._pushStatus = undefined;
     this.macPushStates.delete(key);
@@ -5296,11 +5469,10 @@ export class Store {
     if (notes.length) this.persistNotes(board);
     const prompts = this.promptMail.forBoard(board).filter(gone);
     for (const item of prompts) {
-      this.promptMail.remove(item.id);
-      this.giveBack(item);
+      this.giveBack(item, message);
+      this.persistPrompt(item);
       this.say(REMOVED_WORDS, undefined, undefined, this.aboutMail(item, true));
     }
-    if (prompts.length) this.persistPrompts(board);
     this.rerouteMail();
   }
   // The computer a start goes to (T-1618): when two or more are awake, the
@@ -5399,22 +5571,28 @@ export class Store {
       }
       this.persistNotes(item.board);
     } else {
-      this.promptMail.remove(item.id);
+      if (this.promptMail.get(item.id) !== item || !waitingLetter(item)) return;
       const ticket = this.board?.tickets.find((t) => t.id === item.ticket);
-      const entry = ticket && this.sessions.get(item.board, ticket);
+      const entry = this.letterEntry(item);
       // Only to the computer this page saw the session on (T-1670).
       const id = entry && ticket.agent?.session === item.session && this.cluster.sessionOn(item.ticket, to, item.session)
         ? this.write(c, { op: "prompt", ticket: item.ticket, session: item.session, text: item.text, queued: true }, entry.key)
         : undefined;
       if (id === undefined) {
-        this.giveBack(item);
+        this.giveBack(item, "The computer running the agent changed.");
         this.say(to ? "Not sent: it could not move to the computer running the agent. Your words are back in the box." : REMOVED_WORDS,
           undefined, undefined, this.aboutMail(item, true));
       } else {
-        this.sessions.sent(entry, id, c.incarnation, "prompt", item.text, item.text, c.entry?.pin);
+        const write = this.pendingWrite(to, c.incarnation, id, entry.key);
+        if (write && c.features?.includes("delivery_outcome_v1")) {
+          Object.assign(item, { host: to, hostGrant: write.grant, operation: write.operation, status: "awaiting_delivery", entry });
+        } else {
+          this.promptMail.remove(item.id);
+          this.sessions.sent(entry, id, c.incarnation, "prompt", item.text, item.text, c.entry?.pin);
+        }
         this.say(`Sending to ${name}…`, "clock", undefined, this.aboutMail(item));
       }
-      this.persistPrompts(item.board);
+      this.persistPrompt(item);
     }
   }
 
@@ -5485,6 +5663,7 @@ export class Store {
     this.returnBoard = undefined;
     if (this.cluster.primary !== chosen.pin.board) this.openCluster(chosen);
     // What the host said about itself, kept for when it is away (T-497).
+    this.rememberOutcomes(chosen.pin.board, this.base);
     const features = this.connection.features;
     const said = Object.entries(KEPT_FEATURES).map(([key, feature]) => [key, !!features?.includes(feature)]);
     if (said.some(([key, on]) => !!chosen[key] !== on)) {
@@ -5547,6 +5726,7 @@ export class Store {
     this.sync();
   }
   onLost() {
+    this.unansweredLetters();
     if (this.live) this.keepCalm();
     this.gap ||= this.live;
     this.live = false;
@@ -5686,6 +5866,7 @@ export class Store {
       this.phase = "live";
       this.status = this.linkStatus = "Connected";
       this.rememberBoard();
+      this.restoreReturned();
       this.sync();
       this.loadTicketDetail();
       this.preview();
@@ -6037,6 +6218,7 @@ export class Store {
   editDraft(entry) {
     entry.sendUntil = undefined;
     if (this.sendGuard?.board === entry.board && this.sendGuard.ticket === entry.ticket) this.sendGuard = undefined;
+    entry.pinnedDraft = undefined;
     const masked = editPrompt(entry);
     if (entry.receipt?.edited) this.retire(entry.receipt.mailed);
     return masked;
@@ -6107,8 +6289,10 @@ export class Store {
     // Someone else's held words are not the person's: nothing of them is
     // kept to come back to the composer.
     const words = current.queued ?? "";
-    if (id !== undefined) this.sessions.sent(entry, id, c.incarnation, op, words, words, c.entry?.pin);
-    else return this.refuse(entry, "Delivery unknown. Check the agent before trying again.");
+    if (id !== undefined) {
+      this.sessions.sent(entry, id, c.incarnation, op, words, words, c.entry?.pin);
+      if (op === "send_now") this.trackPrompt(entry, c, id);
+    } else return this.refuse(entry, "Delivery unknown. Check the agent before trying again.");
     this.sync();
   }
   swapReturned() {
@@ -6133,7 +6317,8 @@ export class Store {
     if (entry) entry.why = false;
     const agent = this.board?.current?.agent;
     // A picture still being read would be left out of the words (T-1219).
-    if (!entry || entry.sending || entry.held || entry.reading > 0 || maskedBy(entry)) return;
+    if (!entry || entry.sending || entry.held || entry.reading > 0 || maskedBy(entry) ||
+        !this.pinned(entry, this.board?.current)) return;
     // The separate Resume button is a new action, even just after a refusal.
     if (resume ? !this.stopped(this.board?.current) : Date.now() < entry.sendUntil) return;
     // Over an empty, a parked or a stopped seat a blank field is a plain
@@ -6186,7 +6371,7 @@ export class Store {
   }
   async sendPicturedPrompt(entry, pictures, starts, began) {
     const words = entry.draft;
-    const current = () => this.entry === entry && entry.draft === words;
+    const current = () => this.entry === entry && this.pinned(entry, this.board?.current) && entry.draft === words;
     // Up to the computer the words go to (T-1618), where the agent reads
     // them: a start's chosen one, else the session's; an asleep or offline
     // one takes none, and never enters upload state (T-1980).
@@ -6212,37 +6397,39 @@ export class Store {
   // `words` are the composer's own when they are no longer its draft: a
   // held send's, behind which another draft may have begun (T-2087).
   sendPrompt(entry, text, uploads, starts, conn, began, words = entry.draft) {
+    const target = this.board?.tickets.find(t => t.id === entry.ticket);
+    if (!this.pinned(entry, target) || (conn && conn !== this.targetOf(target, starts))) return;
     if (byteCount(text) > PROMPT_MAX_BYTES) {
       this.refuse(entry, "Prompt must fit in 32 KiB.");
       return;
     }
     if (starts) {
-      const resumes = this.resumes && this.stopped(this.board?.tickets.find((t) => t.id === entry.ticket));
+      const resumes = this.resumes && this.stopped(target);
       // The conversation first, so the start's news is said there (T-1245).
       this.showChat(entry.ticket);
-      if (resumes ? this.resumeAgent(entry.ticket, text, entry.tier, uploads, conn) : this.startAgent(entry.ticket, text, entry.tier, uploads, conn)) {
-        if (entry.pictures.some(p => p.name)) {
-          const item = this.startOf(this.board.current);
-          item.fileDraft = { entry, words: entry.draft };
-        } else {
+      if (resumes ? this.resumeAgent(entry.ticket, text, entry.tier, uploads, conn, entry.session) : this.startAgent(entry.ticket, text, entry.tier, uploads, conn)) {
+        const item = this.startOf(target);
+        if (!entry.session && entry.pictures.some(p => p.name)) item.fileDraft = { entry, words };
+        else {
+          if (entry.session) item.sentDraft = { entry, words, pictures: entry.pictures };
+          else dropPictures(entry);
+          entry.pictures = [];
           entry.draft = "";
           entry.tier = undefined;
           entry.delivery = "";
-          dropPictures(entry);
         }
       }
       this.sync();
       return;
     }
-    const ticket = this.board.current?.id === entry.ticket ? this.board.current : this.board.tickets.find((t) => t.id === entry.ticket);
-    const agent = ticket?.agent;
-    const pick = tierPick(this, ticket, entry.tier);
+    const agent = target.agent;
+    const pick = tierPick(this, target, entry.tier);
     const c = conn || this.via(entry.ticket);
     const id = this.write(c,
       // Steer is off while the agent waits on you (T-568), and while a tier
       // switch waits for the turn's end (T-643): the words queue.
       { op: "prompt", ticket: entry.ticket, session: entry.session, text,
-        queued: entry.mode === "queue" || (waitsOnYou(agent) && !agent?.pane_review) || this.switchesTier(ticket, entry),
+        queued: entry.mode === "queue" || (waitsOnYou(agent) && !agent?.pane_review) || this.switchesTier(target, entry),
         ...(pick ? { tier: pick } : {}), ...(uploads.length ? { uploads } : {}) },
       entry.key,
     );
@@ -6251,6 +6438,7 @@ export class Store {
       // A reviewed retry after loss now has its own live receipt.
       entry.inheritedFrom = undefined;
       entry.receipt.composer = true;
+      this.trackPrompt(entry, c, id);
       if (!uploads.length) this.guardSend(entry, began);
       // The pick is the ticket's now; the next board says so.
       entry.tier = undefined;
@@ -6285,7 +6473,7 @@ export class Store {
       if (entry.board !== this.active?.pin.board) continue;
       const ticket = this.board.tickets.find((t) => t.id === entry.ticket);
       const agent = ticket?.agent;
-      if (agent?.session !== entry.session) this.unhold(entry, "the agent on this ticket changed");
+      if (!this.pinned(entry, ticket)) this.unhold(entry, "the agent on this ticket changed");
       else if (["sleeping", "exited"].includes(agent.state) || !agent.promptable) this.unhold(entry, "the agent takes no words now");
       // Its own computer may still be on its way back.
       else if (this.hostLive(ticket)) {
@@ -6312,12 +6500,13 @@ export class Store {
     const { text, key, edited } = this.release(entry);
     if (this.sessions.entries.get(entry.key) !== entry) return;
     entry.sendUntil = undefined;
-    this.giveBack({ board: entry.board, ticket: entry.ticket, text, session: entry.session });
-    const shown = this.active?.pin.board === entry.board && this.board?.current?.id === entry.ticket;
+    this.sessions.retain(entry, text);
+    const shown = this.entry === entry && this.pinned(entry, this.board?.current);
     if (!why && shown && !edited && this.mailsPrompt(this.board.current)) return this.mailPrompt(entry);
     const words = `Not sent: ${why || "your terminal did not answer"}. Your words are kept in the box.`;
     this.sync();
-    if (shown) this.refuse(this.entry, words);
+    if (shown || (this.entry?.board === entry.board && this.entry.ticket === entry.ticket &&
+        this.entry.review && this.entry.draft === text)) this.refuse(this.entry, words);
     else {
       this.say(`${key}: ${words}`);
       this.emit();
@@ -6338,14 +6527,18 @@ export class Store {
       this.collects && !!this.active?.mailPrompts && !!agent &&
       !["sleeping", "exited"].includes(agent.state);
   }
-  // The ticket's letter on its way, or lost: one at a time, as the host
-  // keeps one queued ask per ticket.
+  // One letter per recipient. A replacement never takes the old one's.
   letterOf(ticket) {
-    return ticket && this.active ? this.promptMail.of(this.active.pin.board, ticket.id) : undefined;
+    return ticket && this.active ? this.promptMail.of(this.active.pin.board, ticket.id, ticket.agent?.session) : undefined;
+  }
+  pinned(entry, ticket) {
+    return !!entry && !!ticket && !entry.review && entry.board === this.active?.pin.board &&
+      entry.ticket === ticket.id && entry.session === ticket.agent?.session &&
+      this.sessions.entries.get(entry.key) === entry;
   }
   mailPrompt(entry) {
     const ticket = this.board?.current;
-    if (Date.now() < entry.sendUntil || maskedBy(entry) || !this.mailsPrompt(ticket) || this.letterOf(ticket)) return;
+    if (!this.pinned(entry, ticket) || entry !== this.entry || Date.now() < entry.sendUntil || maskedBy(entry) || !this.mailsPrompt(ticket) || this.letterOf(ticket)) return;
     if (entry.pictures.length) {
       this.refuse(entry, this.attachmentRefusal(attachmentKind(entry.pictures), { ticket, onSend: true, mails: true }));
       return;
@@ -6358,7 +6551,7 @@ export class Store {
     }
     // The first one says where the words go, and when, before they go.
     if (!awayExplained()) {
-      this.awayAsk = { ticket: ticket.id };
+      this.awayAsk = { ticket: ticket.id, entry, text: entry.draft };
       this.emit();
       return;
     }
@@ -6369,7 +6562,7 @@ export class Store {
     this.awayAsk = undefined;
     remember(AWAY_EXPLAINED, "1");
     const ticket = this.board?.current;
-    if (ask && ticket?.id === ask.ticket && this.entry) this.sealPrompt(this.entry, ticket);
+    if (ask?.entry && ask.entry === this.entry && ask.entry.draft === ask.text && this.pinned(ask.entry, ticket)) this.sealPrompt(ask.entry, ticket);
     this.sync();
   }
   closeAway() {
@@ -6377,6 +6570,7 @@ export class Store {
     this.emit();
   }
   sealPrompt(entry, ticket) {
+    if (!entry || entry !== this.entry || ticket?.id !== entry.ticket) return;
     // The shelf can show an older holder while the saved board is loading.
     if (this.boardReads.has(this.active?.pin.board)) return;
     const text = entry.draft;
@@ -6416,6 +6610,7 @@ export class Store {
       this.refuse(entry, `Not sent: this page has not seen this ticket's agent on ${name} yet. Send it again once ${name} answers.`);
       return;
     }
+    if (!this.pinned(entry, ticket) || !this.pinned(entry, this.board?.current) || !this.mailsPrompt(ticket)) return;
     const r = entry.receipt;
     const live = r?.composer && r.restored && !r.edited && this.pendingWrite(to, r.incarnation, r.id, entry.key);
     let envelope, operation;
@@ -6442,14 +6637,16 @@ export class Store {
     }
     const item = this.promptMail.add(board, { ticket: ticket.id, key: ticket.key, session, provider, text }, envelope);
     this.guardSend(entry);
-    item.operation = operation;
+    const chat = entry.chatPendingTail || entry.chat;
+    Object.assign(item, { operation, entry, grant: this.active.pin.grant, hostGrant: this.pinOf(to)?.grant,
+      outcomes: this.active.deliveryHosts?.[to], conversation: chat?.conversation, from: chat?.end });
     // Until deposit, an untouched local take-back can still retry the
     // live request. Typing into the cleared composer starts a new one.
     if (live?.operation === operation) r.mailed = operation;
     if (owner && owner !== board) item.host = owner;
     entry.draft = "";
     entry.delivery = "";
-    this.persistPrompts(board);
+    this.persistPrompt(item);
     if (!this.deposit(item))
       this.say(
         this.link === "nonet"
@@ -6461,84 +6658,112 @@ export class Store {
       );
     this.sync();
   }
-  // The words go back to the ticket's box, beside a draft written since.
-  giveBack(item) {
-    const ticket = this.boards.get(item.board)?.tickets.find((t) => t.id === item.ticket);
-    const entry = ticket && this.sessions.get(item.board, ticket);
-    if (entry) this.sessions.retain(entry, item.text, item.session);
+  // The ticket is only proof that the original session still exists.
+  // Never resolve the recipient through the current selection.
+  letterEntry(item) {
+    const ticket = this.boards.get(item.board)?.tickets.find(t => t.id === item.ticket);
+    if (!ticket?.agent || ticket.agent.session !== item.session) return;
+    const entry = item.entry || this.sessions.get(item.board, ticket);
+    if (this.sessions.entries.get(entry.key) === entry) return item.entry = entry;
   }
-  // Words for an agent are news about its ticket (T-1245).
+  restoreReturned() {
+    if (!this.live) return;
+    for (const item of this.promptMail.forBoard(this.active.pin.board)) {
+      if (item.status === "returned" && this.giveBack(item, item.reason)) this.persistPrompt(item);
+    }
+  }
+  giveBack(item, reason = "Taken back.", fromHost = false) {
+    item.reason = reason;
+    // A sealed answer can beat the first fresh board. A cached session
+    // alone cannot take the only remaining copy out of Sent.
+    const entry = (!fromHost || this.live) && this.letterEntry(item);
+    if (entry) {
+      if (entry.draft && entry.draft !== item.text && entry.returned && entry.returned.text !== item.text) {
+        item.status = "returned";
+        item.envelope = undefined;
+        return false;
+      }
+      this.sessions.retain(entry, item.text);
+      if (entry.draft === item.text) entry.pinnedDraft = item.text;
+      this.promptMail.remove(item.id);
+      return true;
+    }
+    item.status = "returned";
+    item.envelope = undefined;
+    return false;
+  }
+  returnWords(item, reason, fromHost = false) {
+    const back = this.giveBack(item, reason, fromHost);
+    this.persistPrompt(item);
+    return back ? "Your words are back in the box." : "Copy your words in Sent.";
+  }
   aboutMail(item, err = false) {
     return { ticket: item.ticket, board: item.board, err };
   }
   onPromptMail(wire, item) {
+    if (this.promptMail.get(item.id) !== item || !waitingLetter(item)) return;
     if (wire.kind === "deposited") {
       this.retire(item.operation);
       this.depositing.delete(item.id);
       const before = item.status;
       this.promptMail.deposited(item);
       if (before !== item.status) {
-        this.persistPrompts(item.board);
+        this.persistPrompt(item);
         if (!this.live) this.say("Waits at the relay for your terminal.", "one", undefined, this.aboutMail(item));
       }
     } else if (wire.kind === "refused") {
       this.depositing.delete(item.id);
-      // Transient: it stays in this browser and goes again with the socket.
       if (wire.code === "unavailable") return;
-      this.promptMail.remove(item.id);
-      this.giveBack(item);
-      this.persistPrompts(item.board);
-      this.say(wire.code === "capacity"
-        ? "Not sent: too much waits at the relay. Your words are back in the box."
-        : "Not sent: the relay did not keep it. Your words are back in the box.", undefined, undefined, this.aboutMail(item, true));
+      const why = wire.code === "capacity" ? "too much waits at the relay" : "the relay did not keep it";
+      this.say(`Not sent: ${why}. ${this.returnWords(item, why)}`, undefined, undefined, this.aboutMail(item, true));
     } else if (wire.kind === "withdrawn") {
       if (wire.removed) {
-        this.promptMail.remove(item.id);
-        this.giveBack(item);
-        this.persistPrompts(item.board);
-        this.say("Taken back. Your words are in the box.", undefined, undefined, this.aboutMail(item));
+        this.say(`Taken back. ${this.returnWords(item)}`, undefined, undefined, this.aboutMail(item));
       } else this.say("Too late to take back: your terminal has it.", undefined, undefined, this.aboutMail(item));
     }
     this.sync();
   }
-  // The terminal's sealed answer: queued, and the ticket's queued row holds
-  // the words from here; or refused, and the box holds them again.
   onPromptReply(item, body) {
+    if (this.promptMail.get(item.id) !== item || !waitingLetter(item)) return;
     this.retire(item.operation);
-    const queued = body?.result === "delivery" && body.status === "queued";
-    const refused = body?.result === "rejected" || body?.result === "revoked";
-    if (queued || refused) this.promptMail.remove(item.id);
-    else item.status = "unknown";
-    if (queued) {
+    item.envelope = undefined;
+    if (body?.result === "delivery" && body.status === "queued") {
+      const key = this.mailHost(item);
+      const host = this.outcomeHost(key);
+      const outcomes = host?.online ? host.features?.includes("delivery_outcome_v1")
+        : this.active?.deliveryHosts?.[key] ?? item.outcomes;
+      if (item.operation && outcomes !== false) item.status = "queued";
+      else this.promptMail.remove(item.id); // Legacy hosts have only the admission receipt.
+      this.persistPrompt(item);
       const replaced = replacedWords(body.replaced);
       const queued = `Queued for ${item.provider || "the agent"}`;
       this.say(`${queued} on ${item.key}.${replaced ? ` ${replaced}` : ""}`, "two", undefined,
         { ...this.aboutMail(item), line: `${queued}.${replaced ? ` ${replaced}` : ""}` });
+      this.pollLetters(Date.now());
       if (this.live) this.refresh();
-    } else if (refused) {
-      this.giveBack(item);
+    } else if (body?.result === "rejected" || body?.result === "revoked") {
       const why = body.result === "revoked" ? "this browser may no longer prompt it" : body.message || "your terminal refused it";
-      this.say(`Not queued: ${why}. Your words are back in the box.`, undefined, undefined, this.aboutMail(item, true));
-    }
-    this.persistPrompts(item.board);
+      this.say(`Not queued: ${why}. ${this.returnWords(item, why, true)}`, undefined, undefined, this.aboutMail(item, true));
+    } else this.letterOutcome(item, "unknown", Date.now());
     this.sync();
   }
-  // Take a letter back before the terminal has it, or let a lost one go.
   retractPrompt(id) {
     const item = this.promptMail.get(id);
-    if (!item) return;
+    if (!item || trackingLetter(item)) return;
     if (item.status === "relay") {
       if (!this.mailbox?.send({ kind: "withdraw", board: this.mailHost(item), id }))
         this.say("Taking it back needs the relay. Try again when you’re back online.", undefined, undefined, this.aboutMail(item, true));
       this.emit();
       return;
     }
-    this.promptMail.remove(id);
     if (item.status === "local") {
       this.giveBack(item);
       this.say("Taken back. It never left this browser.", undefined, undefined, this.aboutMail(item));
-    } else this.retire(item.operation);
-    this.persistPrompts(item.board);
+    } else {
+      this.promptMail.remove(id);
+      this.retire(item.operation);
+    }
+    this.persistPrompt(item);
     this.sync();
   }
 
@@ -8054,6 +8279,26 @@ export class Store {
   reload() {
     location.reload();
   }
+  async checkPairings() {
+    if (!this.storage?.checkPairings) return;
+    const loads = [...this.promptsLoaded];
+    const identity = await this.storage.checkPairings().catch(() => undefined);
+    if (!identity) return;
+    for (const [board, load] of loads) {
+      if (this.promptsLoaded.get(board) !== load) continue;
+      if (!identity.boards.some(b => !b.revoked && b.pin.board === board && b.pin.grant === load.grant)) {
+        this.clearPrompts(board);
+        if (this.active?.pin.board === board) {
+          this.stopMail();
+          this.cluster.stop(this.base);
+          this.base.stop();
+          this.board = this.active = undefined;
+          this.showPairing();
+        }
+      }
+    }
+    this.emit();
+  }
   visibility() {
     if (document.hidden) {
       this.clearPreview();
@@ -8061,6 +8306,7 @@ export class Store {
     }
     this.foreground();
     if (document.hidden) return;
+    this.checkPairings();
     this.readBuild();
     this.probePushInfo({ activeOpen: true });
     const away = this.away;

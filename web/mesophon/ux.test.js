@@ -7718,7 +7718,10 @@ async function clusterFlow(browser, engineName, size, viewport) {
 async function mailPromptFlow(browser, engineName, size, viewport) {
   const context = await browser.newContext({ viewport, colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block" });
   await context.addInitScript(fixture);
-  await context.addInitScript(() => window.fixture.features.push("mail_prompts", "ask_pictures"));
+  await context.addInitScript(() => {
+    window.fixture.features.push("mail_prompts", "ask_pictures");
+    if (sessionStorage.getItem("outcomes")) window.fixture.features.push("delivery_outcome_v1");
+  });
   const { page, errors } = await fixturePage(context);
   const toast = (text) => until(page, (text) => document.querySelector("#toast").textContent.includes(text), text);
   const shot = (name) =>
@@ -7732,7 +7735,7 @@ async function mailPromptFlow(browser, engineName, size, viewport) {
       fixture.refuse = true;
       fixture.channel()?.close();
     });
-  // Sent lists the tickets this browser filed, never a letter (T-902).
+  // Sent also keeps letters when their original session is gone.
   const view = async (name) => {
     if (size === "phone" && (await page.locator("#back").isVisible())) await page.locator("#back").click();
     const press = page.locator(`button[data-mode="${name}"]`).locator("visible=true");
@@ -7834,7 +7837,7 @@ async function mailPromptFlow(browser, engineName, size, viewport) {
     await letter.waitFor({ state: "visible" });
     await until(page, () => /at the relay/.test(document.querySelector("#letter-meta").textContent));
 
-    // The terminal is back: queued on the agent, and the queued row holds it.
+    // The terminal is back. This first host predates delivery outcomes.
     await page.evaluate(() => {
       fixture.refuse = false;
       fixture.collect();
@@ -7845,8 +7848,7 @@ async function mailPromptFlow(browser, engineName, size, viewport) {
     assert.deepEqual(await page.evaluate(() => fixture.mailedPrompts.map((p) => p.text)),
       ["Written while away"], "the withdrawn letter never reached the terminal");
 
-    // Refused by the relay while Sent is open (T-902): Sent lists no
-    // letters, so the reason is said there, and the words wait in the box.
+    // Refused by the relay while Sent is open. The words wait in the box.
     await page.evaluate(() => {
       fixture.refuse = true;
       fixture.relayDown = true;
@@ -7893,7 +7895,7 @@ async function mailPromptFlow(browser, engineName, size, viewport) {
     assert.equal(await page.locator("#prompt").inputValue(), "For a parked agent");
 
     // Away again, and a new agent on the ticket by then: words for the old
-    // conversation never reach it, and come back for review.
+    // conversation never reach it, and come back in Sent.
     await page.evaluate(() => {
       fixture.tickets[0].agent.state = "working";
       fixture.update();
@@ -7912,10 +7914,16 @@ async function mailPromptFlow(browser, engineName, size, viewport) {
     await toast("Not queued: the ticket has another agent now");
     await letter.waitFor({ state: "hidden" });
     assert(!(await page.evaluate(() => fixture.tickets[0].queued || "")).includes("old conversation"));
-    await until(page, () => /Session changed/.test(document.querySelector("#session-warning")?.textContent || "")
-      && !document.querySelector("#session-warning").hidden);
-    await page.locator("#review-draft").click();
-    await page.locator("#prompt").fill("");
+    await until(page, () => document.querySelector("#connection").textContent === "Connected");
+    assert.equal(await page.locator("#prompt").inputValue(), "");
+    await view("sent");
+    const returned = page.locator(".sent-feed .bubble-row").filter({ hasText: "For the old conversation" });
+    await returned.getByText("Copy words").waitFor();
+    assert.match(await returned.textContent(), /gone/);
+    await returned.getByText("Discard").click();
+    await returned.waitFor({ state: "hidden" });
+    await view("agents");
+    await open("ticket-0");
 
     // Pictures added while connecting, away or out of reach (T-1980): kept in
     // the draft across a picker's dropped socket with a computer-named wait
@@ -8084,10 +8092,8 @@ async function mailPromptFlow(browser, engineName, size, viewport) {
     });
     await until(page, () => document.querySelector("#connection").textContent === "Connected" &&
       document.querySelector(".composer-area")?.dataset.session === "session-0-s2");
-    await page.waitForTimeout(510);
-    await page.locator("#away-send").click();
     await sheet.waitFor({ state: "hidden" });
-    await until(page, () => /Not sent: WSL is live now\. Send again\./.test(document.querySelector("#chat")?.textContent || ""));
+    assert(!/Not sent: WSL is live now/.test(await page.locator("#chat").textContent()), "s1's sheet cannot touch s2");
     assert(!/newer mesimon|press U/i.test(await page.locator("#chat").textContent()));
     assert.equal(await page.evaluate(() => fixture.deposits.length), depositsBeforeConfirm);
     assert.equal(await page.locator("#prompt").inputValue(), "On s2 [Image #1]");
@@ -8100,6 +8106,41 @@ async function mailPromptFlow(browser, engineName, size, viewport) {
     await until(page, (n) => fixture.prompts.length === n + 1, promptsBeforeFresh);
     assert.equal((await page.evaluate(() => fixture.prompts.at(-1))).uploads?.length, 1);
     await until(page, () => !document.querySelector(".composer-pics") && !document.querySelector("#prompt").value);
+
+    // An upgraded computer only acknowledged the queue. Reload while
+    // it's still there, then read the same operation after a host restart.
+    await page.evaluate(() => {
+      sessionStorage.setItem("outcomes", "1");
+      fixture.features.push("delivery_outcome_v1");
+      localStorage.setItem("mesophon-away-explained", "1");
+      fixture.channel().close();
+    });
+    await until(page, () => document.querySelector("#connection").textContent === "Connected" &&
+      fixture.channel()?.readyState === 1);
+    await away();
+    await until(page, () => document.querySelector("#shell").dataset.link === "asleep");
+    await page.locator("#prompt").fill("Keep through restart");
+    await page.locator("#send").click();
+    await until(page, () => /at the relay/.test(document.querySelector("#letter-meta").textContent));
+    const operation = await page.evaluate(() => {
+      fixture.receipt = "queued";
+      fixture.refuse = false;
+      fixture.collect();
+      return fixture.deposits.at(-1).operation;
+    });
+    assert.ok(operation);
+    await until(page, op => fixture.requests.some(r => r.op === "status" && r.operation === op), operation);
+    await page.reload();
+    await until(page, op => fixture.requests.some(r => r.op === "status" && r.operation === op), operation);
+    await view("sent");
+    const uncertain = page.locator(".sent-feed .bubble-row").filter({ hasText: "Keep through restart" });
+    await uncertain.getByText(/could not confirm/).waitFor();
+    assert.equal(await page.locator("#count").textContent(), "1 sent");
+    assert.doesNotMatch(await uncertain.textContent(), /not sent/i);
+    assert.equal(await page.evaluate(() => fixture.deposits.length), 0);
+    await shot("letter-unknown");
+    await uncertain.getByText("Discard").click();
+    await uncertain.waitFor({ state: "hidden" });
 
     assert.deepEqual(errors, []);
     console.log(`${engineName} ${size}: words for an away terminal explained, sealed, taken back, kept, queued and given back`);
@@ -9398,6 +9439,72 @@ async function refusedFlow(browser, engineName, size, viewport) {
 // Forgetting one board (T-673): a board whose host is gone is forgotten from
 // the picker, after a second word, and the live one stays connected; the last
 // one forgotten leaves the pairing screen and nothing kept.
+// Run against the real object store. The earlier page knows only the
+// unsuffixed key and its browser-wide prompts: range.
+async function pairingStorageMatrix(page) {
+  await page.evaluate(async () => {
+    const { openIdentity } = await import("./identity.js");
+    const raw = await new Promise(resolve => {
+      const req = indexedDB.open("mesophon", 1);
+      req.onsuccess = () => resolve(req.result);
+    });
+    const transaction = act => new Promise((resolve, reject) => {
+      const tx = raw.transaction("device", "readwrite");
+      const request = act(tx.objectStore("device"));
+      tx.oncomplete = () => resolve(request?.result);
+      tx.onabort = () => reject(tx.error);
+    });
+    const board = "one";
+    const identity = (grant, revoked = false) => ({ seed: "fixture", boards: grant ? [{ pin: { board, grant }, revoked }] : [] });
+    const key = "prompts:one", paired = key + ":grant";
+    const write = (db, item) => db.savePrompts(board, "grant", { id: item.id, item });
+    const letter = { id: "letter", session: "first", text: "one", ticket: "t", status: "relay" };
+    const helper = { ...letter, id: "helper", helper: "reviewer", session: "other", text: "two" };
+    const check = (ok, what) => { if (!ok) throw new Error(what); };
+    for (const old of [true, false]) for (const action of ["forget", "browser", "revoked", "re-pair"]) {
+      const db = await openIdentity();
+      await db.read();
+      await db.save(identity("grant"));
+      const tab = await openIdentity();
+      await tab.read();
+      await Promise.all([write(db, letter), write(tab, helper)]);
+      check((await transaction(s => s.get(key))).items.length === 1, "main only");
+      check((await transaction(s => s.get(paired))).items[0].id === helper.id, "helper only");
+      const returned = { ...letter, status: "returned" };
+      await write(db, returned);
+      check(!(await transaction(s => s.get(key))), "move drops old key");
+      await transaction(s => s.put({ items: [letter] }, key));
+      const saved = await db.readPrompts(board, "grant");
+      check(saved.items.length === 2 && saved.items.some(i => i.status === "returned"), "stale copy lost");
+      const next = action === "revoked" ? identity("grant", true) : identity(action === "re-pair" ? "new" : null);
+      if (old) {
+        await transaction(s => {
+          s.put(next, "identity");
+          s.delete(action === "browser" ? IDBKeyRange.bound("prompts:", "prompts:￿") : key);
+        });
+        check(!!(await transaction(s => s.get(paired))) === (action !== "browser"), "legacy gap");
+        const fresh = await openIdentity();
+        await fresh.read();
+      } else {
+        await db.save(next);
+        if (action !== "re-pair") await db.dropBoards(action === "browser" ? undefined : board);
+      }
+      check(!(await transaction(s => s.get(paired))), "cleanup " + action);
+      if (action === "re-pair") await db.savePrompts(board, "new", { id: "new", item: { ...returned, id: "new", text: "new" } });
+      await write(tab, returned);
+      check(!(await tab.readPrompts(board, "grant")), "stale read " + action);
+      check(!(await transaction(s => s.get(paired))), "late write " + action);
+      if (action === "re-pair") {
+        await tab.dropBoards(board); // A stale tab must spare the new grant.
+        const current = await db.readPrompts(board, "new");
+        check(current.items.length === 1 && current.items[0].text === "new", "new pairing");
+      }
+      await transaction(s => s.clear());
+    }
+    raw.close();
+  });
+}
+
 async function forgetFlow(browser, engineName, size, viewport) {
   const context = await browser.newContext({ viewport, hasTouch: size === "phone", colorScheme: "dark", serviceWorkers: "block" });
   await context.addInitScript(fixture);
@@ -9517,6 +9624,7 @@ async function forgetFlow(browser, engineName, size, viewport) {
     await page.locator("#board-list .side-board-yes").click();
     await until(page, () => !document.querySelector("#pair").disabled);
     assert.deepEqual((await identity()).boards, []);
+    await pairingStorageMatrix(page);
     assert.deepEqual(errors, []);
     console.log(`${engineName}: forget one board, then the last passed`);
   } catch (error) {

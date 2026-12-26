@@ -979,3 +979,73 @@ fn web_push_publishes_exactly_one_pair_per_listed_phone_and_plain_retirement() {
             if devices.is_empty() && grants.is_empty()
     )));
 }
+
+#[test]
+fn a_letter_tracks_its_own_delivery_after_reconnect_until_settled() {
+    for end in ["ended", "policy", "replaced", "access", "submitted", "restart"] {
+        let mut b = bed(&[]);
+        let (session, ticket) = mailed_words(&mut b);
+        let grant = b.d.control.stored.as_ref().unwrap().grants[0].clone();
+        let op = Uuid::new_v4();
+        let prompt = api::MailPrompt {
+            operation: Some(op),
+            ticket: ticket.to_string(),
+            session: Some(session.to_string()),
+            text: "my words".into(),
+            written_at: 0,
+        };
+        let envelope = ObjectId::random();
+        assert!(b.d.control_filed_prompt(&grant, envelope, prompt.clone()).1);
+        let query = json!({"op":"status","operation":op});
+        let mut phone = connect(&mut b);
+        send(&mut b, &mut phone, 1, None, query.clone());
+        assert_eq!(receive(&mut b, &mut phone, 1)["status"], "queued");
+        let origin = (b.phone.id(), b.grant);
+        assert!(matches!(b.d.control.delivery_outcome((b.host.id(), b.grant), op),
+            Reply::Delivery {status,..} if status == "unknown"));
+        pressure(&mut b);
+        match end {
+            "ended" => {
+                b.d.board.sessions[0].state =
+                    SessionState::Exited { reason: mesimon_core::board::ExitReason::UserQuit }
+            }
+            "policy" => {
+                b.d.board.ticket_mut(ticket).unwrap().execution_policy =
+                    mesimon_core::board::ExecutionPolicy::OwnerOnly
+            }
+            "access" => {
+                b.d.control.withheld.insert(b.phone.id());
+            }
+            "replaced" => {
+                let next = api::MailPrompt { operation: Some(Uuid::new_v4()), ..prompt.clone() };
+                assert!(b.d.control_filed_prompt(&grant, ObjectId::random(), next).1);
+            }
+            "submitted" => b.d.control_submitted(session),
+            _ => b.d.control.operations.clear(),
+        }
+        if matches!(end, "policy" | "ended" | "access") {
+            assert!(b.d.authorize_queued_delivery(session).is_err(), "{end}");
+            assert!(b.d.queued.is_empty());
+            b.d.control.withheld.clear();
+        }
+        let mut phone = connect(&mut b);
+        send(&mut b, &mut phone, 2, None, query);
+        let answer = receive(&mut b, &mut phone, 2);
+        match end {
+            "restart" => assert_eq!(answer["status"], "unknown"),
+            "submitted" => {
+                assert_eq!(answer["status"], "submitted");
+                for i in 300..428 {
+                    slot(&mut b, i, "submitted");
+                }
+                assert!(b.d.control.operation(origin, &op).is_none());
+            }
+            _ => {
+                assert_eq!(answer["status"], "rejected", "{end}: {answer}");
+                assert!(answer["reason"].as_str().unwrap().contains(end), "{end}: {answer}");
+            }
+        }
+        let (first, applied) = b.d.control_filed_prompt(&grant, envelope, prompt);
+        assert!(!applied && matches!(first, Reply::Delivery {status,..} if status == "queued"));
+    }
+}

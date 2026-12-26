@@ -238,6 +238,7 @@ export function StartSheet({ store }) {
     if ((!ask || !ticket) && dialog.open) dialog.close();
   });
   if (!ask || !ticket) return html`<dialog id="start-sheet" class="compose" ref=${ref}></dialog>`;
+  const changed = !store.pinned(ask.entry, ticket);
   const asleep = ticket.agent?.state === "sleeping";
   // Over a stopped agent (T-1219) a start is a fresh one: its conversation
   // stays behind, for Resume while nothing new runs.
@@ -274,6 +275,7 @@ export function StartSheet({ store }) {
               e.currentTarget.form.requestSubmit();
             }
           }}></textarea></label>
+        ${changed && html`<p class="field-note">The session changed. Copy your words before closing.</p>`}
         <${ShellNote} id="start-shell" text=${ask.text} />
         ${fresh && html`<p class="field-note start-fresh-note">A new agent, with a new conversation. ${ticket.agent.provider}’s last conversation is left behind: Resume, not this, picks it up.</p>`}
         <p class="field-note">${asleep
@@ -282,7 +284,7 @@ export function StartSheet({ store }) {
         <${TierChoices} tiers=${tiers} picked=${ask.tier} onPick=${(tier) => store.setStartTier(tier)} />
       </div>
       <footer class="compose-foot">
-        <button id="start-send" data-press=${asleep ? "wake" : fresh ? "fresh" : "start"} type="submit" class="btn btn-pri compose-send">
+        <button id="start-send" disabled=${changed} data-press=${asleep ? "wake" : fresh ? "fresh" : "start"} type="submit" class="btn btn-pri compose-send">
           <${Icon} name="play" size=${18} /><span>${asleep ? (words ? "Wake with these words" : "Wake agent") : words ? "Start with these words" : "Start on the title"}</span></button>
       </footer>
     </form>
@@ -295,7 +297,7 @@ export function StartSheet({ store }) {
 export function AwaySheet({ store }) {
   const ref = useRef();
   const ask = store.awayAsk;
-  const ticket = ask && store.board?.tickets.find((t) => t.id === ask.ticket);
+  const ticket = ask && store.board?.current;
   useLayoutEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;

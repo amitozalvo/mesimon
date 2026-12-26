@@ -8,6 +8,7 @@ import { Icon, Tick } from "./icons.js";
 import { Shin } from "./shin.js";
 import { CodeBox, DIALOG_OMITTED, RequestFields, SandboxNote, TEXT_LEFT, TrustAccept, actsOn, answerable, optionButton, requestFields } from "./dialogs.js";
 import { startWaiting } from "./starts.js";
+import { letterWords, trackingLetter, waitingLetter } from "./letters.js";
 import { copyText } from "./markdown.js";
 import { answerBusy, forCard, cardKey, permissionClosed, receiptTick } from "./sessions.js";
 import { RECENT_MS, omittedWords, needsYou } from "./board.js";
@@ -688,7 +689,7 @@ function SentItem({ store, board, item }) {
 export function FindList({ store, board }) {
   const query = board.search.trim();
   const hits = board.found();
-  const unsettled = store.sent.unsettled(store.active?.pin.board);
+  const unsettled = store.unsettledCount;
   return html`
     ${hits.length > 0 && html`<${Group} label=${query ? "Tickets" : "Recent"} count=${hits.length}>
       <div class="cards">${hits.map((t) => html`<${Card} key=${t.id} store=${store} ticket=${t} board=${board} column=${true} />`)}</div>
@@ -699,9 +700,31 @@ export function FindList({ store, board }) {
   `;
 }
 
+// A session may have ended and its ticket may no longer be on the board.
+function SentLetter({ store, item }) {
+  const ticket = store.board?.tickets.find(t => t.id === item.ticket);
+  const gone = !ticket?.agent || ticket.agent.session !== item.session;
+  return html`<section class="bubble-row" data-acts-on=${JSON.stringify(["sent-letter", item.id, item.status])}>
+    <div class="bubble">
+      <p class="bubble-meta">${item.key || item.ticket} · ${item.helper || item.provider || "Agent"}${gone ? " (gone)" : ""}</p>
+      <pre dir="auto">${item.text}</pre>
+      <p class="bubble-meta">${letterWords(item)}</p>
+    </div>
+    <div class="bubble-actions">
+      <button type="button" class="btn btn-quiet" onClick=${async () => {
+        store.say((await copyText(item.text)) ? "Copied" : "Could not copy");
+        store.emit();
+      }}>Copy words</button>
+      ${!trackingLetter(item) && html`<button type="button" class="btn btn-quiet" onClick=${() => store.retractPrompt(item.id)}>
+        ${waitingLetter(item) ? "Take back" : "Discard"}</button>`}
+    </div>
+  </section>`;
+}
+
 // Oldest first, the newest by the bar, the way a conversation reads.
 export function SentList({ store, board }) {
-  const items = store.sent.forBoard(store.active?.pin.board);
+  const letters = store.promptMail.forBoard(store.active?.pin.board);
+  const items = [...store.sent.forBoard(store.active?.pin.board), ...letters].sort((a, b) => a.at - b.at);
   if (!items.length)
     return html`<div class="sent-empty">
       <${Shin} size="medium" scale=${4} />
@@ -714,6 +737,7 @@ export function SentList({ store, board }) {
       const label = dayOf(item.at);
       const heading = label !== day && html`<h3 class="sent-day" key=${`day-${label}`}>${label}</h3>`;
       day = label;
+      if (store.promptMail.get(item.id) === item) return [heading, html`<${SentLetter} key=${item.id} store=${store} item=${item} />`];
       return [heading, html`<${SentItem} key=${item.id} store=${store} board=${board} item=${item} />`];
     })}
   </div>`;

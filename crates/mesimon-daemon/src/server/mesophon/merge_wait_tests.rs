@@ -56,7 +56,10 @@ fn a_phone_s_prompt_waits_for_the_merge_and_goes_once() {
         b.d.control_command(&peer, cmd(&b.d, 2, detail));
         assert!(words("read", &b.d, &grant, 2).is_some());
         b.d.control_command(&peer, command);
-        b.d.control_command(&peer, cmd(&b.d, 3, api::Request::Status { command: 1 }));
+        b.d.control_command(
+            &peer,
+            cmd(&b.d, 3, api::Request::Status { command: Some(1), operation: None }),
+        );
         assert!(words("status", &b.d, &grant, 3).is_none());
 
         b.hear_all(landed);

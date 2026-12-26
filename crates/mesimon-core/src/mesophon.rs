@@ -486,7 +486,11 @@ pub enum Request {
         entry: Option<u64>,
     },
     Status {
-        command: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<u64>,
+        /// delivery_outcome_v1: instead of a connection's command number.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        operation: Option<uuid::Uuid>,
     },
     /// File a ticket (T-497). It lands quietly: no agent starts, whatever
     /// the column says. The description becomes `notes[0]`; a tag must be

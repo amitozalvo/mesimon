@@ -509,7 +509,9 @@ impl Daemon {
             return false;
         }
         match &command.request {
-            Request::Status { command } => self.merges.holds_phone(peer, *command),
+            Request::Status { command, operation } => {
+                operation.is_none() && command.is_some_and(|id| self.merges.holds_phone(peer, id))
+            }
             Request::ApplyProposal { .. } | Request::UndoProposal { .. } => true,
             Request::Move { ticket, .. } => {
                 ulid::Ulid::from_string(ticket).is_ok_and(|id| self.merges.holds(id))

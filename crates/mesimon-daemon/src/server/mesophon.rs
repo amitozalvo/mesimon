@@ -2160,6 +2160,7 @@ impl Daemon {
                     // `shown` on a waiting card and back with its answer
                     // (T-2106), for a page whose snapshot asks.
                     "answer_shown_v1",
+                    "delivery_outcome_v1",
                     // An idle agent parked, the desk's `x` (T-1090).
                     "park",
                     // The crown put on a ticket or taken off, the desk's
@@ -2616,7 +2617,11 @@ impl Daemon {
             api::Request::TakeBack { ticket, session, entry } => {
                 self.control_queue_action(&by, &ticket, &session, None, entry)
             }
-            api::Request::Status { command } => self.control.receipt(grant, device, command),
+            api::Request::Status { command, operation } => match (command, operation) {
+                (Some(id), None) => self.control.receipt(grant, device, id),
+                (None, Some(id)) => self.control.delivery_outcome((device, grant), id),
+                _ => Reply::Rejected { message: "name one command or operation".into() },
+            },
             api::Request::Create { title, description, column, tags, uploads } => {
                 let pictures = (grant, uploads);
                 self.control_create_pictured(&by, title, description, column, &tags, pictures)
@@ -7278,6 +7283,14 @@ impl Daemon {
             })
     }
 
+    fn mail_blocked(&self, by: &Principal, ticket: ulid::Ulid) -> bool {
+        self.team_viewer_refusal().is_some()
+            || self.board.ticket(ticket).is_some_and(|t| {
+                mesimon_core::authorize::authorize_execution(by, t.effective_execution_policy())
+                    .denied()
+            })
+    }
+
     /// The gates and the park for one mailed prompt, the words not yet sent.
     fn control_mail_prompt(
         &mut self,
@@ -7300,8 +7313,8 @@ impl Daemon {
         if authorize(by, &Action::PromptExisting, &Resource::Session { id }).denied() {
             return Reply::Revoked;
         }
-        if let Some(message) = self.team_viewer_refusal() {
-            return reject(&message);
+        if self.mail_blocked(by, ticket) {
+            return reject("board policy does not allow this message");
         }
         let text = match mesimon_core::command::sanitize_prompt(&text) {
             Ok(Some(text)) => text,
@@ -9316,18 +9329,32 @@ impl Daemon {
     /// Whether a pending delivery's grants still stand, read without
     /// cancelling anything (T-1674, Carbon N2): `true` with none pending.
     fn control_delivery_stands(&self, id: uuid::Uuid) -> bool {
-        let Some(p) = self.control.pending.get(&id) else { return true };
+        self.delivery_block(id).is_none()
+    }
+    fn delivery_block(&self, id: uuid::Uuid) -> Option<&'static str> {
+        let p = self.control.pending.get(&id)?;
+        if !self.control_delivery_grant(p.grant, p.device)
+            || p.send_now_receipt.is_some_and(|(g, d, _)| !self.control_delivery_grant(g, d))
+        {
+            return Some("access changed");
+        }
+        if p.mail && self.mail_blocked(&self.control_delivery_principal(id)?, p.ticket) {
+            return Some("board policy changed");
+        }
         // A Codex seat parked for its tier switch (T-643) has no pane until
         // its runtime stops and the wake follows: the words wait as its
         // `Wake` entry, and so does the phone's receipt.
         let switching = self.board.sessions.iter().any(|s| s.id == id && s.tier_wake);
-        self.control_delivery_grant(p.grant, p.device)
-            && !self.board.ticket(p.ticket).is_some_and(|t| t.is_archived())
-            && p.send_now_receipt.is_none_or(|(g, d, _)| self.control_delivery_grant(g, d))
+        let stands = !self.board.ticket(p.ticket).is_some_and(|t| t.is_archived())
             && (switching
                 || (self.control_owns_resume(id)
                     && self.board.live_agent(p.ticket).is_some_and(|s| s.id == id))
-                || self.control_target(&p.ticket.to_string(), &id.to_string()) == Some(id))
+                || self.control_target(&p.ticket.to_string(), &id.to_string()) == Some(id));
+        (!stands).then_some(if self.board.live_agent(p.ticket).is_some_and(|s| s.id != id) {
+            "the agent was replaced"
+        } else {
+            "the agent ended or its ticket is gone"
+        })
     }
     /// Whether keys for a phone's words in `id` may still follow (T-1674,
     /// Carbon N2): every browser they were sent by, receipt settled or
@@ -9564,6 +9591,11 @@ impl Daemon {
         // B1-R3): a delivery in flight spares an unrelated queued ask, and
         // one riding a Codex tier switch takes its queued wake words.
         let queued_owned = self.control_owns_queued(id);
+        let reason = self.delivery_block(id).unwrap_or(if queued_owned {
+            "the message was taken back or replaced by a newer message"
+        } else {
+            "delivery was cancelled"
+        });
         let p = self.control.pending.remove(&id)?;
         // An ask staged for agy's original pane whose dispatch was written
         // stays (T-1672, Carbon B2): its words may be in that box, and the
@@ -9598,6 +9630,16 @@ impl Daemon {
         for (grant, command) in p.slots().collect::<Vec<_>>() {
             let before = self.control.receipts.get(&grant).and_then(|r| r.get(&command)).cloned();
             receipts.push((grant, command, before));
+            if let Some(entry) = self
+                .control
+                .operations
+                .iter_mut()
+                .filter(|((_, g), _)| *g == grant)
+                .flat_map(|(_, entries)| entries.values_mut())
+                .find(|entry| entry.command == command)
+            {
+                entry.drop_reason = Some(reason);
+            }
             self.control.remember(grant, command, Reply::delivery(word));
         }
         Some(Cancelled { id, pending: p, receipts, owed, resume_prompt, codex_due, pending_submit })

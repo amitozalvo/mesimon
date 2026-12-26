@@ -3,7 +3,7 @@ import { promptMarkers } from "./pictures.js";
 import { replacedWords } from "./queue.js";
 
 export const LATE_STATUS_MS = 10_000;
-const LATE_STATUS_LIMIT = 30;
+export const LATE_STATUS_LIMIT = 30;
 
 // A dialog's or a permission's answer keeps its own receipt beside the
 // prompt's (T-568): a prompt queued for the turn's end is not input on its
@@ -196,7 +196,8 @@ export class Sessions {
     const target = JSON.stringify([board, ticket.id]);
     const key = sessionKey(board, ticket);
     if (!this.entries.has(key)) {
-      const previous = this.entries.get(this.targets.get(target));
+      const last = this.entries.get(this.targets.get(target));
+      const previous = last?.draft && last.draft === last.pinnedDraft ? undefined : last;
       const mask = maskedBy(previous);
       this.entries.set(key, {
         inheritedFrom: mask?.composer ? mask : undefined,
@@ -257,6 +258,10 @@ export class Sessions {
       for (const receipt of [entry.answer, entry.receipt])
         if (receipt?.waiting && (!incarnation || receipt.incarnation === incarnation)) {
           receipt.waiting = false;
+          if (receipt.operation && receipt.accepted) {
+            entry.delivery = "We could not confirm it got your message.";
+            continue;
+          }
           if (receipt.edited && (entry.draft || entry.reading)) {
             entry.returned = { text: receipt.text, session: entry.session };
           } else {
@@ -297,8 +302,11 @@ export class Sessions {
     const before = entry[slotOf(op)];
     // A retry after loss can beat the original choice's status reply.
     if (before?.answers && before.unresolved) (entry.earlierAnswers ||= []).push(before);
-    // An earlier prompt still on its way keeps its ghost (T-1476).
-    if (slotOf(op) === "receipt" && ghostly(before) && !before.landed) (entry.ghosts ||= []).push(before);
+    // Queue actions have their own receipts. Even a refused take-back must
+    // leave the original operation (and its pictures) available to poll.
+    if (slotOf(op) === "receipt" && !before?.landed &&
+        (ghostly(before) || (before?.operation && before.status === "queued")))
+      (entry.ghosts ||= []).push(before);
     entry[slotOf(op)] = entry.latest = receipt;
     entry.delivery = "Sending…";
   }
@@ -324,7 +332,7 @@ export class Sessions {
     // host's cache or be refused in its own right.
     if (prompt && !receipt.unresolved) {
       if (receipt.status !== "submitted" || receipt.landed ||
-        reply.result !== "delivery" || status !== "rejected") return false;
+        reply.result !== "delivery" || (status !== "rejected" && !(receipt.operation && status === "unknown"))) return false;
       if (receipt.host && (!pin || incarnation !== receipt.incarnation)) return false;
     }
     const said = receipt === entry.latest;
@@ -332,9 +340,8 @@ export class Sessions {
       receipt.waiting = receipt.unresolved = false;
       receipt.taken = true;
       if (said) entry.delivery = "Taken back. Edit or discard the prompt.";
-      const target = JSON.stringify([entry.board, entry.ticket]);
-      const current = this.entries.get(this.targets.get(target)) || entry;
-      this.retain(current, reply.text, entry.session);
+      this.retain(entry, reply.text);
+      if (entry.draft === reply.text) entry.pinnedDraft = reply.text;
       return true;
     }
     // A queued prompt already cleared its composer when first accepted.
@@ -346,7 +353,7 @@ export class Sessions {
       receipt.nextCheck = Date.now() + LATE_STATUS_MS;
       receipt.checksLeft = LATE_STATUS_LIMIT;
     }
-    receipt.waiting = ["queued", "awaiting_delivery"].includes(status);
+    receipt.waiting = ["queued", "awaiting_delivery", "starting"].includes(status);
     receipt.unresolved = receipt.waiting;
     if (reply.replaced) receipt.replaced = reply.replaced;
     if (said) entry.delivery = deliveryWords(status, reply, receipt);
@@ -376,13 +383,15 @@ export class Sessions {
       // After loss a reviewed copy may already be in use on another seat.
       for (const other of this.entries.values())
         for (const p of other.pictures) spent.delete(p);
-      for (const p of spent) p.thumb?.close?.();
+      if (receipt.operation) receipt.pictures = [...spent];
+      else for (const p of spent) p.thumb?.close?.();
     }
     if (accepted) {
       receipt.accepted = true;
       receipt.restored = false;
     }
     if (["unknown", "rejected"].includes(status)) {
+      if (receipt.pictures?.length) entry.pictures.push(...receipt.pictures.splice(0));
       if (receipt.edited && entry.reading) entry.returned = { text: receipt.text, session: entry.session };
       else this.retain(entry, receipt.text);
     }
@@ -402,17 +411,19 @@ function deliveryWords(status, reply, receipt) {
   let words =
     {
       queued: "Queued.",
+      starting: "Waiting to wake.",
       awaiting_delivery: "Sending… Awaiting delivery.",
       decision_sent: `${receipt.said || "Your answer"} · sent to the agent.`,
       answered: receipt.said ? `${receipt.said}.` : "Answered.",
       input_sent: `${receipt.said || "Answered"} · the agent has not confirmed it yet.`,
       submitted:
         "Submitted to the agent. Input delivered, not completion.",
-      rejected: reply.message
-        ? `Rejected: ${reply.message}`
+      rejected: reply.message || (receipt.operation && reply.reason)
+        ? `Rejected: ${reply.message || reply.reason}`
         : "Prompt rejected. Check the agent before trying again.",
       unknown: "Delivery unknown. Check the agent before sending again.",
     }[status] || "Delivery unknown. Check the agent before sending again.";
+  if (status === "unknown" && receipt.operation) return "We could not confirm it got your message.";
   if (status === "unknown" && reply.reason)
     words = `Could not answer: ${reasonText(reply.reason)} · try again, or answer at your terminal.`;
   const replaced = replacedWords(receipt.replaced);

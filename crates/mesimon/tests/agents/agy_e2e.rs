@@ -1457,7 +1457,8 @@ impl TestPhone {
         let deadline = std::time::Instant::now() + Duration::from_secs(15);
         loop {
             std::thread::sleep(Duration::from_millis(40));
-            let (_, reply) = self.call(api::Request::Status { command: cmd_id });
+            let (_, reply) =
+                self.call(api::Request::Status { command: Some(cmd_id), operation: None });
             let Reply::Delivery { status, reason, .. } = reply else {
                 panic!("expected status delivery, got {reply:?}");
             };
