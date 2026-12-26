@@ -368,17 +368,20 @@ def wrong_headers(name, headers):
     return wrong
 
 
+# What every version of the page is asked for: itself, and its worker twice.
+COMMON = (("", False), ("index.html", False), ("sw.js", False), ("sw.js", True))
+
+
 class Site:
-    """An origin, asked for each path once."""
+    """An origin, asked for each (path, worker) once, whatever came of it."""
 
     def __init__(self, origin):
         self.origin = origin
         self.replies = {}
 
     def ask(self, wanted):
-        """Fetch each (path, worker) not fetched yet; return why any was not read."""
+        """Keep a Reply, or the Incomplete that stands for it, for each key not asked yet."""
         new = [key for key in wanted if key not in self.replies]
-        failed = []
 
         def one(key):
             try:
@@ -387,12 +390,11 @@ class Site:
                 return error
 
         with ThreadPoolExecutor(8) as pool:
-            for key, reply in zip(new, pool.map(one, new)):
-                if isinstance(reply, Incomplete):
-                    failed.append(str(reply))
-                else:
-                    self.replies[key] = reply
-        return failed
+            self.replies.update(zip(new, pool.map(one, new)))
+
+    def unread(self, keys):
+        """Why any of `keys` was asked for and not read."""
+        return [str(self.replies[key]) for key in keys if isinstance(self.replies.get(key), Incomplete)]
 
     def compare(self, files):
         """(what differs in the bytes, what is wrong in the serving, what was not read)."""
@@ -400,11 +402,15 @@ class Site:
         wanted = {(name, False): name for name in files}
         wanted[("", False)] = "index.html"
         wanted[("sw.js", True)] = "sw.js"
-        failed = self.ask(wanted)
+        # `/` alone first: an address that is down costs one wait, not one a file.
+        self.ask(COMMON[:1])
+        if self.unread(COMMON[:1]):
+            return [], [], self.unread(COMMON[:1])
+        self.ask(wanted)
         differs, serving = [], []
         for key, name in wanted.items():
-            reply = self.replies.get(key)
-            if reply is None:
+            reply = self.replies[key]
+            if isinstance(reply, Incomplete):
                 continue
             label = "/" + key[0] + (" as a service worker" if key[1] else "")
             if reply.status == 404:
@@ -414,7 +420,7 @@ class Site:
             serving += ["%s: %s" % (label, text) for text in wrong]
             if reply.body is not None and sha256(reply.body) != files[name]:
                 differs.append("%s: not the published bytes" % label)
-        return differs, serving, failed
+        return differs, serving, self.unread(wanted)
 
 
 # --- the check ----------------------------------------------------------------
@@ -481,6 +487,10 @@ def report(differs, serving, failed):
         raise Incomplete("some files could not be read\n" + "\n".join("  " + line for line in failed))
 
 
+def brief(lines):
+    return "; ".join(lines[:3]) + (" and %d more" % (len(lines) - 3) if len(lines) > 3 else "")
+
+
 def find_page(site, index, rows):
     """The newest of `rows` whose page `site` serves, and its files.
 
@@ -494,17 +504,22 @@ def find_page(site, index, rows):
         except (Incomplete, Mismatch) as error:
             if first is None:
                 raise
-            unread = unread or error
-            continue
+            # The rest would be asked of the same place, and wait as long.
+            unread = unread or str(error)
+            break
         found = differs, serving, failed = site.compare(files)
         if not any(found):
             return row, files
         first = first or found
         if failed and not differs and not serving:
-            unread = unread or Incomplete("; ".join(failed))
+            unread = unread or brief(failed)
         # Every version has `/`, so one served wrongly is no version's.
         if any(line.startswith("/: ") for line in serving):
             report(*found)
+        # And with a common file unread, no version can match.
+        if len(rows) > 1 and site.unread(COMMON):
+            unread = unread or brief(site.unread(COMMON))
+            break
     if unread:
         raise Incomplete("a page that may be the one served could not be compared: %s" % unread)
     if len(rows) > OLDER:

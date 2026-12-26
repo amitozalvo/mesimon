@@ -452,6 +452,58 @@ class Checker(Fixture):
         self.assertEqual(self.check(files=served).returncode, 0)
         self.refused(2, "/old.js", files=served, change=self.on("old.js", lambda h, b: b""))
 
+    def asked(self):
+        """How often each (path, worker) was asked for."""
+        count = {}
+        for request in self.relay.requests:
+            key = request.split(b" ")[1].decode(), b"\r\nService-Worker: script\r\n" in request
+            count[key] = count.get(key, 0) + 1
+        return count
+
+    def versions(self, *changes):
+        """Publish one more page per change, over the first page's files."""
+        files = {name: body for name, (body, _) in PAGE.items()}
+        return [self.publish(dict(files, **change), self.at) for change in changes]
+
+    def test_a_failure_is_asked_for_once_whatever_the_versions(self):
+        self.versions(*({"style.css": b"v%d\n" % n} for n in range(6)))
+        down = lambda headers, body: wire(headers, body, b"503 Unavailable")
+        dropped = lambda headers, body: b""
+        limited = lambda headers, body: wire(headers, body, b"429 Too Many Requests")
+        whole = {("/" + name, False) for name in PAGE} | {("/", False), ("/sw.js", True)}
+        for name in ("app.js", "index.html", "sw.js"):
+            for edit in (down, dropped, limited):
+                with self.subTest(name):
+                    self.refused(2, "/" + name, change=self.on(name, edit))
+                    self.assertEqual(self.asked(), dict.fromkeys(whole, 1))
+        # With `/` itself unread there is nothing further to ask.
+        for edit in (down, dropped, limited):
+            self.refused(2, "/: ", change=self.on("", edit))
+            self.assertEqual(self.asked(), {("/", False): 1})
+        self.refused(2, "/: ", change=lambda path, headers, body, request: b"")
+        self.assertEqual(self.asked(), {("/", False): 1})
+
+    def test_an_older_page_matches_past_a_file_only_newer_ones_have(self):
+        PAGE["new.js"] = (b"new\n", b"text/javascript")
+        self.addCleanup(PAGE.pop, "new.js", None)
+        served = {name: body for name, (body, _) in PAGE.items() if name != "new.js"}
+        newest = self.versions({"new.js": b"new 1\n"}, {"new.js": b"new 2\n"}, {"new.js": b"new 3\n"})[-1]
+        answers = {
+            "404": (served, None),
+            "503": (dict(served, **{"new.js": b"x"}), self.on("new.js", lambda h, b: wire(h, b, b"503 Unavailable"))),
+            "dropped": (dict(served, **{"new.js": b"x"}), self.on("new.js", lambda h, b: b"")),
+        }
+        for name, (files, change) in answers.items():
+            with self.subTest(name):
+                ran = self.check(files=files, change=change)
+                self.assertEqual(ran.returncode, 0, ran.stderr)
+                self.assertIn("fingerprint " + self.root, ran.stdout)
+                self.assertIn("The newest is " + newest, ran.stdout)
+                self.assertEqual(set(self.asked().values()), {1})
+                self.assertIn(("/new.js", False), self.asked())
+        # The same failure still refuses the newer page when that is the one held to.
+        self.refused(2, "/new.js", files=answers["503"][0], change=answers["503"][1], args=("--root", newest))
+
     def test_records_behind_a_redirect_are_not_followed(self):
         if not shutil.which("openssl"):
             self.skipTest("openssl makes the certificate")
