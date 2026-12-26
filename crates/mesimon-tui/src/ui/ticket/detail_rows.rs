@@ -216,7 +216,16 @@ fn wrapped(
         }
         let row = rows.last_mut().expect("one row at least");
         if used > 0 {
-            row.extend(std::iter::repeat_n((' ', word[0].1), space));
+            // Keep the next word's ink, but only join its link where both
+            // words belong to the same occurrence (a multi-word label).
+            let mut style = word[0].1;
+            if style.underline_color.and_then(crate::rich::ticket_mark_of).is_some()
+                && row.last().and_then(|(_, s)| s.underline_color) != style.underline_color
+            {
+                style = style.remove_modifier(Modifier::UNDERLINED);
+                style.underline_color = None;
+            }
+            row.extend(std::iter::repeat_n((' ', style), space));
             used += space;
         }
         for &(c, s) in word {

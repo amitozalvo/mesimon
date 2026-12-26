@@ -1005,12 +1005,12 @@ pub(crate) fn leading_table(
     let paint = Paint::of(theme, Surface::Ground);
     let mut out =
         Out { lines: Vec::new(), max: usize::MAX, width, theme, paint, cut: false, selected };
-    // Not a marked render: its rows are kept with no table of link marks.
+    // Share the hand's marking pass with the prose around the table.
     out.blocks(blocks(&src, Newline::Break, selected, &[]));
     Some((out.finish(), n))
 }
 
-/// One line's inline markdown as styled letters, its marks dropped and its
+/// One line's inline markdown as styled letters, its link marks kept and its
 /// runs of spaces kept, for a hand's detail (T-2037): bold and code in the
 /// strong ink, emphasis and a link's label a step up, a struck word and a
 /// link's address a step down.
@@ -1027,6 +1027,7 @@ pub(crate) fn letters(text: &str, ink: Style, theme: &Theme) -> Vec<(char, Style
         } else {
             ink
         };
+        let style = marked(style, e);
         out.extend(r.text.chars().map(|c| (if c == '\n' { ' ' } else { c }, style)));
     }
     out

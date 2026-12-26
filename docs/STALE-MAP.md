@@ -72170,3 +72170,10 @@ header lifts only the visible running clause. The thinking block shares the cloc
 second timer and keeps agy still. Only the shimmer takes the animation timestamp. Using it
 for the whole card changed ticket ages in three crown goldens. The `pipeline_shimmer_` tests
 isolate the clocks and clipping. A no-agent walk showed both sweeps beside a steady passed PR.
+## Ticket IDs in an open hand show their previews (T-2093, 2026-12-26)
+
+Hand detail keeps the links resolved by `rich` in prose and Markdown tables. Inline, the
+inserted detail rows read their own link table. Giving every inserted row that table would
+misdirect a scrolled hand's `why`, which still carries marks from the original message.
+On Tab the hand lays out both together and gives the body and its table to `TipArea`.
+The spaces before keys stay clear. Drag-copy text and resting frames are unchanged.

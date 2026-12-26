@@ -1323,7 +1323,17 @@ fn splice_rows(
         let folding = app.answers.open.folding.borrow().clone().filter(|k| k.id == id)?;
         let (head, end, _) = run_of(&id)?;
         let anchor = usize::from(end > head + 1 && is_anchor(rows.line(end - 1)));
-        let mid = folding.detail.into_iter().map(|l| Built::bare(l, None)).collect();
+        // The saved detail's marks belonged to the previous layout. Never
+        // read them against a newly drawn hand's table as it folds away.
+        let mut marks = crate::rich::Gathered::default();
+        let mid = folding
+            .detail
+            .into_iter()
+            .map(|mut l| {
+                marks.remap(&mut l, 0, &[]);
+                Built::bare(l, None)
+            })
+            .collect();
         // Lit only while its hand still needs the person: an answered hand's
         // fold has nothing saturated (T-1884), its docked rows re-inked when
         // the answer came from elsewhere while it folds.

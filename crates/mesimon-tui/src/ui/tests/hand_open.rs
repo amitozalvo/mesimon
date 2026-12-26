@@ -1096,6 +1096,102 @@ fn every_stop_n_picks_is_drawn_picked() {
     );
 }
 
+const LINK_DETAIL: &str =
+    "See **T-2** for the change.\n| road | issue |\n|---|---|\n| hooks | T-3 |";
+
+fn linked_hand(detail: &str) -> Value {
+    let mut h = paper();
+    h["ask"]["why"] = json!("Compare T-1 before deciding.");
+    h["detail_bytes"] = json!(detail.len());
+    h
+}
+
+/// Point at the actual drawn key. Its preceding space belongs to no link.
+fn point_at_ticket(p: &Page, n: u16) -> (u16, u16) {
+    p.app.pointer.set(None);
+    let key = format!("T-{n}");
+    let lines = p.lines();
+    let y = row(&lines, &key);
+    let x = lines[y][..lines[y].find(&key).unwrap()].width() as u16;
+    let y = y as u16;
+    p.app.pointer.set(Some((x - 1, y)));
+    p.frame();
+    assert!(p.app.tip_pointed.borrow().is_none(), "space before {key}");
+    p.app.pointer.set(Some((x, y)));
+    let frame = p.text();
+    let pointed = p.app.tip_pointed.borrow();
+    let (ty, first, last, link) = pointed.as_ref().unwrap_or_else(|| panic!("{key}\n{frame}"));
+    assert_eq!((*ty, *first, *last), (y, x, x + 2));
+    assert_eq!(link.text, key);
+    assert_eq!(link.target, crate::app::LinkTarget::Ticket(ulid_n(n.into())));
+    assert!(frame.contains("^click open"), "{frame}");
+    (x, y)
+}
+
+#[test]
+fn hand_ticket_tips_in_the_conversation_keep_each_messages_targets() {
+    let raise = json!({"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE",
+        "created_at":"2024-11-07T10:00:00Z","tool_calls":[{"name":"call_mcp_tool","args":{
+        "ServerName":"mesimon","ToolName":"raise_hand","Arguments":{"reason":PAPER}}}]});
+    let after = json!({"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE",
+        "created_at":"2024-11-07T10:00:03Z","content":"Follow up in T-4."});
+    let path = write_transcript("hand-ticket-tips", &format!("{raise}\n{after}\n"));
+    let detail = format!("{LINK_DETAIL}{}", "\nMore evidence.".repeat(10));
+    let mut b = snapshot(vec![linked_hand(&detail)]);
+    let s = b.sessions.iter_mut().find(|s| s.id == uuid_n(51)).unwrap();
+    s.transcript_path = Some(path.to_string_lossy().into_owned());
+    let daemon = Daemon::default();
+    daemon.texts.borrow_mut().push(("paper".into(), detail, "".into(), true));
+    let mut p = Page::served(b, BIG, Profile::TrueColor, daemon);
+    p.app.seed_pref(|prefs| prefs.card_moves = false);
+    p.enter();
+    point_at_ticket(&p, 1);
+    point_at_ticket(&p, 2);
+    point_at_ticket(&p, 3);
+    point_at_ticket(&p, 4);
+    p.app.pointer.set(None);
+    assert_eq!(
+        dragged(&mut p, "See T-2", "hooks"),
+        "See T-2 for the change.\nroad    issue\nhooks   T-3"
+    );
+    // In a shorter preview the why and detail both move into the splice.
+    p.size = (120, 22);
+    p.frame();
+    assert!(p.app.answers.open.windowed.get());
+    point_at_ticket(&p, 1);
+    let (column, row) = point_at_ticket(&p, 2);
+    p.app
+        .on_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row,
+            modifiers: KeyModifiers::CONTROL,
+        })
+        .unwrap();
+    assert_eq!(p.app.ticket_page(), Some(ulid_n(2)));
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn hand_ticket_tips_follow_the_why_and_detail_onto_the_whole_screen() {
+    let mut p =
+        page_of(vec![linked_hand(LINK_DETAIL)], vec![("paper", LINK_DETAIL, "", true)], SMALL);
+    p.enter();
+    settle(&p, 0);
+    point_at_ticket(&p, 2);
+    point_at_ticket(&p, 3);
+    onto_whole_screen(&mut p);
+    whole_screen(&p);
+    point_at_ticket(&p, 1);
+    point_at_ticket(&p, 2);
+    point_at_ticket(&p, 3);
+    p.app.pointer.set(None);
+    assert_eq!(
+        dragged(&mut p, "Compare", "See T-2"),
+        "Compare T-1 before deciding.\nSee T-2 for the change."
+    );
+}
+
 /// T-2037: a table in a hand's detail is drawn in columns, copied as drawn,
 /// and a link in one of its cells is a stop drawn picked.
 #[test]

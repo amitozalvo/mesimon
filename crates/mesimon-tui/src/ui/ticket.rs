@@ -1544,10 +1544,18 @@ fn draw_full_hand(f: &mut Frame, app: &App, ticket: &mesimon_core::board::Ticket
     app.answers.room.set(body.height as usize);
     let asker = app.hand_asker(ticket.id, &hand);
     let width = (body.width as usize).saturating_sub(GUTTER.len());
-    let mut rows = alone_layout(app, ticket.id, &hand, asker, width).rows;
-    rows.truncate(body.height as usize);
+    let mut layout = alone_layout(app, ticket.id, &hand, asker, width);
+    layout.rows.truncate(body.height as usize);
+    // During the rise the receding page still has marks from another layout.
+    if app.full_fraction().is_none() {
+        app.tip_area.replace(Some(crate::ui::TipArea::of(
+            body,
+            Some(ticket.id),
+            Rc::new(layout.keys),
+        )));
+    }
     preview_ground(f, body, &app.theme);
-    f.render_widget(Paragraph::new(rows), body);
+    f.render_widget(Paragraph::new(layout.rows), body);
     answers::overlay_full(f, app, body);
     app.hand_shown.set(crate::app::HandShown::Drawn(Some((ticket.id, id))));
     let footer = Rect { y: area.bottom().saturating_sub(1), height: 1, ..area };
@@ -4002,9 +4010,11 @@ pub(super) fn conversation(
         // (T-1633): never laid out into the conversation's cache.
         let heads = app.page_composed.borrow().get(&rec.id).map(|c| Rc::clone(&c.heads));
         let heads = heads.as_deref().map_or(&[][..], |h| &h[..]);
-        match answers::splice(app, key, &rows, heads, width) {
+        let (splice, keys) =
+            crate::rich::with_marking(|| answers::splice(app, key, &rows, heads, width));
+        match splice {
             Some((run, sp)) => {
-                shift_doc(app, key, sp);
+                shift_doc(app, key, sp, keys);
                 let spliced = rows.spliced(sp.cut(), run);
                 #[cfg(test)]
                 app.answers.spliced_doc.borrow_mut().insert(key, spliced.clone());
@@ -4080,7 +4090,12 @@ struct Lay {
 /// The page's document under `key` after a splice (T-1633): its links and
 /// row tables move with the rows the open hand inserted, and the links of
 /// rows it folded away go.
-fn shift_doc(app: &App, key: u64, sp: crate::app::hand_answers::Spliced) {
+fn shift_doc(
+    app: &App,
+    key: u64,
+    sp: crate::app::hand_answers::Spliced,
+    keys: Vec<crate::rich::MarkedLink>,
+) {
     let mut doc = app.page_doc.borrow_mut();
     let Some(d) = doc.as_mut().filter(|d| d.key == key) else { return };
     let cut = sp.at..sp.at + sp.removed;
@@ -4092,7 +4107,20 @@ fn shift_doc(app: &App, key: u64, sp: crate::app::hand_answers::Spliced) {
     let table = Rc::make_mut(&mut d.row_table);
     if sp.at <= table.len() {
         let end = cut.end.min(table.len());
-        table.splice(sp.at..end, std::iter::repeat_n(NO_TABLE, sp.inserted));
+        // A windowed hand can reinsert its why alongside the new detail.
+        // Those words still read the original body table, never the head's.
+        let body = table.get(sp.head + 1).copied().unwrap_or(NO_TABLE);
+        let detail = if keys.is_empty() {
+            NO_TABLE
+        } else {
+            let tables = Rc::make_mut(&mut d.tables);
+            tables.push(Rc::new(keys));
+            (tables.len() - 1) as u32
+        };
+        let drawn = app.answers.drawn.borrow();
+        let inserted = drawn.as_ref().expect("splice records its inserted rows");
+        debug_assert_eq!(inserted.lines.len(), sp.inserted);
+        table.splice(sp.at..end, inserted.lines.iter().map(|l| if l.bare { detail } else { body }));
     }
 }
 
@@ -5428,7 +5456,7 @@ fn hand_rows(
     // Each hand's run by its id: the open hand's rows go under its own
     // (T-1884).
     let mut heads: Vec<(String, std::ops::Range<usize>)> = Vec::new();
-    let (_, keys) = crate::rich::with_marking(|| {
+    let (splice, keys) = crate::rich::with_marking(|| {
         for (idx, (h, word)) in hands.iter().enumerate() {
             if !rows.is_empty() {
                 rows.push(Line::default());
@@ -5571,12 +5599,14 @@ fn hand_rows(
             }
             heads.push((h.id.clone(), start..rows.len()));
         }
+        // Standalone hands (including Tab) share one table for why and detail.
+        answers::splice(app, splice_key, &rows, &heads, width)
     });
     // The open hand the person is on stands out; the others are muted,
     // their links too (T-1595).
     let lit = lit_hand.is_some();
     // The open hand's rows, spliced under its words (T-1633).
-    if let Some((run, sp)) = answers::splice(app, splice_key, &rows, &heads, width) {
+    if let Some((run, sp)) = splice {
         let delta =
             |r: usize| if r >= sp.at + sp.removed { r - sp.removed + sp.inserted } else { r };
         rows.splice(sp.cut(), run);
