@@ -494,10 +494,11 @@ fn queued_words_reach_an_idle_agent_beside_its_working_helper() {
         // A shell line is not words: it goes once the helper rests.
         let shell = format!("!echo mesimon-shell-{crowned}");
         let answer = queue(&mut c, ticket, &shell);
-        assert!(matches!(answer, Response::Queued { .. }), "{answer:?}");
+        assert!(matches!(answer, Response::Queued { behind_helper: true, .. }), "{answer:?}");
         std::thread::sleep(Duration::from_millis(2500));
         assert!(!h.got().contains(&shell), "the helper holds it");
-        assert!(pending_of(&mut c, Some(ticket)).iter().any(|p| !p.in_flight));
+        let rows = pending_of(&mut c, Some(ticket));
+        assert!(rows.iter().any(|p| p.behind_helper && !p.in_flight), "{rows:?}");
         h.end_turn(&mut c, helper);
         hears(&h, &shell);
         h.prompt_turn_with(&mut c, main, &shell);

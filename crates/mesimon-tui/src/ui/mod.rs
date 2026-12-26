@@ -132,6 +132,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     app.drawn_terminal.replace(None);
     // The live window is a fact of the frame that draws it (T-1143).
     app.live_rect.set(None);
+    app.page_label_at.set(None);
     // So is a muted conversation (T-1611): a frame that draws no zone (the
     // narrow page) leaves the pointer its latest-ask rows.
     app.preview_muted.set(false);

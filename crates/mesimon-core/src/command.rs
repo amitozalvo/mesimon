@@ -2788,6 +2788,9 @@ pub enum Response {
         /// wait for a person's send (T-565); the card's word for why.
         #[serde(default)]
         held: Option<String>,
+        /// As `Pending::behind_helper` reads it (T-2114).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        behind_helper: bool,
     },
     /// ReclaimAll's receipt: how many actually slept, and why others did not.
     Reclaimed {
@@ -4927,6 +4930,11 @@ pub struct Pending {
     /// while the send is under way, and from an older daemon.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery: Option<String>,
+    /// The ticket's own agent is free and only a helper of the ticket holds
+    /// the words (T-2114): a `!` line, a plan, a wake. `waits_on` names the
+    /// ticket for both, and the row says which. False from an older daemon.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub behind_helper: bool,
 }
 
 /// `Pending::delivery`: the agent's Claude Code holds the words behind the

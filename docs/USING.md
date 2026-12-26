@@ -774,7 +774,8 @@ is yours alone and never opens on them. Words you type there are sent as yours e
 they match the crown's. Words the board sends by itself,
 the crown's to an agent or a linked board's to the crown, show only as the count in the ticket
 page's corner (`♛ T-411 +1`, `↯ relay +1`) until they reach the agent; no key sends or drops them,
-and words you queue go ahead of a linked board's without replacing them.
+and words you queue go ahead of a linked board's without replacing them. When another ticket
+holds them and the row has room, the corner names it: `↯ relay +2 ∙ after T-12`.
 
 A permission prompt an agent the crown started stops on wakes the crown as well, and only you can
 allow it. The crown reads what the prompt asks on that agent's ticket and may refuse it with words

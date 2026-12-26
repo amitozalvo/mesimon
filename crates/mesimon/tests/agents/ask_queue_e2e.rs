@@ -779,7 +779,7 @@ fn an_ask_queued_onto_an_open_question_is_held_at_once() {
 
     // B, in the same checkout, waits on A's ANSWER and says so.
     match queue(&mut c, b, "mesimon-probe-71 behind the question") {
-        Response::Queued { behind, asking, held } => {
+        Response::Queued { behind, asking, held, .. } => {
             assert_eq!(behind, vec![a_key.clone()]);
             assert_eq!(asking, vec![a_key.clone()]);
             assert_eq!(held, None, "B's own agent asked nothing");
@@ -788,7 +788,7 @@ fn an_ask_queued_onto_an_open_question_is_held_at_once() {
     }
     // A's own words, queued onto the open question, are held at once.
     match queue(&mut c, a, "mesimon-probe-72 after your answer") {
-        Response::Queued { behind, asking, held } => {
+        Response::Queued { behind, asking, held, .. } => {
             assert!(behind.is_empty(), "a held ask waits on nobody's turn: {behind:?}");
             assert_eq!(asking, vec![a_key.clone()]);
             assert_eq!(held.as_deref(), Some("agent asked"));

@@ -285,3 +285,41 @@ fn a_helpers_question_is_not_the_agents() {
     let order = b.d.queue_order();
     assert_eq!(b.d.ask_asking(SeatKey::primary(ulid::Ulid(3)), &order), ["T-2"]);
 }
+
+/// The row says `after helper` only where a helper alone holds the words:
+/// not while the agent itself works or is owed words, not for words that go
+/// past the helper, nor for an accept, which has a row of its own.
+#[test]
+fn a_row_names_the_helper_only_when_it_alone_holds_the_words() {
+    let flag = |b: &Bed, entry| {
+        let rows = b.d.pending_items();
+        rows.iter().find(|p| p.entry == entry).unwrap().behind_helper
+    };
+    for state in helpers_at_work() {
+        let mut b = beside("row", state.clone());
+        let entry = words(&mut b, "!git commit -am wip");
+        assert!(flag(&b, entry), "helper {state:?}");
+        b.d.queued[0].text = "go on".into();
+        assert!(!flag(&b, entry), "plain words wait for nobody, helper {state:?}");
+        b.d.queued[0].plan = true;
+        assert!(flag(&b, entry), "a plan, helper {state:?}");
+        b.d.queued[0].accept_plan = true;
+        assert!(!flag(&b, entry), "an accept, helper {state:?}");
+        b.d.queued[0].accept_plan = false;
+        main_rec(&mut b).set_state(SessionState::Running);
+        assert!(!flag(&b, entry), "its own turn, helper {state:?}");
+        main_rec(&mut b).set_state(end_turn());
+        let owed = Owed::pasted(SeatKey::primary(b.worker), Ack::PROMPT, now_ms());
+        b.d.owed.insert(b.seat, owed);
+        assert!(!flag(&b, entry), "its own words on their way, helper {state:?}");
+    }
+    let mut b = beside("row-quiet", end_turn());
+    let entry = words(&mut b, "!git commit -am wip");
+    assert!(!flag(&b, entry), "the helper rests");
+    // The status line's receipt says it too.
+    b.d.board.sessions[0].set_state(SessionState::Running);
+    b.d.queued.clear();
+    let key = SeatKey::primary(b.worker);
+    let reply = b.d.enqueue_ask(key, QueuedSeat::Pane(b.seat), "!make".into(), false, false);
+    assert!(matches!(reply, Response::Queued { behind_helper: true, .. }), "{reply:?}");
+}

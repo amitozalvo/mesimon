@@ -3585,6 +3585,9 @@ pub struct App {
     /// Where the shin stood in the last frame and what it drew there, for
     /// the scoped block-glyph law (T-451).
     pub mascot: std::cell::RefCell<Option<crate::creature::Drawn>>,
+    /// Where the last frame's ticket header drew `strike::page_label`: the
+    /// page's bolt leaves from it or lands on it.
+    pub(crate) page_label_at: std::cell::Cell<Option<(u16, u16)>>,
     /// Where the pairing QR stood in the last frame (T-497): its half blocks
     /// are legal inside this rect and nowhere else.
     pub qr: std::cell::RefCell<Option<ratatui::layout::Rect>>,
@@ -4136,6 +4139,7 @@ impl App {
             columns_width,
             columns_under,
             mascot: std::cell::RefCell::new(None),
+            page_label_at: std::cell::Cell::new(None),
             qr: std::cell::RefCell::new(None),
             creature_clock: Cell::new(None),
             shin_blink: None,
@@ -11581,6 +11585,16 @@ impl App {
         Some((words, self.pending_row(key)?))
     }
 
+    /// What a queued ask waits for when that is another ticket, in the card's
+    /// words: the page's corner says it (T-2114, `strike::page_label`).
+    pub(crate) fn after_others(&self, p: &mesimon_core::command::Pending) -> Option<String> {
+        let own = self.board.ticket(p.ticket)?.short_key.as_str();
+        if p.is_held() || !p.waits_on.iter().any(|k| k != own) {
+            return None;
+        }
+        after_words(&p.waits_on, &p.asking, own, false)
+    }
+
     /// `pending_row`'s words; `split` puts a newline in place of ` ∙ `
     /// between a held ask's or held wake's subject and its reason, where
     /// `card_owed` lets the card break them. `tasks` lets the tasks row
@@ -11662,7 +11676,7 @@ impl App {
         let others = p.waits_on.iter().any(|k| k != own);
         // One grammar for every action — `<what> ∙ after <who>` — because a
         // card row is 22 cells and the ticket page reads the same words.
-        let after = after_words(&p.waits_on, &p.asking, own);
+        let after = after_words(&p.waits_on, &p.asking, own, p.behind_helper);
         use mesimon_core::command::PendingAction as A;
         // A HELD ask (T-551) waits on a person, not the checkout: the row
         // says who wrote it or why it stopped, then that the send is yours.
@@ -23066,8 +23080,8 @@ impl App {
                 }
                 Response::Queued { .. } if accept_plan => "accepts plan ∙ then asks".into(),
                 // Parked: name what it waits on, the way the card does.
-                Response::Queued { behind, asking, .. } => {
-                    queued_status(&lead, &first, &behind, &asking, &own)
+                Response::Queued { behind, asking, behind_helper, .. } => {
+                    queued_status(&lead, &first, &behind, &asking, &own, behind_helper)
                 }
                 // A parked claude: the daemon woke it and holds the
                 // words until the pane reads (2026-09-04). `fresh` is
@@ -23756,11 +23770,11 @@ impl App {
                 }
                 self.refresh_soon()?;
             }
-            Response::Queued { behind, asking, .. } => {
+            Response::Queued { behind, asking, behind_helper: helper, .. } => {
                 let own = self.board.ticket(ticket).map(|t| t.short_key.clone());
+                let own = own.unwrap_or_default();
                 let (lead, now) = (format!("{name} starts"), format!("{name} starts next"));
-                self.status =
-                    queued_status(&lead, &now, &behind, &asking, &own.unwrap_or_default());
+                self.status = queued_status(&lead, &now, &behind, &asking, &own, helper);
                 self.refresh_soon()?;
             }
             Response::Err { message } => self.refuse(ticket, message),
@@ -23876,11 +23890,12 @@ impl App {
                     }
                     // A helper of a freed worktree takes its turn on the main
                     // checkout (T-2033): say whose it waits for.
-                    Response::Queued { behind, asking, .. } => {
+                    Response::Queued { behind, asking, behind_helper, .. } => {
                         let own = self.board.ticket(ticket).map(|t| t.short_key.clone());
                         let own = own.unwrap_or_default();
                         let (lead, now) = ("agent wakes", "waking agent");
-                        self.status = queued_status(lead, now, &behind, &asking, &own);
+                        self.status =
+                            queued_status(lead, now, &behind, &asking, &own, behind_helper);
                         self.refresh_soon()?;
                         return Ok(());
                     }
@@ -24509,8 +24524,9 @@ fn queued_status(
     behind: &[String],
     asking: &[String],
     own: &str,
+    helper: bool,
 ) -> String {
-    match after_words(behind, asking, own) {
+    match after_words(behind, asking, own, helper) {
         None => first.to_string(),
         Some(after) => format!("{lead} ∙ {after}"),
     }
@@ -24521,9 +24537,11 @@ fn queued_status(
 /// `after its turn` when only its own agent is working. A question is not a
 /// turn that ends by itself (T-565): a key whose agent is asking reads
 /// `after T-3's answer`, or `after your answer` for its own, and it is the
-/// one named first, since it waits on a person and the rest do not. `None`
-/// when it waits on nothing.
-fn after_words(waits_on: &[String], asking: &[String], own: &str) -> Option<String> {
+/// one named first, since it waits on a person and the rest do not. `helper`
+/// is `Pending::behind_helper`: its own agent is free, and `after helper`
+/// fits a card's 22 cells where a helper's name would not. `None` when it
+/// waits on nothing.
+fn after_words(waits_on: &[String], asking: &[String], own: &str, helper: bool) -> Option<String> {
     let asks = |k: &str| asking.iter().any(|a| a == k);
     let mut others: Vec<&str> = waits_on.iter().map(String::as_str).filter(|k| *k != own).collect();
     if let Some(i) = others.iter().position(|k| asks(k)) {
@@ -24532,6 +24550,7 @@ fn after_words(waits_on: &[String], asking: &[String], own: &str) -> Option<Stri
     }
     let name = |k: &str| if asks(k) { format!("{k}'s answer") } else { k.to_string() };
     Some(match others.as_slice() {
+        [] if helper => "after helper".into(),
         [] if waits_on.is_empty() => return None,
         [] if asks(own) => "after your answer".into(),
         [] => "after its turn".into(),
@@ -25337,8 +25356,14 @@ pub(crate) mod test_support {
                             helper: None,
                             boards: false,
                             delivery: None,
+                            behind_helper: false,
                         });
-                        return Ok(Response::Queued { behind: waits_on, asking, held });
+                        return Ok(Response::Queued {
+                            behind: waits_on,
+                            asking,
+                            held,
+                            behind_helper: false,
+                        });
                     }
                     // A claude pane in plan mode (T-434), or on a tier pick
                     // (T-1163), is parked and woken: the record comes back
@@ -35151,6 +35176,7 @@ mod tests {
             helper: None,
             boards: false,
             delivery: None,
+            behind_helper: false,
         }];
         app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
         assert_eq!(field_text(&app), "", "the crown's words are not the field's");
@@ -35853,6 +35879,7 @@ mod tests {
                 helper: None,
                 boards: false,
                 delivery: None,
+                behind_helper: false,
             }];
             app.pending_row(SeatKey::primary(ulid::Ulid(1)))
         };
@@ -36490,6 +36517,7 @@ mod tests {
             helper: None,
             boards: false,
             delivery: None,
+            behind_helper: false,
         });
 
         // Open review field (does NOT reopen the queued ask), cycle to `send plan back`.
@@ -36709,6 +36737,7 @@ mod tests {
             helper: None,
             boards: false,
             delivery: None,
+            behind_helper: false,
         }];
         assert_eq!(
             app.pending_row(SeatKey::primary(ulid::Ulid(1))).as_deref(),
@@ -36745,6 +36774,7 @@ mod tests {
             helper: None,
             boards: false,
             delivery: None,
+            behind_helper: false,
         }];
         app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
         let ed = editor(&app);
@@ -36788,6 +36818,7 @@ mod tests {
             helper: None,
             boards: false,
             delivery: None,
+            behind_helper: false,
         }];
         assert!(app.ctx().ticket_queued);
         app.handle_key(KeyCode::Char('u'), KeyModifiers::CONTROL).unwrap();
@@ -36827,6 +36858,7 @@ mod tests {
                 helper: None,
                 boards: false,
                 delivery: None,
+                behind_helper: false,
             };
         for (by, board) in [(Some("T-2"), None), (None, Some("simbly"))] {
             // Held for the person's send: the field opens blank, the same
@@ -36893,6 +36925,7 @@ mod tests {
             helper: None,
             boards: false,
             delivery: None,
+            behind_helper: false,
         }];
         assert!(app.ctx().ticket_queued);
         assert_eq!(
@@ -36973,18 +37006,25 @@ mod tests {
         let own = "T-1";
         let t3 = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(
-            queued_status("queued", "queued ∙ sends next", &t3(&["T-3"]), &t3(&["T-3"]), own),
+            queued_status(
+                "queued",
+                "queued ∙ sends next",
+                &t3(&["T-3"]),
+                &t3(&["T-3"]),
+                own,
+                false
+            ),
             "queued ∙ after T-3's answer"
         );
         assert_eq!(
-            queued_status("queued", "queued ∙ sends next", &t3(&[own]), &t3(&[own]), own),
+            queued_status("queued", "queued ∙ sends next", &t3(&[own]), &t3(&[own]), own, false),
             "queued ∙ after your answer"
         );
         assert_eq!(
-            queued_status("claude wakes", "-", &t3(&["T-4", "T-3"]), &t3(&["T-3"]), own),
+            queued_status("claude wakes", "-", &t3(&["T-4", "T-3"]), &t3(&["T-3"]), own, false),
             "claude wakes ∙ after T-3's answer +1"
         );
-        assert_eq!(queued_status("queued", "next", &[], &[], own), "next");
+        assert_eq!(queued_status("queued", "next", &[], &[], own, false), "next");
     }
 
     /// T-899: a turn an API error ended is no turn in progress to the
@@ -37046,6 +37086,7 @@ mod tests {
             helper: None,
             boards: false,
             delivery: None,
+            behind_helper: false,
         };
         let news = |held: Option<&str>| Pending {
             waits_on: vec![own.clone()],
@@ -37137,6 +37178,7 @@ mod tests {
         assert_eq!(row, "relay[31m asks ∙ you send", "{row:?}");
         let corner =
             crate::strike::page_label(&app, t, 0).expect("the corner counts the board's words");
+        let corner = corner.fit(80, 0);
         assert!(!corner.contains('\u{202e}') && !corner.contains('\x1b'), "{corner:?}");
 
         // A person's own words are theirs: no corner, no `↯`, the row kept
@@ -37210,6 +37252,7 @@ mod tests {
                 helper: None,
                 boards: false,
                 delivery: None,
+                behind_helper: false,
             }];
             app.pending_row(SeatKey::primary(ulid::Ulid(1))).unwrap()
         };
@@ -37217,6 +37260,12 @@ mod tests {
         assert_eq!(row(&mut app, vec![], false, Ask), "queued ∙ sends next");
         assert_eq!(row(&mut app, vec![&own], false, Ask), "queued ∙ after its turn");
         assert_eq!(row(&mut app, vec!["T-3", &own], false, Ask), "queued ∙ after T-3");
+        // Only its own helper holds them (T-2114); another ticket is said first.
+        let own_only = [own.clone()];
+        let others = ["T-3".to_string(), own.clone()];
+        assert_eq!(after_words(&own_only, &[], &own, true).as_deref(), Some("after helper"));
+        assert_eq!(after_words(&[], &[], &own, true).as_deref(), Some("after helper"));
+        assert_eq!(after_words(&others, &[], &own, true).as_deref(), Some("after T-3"));
         assert_eq!(row(&mut app, vec!["T-3", "T-4", "T-5"], false, Ask), "queued ∙ after T-3 +2");
         assert_eq!(row(&mut app, vec![], true, Ask), "queued ∙ sending");
         // A question is not a turn that ends by itself (T-565): the row
@@ -37242,6 +37291,7 @@ mod tests {
                 helper: None,
                 boards: false,
                 delivery: None,
+                behind_helper: false,
             }];
             app.pending_row(SeatKey::primary(ulid::Ulid(1))).unwrap()
         };
@@ -37275,6 +37325,7 @@ mod tests {
             helper: None,
             boards: false,
             delivery: None,
+            behind_helper: false,
         }];
         assert_eq!(
             app.pending_row(SeatKey::primary(ulid::Ulid(1))).as_deref(),
@@ -37420,6 +37471,7 @@ mod tests {
                 helper: None,
                 boards: false,
                 delivery: None,
+                behind_helper: false,
             }];
             app.pending_row(SeatKey::primary(ulid::Ulid(1))).unwrap()
         };
@@ -45598,7 +45650,12 @@ mod tests {
             "the words are back: {:?}",
             app.mode
         );
-        let held = Response::Queued { behind: vec![], asking: vec![], held: Some("asking".into()) };
+        let held = Response::Queued {
+            behind: vec![],
+            asking: vec![],
+            held: Some("asking".into()),
+            behind_helper: false,
+        };
         let (app, focused) = screen_send(SessionKind::Codex, "/review", false, held);
         assert!(!focused);
         assert!(app.status.contains("held"), "{}", app.status);

@@ -428,8 +428,12 @@ pub(super) fn ticket_header(
         let floor = if editing { 32 + lead } else { 0 };
         let budget = room.saturating_sub(floor + 2);
         if budget >= 2 {
-            let label = truncate(&label, budget);
-            let (x, _) = crate::strike::page_label_at(area, &label);
+            // A title being renamed takes whatever it is given.
+            let title = if editing { budget } else { lead + ticket.title.width() + 1 };
+            let label = label.fit(budget, title);
+            let at = crate::strike::page_label_at(area, &label);
+            app.page_label_at.set(Some(at));
+            let (x, _) = at;
             f.render_widget(
                 Span::styled(&label, theme.crown_text()),
                 Rect { x, width: label.width() as u16, ..area },

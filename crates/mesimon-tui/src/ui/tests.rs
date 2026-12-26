@@ -5654,6 +5654,7 @@ fn golden_queued_start_open_120() {
         helper: None,
         boards: false,
         delivery: None,
+        behind_helper: false,
     }];
     app.cursor_col = 0;
     app.cursor_row = Some(0);
@@ -5683,6 +5684,7 @@ fn pending_ask(ticket: u128, waits_on: &[&str]) -> mesimon_core::command::Pendin
         helper: None,
         boards: false,
         delivery: None,
+        behind_helper: false,
     }
 }
 
@@ -6411,6 +6413,7 @@ fn golden_train_120() {
             helper: None,
             boards: false,
             delivery: None,
+            behind_helper: false,
         },
         mesimon_core::command::Pending {
             ticket: ulid_n(6),
@@ -6432,6 +6435,7 @@ fn golden_train_120() {
             helper: None,
             boards: false,
             delivery: None,
+            behind_helper: false,
         },
     ];
     app.cursor_col = 2;
@@ -6492,6 +6496,7 @@ fn golden_train_blocked_120() {
         helper: None,
         boards: false,
         delivery: None,
+        behind_helper: false,
     }];
     app.cursor_col = 2;
     app.cursor_row = Some(0);
@@ -7251,6 +7256,7 @@ fn train_manual_in_reach_shows_the_hold() {
         helper: None,
         boards: false,
         delivery: None,
+        behind_helper: false,
     };
     app.pending = vec![candidate.clone()];
     let lines = render(&app, 120, 30);
@@ -7499,6 +7505,7 @@ fn test_an_emptied_queued_ask_says_enter_drops() {
         helper: None,
         boards: false,
         delivery: None,
+        behind_helper: false,
     }];
     ask_field_on(&mut app, ulid_n(3), "", true, false);
     // The narrowest board there is: every column at MIN_COL.
@@ -18276,6 +18283,160 @@ fn the_crown_s_page_counts_what_is_still_to_arrive() {
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
 
+/// T-2025's page as T-2114's approved frames drew it: `pending` waits for
+/// its agent, which wears the crown, with Remote Control on.
+fn waiting_page(pending: Vec<mesimon_core::command::Pending>) -> App {
+    let mut b = fixture(false);
+    let t = b.tickets.iter_mut().find(|t| t.id == ulid_n(3)).unwrap();
+    (t.short_key, t.title) = ("T-2025".into(), "Crown the beta 33 release".into());
+    b.crown = Some(ulid_n(3));
+    let mut app = app_graphite(b);
+    app.pending = pending;
+    (app.control.enabled, app.control.connected) = (true, true);
+    app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
+    app
+}
+
+fn said_by(name: &str, waits_on: &[&str]) -> mesimon_core::command::Pending {
+    mesimon_core::command::Pending {
+        from_board: Some(name.into()),
+        sends: true,
+        ..pending_ask(3, waits_on)
+    }
+}
+
+/// The top bar says which ticket the words wait for (T-2114): the rows are
+/// the ones the person approved, at 120, 88, 68 and 60 columns. The reason
+/// is whole beside a whole title or gone, the agent's own turn is no reason,
+/// and a long name gives way before the title and the count do.
+#[test]
+fn the_top_bar_says_what_the_waiting_words_wait_for() {
+    const LONG: &str = "customer-portal-infrastructure";
+    let three = [
+        " TICKET (T-2025) - ♛ Crown the beta 33 release  mesimon › kanban-tui ∙ remote                  ↯ Claude +3 ∙ after T-12",
+        " TICKET (T-2025) - ♛ Crown the beta 33 release  ∙ remote       ↯ Claude +3 ∙ after T-12",
+        " TICKET (T-2025) - ♛ Crown the beta 33 rele~  ∙ remote  ↯ Claude +3",
+        " TICKET (T-2025) - ♛ Crown the beta~  ∙ remote  ↯ Claude +3",
+    ];
+    let one = [
+        " TICKET (T-2025) - ♛ Crown the beta 33 release  mesimon › kanban-tui ∙ remote                     ↯ Claude ∙ after T-12",
+        " TICKET (T-2025) - ♛ Crown the beta 33 release  ∙ remote          ↯ Claude ∙ after T-12",
+        " TICKET (T-2025) - ♛ Crown the beta 33 rele~  ∙ remote  ↯ Claude +1",
+        " TICKET (T-2025) - ♛ Crown the beta~  ∙ remote  ↯ Claude +1",
+    ];
+    let own_turn = [
+        " TICKET (T-2025) - ♛ Crown the beta 33 release  mesimon › kanban-tui ∙ remote                               ↯ Claude +1",
+        " TICKET (T-2025) - ♛ Crown the beta 33 release  ∙ remote                    ↯ Claude +1",
+        " TICKET (T-2025) - ♛ Crown the beta 33 rele~  ∙ remote  ↯ Claude +1",
+        " TICKET (T-2025) - ♛ Crown the beta~  ∙ remote  ↯ Claude +1",
+    ];
+    let long = [
+        " TICKET (T-2025) - ♛ Crown the beta 33 release  ∙ remote               ↯ customer-portal-infrastructure +2 ∙ after T-12",
+        " TICKET (T-2025) - ♛ Crown the beta 33 release  ∙ remote              ↯ customer-po~ +2",
+        " TICKET (T-2025) - ♛ Crown the beta 3~  ∙ remote  ↯ customer-po~ +2",
+        " TICKET (T-2025) - ♛ Crown th~  ∙ remote  ↯ customer-po~ +2",
+    ];
+    for (pending, rows) in [
+        (vec![said_by("Claude", &["T-12"]); 3], three),
+        (vec![said_by("Claude", &["T-12"])], one),
+        (vec![said_by("Claude", &["T-2025"])], own_turn),
+        (vec![said_by(LONG, &["T-12"]); 2], long),
+    ] {
+        let app = waiting_page(pending);
+        for (w, row) in [120, 88, 68, 60].into_iter().zip(rows) {
+            assert_eq!(render(&app, w, 30)[0].trim_end(), row, "{w} columns");
+        }
+    }
+}
+
+/// §4's words, in the crown's tint from the bolt to the last letter.
+#[test]
+fn the_top_bars_reason_is_the_cards_words_in_the_labels_one_tint() {
+    use mesimon_core::command::{Pending, PendingAction};
+    let asking = Pending { asking: vec!["T-12".into()], ..said_by("Claude", &["T-12"]) };
+    let held = Pending { sends: false, ..said_by("Claude", &["T-12"]) };
+    let crowns = Pending { by: Some("T-1".into()), sends: true, ..pending_ask(3, &["T-12"]) };
+    let wake = Pending {
+        action: PendingAction::CrownWake,
+        news_from: vec!["T-12".into()],
+        text: None,
+        ..pending_ask(3, &["T-2025"])
+    };
+    let two = |first: &[&str]| vec![said_by("Claude", first), said_by("Claude", &["T-40"])];
+    for (pending, label) in [
+        (two(&["T-12", "T-31"]), "↯ Claude +2 ∙ after T-12 +1"),
+        (vec![asking.clone(), asking], "↯ Claude +2 ∙ after T-12's answer"),
+        (vec![said_by("Claude", &["T-2025", "T-12"])], "↯ Claude ∙ after T-12"),
+        (vec![said_by("Claude", &["T-12"]), said_by("ChatGPT", &[])], "↯ +2 ∙ after T-12"),
+        // The first message's reason: it waits for nobody, or for a send.
+        (two(&[]), "↯ Claude +2"),
+        (vec![held], "↯ Claude +1"),
+        (vec![crowns], "♛ T-1 ∙ after T-12"),
+        (vec![wake], "↯ T-12 +1"),
+    ] {
+        let app = waiting_page(pending);
+        let buf = cells(&app, 120, 30);
+        let row = lines_of(&buf)[0].clone();
+        assert!(row.trim_end().ends_with(&format!("  {label}")), "{label}: {row}");
+        let end = row.trim_end().width() as u16;
+        let tint = app.theme.crown_text().fg.unwrap();
+        for x in end - label.width() as u16..end {
+            let cell = &buf[(x, 0)];
+            assert!(cell.symbol() == " " || cell.fg == tint, "{label}: {:?} at {x}", cell.symbol());
+        }
+    }
+}
+
+/// The count outlives everything: the marks of a full row, a rename, any
+/// name. The bolt starts from the word as it was drawn (T-2114).
+#[test]
+fn the_top_bars_word_is_cut_to_its_row_and_the_bolt_knows_where() {
+    for name in ["Claude", "customer-portal-infrastructure"] {
+        let mut app = waiting_page(vec![said_by(name, &["T-12"]); 3]);
+        app.control.connected = false;
+        app.seed_pref(|p| p.keep_awake = true);
+        for renaming in [false, true] {
+            if renaming {
+                press(&mut app, 'r');
+            }
+            for w in 60..=140 {
+                let row = render(&app, w, 30)[0].trim_end().to_string();
+                assert_eq!(row.width(), usize::from(w) - 1, "right-aligned: {row}");
+                assert!(row.contains(" +3"), "{w}: {row}");
+                let at = row[..row.find('↯').expect("the bolt")].width() as u16;
+                assert_eq!(app.page_label_at.get(), Some((at, 0)), "{w}: {row}");
+                let field = renaming && row.contains("after");
+                assert!(!field, "the reason leaves the field its room: {row}");
+            }
+        }
+    }
+    let mut app = waiting_page(Vec::new());
+    render(&app, 120, 30);
+    assert_eq!(app.page_label_at.get(), None, "no word");
+    app.pending = vec![said_by("Claude", &[])];
+    render(&app, 120, 30);
+    app.screen = Screen::Board;
+    render(&app, 120, 30);
+    assert_eq!(app.page_label_at.get(), None, "another screen's frame");
+}
+
+/// A card whose words only its own helper holds says so (T-2114): its agent
+/// is idle, and `after its turn` was nobody's turn.
+#[test]
+fn golden_queued_behind_helper_120() {
+    let mut app = app_graphite(fixture(false));
+    app.pending = vec![mesimon_core::command::Pending {
+        text: Some("!git commit -am wip".into()),
+        behind_helper: true,
+        ..pending_ask(5, &["T-5"])
+    }];
+    app.cursor_col = 2;
+    app.cursor_row = Some(0);
+    let lines = render(&app, 120, 30);
+    assert!(lines.iter().any(|l| l.contains("queued ∙ after helper")), "{}", lines.join("\n"));
+    golden("board_queued_behind_helper_120x30", &lines);
+}
+
 /// On the crown's own page the bolt leaves the shin (T-1162): an act on
 /// another ticket strikes from it to the act's row, which names that
 /// ticket.
@@ -23710,7 +23871,7 @@ fn golden_search_wake_120() {
 
 /// The crown's page (T-1589): its wake carrying T-5's news is the top-right
 /// corner's `↯ T-5 +1`, and the row under the title no longer says it. The
-/// worker's page counts the crown's words there (`♛ T-3 +1`) and does not
+/// worker's page has the crown's words there (`♛ T-3 ∙ after T-3`) and does not
 /// say them either. Words that go by themselves are no key's (T-1872, the
 /// person: a send or a drop of words they cannot read would be blind): the
 /// footer offers no `^y` or `^u` for them.
@@ -23726,7 +23887,8 @@ fn golden_ticket_crown_wake() {
     }
     app.screen = Screen::Ticket { ticket: ulid_n(5), rail_idx: 0 };
     let rows = render(&app, 120, 30);
-    assert!(rows[0].trim_end().ends_with("♛ T-3 +1"), "{:?}", rows[0]);
+    // They wait for the crown's own turn to end (T-2114).
+    assert!(rows[0].trim_end().ends_with("♛ T-3 ∙ after T-3"), "{:?}", rows[0]);
     assert!(!rows[..rows.len() - 1].iter().any(|l| l.contains("queued")), "{rows:#?}");
     assert!(
         rows.last().is_some_and(|l| !l.contains("^y") && !l.contains("^u")),

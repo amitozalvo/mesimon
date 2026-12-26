@@ -45,6 +45,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::app::App;
 use crate::creature::CHARGE_MS;
+use crate::text::truncate;
 use crate::theme::{LandKind, Theme, CROWN_FLASH_MS, CROWN_LIT_MS, LAND_FADE_MS, LAND_SWEEP_MS};
 
 /// The leader's run from the crown to the card. The touch lands at its end.
@@ -691,11 +692,11 @@ fn draw_spine_landings(buf: &mut Buffer, app: &App, spots: &Spots, area: Rect, n
 /// (`↯ sent ask to relay`). The bolt leaves from it or lands on it. Unlit,
 /// it counts the words still queued to arrive here (`waiting_label`), so
 /// the bolt that fires as they go in leaves from where they waited.
-pub(crate) fn page_label(app: &App, ticket: ulid::Ulid, now: u64) -> Option<String> {
+pub(crate) fn page_label(app: &App, ticket: ulid::Ulid, now: u64) -> Option<PageLabel> {
     let tier = app.theme.glyph_tier();
     let crowned = app.board.crown == Some(ticket);
     if let Some(lit) = app.link_lit().filter(|l| crowned && !l.refused) {
-        return Some(format!("{} {}", crate::glyphs::bolt(tier), lit.words));
+        return Some(PageLabel::Lit(format!("{} {}", crate::glyphs::bolt(tier), lit.words)));
     }
     let lit = app
         .strikes
@@ -704,10 +705,67 @@ pub(crate) fn page_label(app: &App, ticket: ulid::Ulid, now: u64) -> Option<Stri
         .find(|s| s.target == ticket && s.from.is_some_and(|f| f != ticket) && !s.over(now));
     if let Some(s) = lit {
         if let Some(key) = s.from.and_then(|f| app.board.ticket(f)).map(|t| t.short_key.clone()) {
-            return Some(format!("{} {key} {}", crate::glyphs::crown(tier), s.action));
+            let words = format!("{} {key} {}", crate::glyphs::crown(tier), s.action);
+            return Some(PageLabel::Lit(words));
         }
     }
-    waiting_label(app, ticket)
+    waiting_label(app, ticket).map(PageLabel::Waiting)
+}
+
+/// `page_label`'s word before the header gives it room (`fit`).
+pub(crate) enum PageLabel {
+    Lit(String),
+    Waiting(Waiting),
+}
+
+/// Words still to arrive: whose (`name`, empty for several), how many, and
+/// what the first of them waits for when that is another ticket.
+pub(crate) struct Waiting {
+    mark: &'static str,
+    name: String,
+    count: usize,
+    why: Option<String>,
+}
+
+/// The cells a sender's name keeps once the title does not fit beside it
+/// (T-2114).
+const NAME_CELLS: usize = 12;
+
+impl PageLabel {
+    /// The word for `room` cells, on a row whose title wants `title` of
+    /// them. The reason is said whole or not at all, and only beside a whole
+    /// title; then a long name gives way to the title; the count goes last.
+    pub(crate) fn fit(&self, room: usize, title: usize) -> String {
+        let w = match self {
+            PageLabel::Lit(words) => return truncate(words, room),
+            PageLabel::Waiting(w) => w,
+        };
+        let whole = w.named(&w.name);
+        if let Some(why) = &w.why {
+            // One sender's one message is counted by its name.
+            let one = w.count == 1 && !w.name.is_empty();
+            let lead = if one { format!("{} {}", w.mark, w.name) } else { whole.clone() };
+            let said = format!("{lead} ∙ {why}");
+            if said.width() + title <= room {
+                return said;
+            }
+        }
+        if whole.width() + title <= room {
+            return whole;
+        }
+        // The name's cells once the mark, its blank and the count have theirs.
+        let left = room.saturating_sub(w.named("").width() + 1).min(NAME_CELLS);
+        // One cell would be the cut's own mark and no name.
+        let name = if left > 1 { truncate(&w.name, left) } else { String::new() };
+        truncate(&w.named(&name), room)
+    }
+}
+
+impl Waiting {
+    fn named(&self, name: &str) -> String {
+        let gap = if name.is_empty() { "" } else { " " };
+        format!("{}{gap}{name} +{}", self.mark, self.count)
+    }
 }
 
 /// What waits to land in `ticket`'s session and will wake it (T-1486):
@@ -717,7 +775,9 @@ pub(crate) fn page_label(app: &App, ticket: ulid::Ulid, now: u64) -> Option<Stri
 /// `↯ T-12 +1`, or `↯ +3` from more than one. Only arrivals: the words this
 /// ticket's agent sent elsewhere have left it, and are counted where they
 /// wait; a person's own queued words are theirs, and say so in the box.
-fn waiting_label(app: &App, ticket: ulid::Ulid) -> Option<String> {
+/// Behind another ticket the label says so, `↯ relay +2 ∙ after T-12`
+/// (T-2114); this agent's own turn is on the page already.
+fn waiting_label(app: &App, ticket: ulid::Ulid) -> Option<Waiting> {
     use mesimon_core::command::PendingAction;
     let tier = app.theme.glyph_tier();
     // The seat the page is on (T-2034): a helper's waits are its own row's.
@@ -729,8 +789,14 @@ fn waiting_label(app: &App, ticket: ulid::Ulid) -> Option<String> {
     let asks = rows.clone().filter(|p| p.is_queued_ask());
     let crowns: Vec<&str> = asks.clone().filter_map(|p| p.by.as_deref()).collect();
     if let Some(key) = crowns.first() {
-        return Some(format!("{} {key} +{}", crate::glyphs::crown(tier), crowns.len()));
+        return Some(Waiting {
+            mark: crate::glyphs::crown(tier),
+            name: key.to_string(),
+            count: crowns.len(),
+            why: asks.clone().find(|p| p.by.is_some()).and_then(|p| app.after_others(p)),
+        });
     }
+    let why = asks.clone().find(|p| p.from_board.is_some()).and_then(|p| app.after_others(p));
     let news = rows.filter(|p| p.action == PendingAction::CrownWake);
     let from: Vec<&str> = asks
         .filter_map(|p| p.from_board.as_deref())
@@ -739,11 +805,11 @@ fn waiting_label(app: &App, ticket: ulid::Ulid) -> Option<String> {
     let first = from.first()?;
     // A board's name is a folder's: drawn only scrubbed (T-1872).
     let name = if from.iter().all(|b| b == first) {
-        format!(" {}", mesimon_core::text::scrub_cells(first, false))
+        mesimon_core::text::scrub_cells(first, false).to_string()
     } else {
         String::new()
     };
-    Some(format!("{}{name} +{}", crate::glyphs::bolt(tier), from.len()))
+    Some(Waiting { mark: crate::glyphs::bolt(tier), name, count: from.len(), why })
 }
 
 /// Where `page_label` stands on the header row: right-aligned, a cell in.
@@ -789,7 +855,8 @@ pub(crate) fn draw_page(f: &mut Frame, app: &App, ticket: ulid::Ulid, zone: Rect
     }
     let screen = f.area();
     let header = Rect { height: 1, ..screen };
-    let label = page_label(app, ticket, now).map(|l| page_label_at(header, &l));
+    // Where the header drew it, in the room this frame gave it.
+    let label = app.page_label_at.get();
     let shin = app.mascot.borrow().as_ref().map(|d| (d.rect.x + d.rect.width / 2, d.rect.y));
     let theme = &app.theme;
     let row = newest_crown_head(f.buffer_mut(), zone, theme);

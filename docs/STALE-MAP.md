@@ -72424,4 +72424,17 @@ reads it.
 
 `ask_asking` judged a row's own key by any agent of the ticket, so a helper's question read
 `after your answer` on its agent's words and hid the phone's Send now. The own key is now the
-asked session's alone. The top bar's reason for a wait is a separate step, behind its frames.
+asked session's alone.
+
+**The top bar says what the words wait for** (frames approved first). The page's corner counted
+`↯ Claude +3` and never said why. It now adds the first message's reason when that is another
+ticket, in the card's words: `↯ Claude +3 ∙ after T-12`; one message from one sender drops its
+count (`↯ Claude ∙ after T-12`). `PageLabel::fit` gives up the reason first, whole, as soon as
+the title would be cut; then a sender's name past 12 cells (`customer-po~`); the `+N` never. The
+agent's own turn is no reason there: the page shows it. No new colour. The bolt starts from the
+place the header drew the word (`App::page_label_at`), not from one measured again.
+
+A card whose words only a helper holds (a `!` line, a plan) reads `queued ∙ after helper`, as
+does the status line. `waits_on` names both by the ticket, so `after its turn` was said of an
+idle agent; the daemon now tells them apart (`Pending::behind_helper`, `ask_behind_helper`).
+Not the helper's name: a card's row has 22 cells. The phone still says `after its turn` there.

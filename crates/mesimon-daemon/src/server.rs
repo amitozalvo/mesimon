@@ -238,6 +238,7 @@ fn pending_row(ticket: ulid::Ulid, action: PendingAction) -> Pending {
         entry: 0,
         boards: false,
         delivery: None,
+        behind_helper: false,
     }
 }
 
@@ -17555,6 +17556,7 @@ impl Daemon {
                 entry: q.queued_order,
                 boards: q.board_relaunch,
                 delivery: None,
+                behind_helper: self.ask_behind_helper(q),
             })
             .collect();
         for o in self.owed.values() {
@@ -21899,15 +21901,34 @@ impl Daemon {
     /// ask passes it? Then nobody else queued there can go, so the ask waits
     /// behind none of them (`drain_queue`, `ask_waits_on_ids`).
     fn passing_helpers(&self, q: &QueuedAsk) -> bool {
-        let past = self.ask_passes_helpers(q);
-        past.is_some()
-            && self.board.sessions.iter().any(|s| {
-                s.cwd == q.cwd
-                    && helper_of(s.seat_key(), past)
-                    && (mesimon_core::quiet::is_working(s)
-                        || self.owed.contains_key(&s.id)
-                        || unresolved(s))
-            })
+        self.ask_passes_helpers(q).is_some() && self.helper_holds(q)
+    }
+
+    /// Is a helper of the ticket at work in this ask's checkout, owed words
+    /// of ours there, or in a state nobody can say?
+    fn helper_holds(&self, q: &QueuedAsk) -> bool {
+        self.board.sessions.iter().any(|s| {
+            s.cwd == q.cwd
+                && helper_of(s.seat_key(), Some(q.ticket))
+                && (mesimon_core::quiet::is_working(s)
+                    || self.owed.contains_key(&s.id)
+                    || unresolved(s))
+        })
+    }
+
+    /// Do words for the ticket's own agent wait on a helper of the ticket
+    /// while that agent is free (`Pending::behind_helper`)? The rows name
+    /// both by the ticket's key, and `after its turn` was then a turn nobody
+    /// was in.
+    fn ask_behind_helper(&self, q: &QueuedAsk) -> bool {
+        q.key().is_primary()
+            && !q.held_for_person()
+            && !q.accept_plan
+            && !q.send_on_accept
+            && self.ask_passes_helpers(q).is_none()
+            && self.helper_holds(q)
+            && !matches!(q.seat, QueuedSeat::Pane(id) if self.owed.contains_key(&id))
+            && self.queued_target_ready(q)
     }
 
     /// The tickets owed words of ours, but for those on their way to a
@@ -22088,6 +22109,7 @@ impl Daemon {
                 behind: self.ask_waits_on(key, &order),
                 asking: self.ask_asking(key, &order),
                 held,
+                behind_helper: self.ask_behind_helper(q),
             }
         } else if self.ask_in_flight(key) {
             Response::Ok

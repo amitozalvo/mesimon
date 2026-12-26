@@ -326,6 +326,7 @@ mod tests {
             helper: None,
             boards: false,
             delivery: None,
+            behind_helper: false,
         }
     }
 
