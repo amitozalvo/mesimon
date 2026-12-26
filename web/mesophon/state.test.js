@@ -16404,3 +16404,255 @@ test("deep links keep (board, ticket, session) across pre-refresh live cards and
   clearTimeout(coldStore.calmTimer);
   await flushPushTasks(5);
 });
+
+test("sessionless helper hand push survives refresh until settlement, hidden-details digest waits for sibling, pendingLink never foregrounds main, and popstate cancels pendingLink (T-2111 Round 2 review)", async (t) => {
+  const { clearAlerts } = await import("./awareness.js");
+  const readingTicket = {
+    id: "01READ",
+    key: "T-1",
+    title: "Currently open ticket",
+    column: "IN PROGRESS",
+    agent: { session: "main-read", provider: "claude", state: "working", promptable: true, since: 5 },
+    helpers: [],
+    person_hands: [],
+  };
+  const handTicket = {
+    id: "01HAND",
+    key: "T-2",
+    title: "Ticket with helper hand",
+    column: "IN PROGRESS",
+    agent: { session: "main-hand", provider: "claude", state: "working", promptable: true, since: 10 },
+    helpers: [
+      { name: "reviewer", tier: "Astra", crown_started: true, session: "h-astra", provider: "claude", state: "working", promptable: false, since: 20 },
+      { name: "reviewer", tier: "Fable", crown_started: false, session: "h-fable", provider: "codex", state: "sleeping", promptable: false, since: 30 },
+    ],
+    hand: { reason: "Which rows?", more: 0 },
+    person_hands: [
+      { id: "hand-fable", session: "h-fable", asker: "codex", reason: "Which rows?", waits: true },
+    ],
+  };
+
+  const hostTickets = [readingTicket, handTicket];
+  const env = setupPushEnv(t, {
+    features: ["awareness", "write_operations_v1", "web_push_v1", "helper_agents_v1", "helper_alerts_v1"],
+    tickets: hostTickets,
+  });
+  const notices = [];
+  const origWindow = globalThis.window;
+  globalThis.window = { focus() {} };
+  globalThis.Notification = class {
+    static permission = "granted";
+    static async requestPermission() { return "granted"; }
+    constructor(title, options) {
+      this.title = title;
+      this.body = options?.body;
+      this.tag = options?.tag;
+      this.closed = false;
+      notices.push(this);
+    }
+    close() {
+      this.closed = true;
+    }
+  };
+  t.after(() => {
+    clearAlerts();
+    globalThis.window = origWindow;
+  });
+
+  const store = new Store(env.PushBrowser);
+  await store.boot(env.storage, {
+    seed: "s",
+    credential: "cred-1",
+    boards: [{ pin: { board: "board-a", grant: "grant-board-a" }, title: "Alpha" }],
+  });
+  await flushPushTasks(25);
+  await store.setNotifyPhone(true);
+  await flushPushTasks(20);
+  assert.equal(store.macPushAcknowledged("board-a"), true);
+  assert.equal(store.push.hideDetails, false);
+
+  // 1. P1: Helper B (`h-fable`) raised the only hand on `01HAND` while main (`main-hand`) is working.
+  // The daemon sends a sessionless ticket-level Web Push (`#board=board-a&ticket=01HAND`).
+  // Neither a foreground sweep on the list NOR reading `01READ` may close `01HAND`'s push!
+  const closedHandPush = new Set();
+  env.setSwNotifications([
+    {
+      body: "Alpha · Hand raised: reviewer · Fable · Which rows?",
+      data: { navigate: "https://example.test/#board=board-a&ticket=01HAND" },
+      close() { closedHandPush.add("hand-push"); },
+    },
+  ]);
+  store.clearSettledNotifications();
+  await flushPushTasks();
+  assert.deepEqual([...closedHandPush], [], "sessionless helper hand push stays alive on the phone list");
+
+  // Open `01READ` (another ticket) and trigger a board refresh: `01HAND`'s push MUST still stay alive!
+  store.select("01READ");
+  store.refresh();
+  await flushPushTasks(15);
+  assert.deepEqual([...closedHandPush], [], "sessionless helper hand push on 01HAND stays alive while reading 01READ");
+
+  // Now lower/settle helper B's hand on `01HAND` while helper A (`h-astra`) still has a permission dialog:
+  // the sessionless "Hand raised:" push closes once its hand settles (`handCount === 0`)!
+  const handSettledWithSiblingDialog = {
+    ...handTicket,
+    helpers: [
+      { ...handTicket.helpers[0], state: "needs attention" },
+      handTicket.helpers[1],
+    ],
+    hand: undefined,
+    person_hands: [
+      { id: "hand-fable", session: "h-fable", asker: "codex", reason: "Which rows?", waits: false, closed_by: "person" },
+    ],
+  };
+  hostTickets.splice(0, hostTickets.length, readingTicket, handSettledWithSiblingDialog);
+  store.refresh();
+  await flushPushTasks(15);
+  assert.deepEqual([...closedHandPush], ["hand-push"], "sessionless helper hand push closes once the hand itself settles");
+
+  // Also test full ticket settlement (`!needsYou(card)`) closing a sessionless helper hand push!
+  closedHandPush.clear();
+  hostTickets.splice(0, hostTickets.length, readingTicket, handTicket);
+  store.refresh();
+  await flushPushTasks(15);
+  env.setSwNotifications([
+    {
+      body: "Alpha · Hand raised: reviewer · Fable · Which rows?",
+      data: { navigate: "https://example.test/#board=board-a&ticket=01HAND" },
+      close() { closedHandPush.add("hand-push-2"); },
+    },
+  ]);
+  store.clearSettledNotifications();
+  await flushPushTasks();
+  assert.deepEqual([...closedHandPush], [], "fresh sessionless helper hand push stays open while hand waits");
+  const fullySettledTicket = { ...handTicket, hand: undefined, person_hands: [] };
+  hostTickets.splice(0, hostTickets.length, readingTicket, fullySettledTicket);
+  store.refresh();
+  await flushPushTasks(15);
+  assert.deepEqual([...closedHandPush], ["hand-push-2"], "sessionless helper hand push closes when ticket settles");
+
+  // 2. P2: Hidden-details A+B digest ("Your board needs you" with `&session=h-astra`) stays alive when viewing A while B waits!
+  const bothHelpersWaiting = {
+    ...fullySettledTicket,
+    helpers: [
+      { ...handTicket.helpers[0], state: "needs attention" },
+      { ...handTicket.helpers[1], state: "needs attention" },
+    ],
+  };
+  hostTickets.splice(0, hostTickets.length, readingTicket, bothHelpersWaiting);
+  store.refresh();
+  await flushPushTasks(15);
+  const closedHiddenDigest = new Set();
+  env.setSwNotifications([
+    {
+      body: "Your board needs you",
+      data: { navigate: "https://example.test/#board=board-a&ticket=01HAND&session=h-astra" },
+      close() { closedHiddenDigest.add("hidden-digest"); },
+    },
+  ]);
+  store.navigateTicket("board-a", "01HAND", { session: "h-astra" });
+  await flushPushTasks(10);
+  assert.deepEqual([...closedHiddenDigest], [], "hidden-details A+B digest stays open when viewing A while B still waits");
+
+  // Once helper B settles (leaving only the currently visible helper A on screen), the hidden-details digest closes!
+  const onlyAstraWaiting = {
+    ...bothHelpersWaiting,
+    helpers: [
+      { ...handTicket.helpers[0], state: "needs attention" },
+      { ...handTicket.helpers[1], state: "working" },
+    ],
+  };
+  hostTickets.splice(0, hostTickets.length, readingTicket, onlyAstraWaiting);
+  store.refresh();
+  await flushPushTasks(15);
+  assert.deepEqual([...closedHiddenDigest], ["hidden-digest"], "hidden-details digest closes once no unseen need remains outside visible session");
+
+  // 3. P2: Tapping a link to helper C (`h-new`, not on current card yet) must NOT foreground main or close main's pending push!
+  store.detail(false);
+  store.sync();
+  await flushPushTasks(5);
+  const mainWaitingOnlyA = {
+    id: "01HAND",
+    key: "T-2",
+    title: "Ticket with main waiting",
+    column: "IN PROGRESS",
+    agent: { session: "main-hand", provider: "claude", state: "needs attention", promptable: false, since: 10 },
+    helpers: [handTicket.helpers[0]], // only h-astra on card right now; h-new spawned after last snapshot
+    person_hands: [],
+  };
+  hostTickets.splice(0, hostTickets.length, readingTicket, mainWaitingOnlyA);
+  store.refresh();
+  await flushPushTasks(15);
+
+  const closedMainPush = new Set();
+  env.setSwNotifications([
+    {
+      body: "Alpha · Permission",
+      data: { navigate: "https://example.test/#board=board-a&ticket=01HAND&session=main-hand" },
+      close() { closedMainPush.add("main-push"); },
+    },
+  ]);
+  const fgStart = env.macFrames.length;
+  // Stage `h-new` on the host so the refresh triggered by `navigateTicket` delivers `h-new` asynchronously!
+  const mainWaitingWithNew = {
+    ...mainWaitingOnlyA,
+    helpers: [
+      handTicket.helpers[0],
+      { name: "auditor", tier: "Sonnet", crown_started: false, session: "h-new", provider: "claude", state: "needs attention", promptable: false, since: 40 },
+    ],
+  };
+  hostTickets.splice(0, hostTickets.length, readingTicket, mainWaitingWithNew);
+  store.navigateTicket("board-a", "01HAND", { fromLink: true, wasDetail: false, session: "h-new" });
+  await flushPushTasks(20);
+
+  const fgSent = env.macFrames
+    .slice(fgStart)
+    .filter((f) => f.board === "board-a" && f.request.op === "foreground")
+    .map((f) => [f.request.ticket, f.request.session ?? null]);
+  assert.ok(
+    !fgSent.some(([tId, sId]) => tId === "01HAND" && sId === "main-hand"),
+    `must never foreground main-hand while waiting for h-new; got ${JSON.stringify(fgSent)}`,
+  );
+  assert.deepEqual(fgSent.at(-1), ["01HAND", "h-new"], "foreground reports h-new once snapshot lands");
+  assert.deepEqual([...closedMainPush], [], "main's pending Web Push remains untouched when deep-linking to h-new");
+
+  // 4. P2: System Back (`popstate({ detail: false })`) before hydration cancels `pendingLink` so late snapshot stays on list!
+  store.detail(false);
+  store.sync();
+  await flushPushTasks(5);
+  // Arm a link for `h-late` while holding snapshot response manually (update via onReply after popstate)
+  store.pendingLink = { board: "board-a", ticket: "01HAND", session: "h-late", detail: true, awaitLive: true, refreshAfterInflight: false };
+  store.detail(true);
+  store.sync();
+  assert.equal(store.detailOpen, true);
+  // User presses system Back before the snapshot arrives!
+  store.popstate({ detail: false });
+  assert.equal(store.detailOpen, false);
+  assert.equal(store.pendingLink, undefined, "system Back clears pendingLink");
+  // Late snapshot arrives containing `h-late`: detail must remain closed on the list!
+  store.onReply({
+    result: "board",
+    title: "Alpha",
+    columns: ["TODO", "IN PROGRESS"],
+    tickets: [
+      readingTicket,
+      {
+        ...mainWaitingWithNew,
+        helpers: [
+          ...mainWaitingWithNew.helpers,
+          { name: "late", tier: "Opus", crown_started: false, session: "h-late", provider: "claude", state: "working", promptable: false, since: 50 },
+        ],
+      },
+    ],
+  });
+  await flushPushTasks(5);
+  assert.equal(store.detailOpen, false, "late snapshot after system Back must not reopen ticket detail");
+
+  env.setSwNotifications([]);
+  store.pushControl.stop();
+  store.cluster.stop(store.base);
+  store.base.stop();
+  store.mailbox.stop();
+  clearTimeout(store.calmTimer);
+  await flushPushTasks(5);
+});

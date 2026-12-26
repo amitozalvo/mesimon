@@ -72736,7 +72736,7 @@ or produce a Remote Control browser alert. A pending wake retains the original r
 The failure itself neither retries the prompt nor moves a column. Rank 9 is outside
 the header's attention count, Remote Control's needs-you list and phone push levels.
 A separate held crown wake notice can count. Resumed work follows the usual working rule.
-## Per-session helper alerts, `Foreground.session` and push deep-links (T-2111, T-2104 slice 7, 2026-12-26)
+
 ## Per-session helper alerts, `Foreground.session` and push deep-links (T-2111, T-2104 slice 7, 2026-12-27)
 
 `Ready` offers `helper_alerts_v1`, and only a `Snapshot` that asks for it
@@ -72758,10 +72758,12 @@ text across both Web Push and browser native notification fallbacks. On the
 browser, `awareness.js`, `board.js` and `store.js` tag in-page awareness and
 raised-hand notices per session (even when hidden or on the list), keep
 `"Turn completed"` notices open across board refreshes until that session works
-again or is viewed, preserve multi-agent digest pushes while another session on
-the ticket still waits, and hold `#board=...&ticket=...&session=...` deep-link
-targets (`pendingLink`) across cached/pre-refresh hydration until a fresh live
-snapshot resolves or retires them.
+again or is viewed, preserve detailed and `Hide details` multi-agent digest
+pushes while another session still waits, keep sessionless ticket-level hand
+and reminder pushes alive until that ticket or hand settles, and hold
+`#board=...&ticket=...&session=...` deep-link targets (`pendingLink`, without
+foregrounding main while awaiting hydration and cancelling on system Back)
+until a fresh live snapshot resolves or retires them.
 
 **Refuted.** *Sharing one `foregroundWanted` boolean across cluster sockets*:
 a second peer connection still holding an in-flight `Foreground` re-armed the
