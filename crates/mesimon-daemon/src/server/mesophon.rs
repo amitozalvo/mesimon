@@ -505,9 +505,14 @@ pub(super) struct Cancelled {
     receipts: Vec<(BoardId, u64, Option<Reply>)>,
     owed: Option<Owed>,
     resume_prompt: Option<String>,
+    /// The waiting resume that was this wake's alone (T-2109).
+    resume: Option<PendingResume>,
     codex_due: Option<u64>,
     pending_submit: bool,
 }
+
+/// A phone's one delivery: its grant, its device and the command's number.
+pub(super) type DeliveryId = (BoardId, DeviceId, u64);
 
 #[derive(Clone)]
 struct Pending {
@@ -556,6 +561,10 @@ impl Pending {
     fn new(grant: BoardId, device: DeviceId, command: u64, ticket: ulid::Ulid) -> Self {
         let (pasted, send_now_receipt, mail, owed, wake) = (false, None, false, None, None);
         Self { grant, device, command, ticket, pasted, send_now_receipt, mail, owed, wake }
+    }
+
+    fn own(&self) -> DeliveryId {
+        (self.grant, self.device, self.command)
     }
 
     /// The phone receipts this delivery answers: its send-now's, then its
@@ -6476,12 +6485,15 @@ impl Daemon {
         if words.is_none() && self.queued.iter().any(|q| q.key() == key) {
             return reject(&format!("a wake already waits for {name}"));
         }
+        // Refused here, the wake already waiting stands: with the first
+        // prompt still owed ahead of them, the words can be too long.
+        let owed = self.helper_first_prompt(id);
+        if let Err(message) = helper_start::behind_prompt(owed.as_ref(), words.clone()) {
+            return reject(&message);
+        }
         let replaced = self.queued_replaced(key);
         self.forget_queued(key, "queued_ask_replaced", "mesophon", "person");
-        let wake = Wake {
-            words: words.is_some() || self.helper_first_prompt(id).is_some(),
-            at: WakeAt::Handing,
-        };
+        let wake = Wake { words: words.is_some() || owed.is_some(), at: WakeAt::Handing };
         let pending = Pending { wake: Some(wake), ..Pending::new(grant, device, command, ticket) };
         self.control.pending.insert(id, pending);
         let before = self.owed.get(&id).map(|o| o.receipt_id);
@@ -6501,6 +6513,7 @@ impl Daemon {
             };
         }
         self.control_carried(id, before, before_resume);
+        self.control_bind_wake(id);
         self.control_place_wake(id);
         self.feed.board(by.actor(), "mesophon_wake_helper", Some(ticket));
         let queued = self.control_wake(id).is_some_and(|w| matches!(w.at, WakeAt::Queued(_)));
@@ -6516,6 +6529,35 @@ impl Daemon {
     /// be taken.
     pub(super) fn control_wakes_bare(&self, id: uuid::Uuid) -> bool {
         self.control_wake(id).is_some_and(|w| !w.words)
+    }
+
+    /// The resume the phone's wake of `id` just left waiting, for a teardown
+    /// or a folder, is that wake's own, words or none.
+    pub(super) fn control_bind_wake(&mut self, id: uuid::Uuid) {
+        let Some(own) =
+            self.control.pending.get(&id).filter(|p| p.wake.is_some()).map(Pending::own)
+        else {
+            return;
+        };
+        if let Some(r) = self.pending_resumes.iter_mut().find(|r| r.session == id) {
+            r.phone = Some(own);
+        }
+    }
+
+    /// A resume about to replay, read again where the phone's wake made it:
+    /// `None` where that no longer stands and nobody else asked for it.
+    pub(super) fn control_wake_stands(&mut self, r: PendingResume) -> Option<PendingResume> {
+        let Some(own) = r.phone else { return Some(r) };
+        let id = r.session;
+        if !self.control.pending.get(&id).is_some_and(|p| p.own() == own) {
+            return (r.prompt.is_some() || r.by.is_some())
+                .then_some(PendingResume { phone: None, ..r });
+        }
+        // Judged where it waited, so a refusal takes it as one there does.
+        self.pending_resumes.push(r);
+        self.control_delivery_allowed(id);
+        let at = self.pending_resumes.iter().position(|r| r.session == id)?;
+        Some(self.pending_resumes.remove(at))
     }
 
     /// Whether the resume about to replay for `id`, with the prompt `receipt`
@@ -10297,15 +10339,19 @@ impl Daemon {
         };
         let resuming = self.pending_resumes.iter().any(|r| r.session == id);
         let asleep = matches!(rec.state, SessionState::Sleeping);
+        // Until its pane is up, a wake is still the phone's to start: one
+        // that waits for a folder or a teardown is read as one queued is.
+        if p.wake.is_some_and(|w| w.at != WakeAt::Launched || !rec.state.has_pane()) {
+            let by = self.control_delivery_principal(id)?;
+            let starts = Resource::Ticket { id: p.ticket };
+            if authorize(&by, &Action::StartAgent, &starts).denied()
+                || self.helper_tools_on(p.ticket).is_err()
+            {
+                return Some("board policy changed");
+            }
+        }
         let stands = match p.wake.map(|w| w.at) {
             Some(at @ (WakeAt::Handing | WakeAt::Queued(_))) => {
-                let by = self.control_delivery_principal(id)?;
-                let starts = Resource::Ticket { id: p.ticket };
-                if authorize(&by, &Action::StartAgent, &starts).denied()
-                    || self.helper_tools_on(p.ticket).is_err()
-                {
-                    return Some("board policy changed");
-                }
                 if let WakeAt::Queued(order) = at {
                     if rec.state.is_live() && !self.queued.iter().any(|q| q.queued_order == order) {
                         return Some(TAKEN_OR_REPLACED);
@@ -10601,6 +10647,15 @@ impl Daemon {
                 r.prompt_receipt = None;
                 r.prompt.take()
             });
+        // The wake it made goes with it (T-2109), unless another asked for
+        // the same one or left words in it.
+        let at =
+            self.pending_resumes.iter().position(|r| r.session == id && r.phone == Some(p.own()));
+        let resume = at.and_then(|at| {
+            let r = &mut self.pending_resumes[at];
+            r.phone = None;
+            (r.prompt.is_none() && r.by.is_none()).then(|| self.pending_resumes.remove(at))
+        });
         // The phone's words are the person's (T-1872): a linked board's or
         // the crown's queued at the same seat are not this delivery's.
         if queued_owned {
@@ -10634,11 +10689,25 @@ impl Daemon {
             }
             self.control.remember(grant, command, Reply::delivery(word));
         }
-        Some(Cancelled { id, pending: p, receipts, owed, resume_prompt, codex_due, pending_submit })
+        Some(Cancelled {
+            id,
+            pending: p,
+            receipts,
+            owed,
+            resume_prompt,
+            resume,
+            codex_due,
+            pending_submit,
+        })
     }
 
     /// Put back what `control_cancel_kept` took (T-958), as it was.
     pub(super) fn control_restore(&mut self, c: Cancelled) {
+        if let Some(r) = c.resume {
+            if !self.pending_resumes.iter().any(|other| other.session == c.id) {
+                self.pending_resumes.push(PendingResume { phone: Some(c.pending.own()), ..r });
+            }
+        }
         if let Some(text) = c.resume_prompt {
             let Some(r) =
                 self.pending_resumes.iter_mut().find(|r| r.session == c.id && r.prompt.is_none())

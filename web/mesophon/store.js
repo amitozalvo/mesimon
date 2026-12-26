@@ -3,11 +3,11 @@
 // requests and the theme attribute. Transport stays in connection.js.
 import { Connection } from "./connection.js";
 import { BoardState, handCount, handCounts, needsYou, newHands, refusedBoardWords, withTicketDetail } from "./board.js";
-import { LATE_STATUS_MS, LATE_STATUS_LIMIT, Sessions, answerBusy, answerWords, cardKey, nextAnswer, draftPictures, dropPictures, editPrompt, maskedBy, ghostly, receiptTick } from "./sessions.js";
+import { LATE_STATUS_MS, LATE_STATUS_LIMIT, Sessions, answerBusy, asPrompt, answerWords, cardKey, nextAnswer, draftPictures, dropPictures, editPrompt, maskedBy, ghostly, receiptTick } from "./sessions.js";
 import { replacedWords, sendRefused, waitsOnYou } from "./queue.js";
 import { Sent } from "./sent.js";
 import { Mailbox, PushControl, extractSubscriptionKeys, parsePushInfo, randomObjectId, subscriptionDigest } from "./mailbox.js";
-import { Starts, startWaiting, wakeWords } from "./starts.js";
+import { Starts, startWaiting, wakeSettling, wakeWords } from "./starts.js";
 import { Edits } from "./edits.js";
 import { NoteBook, NoteMail, NOTE_MAX_BYTES, firstRegularRow, isCrownId, isCrownRow, nameOf } from "./notes.js";
 import { extract, toggle as toggleBox } from "./summary.js";
@@ -1766,7 +1766,7 @@ export class Store {
     // on its own, so it is asked after on every tick until it settles.
     follow(this.starts.unresolved(board).filter((item) => !item.operation), (item) => startContext(item.ticket, item.session),
       (item, reply) => this.onStartReply(item.ticket, reply, item.session));
-    this.pollWakes(board);
+    this.pollWakes(board, now);
 
     // Edits lose their optimistic patch on disconnect and Tell has no
     // receipt row. Check anything the visible receipts didn't cover, only
@@ -1776,7 +1776,7 @@ export class Store {
       const { host, operation, command } = write;
       if ([...this.sessions.entries.values()].some(e => e.receipt?.operation === operation) ||
           this.promptMail.items.some(i => i.operation === operation && trackingLetter(i)) ||
-          this.starts.unresolved(board).some(i => i.operation === operation)) continue;
+          this.starts.tracked(board).some(i => i.operation === operation)) continue;
       const at = this.cluster.host(host)?.conn || (host === board ? this.base : undefined);
       if (this.goneHost(host) || (!at && this.peersKnown(board)) || (at?.online && (at.incarnation !== write.incarnation ||
           (at.entry?.pin ?? this.pinOf(host))?.grant !== write.grant))) {
@@ -1801,10 +1801,11 @@ export class Store {
   }
   // A helper's wake can wait an hour behind another agent, across as many
   // connections (T-2109): asked after by its operation, on the computer it
-  // went to, and answered with why it was dropped.
-  pollWakes(board) {
-    for (const item of this.starts.unresolved(board)) {
-      if (!item.operation) continue;
+  // went to, and answered with why it was dropped. Once its words went in
+  // they are asked after as a prompt's are, for as long.
+  pollWakes(board, now) {
+    for (const item of this.starts.tracked(board)) {
+      if (wakeSettling(item) && (!this.online || document.hidden || now < item.nextCheck)) continue;
       const host = this.outcomeHost(item.host);
       const settle = (reply) => {
         if (this.active?.pin.board !== board || this.starts.get(board, item.ticket, item.session) !== item) return;
@@ -1815,9 +1816,26 @@ export class Store {
         ((host.entry?.pin || this.pinOf(item.host))?.grant !== item.grant || !host.features?.includes("delivery_outcome_v1")));
       if (lost) settle({ result: "delivery", status: "unknown" });
       else if (host?.online && ![...host.pending.values()].some((p) => p.operation === item.operation ||
-          (p.body.op === "status" && p.body.operation === item.operation)))
+          (p.body.op === "status" && p.body.operation === item.operation))) {
+        item.nextCheck = now + LATE_STATUS_MS;
         host.request({ op: "status", operation: item.operation }, settle);
+      }
     }
+  }
+  // The row of a wake's own words is in the conversation: they are the
+  // agent's, and nothing of the draft is kept for them.
+  landWake(entry) {
+    const item = entry.wake;
+    if (!wakeSettling(item) || item.conversation == null || item.from == null) return;
+    const receipt = { op: "prompt", status: "submitted", wireText: asPrompt(item.text), conversation: item.conversation, from: item.from };
+    land({ receipt, chat: entry.chat, chatPendingTail: entry.chatPendingTail });
+    if (receipt.landed) this.settleWake(item);
+  }
+  settleWake(item) {
+    item.checksLeft = 0;
+    dropPictures(item.sentDraft);
+    delete item.sentDraft;
+    this.retire(item.operation);
   }
   // Permission and dialog answers, bound to the exact ticket, session and card.
   sendInteraction(body, target) {
@@ -1874,6 +1892,14 @@ export class Store {
   }
   startOf(ticket) {
     return ticket && this.active ? this.starts.get(this.active.pin.board, ticket.id) : undefined;
+  }
+  // Whether nobody can say what became of the words in this box: a prompt's
+  // receipt says it, or the wake that carried them (T-2109).
+  unsureWords(ticket) {
+    const entry = this.entry;
+    const wake = this.viewingHelper(ticket) && this.seatStart(ticket);
+    return !!entry?.draft && ((entry.receipt?.status === "unknown" && entry.receipt.text === entry.draft) ||
+      (!!wake && wake.status === "unknown" && wake.said === entry.draft));
   }
   // The start or wake of the agent on screen: a helper's wake is its own.
   seatStart(ticket) {
@@ -1964,10 +1990,14 @@ export class Store {
       this.emit();
       return false;
     }
+    // Asleep again: whatever its last wake carried is past recall.
+    const last = helper && this.starts.get(board, id, session);
+    if (wakeSettling(last)) this.settleWake(last);
     const item = this.starts.sent(board, id, command, c.incarnation, ticket.key, kind,
       helper && { session, who: helperRecipient(helper) });
     if (this.cluster.size > 1) item.host = this.keyOf(c);
     if (helper) {
+      item.text = prompt;
       item.words = !!prompt;
       item.host = this.keyOf(c);
       const write = c.features?.includes("delivery_outcome_v1") &&
@@ -2184,7 +2214,9 @@ export class Store {
   // pictures and all, and its receipt has nothing more to say.
   wakeTaken(entry, text) {
     const item = entry.helper && this.starts.get(entry.board, entry.ticket, entry.session);
-    if (!startWaiting(item)) return;
+    // Another's words can have taken its place in the queue: those are the
+    // ones given back, and this wake's own answer is still to come.
+    if (!startWaiting(item) || asPrompt(text) !== asPrompt(item.text)) return;
     const draft = item.sentDraft;
     if (draft && entry.draft === text) entry.draft = entry.pinnedDraft = draft.words;
     if (draft) entry.pictures.push(...draft.pictures);
@@ -2205,7 +2237,7 @@ export class Store {
     if (!item) return;
     const before = item.status;
     this.starts.reply(item, reply);
-    if (item.sentDraft && !startWaiting(item)) {
+    if (item.sentDraft && !startWaiting(item) && !wakeSettling(item)) {
       const draft = item.sentDraft;
       if (item.status === "started") dropPictures(draft);
       else {
@@ -4731,7 +4763,7 @@ export class Store {
         return undefined;
       }
       if (made) {
-        const reserved = [draft.receipt, ...(draft.ghosts || [])].flatMap(r => r?.pictures || []);
+        const reserved = [draft.receipt, ...(draft.ghosts || []), draft.wake?.sentDraft].flatMap(r => r?.pictures || []);
         const held = [...draft.pictures, ...reserved];
         const n = nextNumber(draft[field], held.map((p) => p.n));
         if (asFile) made.label = fileLabel(made.name, draft[field], held);
@@ -6370,6 +6402,7 @@ export class Store {
         entry.chatAt = Date.now();
         entry.chatError = "";
         land(entry);
+        this.landWake(entry);
       }
       this.sync();
       if (entry?.chatWantsOlder) this.older();
@@ -6885,6 +6918,9 @@ export class Store {
       this.refuse(entry, "Prompt must fit in 32 KiB.");
       return;
     }
+    // Asked of the computer, not of the card: an older one would read a
+    // helper's session as nobody's.
+    if (entry.helper && !this.helperWrites(target)) return this.refuse(entry, "Not sent: prompt at your terminal.");
     if (starts) {
       const wakes = entry.helper;
       const resumes = !wakes && this.resumes && this.stopped(target);
@@ -6895,6 +6931,11 @@ export class Store {
         if (!entry.session && entry.pictures.some(p => p.name)) item.fileDraft = { entry, words };
         else {
           if (entry.session) item.sentDraft = { entry, words, pictures: entry.pictures };
+          if (wakes) {
+            const chat = entry.chatPendingTail || entry.chat;
+            Object.assign(item, { said: words, conversation: chat?.conversation, from: chat?.end });
+            entry.wake = item;
+          }
           else dropPictures(entry);
           entry.pictures = [];
           entry.draft = "";

@@ -611,7 +611,7 @@ function Composer({ store, ticket, entry, live, agentRow }) {
   // Words for a helper that takes none now stay under its name (T-2109): to
   // read and copy, never sent to another. Lost sends are not "not sent".
   const keptWords = !!shut && !!draft.trim();
-  const unsure = entry?.receipt?.status === "unknown" && entry.receipt.text === entry.draft;
+  const unsure = store.unsureWords(ticket);
   const messagePlaceholder = hasSwitcher && agent ? `To ${agent.provider}…` : agent ? `Message ${agent.provider}…` : "";
   return html`<footer class="composer-area" data-session=${active?.session} data-acts-on=${ticket ? JSON.stringify(["composer", ticket.id, isHelper ? active?.session : undefined]) : undefined}>
     <p id="hand-said" class="sr-only" aria-live="polite">${hands ? store.handSaid || "" : ""}</p>

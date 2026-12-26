@@ -607,6 +607,7 @@ mod tests {
                     ack: Ack::PROMPT,
                     ask: None,
                     assistant: None,
+                    phone: None,
                 });
             }
             let e = d.column_evictions.get_mut(&id).unwrap();

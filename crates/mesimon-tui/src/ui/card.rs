@@ -1172,7 +1172,16 @@ pub(super) fn render(
     // has a mark, so every row's fields stand in the same cells.
     let row_quiet = if cursorish { Style::default().fg(theme.sel.dim2) } else { theme.dim2() };
     let fields = if ctx.row {
-        row_fields(theme, t_cells, tags, tier_word, summary, row_quiet, wake, cursorish)
+        row_fields(
+            theme,
+            t_cells,
+            tags,
+            tier_word,
+            summary,
+            row_quiet,
+            wake,
+            cursorish,
+        )
     } else {
         Vec::new()
     };
@@ -1806,7 +1815,8 @@ pub(super) fn render(
     // (`App::card_tier_word`).
     // Its mark opens it too (T-1589): a search preview names no key, and an
     // untagged card on the default tier there would say nothing of it.
-    let meta_row = open && (ctx.names_key || !tags.is_empty() || tier_word.is_some() || wake);
+    let meta_row =
+        open && (ctx.names_key || !tags.is_empty() || tier_word.is_some() || wake);
     // The cursor card's accordion, or — under `P` (T-237) — a resting card
     // open on its own ground: the tag row and the reply, on the resting ramp,
     // no surface. The session list, the armed snooze and the owed row stay

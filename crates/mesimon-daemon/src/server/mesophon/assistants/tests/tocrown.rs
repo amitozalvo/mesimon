@@ -171,6 +171,7 @@ impl Bed {
             ack: Ack::PROMPT,
             ask: None,
             assistant: None,
+            phone: None,
         });
     }
     /// The crown's pane is still being reaped, so a wake of it waits.

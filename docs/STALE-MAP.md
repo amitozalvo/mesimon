@@ -72677,14 +72677,22 @@ crown keeps a helper it started while a crown is worn; between crowns the wake m
 person's. After a restart the wake waits for review at the terminal and the phone reads `unknown`.
 The board's own first prompt is never shown or given back as the person's words.
 
+A wake past the queue can still wait for a teardown or a folder. That `PendingResume` carries the
+phone's delivery (`phone`), words or none: a refusal, a revocation or a policy change takes the
+resume with it, and `replay_resumes` reads the rights again before it launches or requeues. A
+person at the desk or the crown who asked for the same wake keeps it, without the phone's words.
+Words too long behind the first prompt are refused before the waiting wake is dropped.
+
 On the phone the composer says `To reviewer · Astra` in each state, and nothing stands between the
 mascot's line and the box. A wake that waits reads "Waiting to wake" on the mascot and in its
 bubble; an away message is the main agent's own bubble with Take back, one per agent. Words for a
 helper that went stay under its name (`keptHelpers`), read-only with Copy words; a letter nobody
 can account for says "We could not confirm it got your message." with Copy words and Discard.
 Lines of news belong to one agent (`line.session`), and a wake's receipt is keyed by session and
-asked after by operation, so it outlives a connection. A letter moves only to the computer its own
-session runs on. The host's word is remembered per computer (`helperHosts`) for the away composer.
+asked after by operation, so it outlives a connection. A wake's words read `submitted` can still be
+dropped by the agent, so the page holds the draft and pictures and keeps asking, as for a prompt,
+until their row lands or the late checks end (`wakeSettling`). Words taken back that are not the
+wake's own leave its draft alone. A letter moves only to the computer its own session runs on. The host's word is remembered per computer (`helperHosts`) for the away composer.
 
 **Refuted.** *A Snapshot opt-in for writes*: `promptable` is an existing field, and an older page
 draws a helper's composer off whatever it says. *`bound_session` to tell a replaced helper*: it
@@ -72692,4 +72700,6 @@ answers for the slot, so an ended helper with a successor read as merely ended (
 *Dropping a waiting wake on `control_delivery_stands`*: it asks for a live pane, which a sleeping
 helper has not. *A line in the chat for a waiting wake too*: it said the same thing three times on
 one screen. *Reading `submitted` as started for every start*: the main agent's start has no such
-word, and one there stays `unknown`.
+word, and one there stays `unknown`. *A cancelled wake is one without its words* (round 1): the
+bare resume left behind was requeued as the person's or launched. *`submitted` is the end of a
+wake*: the mod reports a drop after its take.

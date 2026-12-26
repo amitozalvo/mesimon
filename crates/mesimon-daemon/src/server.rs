@@ -535,6 +535,11 @@ struct PendingResume {
     /// switches, the crown and its session again before the wake is made
     /// or queued once more, and words that take the resume end the ask.
     assistant: Option<peer::AssistantRide>,
+    /// The phone's delivery that made this wake (T-2109), with words or
+    /// none: refused, revoked or against the board's policy by the time it
+    /// replays, the wake goes with it. Nobody else's wake names one, and a
+    /// person at the desk who asks for the same one clears it.
+    phone: Option<mesophon::DeliveryId>,
 }
 
 /// What `refresh_panes` moved: a record's title, which persists, and a
@@ -19531,14 +19536,15 @@ impl Daemon {
     /// Run `wake`, which brings up session `id` for `crown`'s agent. Where
     /// the wake has to wait, it waits as the crown's (`PendingResume::by`),
     /// so the replay judges it as the crown's; one already waiting keeps
-    /// whoever asked for it first.
+    /// whoever asked for it first, but a phone's (T-2109) becomes the
+    /// crown's too, so it stands where the phone's own ask falls.
     pub(super) fn waking_for(
         &mut self,
         crown: ulid::Ulid,
         id: uuid::Uuid,
         wake: impl FnOnce(&mut Self) -> Response,
     ) -> Response {
-        let waited = self.pending_resumes.iter().any(|r| r.session == id);
+        let waited = self.pending_resumes.iter().any(|r| r.session == id && r.phone.is_none());
         let resp = wake(self);
         if !waited {
             if let Some(r) = self.pending_resumes.iter_mut().find(|r| r.session == id) {
@@ -23408,11 +23414,15 @@ impl Daemon {
         }
         let before = id.and_then(|id| self.owed.get(&id).map(|o| o.receipt_id));
         let before_resume = id.and_then(|id| self.resume_prompt_receipt(id));
+        let resuming = id.is_some_and(|id| self.pending_resumes.iter().any(|r| r.session == id));
         let response = self.deliver(key, seat, text, ack, plan, immediately);
         if let Some(id) = id.filter(|_| phone) {
             // The queued words' own entry carries the phone's delivery from
             // here (T-1679, Carbon B1), and only that one.
             self.control_carried(id, before, before_resume);
+            if !resuming {
+                self.control_bind_wake(id);
+            }
             // A person at the pane (T-958) cancels nothing: the caller puts
             // the entry back, and the phone's receipt waits with it.
             if let Response::Err { message } = &response {
@@ -24178,11 +24188,15 @@ impl Daemon {
             // The worktree is being rebuilt under the wake (T-278): the
             // words ride the parked resume and land when it replays.
             Response::Provisioning => {
-                if self.control_owns_resume(id) {
+                let replaced = self.control_owns_resume(id);
+                if replaced {
                     self.control_unsent(id);
                 }
                 let mut overtaken = None;
                 if let Some(r) = self.pending_resumes.iter_mut().find(|r| r.session == id) {
+                    if replaced {
+                        r.phone = None;
+                    }
                     r.prompt = Some(words.text);
                     r.prompt_receipt = Some(ulid::Ulid::new());
                     r.brief = words.brief;
@@ -26366,7 +26380,8 @@ impl Daemon {
     }
 
     fn discard_resume(&mut self, id: uuid::Uuid) {
-        if self.control_owns_resume(id) {
+        let phones = self.pending_resumes.iter().any(|r| r.session == id && r.phone.is_some());
+        if phones || self.control_owns_resume(id) {
             self.control_unsent(id);
         }
         let gone: Vec<PendingResume> =
@@ -26378,9 +26393,15 @@ impl Daemon {
     }
 
     fn replay_resumes(&mut self, resumes: Vec<PendingResume>) {
-        for mut r in resumes {
+        for r in resumes {
             let ticket = r.ticket;
             let key = self.seat_key_of(r.session, ticket);
+            // The phone's wake (T-2109) is read again before it launches or
+            // waits again: its grant, its rights and the board's policy.
+            let Some(mut r) = self.control_wake_stands(r) else {
+                self.feed.board("mesophon", "queued_wake_refused", Some(ticket));
+                continue;
+            };
             // An assistant's words waited with this wake (T-2062): the
             // grant, its switches, the crown, its session and the ticket's
             // policy are read again before it launches or is queued to wait
@@ -26428,7 +26449,8 @@ impl Daemon {
                 if let Some(ride) = &ride {
                     self.assistant_ride_requeued(ride);
                 }
-                let phone = self.control_wake_replays(r.session, r.prompt_receipt);
+                let phone =
+                    r.phone.is_some() || self.control_wake_replays(r.session, r.prompt_receipt);
                 let parked = self.park_ask(key, seat, text, asker, false, r.plan);
                 if phone {
                     self.control_wake_requeued(r.session, parked.as_ref().err());
@@ -26489,10 +26511,13 @@ impl Daemon {
                         next.ack = r.ack;
                         next.ask = r.ask;
                         next.assistant = r.assistant;
+                        next.phone = r.phone;
                     }
                 }
                 Response::Err { message } => {
-                    if phone {
+                    if r.phone.is_some() {
+                        self.control_wake_failed(r.session, &message);
+                    } else if phone {
                         self.control_cancel(r.session);
                     }
                     eprintln!("mesimon: parked wake replay failed: {message}");
@@ -26613,15 +26638,18 @@ impl Daemon {
                 self.pending_spawns.retain(|s| s.ticket != ticket);
                 let failed: Vec<_> =
                     self.pending_resumes.extract_if(.., |r| r.ticket == ticket).collect();
+                let words = worktree::error_words(&stage, &message);
                 for r in failed {
-                    if r.prompt_receipt.is_some_and(|rid| self.control_rides(r.session, rid)) {
+                    if r.phone.is_some() {
+                        self.control_wake_failed(r.session, &format!("its worktree: {words}"));
+                    } else if r.prompt_receipt.is_some_and(|rid| self.control_rides(r.session, rid))
+                    {
                         self.control_cancel(r.session);
                     }
                     if let Some(ride) = &r.assistant {
                         self.assistant_ride_failed(ride);
                     }
                 }
-                let words = worktree::error_words(&stage, &message);
                 if let Some(b) = self.worktrees.get_mut(&ticket) {
                     b.status = BindingStatus::Error { stage, message };
                 }
@@ -29142,6 +29170,7 @@ impl Daemon {
                 ack: Ack::PROMPT,
                 ask: None,
                 assistant: None,
+                phone: None,
             });
             return Response::Provisioning;
         }
@@ -29205,6 +29234,7 @@ impl Daemon {
                             ack: Ack::PROMPT,
                             ask: None,
                             assistant: None,
+                            phone: None,
                         });
                     }
                     self.persist_and_notify();
@@ -29858,7 +29888,7 @@ impl Daemon {
     /// whoever asked first, and a crown that was taking the seat over is told.
     fn cancel_pending_takeover(&mut self, id: uuid::Uuid) {
         let Some(r) = self.pending_resumes.iter_mut().find(|r| r.session == id) else { return };
-        r.by = None;
+        (r.by, r.phone) = (None, None);
         // The wake is the person's now, whatever becomes of an assistant's
         // words waiting with it (T-2062).
         if let Some(ride) = &mut r.assistant {

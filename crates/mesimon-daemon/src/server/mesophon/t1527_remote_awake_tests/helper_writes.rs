@@ -1,7 +1,7 @@
 //! Words for a helper from the phone, and its wake (T-2109). Whatever is
 //! asked of a helper, the ticket's own agent is as it was.
 
-use super::super::super::helper_start;
+use super::super::super::{helper_start, ResumeCause};
 use super::*;
 use mesimon_core::board::{ExecutionPolicy, ExitReason, StopReason};
 
@@ -150,6 +150,7 @@ impl Bed {
             ack: Ack::PROMPT,
             ask: None,
             assistant: None,
+            phone: None,
         });
         self.tick();
     }
@@ -159,6 +160,25 @@ impl Bed {
     fn hold_launch(&mut self) {
         let sid = self.d.board.session(HELPER).unwrap().sid16();
         self.d.responsive.reaping.insert(sid, Instant::now());
+    }
+
+    /// The ticket's worktree is still being cut, and a wake waits for it.
+    fn provisioning(&mut self) {
+        self.d.board.ticket_mut(self.ticket).unwrap().workspace = Some(WorkspaceStrategy::Worktree);
+        let blank = String::new;
+        self.helper().cwd = "/tree".into();
+        let status = BindingStatus::Provisioning;
+        let path = std::path::PathBuf::from("/tree");
+        let binding =
+            super::super::super::worktree::Binding::new(path, blank(), blank(), blank(), status);
+        self.d.worktrees.insert(self.ticket, binding);
+    }
+
+    /// What a wake waited for is done, and whatever still waits is made.
+    fn replay(&mut self) {
+        self.d.responsive.reaping.clear();
+        self.d.replay_worktree_waiters(self.ticket);
+        self.tick();
     }
 
     fn wake(&mut self, words: Option<&str>) -> u64 {
@@ -578,6 +598,122 @@ fn a_wake_requeued_at_its_replay_is_still_the_phones() {
         b.d.control_revoke(grant);
         assert!(b.queued().is_empty(), "revoked with its phone");
     }
+}
+
+/// A wake past the queue waits for a teardown or a folder with no pane yet.
+/// Refused there, by the tick or by its own replay, nothing of it is left to
+/// launch, and none of it becomes the person's.
+#[test]
+fn a_refused_wake_never_launches_once_what_it_waits_for_is_done() {
+    for wait in ["teardown", "provisioning", "main checkout busy after"] {
+        for end in ["revoked", "owner only", "tools off"] {
+            for (words, ticked) in
+                [(None, true), (None, false), (Some("hi"), true), (Some("hi"), false)]
+            {
+                let case = format!("{end} at {wait}, {words:?}, ticked {ticked}");
+                let mut b = bed(SessionState::Sleeping);
+                if wait == "provisioning" {
+                    b.provisioning();
+                } else {
+                    b.hold_launch();
+                }
+                let sent = b.wake(words);
+                assert_eq!(b.word(sent), "starting", "{case}: {:?}", b.said(sent));
+                assert_eq!(b.d.pending_resumes.len(), 1, "{case}");
+                assert!(b.d.pending_resumes[0].phone.is_some(), "{case}");
+                b.tick();
+                assert_eq!(b.word(sent), "starting", "{case}: it stands until refused");
+                match end {
+                    "revoked" => {
+                        let grant = b.grant().id;
+                        b.d.control_revoke(grant);
+                        assert!(b.d.pending_resumes.is_empty(), "{case}: gone at once");
+                    }
+                    "owner only" => {
+                        b.d.board.ticket_mut(b.ticket).unwrap().execution_policy =
+                            ExecutionPolicy::OwnerOnly
+                    }
+                    _ => b.d.board.mcp_tools = false,
+                }
+                if ticked {
+                    b.tick();
+                    assert!(b.d.pending_resumes.is_empty(), "{case}");
+                }
+                if wait == "main checkout busy after" {
+                    b.root_busy();
+                }
+                b.replay();
+                let word = if end == "revoked" { "unknown" } else { "rejected" };
+                assert_eq!(b.word(sent), word, "{case}");
+                assert!(b.d.pending_resumes.is_empty() && b.queued().is_empty(), "{case}");
+                assert_eq!(b.helper().state, SessionState::Sleeping, "{case}");
+                assert!(!b.d.owed.contains_key(&HELPER), "{case}");
+                b.primary_untouched(&case);
+            }
+        }
+    }
+}
+
+/// The same wake asked for at the desk, or by the crown, outlives the
+/// phone's: its words go, and theirs is still made.
+#[test]
+fn a_wake_someone_else_asked_for_too_outlives_the_phones() {
+    for other in ["desk", "crown"] {
+        for words in [None, Some("the phone's")] {
+            let mut b = bed(SessionState::Sleeping);
+            b.hold_launch();
+            b.wake(words);
+            if other == "desk" {
+                let _ = b.d.tell_helper(HELPER, None);
+            } else {
+                b.d.waking_for(ulid::Ulid(9), HELPER, |d| {
+                    d.resume_session_for(HELPER, false, false, ResumeCause::ParkedWake)
+                });
+            }
+            let grant = b.grant().id;
+            b.d.control_revoke(grant);
+            let [left] = &b.d.pending_resumes[..] else { panic!("{other}, {words:?}") };
+            assert_eq!((&left.prompt, left.phone), (&None, None), "{other}, {words:?}");
+            assert_eq!(left.by.is_some(), other == "crown", "{words:?}");
+        }
+    }
+}
+
+/// The agent takes a wake's words and then drops them: the page that asks by
+/// the wake's own operation hears both, in that order.
+#[test]
+fn a_wakes_words_dropped_after_they_were_taken_read_rejected() {
+    let mut b = bed(SessionState::Sleeping);
+    b.hold_launch();
+    let sent = b.wake(Some("what landed?"));
+    let delivery = b.d.control.pending[&HELPER].owed;
+    assert!(delivery.is_some(), "the waiting resume carries them");
+    b.d.control_submit_taken(HELPER, "frame");
+    assert_eq!(b.word(sent), "submitted");
+    b.d.control_finish_submit(HELPER, "frame", delivery, true);
+    assert_eq!(b.word(sent), "rejected");
+}
+
+/// Words that only fit without the first prompt still owed are refused with
+/// the wake already waiting left as it was.
+#[test]
+fn a_replacement_too_long_behind_the_first_prompt_leaves_the_wake_waiting() {
+    let mut b = bed(SessionState::Sleeping);
+    b.d.board.helpers = vec![mesimon_core::helper::HelperDef {
+        id: "Review".into(),
+        name: "Review".into(),
+        text: "Look.".into(),
+    }];
+    b.helper().claude_has_prompted = false;
+    b.root_busy();
+    let first = b.wake(Some("the lexer"));
+    assert_eq!(b.word(first), "queued");
+    let long = "x".repeat(mesimon_core::command::PROMPT_MAX_BYTES);
+    let next = b.wake(Some(&long));
+    assert_eq!(b.word(next), "rejected");
+    b.tick();
+    assert_eq!(b.word(first), "queued");
+    assert_eq!(b.queued()[0].text, "Look.\n\nthe lexer");
 }
 
 /// Pictures are kept with the ticket only where the helper's own seat took

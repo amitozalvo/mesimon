@@ -398,6 +398,7 @@ fn a_wake_queued_again_for_the_main_checkout_keeps_whose_it_is() {
         ack: Ack::PROMPT,
         ask: None,
         assistant: None,
+        phone: None,
     };
     let saved = |b: &Bed| {
         std::fs::read_to_string(b.d.paths.queue_file()).unwrap_or_default().contains("ticket")

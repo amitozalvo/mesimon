@@ -15589,6 +15589,109 @@ test("a waiting wake is taken back once: words, pictures, and no refusal behind 
   assert.equal(store.seatStart(store.currentTicket), undefined, "nothing left to say it was refused");
 });
 
+// A wake with a picture whose words the agent's pane took.
+function submittedWake(t) {
+  const box = helperBox(t, asleepReviewer);
+  const { store, last, at, hEntry } = box;
+  hEntry.chat = { conversation: "c1", rows: [], floor: null, end: 40 };
+  let closed = 0;
+  const image = { n: 1, thumb: { close: () => closed++ } };
+  hEntry.pictures.push(image);
+  hEntry.draft = "[Image #1] look";
+  const text = "[Image #1](mesimon-attachment:id) look";
+  store.sendPrompt(hEntry, text, ["id"], true);
+  last("resume").reply({ result: "delivery", status: "submitted" });
+  at();
+  const checks = () => [...box.base.pending.values()].filter((p) => p.body.op === "status" && p.body.operation);
+  const later = (n = 1) => { store.receipts(Date.now() + n * 10_001); return checks(); };
+  return { ...box, image, text, checks, later, closed: () => closed, item: store.seatStart(store.currentTicket) };
+}
+
+test("a wake's words refused after they were submitted come back with their pictures", async t => {
+  const { wakeWords } = await import("./starts.js");
+  for (const next of ["", "[Image #2] another"]) {
+    const { store, last, later, hEntry, image, closed, item, base } = submittedWake(t);
+    assert.deepEqual([item.status, hEntry.draft, hEntry.pictures.length, closed()], ["started", "", 0, 0], "taken, and still held");
+    if (next) {
+      const b = { n: 2 };
+      hEntry.pictures.push(b);
+      store.setDraft(next);
+    }
+    assert.equal(later().length, 1, "asked after by its operation");
+    assert.equal([...base.pending.values()].at(-1).body.operation, item.operation);
+    last("status").reply({ result: "delivery", status: "submitted" });
+    assert.equal(item.status, "started");
+    later(2);
+    last("status").reply({ result: "delivery", status: "rejected", reason: "" });
+    assert.equal(next ? hEntry.returned.text : hEntry.draft, "[Image #1] look");
+    if (next) assert.equal(hEntry.draft, next, "words begun since are untouched");
+    assert.ok(hEntry.pictures.includes(image));
+    assert.equal(closed(), 0, "the picture can go again");
+    assert.equal(wakeWords(item), "Not sent: the agent refused the message");
+    assert.equal(later(9).length, 0);
+  }
+});
+
+test("a wake's words are let go once their row lands, or once the late checks run out", async t => {
+  const landed = submittedWake(t);
+  const row = (at) => ({ result: "transcript", conversation: "c1", from: 40, end: 90, rows: [{ kind: "prompt", at, text: landed.text }] });
+  const asked = { body: { op: "transcript", ticket: "x", session: "h-astra", after: 40 }, context: landed.hEntry.key };
+  landed.store.onReply(row(41), asked, 900);
+  assert.equal(landed.closed(), 1);
+  assert.equal(landed.later().length, 0, "nothing more is asked");
+  assert.equal(landed.item.status, "started");
+  const quiet = submittedWake(t);
+  for (let n = 1; n <= 30; n++) {
+    assert.equal(quiet.later(n * 2).length, 1, `check ${n}`);
+    assert.equal(quiet.closed(), 0);
+    quiet.last("status").reply({ result: "delivery", status: "submitted" });
+  }
+  assert.equal(quiet.closed(), 1);
+  assert.equal(quiet.later(99).length, 0);
+});
+
+test("another's words taken back keep the box, and the wake they replaced comes back beside them", t => {
+  const { store, last, at, hEntry } = helperBox(t, asleepReviewer);
+  const image = { n: 1 };
+  hEntry.pictures.push(image);
+  hEntry.draft = "[Image #1] mine";
+  store.sendPrompt(hEntry, "[Image #1](mesimon-attachment:id) mine", ["id"], true);
+  last("resume").reply({ result: "delivery", status: "queued" });
+  at({ ...REVIEWER, ...asleepReviewer, queue: { entry: 9 }, queued: "typed at the desk" });
+  store.queueAction("take_back");
+  last("take_back").reply({ result: "taken_back", text: "typed at the desk" });
+  assert.equal(hEntry.draft, "typed at the desk");
+  assert.deepEqual(hEntry.pictures, [], "nothing of the wake is mixed in");
+  store.receipts(Date.now() + 10_001);
+  last("status").reply({ result: "delivery", status: "rejected", reason: "replaced" });
+  assert.equal(hEntry.draft, "typed at the desk");
+  assert.equal(hEntry.returned.text, "[Image #1] mine");
+  assert.deepEqual(hEntry.pictures, [image]);
+});
+
+test("a lost wake whose helper is then gone is never called not sent", t => {
+  const { store, last, type, at, hEntry } = helperBox(t, asleepReviewer);
+  type("carry on");
+  last("resume").reply({ result: "delivery", status: "unknown" });
+  at(null);
+  store.selectAgent("x", "h-astra");
+  assert.equal(store.helperShut(), "gone");
+  assert.equal(hEntry.draft, "carry on");
+  assert.equal(store.unsureWords(store.currentTicket), true);
+  store.setDraft("something new");
+  assert.equal(store.unsureWords(store.currentTicket), false);
+});
+
+test("a helper's words never leave for a computer without the word, whatever its card says", t => {
+  const { store, base, writes, hEntry } = helperBox(t);
+  base.features = base.features.filter((f) => f !== "helper_writes_v1");
+  hEntry.draft = "hello";
+  store.sendPrompt(hEntry, "hello", [], false);
+  assert.deepEqual(writes(), []);
+  assert.equal(hEntry.draft, "hello");
+  assert.equal(hEntry.refused, "Not sent: prompt at your terminal.");
+});
+
 test("one letter waits for each agent, sealed to that session and shown under its name", t => {
   const { store, base, type, mail, sibling } = helperBox(t);
   base.online = store.live = false;
