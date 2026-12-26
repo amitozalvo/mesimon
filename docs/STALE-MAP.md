@@ -72311,3 +72311,11 @@ slot (now `↯ ` alone), `^k links` in the footer and the links dialog's title, 
 the card. `glyphs::links_mark` (`↗`, `@` in ASCII) is deleted. `^k`, `ticket_note_links` as the
 footer's gate and `↯` (T-1589) are unchanged. The `↗` on a published page's link is another mark
 and stays. T-1132's and T-1589's blocks describing the card mark are history.
+## A `^j` summary row flashes the ticket it names (T-2113, 2026-12-26)
+
+`App::link_hovered` answers for `Mode::Summary` as well as `^k`'s `Mode::Links`, so the board's
+recede pass and the pick painter flash the card with no code of their own. The row is the
+pointer's, else the cursor's. A row naming several tickets flashes the first that resolves,
+read by `links::extract` and `key_ticket` as `^k` reads a note; the summary's own ticket is
+skipped. As under `^k`, a card scrolled out of its column is not scrolled to and nothing marks
+it. No flash under the dialog on the ticket page, which has no board.

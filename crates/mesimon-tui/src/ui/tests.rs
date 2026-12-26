@@ -9315,6 +9315,89 @@ fn a_ticket_links_row_flashes_its_card_on_the_board() {
     assert_eq!(app.link_hovered(), None);
 }
 
+/// A summary row naming a ticket flashes its card as a links row does
+/// (T-2113): the cursor's row or the pointer's, the first key that is on
+/// the board and is not the summary's own ticket.
+#[test]
+fn a_summary_row_naming_a_ticket_flashes_its_card_on_the_board() {
+    // The story is T-3, in progress; T-1 stands in another column.
+    let note = "## Summary\n- [ ] `T-1` slice one\n- [ ] no key here\n\
+        - [ ] after T-3, then T-999 and T-1's tests\n- [ ] T-999 only\n- [ ] T-2\n";
+    let mut app = app_summary();
+    app.remember_note(ulid_n(90), 1, Some(crate::peek::sanitize(note)));
+    app.summary_pulses.clear();
+    let at = |app: &mut App, idx| app.mode = Mode::Summary { ticket: ulid_n(3), idx };
+    let ink = |app: &App| {
+        let buf = cells(app, 120, 30);
+        let spot = *app.spots.borrow().card(ulid_n(1)).expect("T-1's card is on screen");
+        (spot.x..spot.x + spot.width)
+            .map(|x| &buf[(x, spot.y)])
+            .find(|c| c.symbol() != " ")
+            .map(|c| c.fg)
+            .expect("the title row holds ink")
+    };
+    at(&mut app, 0);
+    assert_eq!(app.link_hovered(), Some(ulid_n(1)), "backticked, across columns");
+    app.spin_epoch.set(Some(std::time::Instant::now()));
+    let (lit, wake) = crate::frame_clock::collect(|| ink(&app));
+    assert!(wake.is_some(), "the draw books the blink's next frame");
+    app.spin_epoch.set(Some(std::time::Instant::now() - std::time::Duration::from_millis(410)));
+    let dark = ink(&app);
+    assert_ne!(lit, dark);
+
+    for (idx, want) in [(1, None), (2, Some(ulid_n(1))), (3, None), (4, Some(ulid_n(2)))] {
+        at(&mut app, idx);
+        assert_eq!(app.link_hovered(), want, "row {idx}");
+        app.spin_epoch.set(Some(std::time::Instant::now()));
+        cells(&app, 120, 30);
+    }
+    at(&mut app, 1);
+    app.spin_epoch.set(Some(std::time::Instant::now()));
+    assert_eq!(ink(&app), dark, "a row with no key leaves the card receded");
+    // The pointer's row wins over the cursor's.
+    app.hover.set(Some((crate::mouse::Target::Row(0), std::time::Instant::now())));
+    assert_eq!(app.link_hovered(), Some(ulid_n(1)));
+    app.hover.set(None);
+    at(&mut app, 0);
+    app.mode = Mode::Normal;
+    assert_eq!(app.link_hovered(), None, "closed");
+    // The ticket page has no board under its dialog.
+    at(&mut app, 0);
+    app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
+    assert_eq!(app.link_hovered(), None);
+}
+
+/// A named card its column has scrolled away is left there, by a summary
+/// row (T-2113) as by a links row: no scroll and no card to flash.
+#[test]
+fn a_named_card_scrolled_out_of_view_stays_out_under_either_dialog() {
+    let mut board = fixture(false);
+    for n in 20..50 {
+        board.tickets.push(ticket(n, &format!("T-{n}"), "filler", "todo", &format!("c{n}")));
+    }
+    let story = board.tickets.iter_mut().find(|t| t.id == ulid_n(3)).expect("T-3");
+    story.notes.push(note_meta(90, "Story", "local"));
+    let mut app = app_graphite(board);
+    app.remember_note(ulid_n(90), 1, Some("## Summary\n- [ ] T-49\n".into()));
+    app.summary_pulses.clear();
+    app.cursor_col = 1;
+    app.cursor_row = Some(0);
+    let link = crate::app::TicketLink {
+        label: None,
+        text: "T-49".into(),
+        target: crate::app::LinkTarget::Ticket(ulid_n(49)),
+    };
+    for mode in [
+        Mode::Links { ticket: ulid_n(3), links: vec![link], idx: 0 },
+        Mode::Summary { ticket: ulid_n(3), idx: 0 },
+    ] {
+        app.mode = mode;
+        assert_eq!(app.link_hovered(), Some(ulid_n(49)));
+        let drawn = render(&app, 120, 30).join("\n");
+        assert!(app.spots.borrow().card(ulid_n(49)).is_none(), "{drawn}");
+    }
+}
+
 /// The cursor's links row reveals what its cut hides, the way the cursor
 /// card's title does (T-702): held at the start, then walked to the end.
 #[test]

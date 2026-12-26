@@ -4942,23 +4942,33 @@ impl App {
         }
     }
 
-    /// The ticket the links dialog's row names (T-820), on a board: the row
-    /// the pointer rests on, else the cursor's. Its card flashes under the
-    /// dialog, so the board says where the link leads.
+    /// The ticket the links dialog's row (T-820) or the summary dialog's
+    /// (T-2113) names, on a board: the row the pointer rests on, else the
+    /// cursor's. Its card flashes under the dialog, so the board says where
+    /// the row leads. A summary row naming several names its first, by the
+    /// links dialog's own reading and resolving of a key.
     pub(crate) fn link_hovered(&self) -> Option<ulid::Ulid> {
         if !matches!(self.screen, Screen::Board) {
             return None;
         }
+        let row = |idx: usize| match self.hover.get() {
+            Some((crate::mouse::Target::Row(i), _)) => i,
+            _ => idx,
+        };
         match &self.mode {
-            Mode::Links { links, idx, .. } => {
-                let row = match self.hover.get() {
-                    Some((crate::mouse::Target::Row(i), _)) => i,
-                    _ => *idx,
-                };
-                match links.get(row)?.target {
-                    LinkTarget::Ticket(id) => Some(id),
+            Mode::Links { links, idx, .. } => match links.get(row(*idx))?.target {
+                LinkTarget::Ticket(id) => Some(id),
+                _ => None,
+            },
+            Mode::Summary { ticket, idx } => {
+                let last = self.summary_rows(*ticket).count().checked_sub(1)?;
+                let text = &self.summary_rows(*ticket).nth(row(*idx).min(last))?.text;
+                mesimon_core::links::extract(text).iter().find_map(|l| match &l.target {
+                    mesimon_core::links::Found::Ticket(key) => {
+                        self.key_ticket(key).filter(|other| other != ticket)
+                    }
                     _ => None,
-                }
+                })
             }
             _ => None,
         }
