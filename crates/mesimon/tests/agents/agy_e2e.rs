@@ -1563,6 +1563,7 @@ fn board_and_phone_review_the_artifact_file_and_send_changes_after_rejection() {
                 session: id.to_string(),
                 request: dialog.request.clone(),
                 response: DialogAnswer::Accept,
+                shown: None,
             });
             assert!(matches!(stale, Reply::Rejected {message} if message.contains("changed")));
             std::fs::write(&file, &body).unwrap();
@@ -1597,6 +1598,7 @@ fn board_and_phone_review_the_artifact_file_and_send_changes_after_rejection() {
                 session: id.to_string(),
                 request: old.clone(),
                 response: DialogAnswer::Accept,
+                shown: None,
             });
             assert!(matches!(stale, Reply::Rejected {message} if message.contains("changed")));
             let response = if feedback.is_empty() {
@@ -1609,6 +1611,7 @@ fn board_and_phone_review_the_artifact_file_and_send_changes_after_rejection() {
                 session: id.to_string(),
                 request: dialog.request.clone(),
                 response,
+                shown: None,
             });
             assert_eq!(status, "answered", "{reason:?}");
         }
@@ -1652,6 +1655,7 @@ fn board_and_phone_review_the_artifact_file_and_send_changes_after_rejection() {
         session: id.to_string(),
         request: old,
         response: DialogAnswer::Accept,
+        shown: None,
     });
     assert!(matches!(stale, Reply::Rejected { .. }));
 }
@@ -2394,6 +2398,7 @@ fn an_agy_phone_approves_denies_and_answers_every_captured_dialog_shape() {
             session: id.to_string(),
             request: req.into(),
             decision,
+            shown: None,
         })
     };
     let answer_q = |phone: &mut TestPhone, req: &str, response: DialogAnswer| {
@@ -2402,6 +2407,7 @@ fn an_agy_phone_approves_denies_and_answers_every_captured_dialog_shape() {
             session: id.to_string(),
             request: req.into(),
             response,
+            shown: None,
         })
     };
 
@@ -2681,6 +2687,7 @@ fn intervening_working_titles_preserve_the_command_and_stale_or_refused_calls_ne
         session: id.to_string(),
         request: request.into(),
         decision,
+        shown: None,
     };
     cue("ordinary", "printf hello", false);
     let card = phone.await_permission(t, "ordinary command after two working titles");
@@ -2803,6 +2810,7 @@ fn crown_wake_held_through_a_turn_and_plan_clears_on_one_delivery() {
         session: id.to_string(),
         request: dialog.request,
         response: DialogAnswer::Accept,
+        shown: None,
     });
     assert!(!matches!(answer, Reply::Rejected { .. }), "{answer:?}");
     bed.await_prompt(1, "turn", "[Approved] proposal.md");

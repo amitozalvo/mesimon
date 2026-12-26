@@ -4,10 +4,19 @@ import { html, useEffect, useLayoutEffect, useRef, useState } from "./html.js";
 import { Icon } from "./icons.js";
 import { Markdown } from "./markdown.js";
 import { harnessName } from "./queue.js";
-import { answerBusy, permissionClosed } from "./sessions.js";
+import { answerBusy, forCard, cardKey, permissionClosed } from "./sessions.js";
 import { ANSWER_MAX_BYTES, ByteCount, answerLines, noteLimit, LineField, oneLine, overBytes } from "./fields.js";
 
 export const DIALOG_OMITTED = "This dialog is too large to show here. Use the ticket’s Terminal tab to answer.";
+
+// Words an earlier answer typed are still in the dialog's field (T-2106): the
+// host answers nothing there until it is empty.
+export const TEXT_LEFT = "Finish this one at your computer.";
+
+// What a card's answer buttons act on, for the press guard: this session at
+// this card. A card replaced under a finger drops the press.
+export const actsOn = (kind, ticket, card) =>
+  JSON.stringify([kind, ticket?.id, ticket?.agent?.session, cardKey(card)]);
 
 // The single-choice question a card answers in place, one tap an answer.
 export const answerable = (dialog) =>
@@ -22,11 +31,11 @@ export const measured = (dialog) => {
 };
 
 // The form's state for one dialog (T-571): per question the options picked,
-// in the order they were, and the words typed. A new request starts afresh.
+// in the order they were, and the words typed. A new card starts afresh.
 export function dialogForm(entry, dialog) {
-  if (entry.dialogForm?.request !== dialog.request)
+  if (entry.dialogForm?.card !== cardKey(dialog))
     entry.dialogForm = {
-      request: dialog.request,
+      card: cardKey(dialog),
       picks: dialog.questions.map(() => []),
       texts: dialog.questions.map(() => ""),
     };
@@ -52,7 +61,7 @@ export function formAnswers(dialog, form) {
 // The option this page answered with (T-1219), marked on its card until the
 // dialog is gone.
 export const pickedOption = (entry, dialog, index) =>
-  entry?.answer?.pick?.request === dialog?.request && entry.answer.pick.index === index;
+  !!entry?.answer?.pick && entry.answer.pick.card === cardKey(dialog) && entry.answer.pick.index === index;
 // One choice of a question, on the ticket page (`prefix` "att") and on an
 // Inbox card ("need"): its label, the mark on the one picked, and its
 // description, which the button is described by.
@@ -106,10 +115,10 @@ export const SandboxNote = ({ permission, cls }) =>
 // its ticket page, is cut short unseen above Approve once.
 export function RequestFields({ permission, cls = "attention-code" }) {
   const { command, fields } = requestFields(permission);
-  return html`${command !== undefined && html`<${CodeBox} key=${`${permission.request}:command`} cls=${cls} text=${command} what="command" />`}
+  return html`${command !== undefined && html`<${CodeBox} key=${`${cardKey(permission)}:command`} cls=${cls} text=${command} what="command" />`}
     ${fields.length > 0 && html`<dl class="request-fields">${fields.map(({ name, kind, value }) => html`<div class="request-field" key=${name}>
       <dt class="request-name">${name}${kind && html`<span class="request-kind"> · ${kind}</span>`}</dt>
-      <dd data-acts-on=${JSON.stringify(["field", name])}><${CodeBox} key=${`${permission.request}:${name}`} cls=${cls} text=${value} what="field" /></dd>
+      <dd data-acts-on=${JSON.stringify(["field", name])}><${CodeBox} key=${`${cardKey(permission)}:${name}`} cls=${cls} text=${value} what="field" /></dd>
     </div>`)}</dl>`}`;
 }
 
@@ -165,8 +174,8 @@ export function Attention({ store, ticket, entry, live }) {
   if (trust) return html`<${TrustCard} ticket=${ticket} trust=${trust} off=${off} send=${send} />`;
   if (permission) {
     const expired = Date.now() >= permission.expires_at;
-    const closed = off || expired || permissionClosed(entry, permission.request);
-    return html`<section id="attention" class="attention" aria-label="Agent needs your answer" data-acts-on=${JSON.stringify(["permission", ticket.id, permission.request])}>
+    const closed = off || expired || permissionClosed(entry, cardKey(permission));
+    return html`<section id="attention" class="attention" aria-label="Agent needs your answer" data-acts-on=${actsOn("permission", ticket, permission)}>
       <h3 class="attention-head"><${Icon} name="shield" size=${18} cls="attn-ink" /><span>Permission · ${permission.tool}</span>
         <${TimeLeft} at=${permission.expires_at} /></h3>
       <${RequestFields} permission=${permission} cls="attention-code" />
@@ -176,13 +185,13 @@ export function Attention({ store, ticket, entry, live }) {
         : "Here or at the terminal, whichever answers first wins."}</p>
       <div class="attention-actions">
         <button data-press="deny" type="button" class="btn" disabled=${closed}
-          onClick=${() => send({ op: "permission", request: permission.request, decision: "deny" })}>Deny</button>
+          onClick=${() => send({ op: "permission", ...forCard(permission), decision: "deny" })}>Deny</button>
         <button id="deny-why" type="button" class="link-press" disabled=${closed}
           onClick=${() => {
-            if (send({ op: "permission", request: permission.request, decision: "deny" })) store.sayWhy();
+            if (send({ op: "permission", ...forCard(permission), decision: "deny" })) store.sayWhy();
           }}>Deny and say why</button>
         <button data-press="allow" type="button" class="btn btn-attn" disabled=${closed}
-          onClick=${() => send({ op: "permission", request: permission.request, decision: "allow" })}>Approve once</button>
+          onClick=${() => send({ op: "permission", ...forCard(permission), decision: "allow" })}>Approve once</button>
       </div>
     </section>`;
   }
@@ -192,35 +201,36 @@ export function Attention({ store, ticket, entry, live }) {
     </section>`;
   const answer = (response, enabled = true) => ({
     disabled: off || !enabled,
-    onClick: () => send({ op: "dialog", request: dialog.request, response }),
+    onClick: () => send({ op: "dialog", ...forCard(dialog), response }),
   });
+  const held = !!ticket.agent.text_left;
   if (dialog.kind === "plan") {
     const artifact = ticket.agent.provider === "agy";
-    const feedback = () => entry?.dialogDraft?.request === dialog.request ? entry.dialogDraft.text : "";
-    return html`<section id="attention" class="attention" aria-label="Agent needs your answer" data-acts-on=${JSON.stringify(["dialog", ticket.id, dialog.request])}>
+    const feedback = () => entry?.dialogDraft?.card === cardKey(dialog) ? entry.dialogDraft.text : "";
+    return html`<section id="attention" class="attention" aria-label="Agent needs your answer" data-acts-on=${actsOn("dialog", ticket, dialog)}>
       <h3 class="attention-head"><${Icon} name="file" size=${18} cls="attn-ink" /><span>Review plan</span></h3>
       <div class="attention-plan"><${Markdown} text=${dialog.markdown} /></div>
-      ${artifact && html`<label class="field">Feedback if rejecting<input type="text" maxlength="1000" autocomplete="off"
-        value=${feedback()} onInput=${(e) => { entry.dialogDraft = { request: dialog.request, text: e.currentTarget.value }; }} /></label>`}
-      <div class="attention-actions">
+      ${artifact && !held && html`<label class="field">Feedback if rejecting<input type="text" maxlength="1000" autocomplete="off"
+        value=${feedback()} onInput=${(e) => { entry.dialogDraft = { card: cardKey(dialog), text: e.currentTarget.value }; }} /></label>`}
+      ${held ? html`<p class="attention-note">${TEXT_LEFT}</p>` : html`<div class="attention-actions">
         <button data-press="reject" type="button" class="btn" disabled=${off} onClick=${() => {
           const text = artifact && feedback().trim();
-          send({ op: "dialog", request: dialog.request, response: text ? { answer: "text", text } : { answer: "reject" } });
+          send({ op: "dialog", ...forCard(dialog), response: text ? { answer: "text", text } : { answer: "reject" } });
         }}>Reject plan</button>
         <button data-press="accept" type="button" class="btn btn-attn" ...${answer({ answer: "accept" })}>Accept plan</button>
-      </div>
+      </div>`}
     </section>`;
   }
   // A host that says its card cannot answer this dialog (T-1218) leaves it
   // to the pane: no form, no option that sends.
-  const pane = ticket.agent.card_answers === false;
+  const pane = held || ticket.agent.card_answers === false;
   const supported = !pane && answerable(dialog);
   // Offline it is drawn disabled; a live host too old for `answers` leaves
   // the dialog to the pane.
   if (!pane && !supported && measured(dialog) && (!live || store.answersWhole))
     return html`<${QuestionsForm} store=${store} ticket=${ticket} dialog=${dialog} entry=${entry} off=${off} send=${send} />`;
-  const draft = entry?.dialogDraft?.request === dialog.request ? entry.dialogDraft.text : "";
-  return html`<section id="attention" class="attention" aria-label="Agent needs your answer" data-acts-on=${JSON.stringify(["dialog", ticket.id, dialog.request])}>
+  const draft = entry?.dialogDraft?.card === cardKey(dialog) ? entry.dialogDraft.text : "";
+  return html`<section id="attention" class="attention" aria-label="Agent needs your answer" data-acts-on=${actsOn("dialog", ticket, dialog)}>
     ${dialog.questions.map((question) => html`<div class="attention-question">
       <h3 class="attention-head"><${Icon} name="bell" size=${18} cls="attn-ink" /><span>${question.question}</span></h3>
       <div class="options">
@@ -233,17 +243,17 @@ export function Attention({ store, ticket, entry, live }) {
     ${supported
       ? html`<label class="field">Your answer<input type="text" maxlength="1000" autocomplete="off" value=${draft}
           onInput=${(e) => {
-            entry.dialogDraft = { request: dialog.request, text: e.currentTarget.value };
+            entry.dialogDraft = { card: cardKey(dialog), text: e.currentTarget.value };
           }} /></label>
         <div class="attention-actions">
           <button data-press="reject" type="button" class="btn" ...${answer({ answer: "reject" })}>Decline question</button>
           <button data-press="submit" type="button" class="btn btn-attn" disabled=${off}
             onClick=${() => {
-              const text = entry?.dialogDraft?.request === dialog.request ? entry.dialogDraft.text : "";
-              if (text.trim()) send({ op: "dialog", request: dialog.request, response: { answer: "text", text } });
+              const text = entry?.dialogDraft?.card === cardKey(dialog) ? entry.dialogDraft.text : "";
+              if (text.trim()) send({ op: "dialog", ...forCard(dialog), response: { answer: "text", text } });
             }}>Send answer</button>
         </div>`
-      : html`<p class="attention-note">${store.takesKeys
+      : html`<p class="attention-note">${held ? TEXT_LEFT : store.takesKeys
           ? "This card cannot answer it: the Terminal tab’s keys can, or your terminal."
           : "This card cannot answer it: answer it at your terminal."}</p>`}
   </section>`;
@@ -255,9 +265,9 @@ export function Attention({ store, ticket, entry, live }) {
 // then goes in by itself. "No, exit" ends the agent and stays the pane's.
 function TrustCard({ ticket, trust, off, send }) {
   const harness = harnessName(ticket.agent.provider);
-  return html`<section id="attention" class="attention" aria-label="Agent needs your answer" data-acts-on=${JSON.stringify(["trust", ticket.id, trust.request])}>
+  return html`<section id="attention" class="attention" aria-label="Agent needs your answer" data-acts-on=${actsOn("trust", ticket, trust)}>
     <h3 class="attention-head"><${Icon} name="shield" size=${18} cls="attn-ink" /><span>Trust this folder</span></h3>
-    ${trust.folder && html`<${CodeBox} key=${trust.request} cls="attention-code" text=${trust.folder} what="folder" />`}
+    ${trust.folder && html`<${CodeBox} key=${cardKey(trust)} cls="attention-code" text=${trust.folder} what="folder" />`}
     <p class="attention-note">${harness} asks before working in a folder for the first time. Accepting presses Yes in its terminal and it goes on with its brief. To decline, answer there: No ends the agent.</p>
     <div class="attention-actions"><${TrustAccept} trust=${trust} off=${off} send=${send} /></div>
   </section>`;
@@ -267,7 +277,7 @@ function TrustCard({ ticket, trust, off, send }) {
 // list press the same Yes, with the same frame.
 export function TrustAccept({ trust, off, send }) {
   return html`<button data-press="trust" type="button" class="btn btn-attn" disabled=${off}
-    onClick=${() => send({ op: "dialog", request: trust.request, response: { answer: "accept" } })}>Yes, I trust this folder</button>`;
+    onClick=${() => send({ op: "dialog", ...forCard(trust), response: { answer: "accept" } })}>Yes, I trust this folder</button>`;
 }
 
 // Every question of a batch, or one that takes several choices, answered
@@ -286,7 +296,7 @@ function QuestionsForm({ store, ticket, dialog, entry, off, send }) {
     store.emit();
   };
   const several = dialog.questions.length > 1;
-  return html`<section id="attention" class="attention" aria-label="Agent needs your answer" data-acts-on=${JSON.stringify(["dialog", ticket?.id, dialog.request])}>
+  return html`<section id="attention" class="attention" aria-label="Agent needs your answer" data-acts-on=${actsOn("dialog", ticket, dialog)}>
     ${dialog.questions.map((question, q) => {
       const multi = !!question.multiSelect;
       const head = `att-${dialog.request}-q${q}`;
@@ -322,9 +332,9 @@ function QuestionsForm({ store, ticket, dialog, entry, off, send }) {
       : "Your ticks go in one Submit."}</p>
     <div class="attention-actions">
       <button data-press="reject" type="button" class="btn" disabled=${off}
-        onClick=${() => send({ op: "dialog", request: dialog.request, response: { answer: "reject" } })}>Decline ${several ? "questions" : "question"}</button>
+        onClick=${() => send({ op: "dialog", ...forCard(dialog), response: { answer: "reject" } })}>Decline ${several ? "questions" : "question"}</button>
       <button data-press="submit" type="button" class="btn btn-attn" disabled=${off || !answers}
-        onClick=${() => answers && send({ op: "dialog", request: dialog.request, response: { answer: "answers", answers } })}>Submit ${several ? "answers" : "answer"}</button>
+        onClick=${() => answers && send({ op: "dialog", ...forCard(dialog), response: { answer: "answers", answers } })}>Submit ${several ? "answers" : "answer"}</button>
     </div>
   </section>`;
 }

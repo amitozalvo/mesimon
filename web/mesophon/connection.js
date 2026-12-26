@@ -174,6 +174,14 @@ export class Connection {
     }
     if (v2 && ["snapshot", "ticket_detail", "hand_detail"].includes(body.op))
       body = { ...body, hand_answers_v2: true };
+    // The host's digest of what a waiting card shows (T-2106), asked for by
+    // the snapshot and sent back with the answer.
+    const shown = this.features?.includes("answer_shown_v1");
+    if (shown && body.op === "snapshot") body = { ...body, answer_shown_v1: true };
+    if (!shown && "shown" in body) {
+      const { shown: _shown, ...legacy } = body;
+      body = legacy;
+    }
     if (p1 && ["snapshot", "ticket_detail", "hand_detail"].includes(body.op))
       body = { ...body, proposal_decisions_v1: true };
     const id = this.next++;

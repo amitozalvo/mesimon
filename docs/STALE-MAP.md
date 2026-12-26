@@ -72320,3 +72320,45 @@ read by `links::extract` and `key_ticket` as `^k` reads a note; the summary's ow
 skipped. A whole-key subtask row names its resolved child, a provisional key's too, and the
 pointer on its key cells (`Target::Subtask`, not `Target::Row`) wins. As under `^k`, a card scrolled out of its column is not scrolled to and nothing marks
 it. No flash under the dialog on the ticket page, which has no board.
+## One answer claim per session, and `shown` on a waiting card (T-2106, T-2104 slice 2, 2026-12-26)
+
+A card named its dialog by `request` alone. A Codex server counts its requests
+from the start, so two seats, and one seat after a wake, stand at the same `9`,
+and an answer meant for one could go into the other. `shown` is a SHA-256 over
+the session, the pane key, the request and the whole content, permissions
+included; the expiry is left out so a renewal keeps it. The host compares it at
+admission and again before every key, frame and hook reply
+(`DialogDelivery::shown`). A page reads it only after its snapshot sends
+`answer_shown_v1`, which it does only where `Ready` offers it. Any other
+connection gets the same reply bytes as before, and an answer without `shown`
+is taken as before. The page keys `data-acts-on`, receipts, drafts and picks by
+the session and `shown`.
+
+`server/mesophon/answerclaim.rs` holds the claim. It is read off what is already
+on its way (a walk, the crown's accept or denial, the board's queued or pressed
+accept), never stored, so nothing can leak it. An answer has started at its
+first paste, tick, Enter, `answer` frame, Codex dispatch or decision, marked
+before the act. Until then a person takes the crown's place and the crown reads
+`a_person_answered`; after it they are told "the crown is answering this". This
+narrows T-569, where a person could take over between two questions. An answer
+refused for its own shape or an old `shown` ends nothing of the crown's. Both
+plan accepts ask again at the press, on Claude, Codex and agy. A crown press
+whose Enter failed to send may have landed: it settles `unknown {
+pane_unreachable }` and is never pressed again.
+
+A walk that pasted and died leaves words in the field. The dialog is then held
+(`text_left`): the phone, the board's accept and the crown are refused until a
+screen sampled at least 1.5 s later shows that field empty. The card says
+"Finish this one at your computer".
+
+**Refuted.** *`dialog_handle` as the digest*: it leaves the pane out.
+*Marking the paste after it is sent*: a phone answer between the paste and the
+Enter had its keys land on the crown's words. *Filing the held words under the
+dialog that stands when the walk settles*: a replan retires the walk with the
+new plan already up, so the new plan was held and its accept refused
+(`a_refused_ask_and_a_plan_sent_back_are_not_the_outstanding_ask`).
+
+Left as they were: the Terminal tab's keys go into a held dialog, since the
+person sees the screen, and the crown's identical plan change may still press
+Enter on its own words (T-1432). `text_left` is memory only; after a restart
+each walk's own field check still refuses to paste over words.

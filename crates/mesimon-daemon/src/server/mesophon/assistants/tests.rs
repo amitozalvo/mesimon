@@ -685,6 +685,7 @@ fn an_answer_holds_the_listed_fields_and_none_of_the_excluded_text() {
         api::Dialog {
             request: "SECRET-REQUEST".into(),
             content: api::DialogContent::Plan { markdown: "SECRET-PLAN".into() },
+            shown: None,
         },
     );
     b.d.queued.push(QueuedAsk { text: "SECRET-QUEUED".into(), ..queued_ask(id, session) });

@@ -5898,6 +5898,7 @@ impl Daemon {
             changed |= stage!(self, "relaunch_silent_mods", self.relaunch_silent_mods(now));
             changed |= stage!(self, "rescue_silent_mods", self.rescue_silent_mods(now));
             self.want_owed_screens(now);
+            self.want_text_left();
             self.want_agy_panes(now);
             changed |= stage!(self, "crown_review", self.surface_pending_crown_review(now));
             changed |= stage!(self, "settle_owed", self.settle_owed(now));
@@ -16667,7 +16668,9 @@ impl Daemon {
                     multi_select: q.multi_select,
                 })
                 .collect(),
-            answerable: dialog.map(|(_, qs)| mesophon::dialog_answerable_for(rec.kind, qs)),
+            answerable: dialog.map(|(_, qs)| {
+                mesophon::dialog_answerable_for(rec.kind, qs) && !self.holds_text(rec.id)
+            }),
         })
     }
 
@@ -22109,6 +22112,19 @@ impl Daemon {
         if let QueuedSeat::Start(provider, Some(slot)) = &seat {
             self.helper_start_gate(ticket, slot, provider.session_kind())?;
         }
+        // The board's accept of a plan now up is a person's answer to it
+        // (T-2106): refused behind another of theirs or one the crown has
+        // started, and past the refusals below it ends one that has not.
+        let accepts = match &seat {
+            QueuedSeat::Pane(id) if accept_plan && person && self.session_at_plan(*id) => Some(*id),
+            _ => None,
+        };
+        if let Some(id) = accepts {
+            self.board_may_accept(id).map_err(str::to_string)?;
+            if self.answer_blocked(id).is_some() {
+                return Err(mesophon::words_left("the agent"));
+            }
+        }
         // The checkout the delivery will land in: the target's own cwd where
         // there is a session, else the shared root a spawn would resolve to
         // (`resolve_spawn_cwd`, a pure read for this strategy).
@@ -22139,6 +22155,9 @@ impl Daemon {
                     self.control_cancel(id);
                 }
             }
+        }
+        if let Some(id) = accepts {
+            self.person_takes_claim(id);
         }
         let now = now_ms();
         let word = seat.word();
@@ -23329,7 +23348,12 @@ impl Daemon {
     /// confirms the press through its own hooks; `settle_plan_accepts` is
     /// the deadline on that.
     fn accept_plan(&mut self, session: uuid::Uuid, actor: &str) -> Result<(), &'static str> {
-        let ticket = self.press_plan(session, None)?;
+        // What the crown has not started gives way, as it does to a phone's
+        // answer.
+        self.board_may_accept(session)?;
+        self.person_takes_claim(session);
+        let ticket =
+            self.press_plan_with(session, mesophon::answerclaim::Side::Person, None, None)?;
         self.feed.board(actor, "plan_accepted", Some(ticket));
         Ok(())
     }
@@ -23337,17 +23361,16 @@ impl Daemon {
     /// `accept_plan`'s press without its feed line, for a road that writes
     /// its own (the crown's, T-582): the checks, the screen, the Enter, the
     /// deadline. `Ok` is the ticket pressed for.
-    fn press_plan(
-        &mut self,
-        session: uuid::Uuid,
-        request: Option<&str>,
-    ) -> Result<ulid::Ulid, &'static str> {
-        self.press_plan_with(session, request, None)
-    }
-
+    ///
+    /// The press is asked for again here, on every provider (T-2106): what
+    /// `side`'s accept found free when it was taken may be a minute old, and
+    /// another answer on its way since holds the plan. The crown's is marked
+    /// started before its deciding key, and unmarked only where that key is
+    /// known not to have gone.
     fn press_plan_with(
         &mut self,
         session: uuid::Uuid,
+        side: mesophon::answerclaim::Side,
         request: Option<&str>,
         agy: Option<&mut crownplan::AgyWalk>,
     ) -> Result<ulid::Ulid, &'static str> {
@@ -23363,6 +23386,8 @@ impl Daemon {
         let sid = rec.sid16();
         let kind = rec.kind;
         let ticket = rec.ticket;
+        self.accept_may_press(session, side)?;
+        let crown = side == mesophon::answerclaim::Side::Crown;
         let screen = if kind == SessionKind::Agy {
             self.artifact_screen(&sid)?
         } else {
@@ -23373,9 +23398,6 @@ impl Daemon {
         match kind {
             SessionKind::Agy => {
                 use crate::plan_dialog::{artifact_view, ArtifactView, NOT_RECOGNISED};
-                if self.dialog_delivery_pending(session) {
-                    return Err("plan answer pending");
-                }
                 let request = request.ok_or("open the current plan to decide it")?;
                 let view =
                     artifact_view(&screen.lines.join("\n"), request).ok_or(NOT_RECOGNISED)?;
@@ -23392,7 +23414,17 @@ impl Daemon {
                 if view == ArtifactView::Closed && agy.as_deref().is_some_and(|w| w.opened) {
                     return Err("opening artifact review");
                 }
-                self.press_artifact_key(session, request, view, true)?;
+                let decides = crown && view == ArtifactView::Selected;
+                if decides {
+                    self.crown_plan_start(session, true);
+                }
+                if let Err(why) = self.press_artifact_key(session, request, view, true) {
+                    let unsure = why == mesophon::ARTIFACT_KEY_UNSURE;
+                    if decides && !unsure {
+                        self.crown_plan_start(session, false);
+                    }
+                    return Err(if decides && unsure { crownplan::PLAN_KEY_UNSURE } else { why });
+                }
                 if view != ArtifactView::Selected {
                     if let Some(walk) = agy {
                         walk.opened = true;
@@ -23403,6 +23435,9 @@ impl Daemon {
             }
             SessionKind::Claude => {
                 crate::plan_dialog::claude_at_default(&screen.lines)?;
+                if crown {
+                    self.crown_plan_start(session, true);
+                }
                 self.backend.send_enter(&sid)
             }
             SessionKind::Codex => {
@@ -23410,11 +23445,14 @@ impl Daemon {
                     return Err(codex_input::RETURN_TO_CODEX);
                 }
                 crate::plan_dialog::codex_at_default(&screen)?;
+                if crown {
+                    self.crown_plan_start(session, true);
+                }
                 self.backend.send_enter(&sid)
             }
             _ => return Err("no plan waiting"),
         }
-        .map_err(|_| "could not send plan decision")?;
+        .map_err(|_| crownplan::PLAN_KEY_UNSURE)?;
         self.plan_accept.insert(session, now_ms() + PLAN_ACCEPT_CONFIRM_MS);
         self.plan_accept_tries.remove(&session);
         Ok(ticket)
@@ -28044,6 +28082,7 @@ impl Daemon {
         let person_words = self.queued_person_words();
         changed |= stage!(self, "probe_codex_startup", self.probe_codex_startup(&s.screens, at));
         changed |= stage!(self, "probe_claude_startup", self.probe_claude_startup(&s.screens, at));
+        stage!(self, "absorb_text_left", self.absorb_text_left(&s.screens, at));
         if let Some(rows) = &s.hook_rows {
             changed |=
                 self.sample_async_stops(s.facts.as_deref(), rows.as_deref().map_err(|_| ()), at);
@@ -31913,7 +31952,8 @@ mod queued_person_push_tests {
             let read = d.agent_needs_you(seat, true).and_then(|n| n.plan).expect("the read");
             let (request, markdown) = d.control_plan(id).expect("the plan's dialog");
             let content = DialogContent::Plan { markdown: markdown.into() };
-            let phone = mesophon::phone_dialog(&Dialog { request: request.into(), content });
+            let phone =
+                mesophon::phone_dialog(&Dialog { request: request.into(), content, shown: None });
             let DialogContent::Plan { markdown } = phone.content else { panic!("a plan") };
             (d.saved_plan(id).expect("the note"), read, markdown)
         };

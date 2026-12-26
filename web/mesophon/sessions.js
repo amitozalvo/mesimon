@@ -15,29 +15,38 @@ export const answerBusy = (entry) =>
   !!entry?.answer?.waiting ||
   (!!entry?.receipt?.waiting && entry.receipt.status === "awaiting_delivery");
 
+// The card a press or a receipt belongs to (T-2106): the host's own digest of
+// what it shows, or the request alone from a host that sends none. A Codex
+// server counts its requests from the start, so two seats, and one seat after
+// a wake, stand at the same `9`. An entry is one session's already.
+export const cardKey = (card) => card?.shown ?? card?.request;
+// What an answer names its card by.
+export const forCard = (card) => ({ request: card.request, ...(card.shown && { shown: card.shown }) });
+
 // An omitted detail or a cached board says nothing about a replacement.
 // Trust uses the dialog wire. Permissions close independently, for both choices.
 function observeRequests(entry, agent) {
   if (!entry) return;
-  const dialog = agent?.dialog?.request ?? agent?.trust?.request;
-  const permission = agent?.permission?.request;
-  if (dialog && entry.dialogAnswers && entry.dialogAnswers.request !== dialog) entry.dialogAnswers = undefined;
-  if (permission && entry.permissionAnswers && entry.permissionAnswers.request !== permission) entry.permissionAnswers = undefined;
+  const dialog = cardKey(agent?.dialog ?? agent?.trust);
+  const permission = cardKey(agent?.permission);
+  if (dialog && entry.dialogAnswers && entry.dialogAnswers.card !== dialog) entry.dialogAnswers = undefined;
+  if (permission && entry.permissionAnswers && entry.permissionAnswers.card !== permission) entry.permissionAnswers = undefined;
 }
 
-export const permissionClosed = (entry, request) =>
-  !!request && entry?.permissionAnswers?.request === request && entry.permissionAnswers.confirmed.size > 0;
+export const permissionClosed = (entry, card) =>
+  !!card && entry?.permissionAnswers?.card === card && entry.permissionAnswers.confirmed.size > 0;
 
 // Compare the same normalized response that will go on the wire. Remember
 // each choice, so a different answer never reopens a confirmed one.
 export function nextAnswer(entry, body) {
-  const { op, request, decision, response } = body;
-  if (!request) return;
+  const { op, decision, response } = body;
+  const card = cardKey(body);
+  if (!card) return;
   const slot = op === "permission" ? "permissionAnswers" : "dialogAnswers";
   const choice = decision ?? JSON.stringify(response);
-  const answers = entry[slot]?.request === request ? entry[slot] :
-    { request, confirmed: new Set(), recent: new Map() };
-  if (op === "permission" && permissionClosed(entry, request)) return;
+  const answers = entry[slot]?.card === card ? entry[slot] :
+    { card, confirmed: new Set(), recent: new Map() };
+  if (op === "permission" && permissionClosed(entry, card)) return;
   const now = Date.now();
   for (const [key, stamp] of answers.recent)
     if (stamp.until <= now) answers.recent.delete(key);

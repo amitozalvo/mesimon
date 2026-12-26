@@ -6,10 +6,10 @@
 import { Fragment, html, useLayoutEffect, useRef, useState } from "./html.js";
 import { Icon, Tick } from "./icons.js";
 import { Shin } from "./shin.js";
-import { CodeBox, DIALOG_OMITTED, RequestFields, SandboxNote, TrustAccept, answerable, optionButton, requestFields } from "./dialogs.js";
+import { CodeBox, DIALOG_OMITTED, RequestFields, SandboxNote, TEXT_LEFT, TrustAccept, actsOn, answerable, optionButton, requestFields } from "./dialogs.js";
 import { startWaiting } from "./starts.js";
 import { copyText } from "./markdown.js";
-import { answerBusy, permissionClosed, receiptTick } from "./sessions.js";
+import { answerBusy, forCard, cardKey, permissionClosed, receiptTick } from "./sessions.js";
 import { RECENT_MS, omittedWords, needsYou } from "./board.js";
 
 const clock = (at) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -358,8 +358,9 @@ function NeedCard({ store, ticket, board, live, inbox = false }) {
   const drawn = live || store.steady;
   const wakeOnly = ticket.crown_wake_notice && !ticket.hand && agent.state !== "needs attention";
   const send = (body) => store.sendInteraction({ ...body, ticket: ticket.id, session }, entry);
-  const question = answerable(dialog) ? dialog.questions[0] : undefined;
-  const closed = permission && (Date.now() >= permission.expires_at || permissionClosed(entry, permission.request));
+  const held = !!(dialog && agent.text_left);
+  const question = answerable(dialog) && !held ? dialog.questions[0] : undefined;
+  const closed = permission && (Date.now() >= permission.expires_at || permissionClosed(entry, cardKey(permission)));
   const tick = receiptTick(entry?.latest?.status);
   // A permission is approved on its card only when the card shows all of it
   // (T-1219): the command and at most its description. One with more fields
@@ -367,7 +368,7 @@ function NeedCard({ store, ticket, board, live, inbox = false }) {
   const asked = permission ? requestFields(permission) : undefined;
   const whole = !!asked && asked.command !== undefined && asked.fields.every((f) => f.name === "description");
   const more = asked && !whole ? asked.fields.length : 0;
-  const hasBody = !!(permission || trust || question || agent.permission_refusal || agent.pane_review || agent.dialog_omitted);
+  const hasBody = !!(permission || trust || question || agent.permission_refusal || agent.pane_review || agent.dialog_omitted || held);
   const hasActions = !drawn
     ? !wakeOnly
     : !!(permission || trust || dialog?.kind === "plan" || (dialog && !question) || agent.dialog_omitted || agent.permission_omitted);
@@ -378,45 +379,49 @@ function NeedCard({ store, ticket, board, live, inbox = false }) {
       ${inbox && html`<${InboxMark} ticket=${ticket} board=${board} />`}
       <${Face} store=${store} ticket=${ticket} board=${board} column=${true} inbox=${inbox} showMeta=${!rich} sub=${inbox && hasBody} />
     </button>
-    ${permission && html`<div class="need-body" data-acts-on=${JSON.stringify(["permission", ticket.id, permission.request])}>
+    ${permission && html`<div class="need-body" data-acts-on=${actsOn("permission", ticket, permission)}>
       <p class="need-line">${!inbox && html`<${Icon} name="shield" size=${15} cls="attn-ink" />`}<span>${inbox ? `Permission · wants to use ${permission.tool}` : `Wants to use ${permission.tool}`}</span></p>
       ${whole
         ? html`<${RequestFields} permission=${permission} cls="need-code" />`
-        : html`${asked.command !== undefined && html`<${CodeBox} key=${`${permission.request}:command`} cls="need-code" text=${asked.command} what="command" />`}
+        : html`${asked.command !== undefined && html`<${CodeBox} key=${`${cardKey(permission)}:command`} cls="need-code" text=${asked.command} what="command" />`}
           <button data-press="more" type="button" class="need-more" onClick=${() => store.select(ticket.id)}><${Icon} name="file" size=${14} />
             <span>${asked.command !== undefined ? `${more} more ${more === 1 ? "field" : "fields"}` : `${more} ${more === 1 ? "field" : "fields"}`} · open the ticket to read ${more === 1 ? "it" : "them"}</span></button>`}
       <${SandboxNote} permission=${permission} cls="need-note" />
     </div>`}
-    ${trust && html`<div class="need-body" data-acts-on=${JSON.stringify(["trust", ticket.id, trust.request])}>
+    ${trust && html`<div class="need-body" data-acts-on=${actsOn("trust", ticket, trust)}>
       <p class="need-line">${!inbox && html`<${Icon} name="shield" size=${15} cls="attn-ink" />`}<span>Asks to trust this folder before it starts</span></p>
-      ${trust.folder && html`<${CodeBox} key=${trust.request} cls="need-code" text=${trust.folder} what="folder" />`}
+      ${trust.folder && html`<${CodeBox} key=${cardKey(trust)} cls="need-code" text=${trust.folder} what="folder" />`}
     </div>`}
-    ${question && html`<div class="need-body" data-acts-on=${JSON.stringify(["dialog", ticket.id, dialog.request])}>
+    ${question && html`<div class="need-body" data-acts-on=${actsOn("dialog", ticket, dialog)}>
       <p class="need-question" dir="auto">${question.question}</p>
       <div class="options">${question.options.map((option, index) =>
         optionButton(entry, dialog, option, index, "need", off,
-          () => send({ op: "dialog", request: dialog.request, response: { answer: "choice", index } })))}</div>
+          () => send({ op: "dialog", ...forCard(dialog), response: { answer: "choice", index } })))}</div>
     </div>`}
     ${agent.permission_refusal && html`<p class="need-note">${store.canLoadTicketDetail && agent.permission_omitted
       ? "Open the ticket to review this request." : agent.permission_refusal}</p>`}
+    ${held && html`<div class="need-body">
+      ${dialog.kind === "questions" && html`<p class="need-question" dir="auto">${dialog.questions[0]?.question}</p>`}
+      <p class="need-note">${TEXT_LEFT}</p>
+    </div>`}
     ${agent.pane_review && html`<p class="need-note">Review in agy's pane.</p>`}
     ${agent.dialog_omitted && html`<div class="need-body"><p class="need-note">${store.canLoadTicketDetail
       ? "Open the ticket to review this dialog." : DIALOG_OMITTED}</p></div>`}
     ${!drawn
       ? !wakeOnly && html`<p class="need-note"><${Icon} name="moon" size=${14} /><span>Answer this when your terminal is back.</span></p>`
       : permission
-        ? html`<div class="need-actions" data-acts-on=${JSON.stringify(["permission", ticket.id, permission.request])}>
+        ? html`<div class="need-actions" data-acts-on=${actsOn("permission", ticket, permission)}>
             <button data-press="deny" type="button" class="btn" disabled=${off || closed}
-              onClick=${() => send({ op: "permission", request: permission.request, decision: "deny" })}>Deny</button>
+              onClick=${() => send({ op: "permission", ...forCard(permission), decision: "deny" })}>Deny</button>
             ${whole
               ? html`<button data-press="allow" type="button" class="btn btn-attn" disabled=${off || closed}
-                  onClick=${() => send({ op: "permission", request: permission.request, decision: "allow" })}>Approve once</button>`
+                  onClick=${() => send({ op: "permission", ...forCard(permission), decision: "allow" })}>Approve once</button>`
               : html`<button data-press="review" type="button" class="btn btn-attn need-review" onClick=${() => store.select(ticket.id)}>Review to approve</button>`}
           </div>`
         : trust
-          ? html`<div class="need-actions" data-acts-on=${JSON.stringify(["trust", ticket.id, trust.request])}><${TrustAccept} trust=${trust} off=${off} send=${send} /></div>`
+          ? html`<div class="need-actions" data-acts-on=${actsOn("trust", ticket, trust)}><${TrustAccept} trust=${trust} off=${off} send=${send} /></div>`
         : dialog?.kind === "plan" || (dialog && !question) || agent.dialog_omitted || agent.permission_omitted
-          ? html`<div class="need-actions"><button data-press="review" type="button" class="btn btn-attn" onClick=${() => store.select(ticket.id)}>${dialog?.kind === "plan" ? "Review plan" : dialog ? "Answer in the ticket" : "Open ticket"}</button></div>`
+          ? html`<div class="need-actions"><button data-press="review" type="button" class="btn btn-attn" onClick=${() => store.select(ticket.id)}>${held ? "Open ticket" : dialog?.kind === "plan" ? "Review plan" : dialog ? "Answer in the ticket" : "Open ticket"}</button></div>`
           : null}
     ${entry?.delivery && html`<p class="need-delivery" role="status">${tick && html`<${Tick} state=${tick} />`}<span>${entry.delivery}</span></p>`}
     ${rich && html`<${InboxMeta} store=${store} ticket=${ticket} board=${board} column=${true} cls="need-meta" />`}

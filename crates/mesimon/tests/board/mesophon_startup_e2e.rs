@@ -98,6 +98,7 @@ fn the_phone_s_keys_answer_a_startup_question_the_words_wait_behind_e2e() {
                     session: id.to_string(),
                     request,
                     response: api::DialogAnswer::Accept,
+                    shown: None,
                 };
                 let reply = link.call(&phone.keys, accept);
                 assert!(matches!(reply, Reply::Rejected { .. }), "{reply:?}");

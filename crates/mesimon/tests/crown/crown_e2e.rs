@@ -9655,6 +9655,47 @@ fn a_plan_sent_back_stops_at_any_hand_but_the_crown_s() {
     assert_eq!(changed["text"], words, "the field held them once");
 }
 
+/// The crown's words are in the plan's field and its Enter waits to see them
+/// drawn: the board's accept in between is refused (T-2106), so the Enter
+/// sends those words and accepts nothing.
+#[test]
+fn a_person_s_accept_between_the_crown_s_paste_and_its_enter_is_refused() {
+    let Some(mut b) = PlanBed::boot("crown_revise_claim") else { return };
+    let words = "Use echo in Bash instead of the Write tool.";
+    std::fs::write(b.h.dir.join(format!("paste-delay-{}", b.kw)), "3").unwrap();
+    b.show_plan("toolu_c1");
+    let receipt = b.call("toolu_c1", words);
+    wait_until(std::time::Duration::from_secs(10), "the crown's paste", || {
+        b.keys().contains("\\x1b[200~")
+    });
+    let ticket = b.c.board().sessions.iter().find(|s| s.id == b.ws).unwrap().ticket;
+    let accept = Command::PromptSession {
+        ticket,
+        text: String::new(),
+        queued: false,
+        immediately: false,
+        accept_plan: true,
+        plan: false,
+        tier: None,
+        recipient: None,
+        resend: false,
+        uploads: Vec::new(),
+    };
+    match b.c.request(accept) {
+        Response::Err { message } => assert_eq!(message, "the crown is answering this"),
+        other => panic!("{other:?}"),
+    }
+    assert!(!b.keys().contains("\\r"), "the crown's Enter had not gone yet");
+    let changed = b.changed();
+    wait_until(std::time::Duration::from_secs(10), "the crown's Enter", || changed.exists());
+    let sent = std::fs::read_to_string(&changed).unwrap();
+    let sent: serde_json::Value = serde_json::from_str(&sent).unwrap();
+    assert_eq!(sent["text"], words);
+    assert!(!b.h.dir.join(format!("accepted-{}", b.kw)).exists(), "nobody accepted it");
+    b.clear("toolu_c2");
+    assert_eq!(revised(receipt), ("input_sent".to_string(), None));
+}
+
 /// A plan sent back leaves needs-you with its dialog, and only on a screen
 /// that shows it gone (T-955). Neither road sends a `PreToolUse` for an
 /// ordinary tool and the plan's rejection fires no hook, so on 2.1.310's mod

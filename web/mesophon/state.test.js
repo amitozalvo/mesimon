@@ -8,7 +8,7 @@ import { BoardState, RECENT_MS, omittedWords, refusedBoardWords, stoppedUnasked,
 import { THEMES, barColours, paintBar, wornTheme } from "./themes.js";
 import { crownTouch, worktreeWords } from "./lists.js";
 import { crownSentence } from "./detail.js";
-import { answerable, cardAnswers, dialogForm, formAnswers, measured, requestFields } from "./dialogs.js";
+import { actsOn, answerable, cardAnswers, dialogForm, formAnswers, measured, pickedOption, requestFields } from "./dialogs.js";
 import { arrivalPlan, land, foldWords, LINE_MS, MAX_STEPS, splitThoughts, nowWords, lastSentence, turnRows, turnWords, liveWords, LIVE_MAX_BYTES, groupRows, mergePage, stepParts, tailAsk, withActs, withAnswers, withHand, withLines, wordsKey, ANSWER_AFTER_MS } from "./transcript.js";
 import { animOf } from "./shin.js";
 import { Peeks, shelfItem } from "./shelf.js";
@@ -1242,6 +1242,9 @@ test("a batch is answered whole: one answer per question, words in place of pick
   // The same request keeps the form through a retry; a new one starts afresh.
   assert.equal(dialogForm(entry, dialog), form);
   assert.deepEqual(dialogForm(entry, { ...dialog, request: "r2" }).picks, [[], [], []]);
+  // As does another card at the same request (T-2106).
+  dialogForm(entry, { ...dialog, shown: "a" }).picks[0] = [1];
+  assert.deepEqual(dialogForm(entry, { ...dialog, shown: "b" }).picks, [[], [], []]);
   assert.equal(
     reasonText("answer_differs; cursor moved"),
     "the terminal's answers differ from yours, so it was not submitted; the selection already moved",
@@ -8472,6 +8475,30 @@ test("hand v2 requests follow the connected host's advertised version", async ()
   }
 });
 
+test("`shown` goes only to a host that offered it (T-2106)", async () => {
+  const { Connection } = await import("./connection.js");
+  const answer = { op: "dialog", ticket: "t", session: "s", request: "9", shown: "abc", response: { answer: "accept" } };
+  for (const offered of [false, true]) {
+    const sent = [];
+    const conn = new Connection({});
+    Object.assign(conn, { online: true, next: 1, incarnation: "now", features: offered ? ["answer_shown_v1"] : [],
+      socket: { readyState: WebSocket.OPEN, send(s) { sent.push(JSON.parse(s).request); } },
+      crypto: { packet: s => s },
+    });
+    for (const body of [{ op: "snapshot" }, { op: "ticket_detail", ticket: "t" }, answer]) conn.request(body);
+    const { shown, ...legacy } = answer;
+    assert.deepEqual(sent, [{ op: "snapshot", ...(offered && { answer_shown_v1: true }) },
+      { op: "ticket_detail", ticket: "t" }, offered ? answer : legacy]);
+  }
+});
+
+test("a press acts on one session's one card, whatever its request (T-2106)", () => {
+  const on = (session, card) => actsOn("dialog", { id: "t", agent: { session } }, { request: "9", ...card });
+  const keys = [on("s", { shown: "a" }), on("s", { shown: "b" }), on("s"), on("s2")];
+  assert.equal(new Set(keys).size, 4);
+  assert.equal(on("s", { shown: "a", markdown: "x" }), keys[0]);
+});
+
 // #7.1: Equal tenure `A/session@70`, `B/session@80`, `A/no-session@90` across
 // all 6 orders (and 24/120-order extensions), direct and with `snapshot()`
 // round-trip after every step.
@@ -11478,6 +11505,25 @@ test("submission: Yes, No, Yes remembers both confirmations until a new request"
   show("two");
   tap(0, "two");
   assert.equal(count(), 3);
+});
+
+for (const op of ["dialog", "permission"]) test("submission: a new card at the same request takes its own " + op, t => {
+  const { store, target, count, settle, advance } = answering(t, op);
+  const choice = op === "permission" ? { decision: "allow" } : { response: { answer: "choice", index: 0 } };
+  const show = shown => store.onReply(boardOf([
+    card("x", { ...working("s", "needs attention"), [op]: { request: "9", shown } }),
+  ]));
+  const tap = shown => store.sendInteraction({ ticket: "x", session: "s", op, request: "9", shown, ...choice }, target);
+  show("a");
+  tap("a");
+  settle(op === "permission" ? "decision_sent" : "answered");
+  advance(570);
+  tap("a");
+  assert.equal(count(), 1);
+  show("b");
+  if (op === "dialog") assert.equal(pickedOption(target, { request: "9", shown: "b" }, 0), false, "A's mark is not B's");
+  tap("b");
+  assert.equal(count(), 2);
 });
 
 for (const kind of ["dialog", "permission", "trust"]) {

@@ -18386,6 +18386,12 @@ async function changedRequestWalk(context, engine, size) {
       b: { dialog: { request: "q-b", kind: "questions", questions: [{ question: "Which colour now?", header: "Colour", multiSelect: false,
         options: [{ label: "Pink", description: "First" }, { label: "Green", description: "Second" }] }] } },
       after: "Pink", shows: "Which colour now?", want: { request: "q-b", response: { answer: "choice", index: 0 } } },
+    // A Codex server's requests count from the start again after a wake
+    // (T-2106): the host's own digest is all that tells the two apart.
+    { name: "a plan at the same request", control: "Accept plan", op: "dialog",
+      a: { dialog: { request: "9", shown: "sha-a", kind: "plan", markdown: "Plan A: rename the lanes." } },
+      b: { dialog: { request: "9", shown: "sha-b", kind: "plan", markdown: "Plan B: delete the lanes." } },
+      shows: "Plan B", want: { request: "9", shown: "sha-b", response: { answer: "accept" } } },
   ];
   const settle = page => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 80)))));
   for (const c of cases) {
@@ -18395,6 +18401,7 @@ async function changedRequestWalk(context, engine, size) {
     page.setDefaultTimeout(8000);
     try {
       await page.setViewportSize({ width: 393, height: 851 });
+      if (c.want.shown) await page.addInitScript(() => fixture.features.push("answer_shown_v1"));
       await page.goto(origin + "/");
       const set = (agent) => page.evaluate((agent) => {
         const a = fixture.tickets[0].agent;
@@ -18407,8 +18414,8 @@ async function changedRequestWalk(context, engine, size) {
       const button = (name) => page.locator("#attention").getByRole("button", { name, exact: true });
       await button(c.control).scrollIntoViewIfNeeded();
       await settle(page);
-      const sent = () => page.evaluate((op) => fixture.requests.filter((r) => r.op === op).map(({ request, decision, response }) =>
-        op === "permission" ? { request, decision } : { request, response }), c.op);
+      const sent = () => page.evaluate((op) => fixture.requests.filter((r) => r.op === op).map(({ request, shown, decision, response }) =>
+        ({ request, ...(shown && { shown }), ...(op === "permission" ? { decision } : { response }) })), c.op);
       const node = await button(c.control).elementHandle();
       const b = await button(c.control).boundingBox();
       const p = { x: b.x + b.width / 2, y: b.y + b.height / 2 };
@@ -18432,6 +18439,12 @@ async function changedRequestWalk(context, engine, size) {
       await until(page, (op) => fixture.requests.some((r) => r.op === op), c.op);
       await settle(page);
       assert.deepEqual(await sent(), [c.want], `${where}: a tap on B answers B once`);
+      if (!c.want.shown) continue;
+      // Words an earlier answer left in the dialog: nothing here answers it.
+      await set({ ...c.b, text_left: true, card_answers: false });
+      await until(page, () => document.querySelector("#attention").textContent.includes("Finish this one at your computer"));
+      assert((await page.locator("#attention").textContent()).includes("Plan B"), "the plan still reads");
+      assert.equal(await page.locator("#attention button").count(), 0);
     } finally { await page.close(); }
   }
 }

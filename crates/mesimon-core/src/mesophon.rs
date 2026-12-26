@@ -69,6 +69,10 @@ pub struct Permission {
     pub tool: String,
     pub input: serde_json::Value,
     pub expires_at: u64,
+    /// `Dialog::shown`, over the call as it was asked. A renewal moves
+    /// `expires_at` and leaves this alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown: Option<String>,
 }
 
 /// Daemon-owned Remote Control keep-awake state (T-1527), projected onto
@@ -257,6 +261,9 @@ pub enum Request {
         hand_answers_v2: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         proposal_decisions_v1: bool,
+        /// Whether this page reads `shown` on a waiting card (T-2106).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        answer_shown_v1: bool,
     },
     /// Read the details of an open ticket whose board card was compacted.
     TicketDetail {
@@ -407,12 +414,19 @@ pub enum Request {
         session: String,
         request: String,
         response: DialogAnswer,
+        /// The card's `shown`, sent back only to a host that lists
+        /// `answer_shown_v1`: the answer is for that card and no other.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shown: Option<String>,
     },
     Permission {
         ticket: String,
         session: String,
         request: String,
         decision: PermissionDecision,
+        /// As `Dialog`'s.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shown: Option<String>,
     },
     Preview {
         ticket: String,
@@ -1003,6 +1017,7 @@ impl Request {
         hand_decision_v1: false,
         hand_answers_v2: false,
         proposal_decisions_v1: false,
+        answer_shown_v1: false,
     };
 }
 
@@ -1635,6 +1650,11 @@ pub struct Agent {
     /// host from before says nothing and the page judges by the shape.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card_answers: Option<bool>,
+    /// Words an earlier answer typed are still in the dialog's field, so it
+    /// is finished in the pane (T-2106). Only for a page that reads `shown`;
+    /// an older one reads `card_answers: false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub text_left: bool,
     /// The ticket's raised hand, while it is up and this agent raised it
     /// (T-1304): the conversation draws it as the ticket page does (T-1155).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2918,6 +2938,7 @@ mod tests {
                 pane_review: false,
                 hand: None,
                 hands: Vec::new(),
+                text_left: false,
             }),
             tags: vec![],
             picked: None,
@@ -3412,6 +3433,13 @@ pub struct Awareness {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Dialog {
     pub request: String,
+    /// What names this very dialog on this very pane (T-2106): a SHA-256 the
+    /// host makes of the session, its pane, the request and the whole
+    /// content. A provider's request id alone counts from the start again
+    /// after a wake. Only on a phone's copy, for a page that asked
+    /// (`answer_shown_v1`); a card with none is answered as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown: Option<String>,
     #[serde(flatten)]
     pub content: DialogContent,
 }
@@ -3440,6 +3468,9 @@ pub enum DialogContent {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Trust {
     pub request: String,
+    /// `Dialog::shown`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
 }

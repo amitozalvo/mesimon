@@ -60,6 +60,9 @@ pub(super) struct CrownPlan {
     /// receipt answered it, or for a caller that is not the writer loop.
     reply: Option<Sender<ClientReply>>,
     asked_at: u64,
+    /// The deciding key is on its way or in (T-2106), set before it goes: a
+    /// person's answer no longer takes this accept's place.
+    started: bool,
     /// The deadline for the hook edge, once the Enter went in.
     pressed: Option<u64>,
     agy: AgyWalk,
@@ -127,6 +130,9 @@ impl Daemon {
         dialog: &CrownDialog,
     ) -> std::result::Result<uuid::Uuid, String> {
         let (id, request) = self.crown_plan_check(dialog)?;
+        if self.answer_blocked(id).is_some() {
+            return Err(mesophon::words_left(&dialog.who));
+        }
         self.crown_plans.insert(
             id,
             CrownPlan {
@@ -137,6 +143,7 @@ impl Daemon {
                 handle: dialog.handle.clone(),
                 reply: None,
                 asked_at: now_ms(),
+                started: false,
                 pressed: None,
                 agy: AgyWalk::default(),
                 agy_confirmed: false,
@@ -216,7 +223,7 @@ impl Daemon {
         if self.crown_plans.contains_key(&id) || self.plan_accept.contains_key(&id) || queued {
             return Err(format!("an accept for {who}'s plan is already on its way"));
         }
-        if self.dialog_delivery_pending(id) {
+        if self.answer_claimed(id) {
             return Err(format!("an answer to {who}'s plan is already on its way"));
         }
         Ok((id, request.clone()))
@@ -284,7 +291,7 @@ impl Daemon {
         let mut seen: Vec<String> = Vec::new();
         let mut due: Vec<uuid::Uuid> = Vec::new();
         for (id, plan) in &self.crown_plans {
-            if plan.pressed.is_some()
+            if plan.started
                 || plan.miss == PANE_IN_MODE
                 || plan.miss == A_PERSON_ATTACHED
                 || self.plan_accept.contains_key(id)
@@ -310,7 +317,8 @@ impl Daemon {
                 (plan.request.clone(), plan.agy)
             };
             let was = agy;
-            let pressed = self.press_plan_with(id, Some(&request), Some(&mut agy));
+            let side = mesophon::answerclaim::Side::Crown;
+            let pressed = self.press_plan_with(id, side, Some(&request), Some(&mut agy));
             let Some(plan) = self.crown_plans.get_mut(&id) else { continue };
             let seat = plan.seat;
             plan.agy = agy;
@@ -342,6 +350,32 @@ impl Daemon {
             }
         }
         changed
+    }
+
+    /// Whether the crown's accept of `id`'s plan has started; `None` with none
+    /// on its way.
+    pub(super) fn crown_plan_started(&self, id: uuid::Uuid) -> Option<bool> {
+        self.crown_plans.get(&id).map(|p| p.started)
+    }
+
+    /// Mark the crown's accept of `id`'s plan started, or not after all where
+    /// its key is known not to have gone.
+    pub(super) fn crown_plan_start(&mut self, id: uuid::Uuid, started: bool) {
+        if let Some(plan) = self.crown_plans.get_mut(&id) {
+            plan.started = started;
+        }
+    }
+
+    /// A person answers `id`'s plan: an accept that has not started ends.
+    pub(super) fn crown_plan_yields(&mut self, id: uuid::Uuid) {
+        if self.crown_plan_started(id) != Some(false) {
+            return;
+        }
+        if let Some(plan) = self.crown_plans.remove(&id) {
+            let stands = self.dialog_stands(id, &plan.handle);
+            let why = if stands { "a_person_answered" } else { "state_changed" };
+            self.crown_plan_settled(id, plan, "unknown", Some(why.into()));
+        }
     }
 
     /// Whether `cwd` is quiet for the crown's press: nothing working there
@@ -402,6 +436,11 @@ impl Daemon {
                 || !self.dialog_stands(*id, &plan.handle)
             {
                 settled.push((*id, "unknown", Some("state_changed".into())));
+            } else if plan.started {
+                // Its Enter may have gone and the send failed: never again.
+                settled.push((*id, "unknown", Some(miss_word(plan.miss).into())));
+            } else if self.person_claims(*id) {
+                settled.push((*id, "unknown", Some("a_person_answered".into())));
             } else if plan.miss == PANE_IN_MODE {
                 settled.push((*id, "unknown", Some(PANE_IN_MODE.into())));
             } else if plan.miss == A_PERSON_ATTACHED {
@@ -530,6 +569,9 @@ pub(super) struct AgyWalk {
 /// review (T-1593): its `0` went in on the first such pass, never again.
 pub(super) const SKIPPED_SURVEY: &str = "skipped agy's feedback survey";
 
+/// `press_plan`'s refusal when the Enter's own send failed: it may be in.
+pub(super) const PLAN_KEY_UNSURE: &str = "could not send plan decision";
+
 /// `press_plan`'s refusal as the receipt's reason word.
 fn miss_word(miss: &str) -> &'static str {
     if miss == SKIPPED_SURVEY {
@@ -541,7 +583,7 @@ fn miss_word(miss: &str) -> &'static str {
         || miss.is_empty()
     {
         "shape_unrecognised"
-    } else if miss == "could not press enter" {
+    } else if miss == PLAN_KEY_UNSURE {
         "pane_unreachable"
     } else if miss == A_PERSON_ATTACHED {
         A_PERSON_ATTACHED
@@ -562,7 +604,7 @@ mod tests {
         assert_eq!(miss_word("opening artifact review"), "shape_unrecognised");
         assert_eq!(miss_word(""), "shape_unrecognised");
         assert_eq!(miss_word(SKIPPED_SURVEY), "agy_survey_open");
-        assert_eq!(miss_word("could not press enter"), "pane_unreachable");
+        assert_eq!(miss_word(PLAN_KEY_UNSURE), "pane_unreachable");
         assert_eq!(miss_word(A_PERSON_ATTACHED), A_PERSON_ATTACHED);
         assert_eq!(miss_word("no plan waiting"), "state_changed");
     }

@@ -1,4 +1,5 @@
 //! Owner control is authenticated and applied here, on the board's single writer.
+pub(super) mod answerclaim;
 mod assistants;
 pub(super) mod decisions;
 pub(super) mod hand_replies;
@@ -208,6 +209,8 @@ struct Peer {
     channel: Channel,
     /// Capability from this connection’s snapshot; absent until its first board.
     hand_decision_v1: Option<bool>,
+    /// Its last snapshot reads `shown` on a waiting card (T-2106).
+    answer_shown_v1: bool,
     push_visible: bool,
     foreground: Option<(String, Instant)>,
     /// Last `Foreground` ticket observed from this peer: `None` before its
@@ -233,11 +236,14 @@ struct DialogDelivery {
     by: Deliverer,
     ticket: ulid::Ulid,
     request: String,
-    /// The board's handle for the dialog as the answer found it
-    /// (`dialog_handle`, set by `queue_dialog_answer`): another dialog under
-    /// the same `request` takes none of its keys. `None` for an approval, and
-    /// for the board's `w`, which names no dialog.
-    handle: Option<String>,
+    /// What the answer found standing (`dialog_shown`, `permission_shown`):
+    /// another dialog under the same `request`, or the same one in the pane a
+    /// wake opened, takes none of its keys. `None` for the board's `w`, which
+    /// names no dialog.
+    shown: Option<String>,
+    /// The dialog keeps something of this answer from here on (T-2106), set
+    /// before the act: a person's answer no longer takes its place.
+    started: bool,
     answer: DeliveryAnswer,
     deadline: Instant,
     next: Instant,
@@ -281,7 +287,8 @@ impl DialogDelivery {
             by,
             ticket,
             request,
-            handle: None,
+            shown: None,
+            started: false,
             answer,
             deadline: Instant::now() + walk,
             next: Instant::now(),
@@ -360,6 +367,8 @@ impl Deliverer {
         }
     }
 }
+/// `press_artifact_key`'s refusal when the send itself failed.
+pub(super) const ARTIFACT_KEY_UNSURE: &str = "could not send artifact decision";
 /// How long an answer's last key waits for the hook edge (T-567).
 const DIALOG_CONFIRM: Duration = Duration::from_secs(5);
 /// How long a plan sent back waits for its dialog to leave after the Enter
@@ -587,6 +596,8 @@ pub(super) struct Control {
     /// key waits out `ESCAPE_QUIET` behind it.
     escaped: HashMap<uuid::Uuid, Instant>,
     /// The last dialog a hook edge ended on each session, and how (T-567).
+    /// Dialogs whose field holds an answer's unsent words (T-2106).
+    text_left: HashMap<uuid::Uuid, answerclaim::TextLeft>,
     dialog_edges: HashMap<uuid::Uuid, (String, DialogEdge)>,
     /// The `RequiresAction` spell each seat's dialog was last looked for in
     /// (T-933), by its `state_changed_at`: once per spell, or for a record
@@ -803,6 +814,7 @@ impl Control {
             dialogs: HashMap::new(),
             dialog_deliveries: HashMap::new(),
             escaped: HashMap::new(),
+            text_left: HashMap::new(),
             dialog_edges: HashMap::new(),
             dialogs_read: HashMap::new(),
             persisted_dialogs: HashMap::new(),
@@ -2145,6 +2157,9 @@ impl Daemon {
                     // (T-1573 S4, T-1755).
                     "proposal",
                     "proposal_decisions_v1",
+                    // `shown` on a waiting card and back with its answer
+                    // (T-2106), for a page whose snapshot asks.
+                    "answer_shown_v1",
                     // An idle agent parked, the desk's `x` (T-1090).
                     "park",
                     // The crown put on a ticket or taken off, the desk's
@@ -2204,6 +2219,7 @@ impl Daemon {
                 device,
                 channel,
                 hand_decision_v1: None,
+                answer_shown_v1: false,
                 push_visible: false,
                 foreground: None,
                 foreground_seen: None,
@@ -2307,6 +2323,7 @@ impl Daemon {
         };
         let (grant, device) = (p.grant, p.device);
         let snapshot_hands = p.hand_decision_v1;
+        let answer_shown = p.answer_shown_v1;
         let board_request = matches!(command.request, api::Request::BoardSnapshot { .. });
         // Admitted by the relay's answer too (T-1672, Carbon R3).
         let refusal = if !self.control_admits(grant, device) {
@@ -2445,18 +2462,23 @@ impl Daemon {
                     Reply::delivery("observed")
                 }
             }
-            api::Request::Dialog { ticket, session, request, response } => self
-                .control_dialog_answer(
-                    &by, grant, device, command.id, &ticket, &session, &request, response,
-                ),
-            api::Request::Permission { ticket, session, request, decision } => self
-                .control_permission_answer(
-                    &by, peer, command.id, &ticket, &session, &request, decision,
-                ),
+            api::Request::Dialog { ticket, session, request, response, shown } => {
+                let shown = shown.as_deref();
+                self.control_dialog_answer(
+                    &by, grant, device, command.id, &ticket, &session, &request, response, shown,
+                )
+            }
+            api::Request::Permission { ticket, session, request, decision, shown } => {
+                let shown = shown.as_deref();
+                self.control_permission_answer(
+                    &by, peer, command.id, &ticket, &session, &request, decision, shown,
+                )
+            }
             api::Request::BoardSnapshot {
                 hand_decision_v1,
                 hand_answers_v2,
                 proposal_decisions_v1,
+                answer_shown_v1,
             } => {
                 let hand_answers_v2 = hand_answers_v2 || proposal_decisions_v1;
                 let hand_decision_v1 = hand_decision_v1 || hand_answers_v2;
@@ -2465,12 +2487,14 @@ impl Daemon {
                 } else {
                     if let Some(p) = self.control.peers.get_mut(peer) {
                         p.hand_decision_v1 = Some(hand_decision_v1);
+                        p.answer_shown_v1 = answer_shown_v1;
                     }
                     let (reply, bytes) = self.control_browser_board(
                         &by,
                         hand_decision_v1,
                         hand_answers_v2,
                         proposal_decisions_v1,
+                        answer_shown_v1,
                     );
                     if !hand_decision_v1 {
                         self.remember_legacy_hands(grant, &reply);
@@ -2489,6 +2513,7 @@ impl Daemon {
                     hand_answers_v2,
                     proposal_decisions_v1,
                     legacy,
+                    answer_shown,
                 );
                 if legacy_page {
                     self.remember_legacy_hands(grant, &reply);
@@ -3054,7 +3079,7 @@ impl Daemon {
         // A dialog projected with no call id of its own is noted under the
         // request it was given (round 4).
         self.name_dialog(id, &request);
-        self.control.dialogs.insert(id, api::Dialog { request, content });
+        self.control.dialogs.insert(id, api::Dialog { request, content, shown: None });
         self.control_changed();
         if let Some((ticket, cause)) = restop {
             self.note_crown_wake(ticket, cause, None, None);
@@ -3134,7 +3159,11 @@ impl Daemon {
                 }
                 self.control.dialogs.insert(
                     id,
-                    api::Dialog { request, content: api::DialogContent::Plan { markdown } },
+                    api::Dialog {
+                        request,
+                        content: api::DialogContent::Plan { markdown },
+                        shown: None,
+                    },
                 );
                 self.control_changed();
             } else if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
@@ -3307,7 +3336,7 @@ impl Daemon {
                     self.persist_sessions();
                 }
             }
-            self.control.dialogs.insert(id, api::Dialog { request: open.id, content });
+            self.control.dialogs.insert(id, api::Dialog { request: open.id, content, shown: None });
             self.control_changed();
         }
     }
@@ -3363,7 +3392,7 @@ impl Daemon {
         self.control.dialogs_read.insert(id, (since, u64::MAX));
         self.control
             .dialogs
-            .insert(id, api::Dialog { request: seed.request, content: seed.content });
+            .insert(id, api::Dialog { request: seed.request, content: seed.content, shown: None });
         self.feed.board("automation", "dialog_restored", Some(ticket));
         self.control_changed();
     }
@@ -3409,7 +3438,9 @@ impl Daemon {
         self.control.dialogs_read.insert(id, (spell, u64::MAX));
         self.control_changed();
         self.park_crown_plan(id);
-        let bound = self.control.dialog_deliveries.get(&id).is_some_and(|p| p.handle.is_some());
+        let bound = self.control.dialog_deliveries.get(&id).is_some_and(|p| {
+            p.shown.is_some() && !matches!(p.answer, DeliveryAnswer::Approval { .. })
+        });
         if let Some(pending) = bound.then(|| self.control.dialog_deliveries.remove(&id)).flatten() {
             self.control_settle_dialog(id, pending, "unknown", Some("state_changed".into()), "");
         }
@@ -3448,16 +3479,16 @@ impl Daemon {
     }
 
     /// `delivery` on its way to the dialog `id` stands at now, and to no
-    /// other (`DialogDelivery::handle`).
+    /// other (`DialogDelivery::shown`).
     fn queue_dialog_answer(&mut self, id: uuid::Uuid, mut delivery: DialogDelivery) {
-        delivery.handle = self.dialog_handle(id);
+        delivery.shown = self.dialog_shown(id);
         self.control.dialog_deliveries.insert(id, delivery);
     }
 
     /// The dialog `pending` answers, while it is the one it was queued for.
     fn answered_dialog(&self, id: uuid::Uuid, pending: &DialogDelivery) -> Option<&api::Dialog> {
         let dialog = self.control.dialogs.get(&id).filter(|d| d.request == pending.request)?;
-        let same = pending.handle.as_deref().is_none_or(|handle| self.dialog_stands(id, handle));
+        let same = pending.shown.is_none() || pending.shown == self.dialog_shown(id);
         same.then_some(dialog)
     }
 
@@ -3542,6 +3573,7 @@ impl Daemon {
         session: &str,
         request: &str,
         response: api::DialogAnswer,
+        shown: Option<&str>,
     ) -> Reply {
         let Some(id) = self.control_target(ticket, session) else {
             return Reply::Rejected { message: "session changed".into() };
@@ -3549,31 +3581,25 @@ impl Daemon {
         if authorize(by, &Action::PromptExisting, &Resource::Session { id }).denied() {
             return Reply::Revoked;
         }
-        // A person's answer wins a race with the crown's (T-569): a crown
-        // answer still walking its keys gives way, and the person's walks
-        // from wherever the cursor now is, the screen read at every step.
-        if self.control.dialog_deliveries.get(&id).is_some_and(|d| {
-            matches!(d.by, Deliverer::Crown { .. }) && d.confirm.is_none() && d.request == request
-        }) {
-            if let Some(crown) = self.control.dialog_deliveries.remove(&id) {
-                let reason = if crown.steps > 0 {
-                    "a_person_answered; cursor moved"
-                } else {
-                    "a_person_answered"
-                };
-                let screen = self.dialog_screen(id);
-                self.control_settle_dialog(id, crown, "unknown", Some(reason.into()), &screen);
-            }
+        // A person's answer wins a race with the crown's (T-569) until the
+        // crown's has started (T-2106). Nothing of the crown's ends before
+        // this answer is known to go.
+        if let Err(message) = self.person_may_claim(id) {
+            return Reply::Rejected { message: message.into() };
         }
-        if self.control.dialog_deliveries.contains_key(&id)
-            || self.plan_accept.contains_key(&id)
-            || self.control_input_in_flight(id)
-        {
+        if self.control_input_in_flight(id) {
             return Reply::Rejected { message: "input is already pending".into() };
         }
+        let blocked = self.answer_blocked(id);
         let Some(dialog) = self.control.dialogs.get(&id).filter(|d| d.request == request) else {
             return Reply::Rejected { message: "dialog changed; check the pane".into() };
         };
+        if shown.is_some_and(|shown| self.dialog_shown(id).as_deref() != Some(shown)) {
+            return Reply::Rejected { message: "dialog changed; check the pane".into() };
+        }
+        if let Some(message) = blocked {
+            return Reply::Rejected { message: message.into() };
+        }
         let kind = self.session_kind(id);
         let codex = codex_shapes(kind, dialog);
         let agy_plan = kind == SessionKind::Agy
@@ -3588,7 +3614,7 @@ impl Daemon {
                     message: "artifact changed; read the current card".into(),
                 };
             }
-            agy_plan_answer(&response) && !self.plan_accept.contains_key(&id)
+            agy_plan_answer(&response)
         } else {
             dialog_plan(dialog, &response).is_some() && (!codex || codex_takes(dialog, &response))
         };
@@ -3606,6 +3632,7 @@ impl Daemon {
         let Ok(ticket) = ulid::Ulid::from_string(ticket) else {
             return Reply::Rejected { message: "invalid ticket".into() };
         };
+        self.person_takes_claim(id);
         self.queue_dialog_answer(
             id,
             DialogDelivery::new(
@@ -3630,6 +3657,7 @@ impl Daemon {
         }
     }
 
+    /// `ARTIFACT_KEY_UNSURE` is the one refusal whose key may have gone.
     pub(super) fn press_artifact_key(
         &self,
         id: uuid::Uuid,
@@ -3665,7 +3693,7 @@ impl Daemon {
             Ok(ReviewKey::Sent) => Ok(()),
             Ok(ReviewKey::Attached) => Err(A_PERSON_ATTACHED),
             Ok(ReviewKey::InMode) => Err(PANE_IN_MODE),
-            Err(_) => Err("could not send artifact decision"),
+            Err(_) => Err(ARTIFACT_KEY_UNSURE),
         }
     }
 
@@ -3694,23 +3722,10 @@ impl Daemon {
         {
             return Response::Err { message: "plan changed; reopen the ask field".into() };
         }
-        if self.control.dialog_deliveries.get(&id).is_some_and(|d| {
-            matches!(d.by, Deliverer::Crown { .. }) && d.confirm.is_none() && d.request == request
-        }) {
-            if let Some(crown) = self.control.dialog_deliveries.remove(&id) {
-                let reason = if crown.steps > 0 {
-                    "a_person_answered; cursor moved"
-                } else {
-                    "a_person_answered"
-                };
-                let screen = self.dialog_screen(id);
-                self.control_settle_dialog(id, crown, "unknown", Some(reason.into()), &screen);
-            }
+        if let Err(message) = self.person_may_claim(id) {
+            return Response::Err { message: message.into() };
         }
-        if self.dialog_delivery_pending(id)
-            || self.plan_accept.contains_key(&id)
-            || self.control_input_in_flight(id)
-        {
+        if self.control_input_in_flight(id) {
             return Response::Err { message: "input is already pending".into() };
         }
         let delivery_answer = if accept {
@@ -3730,6 +3745,7 @@ impl Daemon {
             }
             DeliveryAnswer::Dialog(answer)
         };
+        self.person_takes_claim(id);
         self.queue_dialog_answer(
             id,
             DialogDelivery::new(
@@ -4101,6 +4117,7 @@ impl Daemon {
                 {
                     let request = *request;
                     pending.by_codex = Some(request);
+                    pending.started = true;
                     self.control.dialog_deliveries.insert(id, pending);
                     if !self.dispatch_codex(
                         id,
@@ -4135,6 +4152,7 @@ impl Daemon {
                 });
             if let Some(answers) = mod_answers {
                 let tool_use_id = pending.request.clone();
+                pending.started = true;
                 let frame = self.mod_enqueue(id, ModCommand::Answer { tool_use_id, answers });
                 pending.by_mod = Some(frame);
                 self.feed.board(
@@ -4228,6 +4246,14 @@ impl Daemon {
             // `Ok(true)` is the last key: Enter, or Escape for a refusal. A
             // tick is remembered for one key, so the next screen must show it.
             pending.walk.toggled = None;
+            // Marked before the key, whatever becomes of it: a send that fails
+            // may have gone in.
+            if let Ok(step) = &step {
+                pending.started |= step.starts();
+                if let DialogStep::Paste { question, .. } = step {
+                    pending.walk.typed.push(*question);
+                }
+            }
             let sent = step.and_then(|step| {
                 if kind == SessionKind::Agy
                     && crate::agents::agy::artifacts::is_plan_request(&pending.request)
@@ -4397,7 +4423,9 @@ impl Daemon {
 
     pub(super) fn control_codex_answer_fallback(&mut self, id: uuid::Uuid) {
         if let Some(pending) = self.control.dialog_deliveries.get_mut(&id) {
+            // Codex took nothing: the keys begin where the answer did.
             pending.by_codex = None;
+            pending.started = false;
             pending.next = Instant::now() + Duration::from_millis(250);
         }
     }
@@ -4531,6 +4559,7 @@ impl Daemon {
                 .permissions
                 .get(&id)
                 .filter(|p| p.walked() && p.projection.request == pending.request)
+                .filter(|_| pending.shown.is_none() || pending.shown == self.permission_shown(id))
                 .map(|p| Standing::Approval(&p.projection, *allow)),
             DeliveryAnswer::Revise { text, .. } => self
                 .answered_dialog(id, pending)
@@ -4699,6 +4728,9 @@ impl Daemon {
                 });
             }
         }
+        if status != "answered" {
+            self.note_text_left(id, &pending);
+        }
         let by = pending.by.principal();
         match pending.by {
             Deliverer::Phone { grant, command, .. } => {
@@ -4855,6 +4887,7 @@ impl Daemon {
                 ));
             }
         }
+        let blocked = self.answer_blocked(id).is_some();
         // A person's answer always wins: a projection that moved on, or one
         // a hook edge already ended, refuses the crown's.
         let Some(dialog) = self
@@ -4884,8 +4917,11 @@ impl Daemon {
         }
         let (max_steps, walk) = walk_budget(dialog);
         // Queued words wait behind the answer and do not hold it (T-568).
-        if self.control.dialog_deliveries.contains_key(&id) || self.control_input_in_flight(id) {
+        if self.answer_claimed(id) || self.control_input_in_flight(id) {
             return Err(format!("an answer for {who}'s question is already on its way"));
+        }
+        if blocked {
+            return Err(words_left(who));
         }
         self.queue_dialog_answer(
             id,
@@ -4980,6 +5016,9 @@ impl Daemon {
         if self.control_input_in_flight(id) {
             return Err(format!("words for {who} are on their way; its plan waits"));
         }
+        if self.change_blocked(id, &text) {
+            return Err(words_left(who));
+        }
         self.queue_dialog_answer(
             id,
             DialogDelivery::new(
@@ -4993,7 +5032,7 @@ impl Daemon {
         Ok(id)
     }
 
-    /// Whether a dialog answer is on its way down `id`'s pane, anyone's.
+    #[cfg(test)]
     pub(super) fn dialog_delivery_pending(&self, id: uuid::Uuid) -> bool {
         self.control.dialog_deliveries.contains_key(&id)
     }
@@ -5274,6 +5313,7 @@ impl Daemon {
                     tool: tool.into(),
                     input: input.clone(),
                     expires_at: now_ms() + hold.as_millis() as u64,
+                    shown: None,
                 },
                 road: PermissionRoad::Hook { stream, renews, closed: None },
                 offered: Instant::now(),
@@ -5412,6 +5452,7 @@ impl Daemon {
         session: &str,
         request: &str,
         decision: api::PermissionDecision,
+        shown: Option<&str>,
     ) -> Reply {
         let Some(id) = self.control_target(ticket, session) else {
             return Reply::Rejected { message: "session changed".into() };
@@ -5422,7 +5463,7 @@ impl Daemon {
         self.control_expire_permissions();
         // The person's answer wins while the crown's denial has pressed
         // nothing that decides.
-        if !self.crown_denial_yields(id) {
+        if self.crown_denial_decided(id) == Some(true) {
             return Reply::Rejected { message: "the crown just denied this permission".into() };
         }
         let grant = self.control.peers.get(peer).map(|p| p.grant);
@@ -5430,6 +5471,7 @@ impl Daemon {
             p.projection.request == request
                 && !matches!(p.road, PermissionRoad::Hook { closed: Some(_), .. })
                 && grant.is_some_and(|g| p.grants.contains(&g))
+                && shown.is_none_or(|shown| self.permission_shown(id).as_deref() == Some(shown))
         }) {
             return Reply::Rejected {
                 message: "permission expired or was already answered; check the pane".into(),
@@ -5443,23 +5485,25 @@ impl Daemon {
             let (Ok(ticket), Some(grant)) = (ulid::Ulid::from_string(ticket), grant) else {
                 return Reply::Rejected { message: "invalid ticket".into() };
             };
-            if self.control.dialog_deliveries.contains_key(&id) || self.control_input_in_flight(id)
-            {
+            if let Err(message) = self.person_may_claim(id) {
+                return Reply::Rejected { message: message.into() };
+            }
+            if self.control_input_in_flight(id) {
                 return Reply::Rejected { message: "input is already pending".into() };
             }
             let Some(device) = self.control.peers.get(peer).map(|p| p.device) else {
                 return Reply::Rejected { message: "session changed".into() };
             };
-            self.control.dialog_deliveries.insert(
-                id,
-                DialogDelivery::new(
-                    Deliverer::Phone { grant, device, command },
-                    ticket,
-                    request.into(),
-                    DeliveryAnswer::Approval { allow: decision == api::PermissionDecision::Allow },
-                    ONE_WALK,
-                ),
+            self.person_takes_claim(id);
+            let mut pending = DialogDelivery::new(
+                Deliverer::Phone { grant, device, command },
+                ticket,
+                request.into(),
+                DeliveryAnswer::Approval { allow: decision == api::PermissionDecision::Allow },
+                ONE_WALK,
             );
+            pending.shown = self.permission_shown(id);
+            self.control.dialog_deliveries.insert(id, pending);
             return Reply::delivery("awaiting_delivery");
         }
         let Some(mut pending) = self.control.permissions.remove(&id) else {
@@ -5546,7 +5590,7 @@ impl Daemon {
                 if state == SessionState::RequiresAction { reason: Reason::Question } =>
             {
                 let Some(content) = Self::codex_questions(questions) else { return };
-                let dialog = api::Dialog { request: current.clone(), content };
+                let dialog = api::Dialog { request: current.clone(), content, shown: None };
                 self.control.dialogs.insert(id, dialog);
                 self.control.codex_asks.insert(id, current);
                 self.control_changed();
@@ -5566,6 +5610,7 @@ impl Daemon {
                     tool: what.clone(),
                     input: serde_json::Value::Object(input),
                     expires_at: now_ms() + hold.as_millis() as u64,
+                    shown: None,
                 };
                 // A request the board cannot bind exactly to its screen is
                 // no card (T-1227): the stop has none, and the Terminal
@@ -5610,7 +5655,9 @@ impl Daemon {
             }
             (None, Some((_, markdown))) => {
                 let content = api::DialogContent::Plan { markdown: markdown.into() };
-                self.control.dialogs.insert(id, api::Dialog { request: current.clone(), content });
+                self.control
+                    .dialogs
+                    .insert(id, api::Dialog { request: current.clone(), content, shown: None });
                 self.control.codex_asks.insert(id, current);
                 self.control_changed();
             }
@@ -5955,6 +6002,7 @@ impl Daemon {
             tool: call.tool.clone(),
             input: call.input.clone(),
             expires_at: now_ms() + hold.as_millis() as u64,
+            shown: None,
         };
         if agy_binding(&projection).is_none() {
             if let Some(call) = self.control.agy_calls.get_mut(&id) {
@@ -7703,12 +7751,12 @@ impl Daemon {
     }
 
     pub(super) fn control_board(&self) -> (Reply, Option<usize>) {
-        self.board_snapshot_for(true, true, SeatView::None, true, false, false, None)
+        self.board_snapshot_for(true, true, SeatView::None, true, false, false, None, false)
     }
 
     #[cfg(test)]
     pub(super) fn control_board_for(&self, by: &Principal) -> (Reply, Option<usize>) {
-        self.control_browser_board(by, true, false, false)
+        self.control_browser_board(by, true, false, false, false)
     }
 
     fn control_browser_board(
@@ -7717,6 +7765,7 @@ impl Daemon {
         hand_decision_v1: bool,
         hand_answers_v2: bool,
         proposal_decisions_v1: bool,
+        answer_shown: bool,
     ) -> (Reply, Option<usize>) {
         let paired_or_local = matches!(by, Principal::Paired { .. } | Principal::Local);
         let seat = match by {
@@ -7737,13 +7786,14 @@ impl Daemon {
             hand_answers_v2,
             proposal_decisions_v1,
             legacy,
+            answer_shown,
         )
     }
 
     /// The board the shelf holds for paired browsers: the seat's facts on
     /// it, each grant's own pins filled in as it is sealed (T-1620).
     pub(super) fn shelf_board_snapshot(&self) -> (Reply, Option<usize>) {
-        self.board_snapshot_for(false, true, SeatView::Shelf, false, false, false, None)
+        self.board_snapshot_for(false, true, SeatView::Shelf, false, false, false, None, false)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -7756,6 +7806,7 @@ impl Daemon {
         hand_answers_v2: bool,
         proposal_decisions_v1: bool,
         legacy: Option<&Grant>,
+        answer_shown: bool,
     ) -> (Reply, Option<usize>) {
         let stamps = self.subtask_stamps(!matches!(seat, SeatView::None));
         let columns = self.board.sorted_columns();
@@ -7858,6 +7909,9 @@ impl Daemon {
                             agent.permission = None;
                             agent.promptable = false;
                         }
+                    }
+                    if live && answer_shown {
+                        card_agents(&mut row).for_each(|agent| self.put_shown(agent));
                     }
                     row
                 })
@@ -8000,7 +8054,8 @@ impl Daemon {
         }
         let id = uuid::Uuid::parse_str(&agent.session).ok()?;
         let whole = self.control.dialogs.get(&id)?;
-        Some(phone_dialog_within(whole, PHONE_PLAN_CROWDED_BYTES))
+        let short = phone_dialog_within(whole, PHONE_PLAN_CROWDED_BYTES);
+        Some(api::Dialog { shown: dialog.shown.clone(), ..short })
     }
 
     /// A crown's setup proposal for the owner's phone (T-1573 S4, T-1836):
@@ -8060,6 +8115,7 @@ impl Daemon {
         hand_answers_v2: bool,
         proposal_decisions_v1: bool,
         legacy: Option<&Grant>,
+        answer_shown: bool,
     ) -> (Reply, Option<usize>) {
         let rejected = |message: &str| (Reply::Rejected { message: message.into() }, None);
         let Some(t) = self.control_ticket(ticket).and_then(|id| self.board.ticket(id)) else {
@@ -8084,6 +8140,9 @@ impl Daemon {
         }
         if let Some(g) = legacy {
             self.mark_legacy_hands(g, t, &mut row);
+        }
+        if answer_shown {
+            card_agents(&mut row).for_each(|agent| self.put_shown(agent));
         }
         // Of what the browser receives (T-1669, Carbon R4), as the board's.
         row.detail_stamp = ticket_detail_stamp(&row);
@@ -8280,7 +8339,10 @@ impl Daemon {
             .into(),
             promptable: self.control_target(&t.id.to_string(), &s.id.to_string()).is_some(),
             exit: agent_exit(s).filter(|_| !s.codex_stopping),
-            card_answers: self.control_dialog_of(s).map(|d| dialog_card_answers(s.kind, d)),
+            card_answers: self
+                .control_dialog_of(s)
+                .map(|d| dialog_card_answers(s.kind, d) && !self.holds_text(s.id)),
+            text_left: false,
             hand: phone_hand_of(t, s, &hands),
             hands,
         }
@@ -8325,9 +8387,10 @@ impl Daemon {
             return false;
         }
         let request = format!("trust-{}", uuid::Uuid::new_v4().simple());
-        self.control
-            .dialogs
-            .insert(id, api::Dialog { request, content: api::DialogContent::Trust { folder } });
+        self.control.dialogs.insert(
+            id,
+            api::Dialog { request, content: api::DialogContent::Trust { folder }, shown: None },
+        );
         self.control_changed();
         true
     }
@@ -8554,7 +8617,9 @@ impl Daemon {
         let Some(s) = self.board.sessions.iter().find(|s| s.id == id) else { return false };
         let answers = self.control_permission_of(id).is_some()
             || self.control_trust_of(s).is_some()
-            || self.control_dialog_of(s).is_some_and(|d| dialog_card_answers(s.kind, d));
+            || self
+                .control_dialog_of(s)
+                .is_some_and(|d| dialog_card_answers(s.kind, d) && !self.holds_text(id));
         if !answers {
             return false;
         }
@@ -11271,6 +11336,7 @@ fn phone_permission(p: &api::Permission) -> api::Permission {
         tool: marked(&p.tool, scrub_text(&p.tool)),
         input: scrub(&p.input),
         expires_at: p.expires_at,
+        shown: None,
     }
 }
 
@@ -11368,7 +11434,7 @@ fn phone_dialog_scrubbed(dialog: &api::Dialog) -> api::Dialog {
             folder: folder.as_deref().map(|f| marked(f, scrub_text(f))),
         },
     };
-    api::Dialog { request: dialog.request.clone(), content }
+    api::Dialog { request: dialog.request.clone(), content, shown: None }
 }
 
 /// A trust dialog as a phone's card offers it (T-844): its request, and its
@@ -11378,7 +11444,7 @@ fn phone_dialog_scrubbed(dialog: &api::Dialog) -> api::Dialog {
 fn phone_trust(dialog: &api::Dialog) -> Option<api::Trust> {
     match phone_dialog_scrubbed(dialog).content {
         api::DialogContent::Trust { folder } => {
-            Some(api::Trust { request: dialog.request.clone(), folder })
+            Some(api::Trust { request: dialog.request.clone(), folder, shown: None })
         }
         _ => None,
     }
@@ -11804,6 +11870,27 @@ enum DialogStep {
     Wait,
 }
 
+impl DialogStep {
+    /// Whether the dialog keeps what this step does (T-2106): words, a tick,
+    /// an Enter or a refusal. A moved cursor and an opened panel it does not.
+    fn starts(&self) -> bool {
+        match self {
+            DialogStep::Toggle { .. }
+            | DialogStep::Next
+            | DialogStep::Submit
+            | DialogStep::EscapeNext
+            | DialogStep::ReviewArtifact { .. }
+            | DialogStep::Reject
+            | DialogStep::Paste { .. } => true,
+            DialogStep::Up
+            | DialogStep::Down
+            | DialogStep::OpenArtifacts
+            | DialogStep::SkipSurvey
+            | DialogStep::Wait => false,
+        }
+    }
+}
+
 /// What an answer's earlier keys did that the screen alone does not say
 /// (T-571): the questions whose text row it pasted into, and the row its
 /// last key ticked, so a tick the screen did not take is never sent twice.
@@ -11820,6 +11907,8 @@ struct Walk {
     survey_skipped: bool,
     survey_waits: u8,
     pasted: Vec<usize>,
+    /// The questions whose field a paste was tried in, each set before it.
+    typed: Vec<usize>,
     toggled: Option<(usize, usize)>,
     /// The row a plan sent back's last arrow put the cursor on (T-943).
     at: Option<usize>,
@@ -12051,6 +12140,14 @@ struct Row {
 /// A plan change's words in the field, unsent (T-1432), and the call that
 /// sends them: the walk presses Enter on a field that reads them whole.
 const CHANGE_LEFT_TYPED: &str = "change typed, not sent: the same change sends it";
+
+/// The crown's refusal of a dialog an earlier answer left words in (T-2106).
+pub(super) fn words_left(who: &str) -> String {
+    format!(
+        "an earlier answer's words are still typed in {who}'s dialog, unsent; a person finishes \
+         it in the pane"
+    )
+}
 
 /// Why a walk stopped, with the keys already sent on record: a receipt
 /// after `steps` keys says the cursor is no longer where the dialog opened,
@@ -14014,7 +14111,7 @@ fn phone_dialog_within(dialog: &api::Dialog, max: usize) -> api::Dialog {
     let sized = |head: usize| {
         let content =
             api::DialogContent::Plan { markdown: format!("{}{mark}", plan_head(markdown, head)) };
-        let cut = api::Dialog { request: dialog.request.clone(), content };
+        let cut = api::Dialog { request: dialog.request.clone(), content, shown: None };
         let bytes = serde_json::to_vec(&cut).map_or(usize::MAX, |b| b.len());
         (cut, bytes)
     };
@@ -14139,6 +14236,7 @@ mod tests {
         let dialog = api::Dialog {
             request: "agy-plan/conversation/nonce:stamp/proposal.md".into(),
             content: api::DialogContent::Plan { markdown: "# Plan".into() },
+            shown: None,
         };
         let survey = "1 artifact · /artifact to review\n How's the CLI experience so far? Help us improve:\n [1] Good  [2] Fine  [3] Bad  [0] Skip\n/…/repo | Gemini 4 Carbon | ░░░░\n";
         let closed = "1 artifact · /artifact to review\n──────────\n>\n──────────\n/…/repo | Gemini 4 Carbon | ░░░░\n";
@@ -14177,6 +14275,7 @@ mod tests {
                     ],
                 }],
             },
+            shown: None,
         }
     }
 
@@ -14328,6 +14427,7 @@ mod tests {
             api::Dialog {
                 request: "toolu_plan".into(),
                 content: api::DialogContent::Trust { folder: None },
+                shown: None,
             },
         );
         d.control_sync_dialogs();
@@ -15025,6 +15125,7 @@ mod tests {
             let dialog = api::Dialog {
                 request: "toolu_1".into(),
                 content: api::DialogContent::Plan { markdown: plan.clone() },
+                shown: None,
             };
             let phone = phone_dialog(&dialog);
             assert_eq!(phone.request, "toolu_1", "an answer binds to the same request");
@@ -15078,6 +15179,7 @@ mod tests {
                     tier: None,
                     exit: None,
                     card_answers: None,
+                    text_left: false,
                     permission_refusal: None,
                     dialog_omitted: false,
                     pane_review: false,
@@ -15137,6 +15239,7 @@ mod tests {
         let trust = api::Dialog {
             request: "trust-1".into(),
             content: api::DialogContent::Trust { folder: Some("/x".into()) },
+            shown: None,
         };
         let opened = " Accessing workspace: /x\n\n Quick safety check: Is this a project you created or one you trust?\n\n ❯ No, exit\n   Yes, I trust this folder\n\n Enter to confirm · Esc to cancel";
         let accept = api::DialogAnswer::Accept;
@@ -15361,6 +15464,7 @@ mod tests {
         let dialog = api::Dialog {
             request: "p".into(),
             content: api::DialogContent::Plan { markdown: "plan".into() },
+            shown: None,
         };
         let step = |response, screen: &str| {
             dialog_step_for(
@@ -15431,7 +15535,7 @@ mod tests {
                         option("Reply the moment tmux accepts the Enter key", "Faster, and says nothing."),
                     ],
                 }],
-            },
+            }, shown: None,
         };
         let screen = "\
  ☐ Confirm
@@ -15589,6 +15693,7 @@ Enter to select · ↑/↓ to navigate · Esc to cancel";
         let plan = api::Dialog {
             request: "tool-1".into(),
             content: api::DialogContent::Plan { markdown: "plan".into() },
+            shown: None,
         };
         for (dialog, own) in
             [(question(), "AskUserQuestion"), (two, "AskUserQuestion"), (plan, "ExitPlanMode")]
@@ -15935,6 +16040,7 @@ Enter to select · ↑/↓ to navigate · Esc to cancel"#;
         api::Dialog {
             request: "toolu_b".into(),
             content: api::DialogContent::Questions { questions },
+            shown: None,
         }
     }
     /// The three questions the `B_` screens draw.
@@ -16780,6 +16886,7 @@ Enter to select · ↑/↓ to navigate · Esc to cancel"#;
                 tool: "Bash".into(),
                 input: serde_json::json!({"command": "ls"}),
                 expires_at: 0,
+                shown: None,
             },
             road: PermissionRoad::Hook { stream, renews, closed: None },
             offered: now,
@@ -16836,6 +16943,7 @@ Enter to select · ↑/↓ to navigate · Esc to cancel"#;
                 tool: "command".into(),
                 input: serde_json::json!({"command": "printf x > out"}),
                 expires_at: 0,
+                shown: None,
             },
             road: PermissionRoad::Codex,
             offered: now,
@@ -16942,6 +17050,7 @@ Enter to select · ↑/↓ to navigate · Esc to cancel"#;
                     ],
                 }],
             },
+            shown: None,
         }
     }
 
@@ -17028,6 +17137,7 @@ Enter to select · ↑/↓ to navigate · Esc to cancel"#;
             tool: "command".into(),
             input: serde_json::Value::Object(input),
             expires_at: 0,
+            shown: None,
         }
     }
 
@@ -17383,6 +17493,7 @@ Enter to select · ↑/↓ to navigate · Esc to cancel"#;
         let plan = api::Dialog {
             request: "plan:abc".into(),
             content: api::DialogContent::Plan { markdown: "Ship it.".into() },
+            shown: None,
         };
         let dialog = "Implement this plan?\n› Yes, implement this plan\n  No, stay in Plan mode\n";
         let step = |response, screen: &str| {
@@ -17454,6 +17565,7 @@ Enter to select · ↑/↓ to navigate · Esc to cancel"#;
         api::Dialog {
             request: "toolu_p".into(),
             content: api::DialogContent::Plan { markdown: "1. Write a.txt".into() },
+            shown: None,
         }
     }
 
@@ -17860,6 +17972,7 @@ Enter to select · ↑/↓ to navigate · Esc to cancel"#;
         let question = api::Dialog {
             request: "toolu_p".into(),
             content: api::DialogContent::Questions { questions: vec![] },
+            shown: None,
         };
         let screen = plan_screen("Tell Claude what to change", 0);
         assert_eq!(
@@ -17981,7 +18094,9 @@ mod board_fit_tests {
             .collect();
         assert!(markdown.len() > 12 * 1024, "{}", markdown.len());
         let content = api::DialogContent::Plan { markdown };
-        d.control.dialogs.insert(id, api::Dialog { request: "plan-1".into(), content });
+        d.control
+            .dialogs
+            .insert(id, api::Dialog { request: "plan-1".into(), content, shown: None });
         (d, rx)
     }
 
@@ -18007,6 +18122,7 @@ mod board_fit_tests {
                     tool: "Bash".into(),
                     input,
                     expires_at: u64::MAX,
+                    shown: None,
                 },
                 road: PermissionRoad::Codex,
                 offered: now,
@@ -18135,7 +18251,7 @@ mod board_fit_tests {
         assert!(agent.hand.is_none());
         assert_eq!(agent.hands.iter().map(|h| h.id.as_str()).collect::<Vec<_>>(), ["open"]);
         let (Reply::TicketDetail { ticket }, _) =
-            d.control_ticket_detail(&Principal::Local, &t.id, false, false, None)
+            d.control_ticket_detail(&Principal::Local, &t.id, false, false, None, false)
         else {
             panic!("the open ticket's details")
         };
@@ -18159,6 +18275,7 @@ mod board_fit_tests {
             tool: "Bash".into(),
             input,
             expires_at: u64::MAX,
+            shown: None,
         });
         tickets[1].column = "REVIEW".into();
         tickets[1].workspace = Some(api::Workspace {
@@ -18261,7 +18378,7 @@ mod board_fit_tests {
         );
         offer_permission(&mut d, serde_json::json!({"command": "a".repeat(BOARD_MAX_BYTES)}));
         let (reply, bytes) =
-            d.control_ticket_detail(&Principal::Local, &id.to_string(), false, false, None);
+            d.control_ticket_detail(&Principal::Local, &id.to_string(), false, false, None, false);
         assert_eq!(bytes, measure(&reply));
         assert!(bytes.unwrap() <= BOARD_MAX_BYTES);
         let Reply::TicketDetail { ticket } = reply else { panic!("detail should fit") };
@@ -18287,7 +18404,9 @@ mod board_fit_tests {
             }),
         )
         .unwrap();
-        d.control.dialogs.insert(first.id, api::Dialog { request: "q".into(), content });
+        d.control
+            .dialogs
+            .insert(first.id, api::Dialog { request: "q".into(), content, shown: None });
         for n in 2..=100 {
             let mut rec = d.board.sessions[0].clone();
             rec.id = uuid::Uuid::from_u128(n);
@@ -18326,7 +18445,9 @@ mod board_fit_tests {
                 }),
             )
             .unwrap();
-            d.control.dialogs.insert(rec.id, api::Dialog { request: format!("q-{n}"), content });
+            d.control
+                .dialogs
+                .insert(rec.id, api::Dialog { request: format!("q-{n}"), content, shown: None });
             d.board.sessions.push(rec);
         }
         let (reply, bytes) = d.control_board();
@@ -18351,7 +18472,7 @@ mod board_fit_tests {
         assert!(cut > 0);
         let dropped = tickets.iter().find(|t| t.agent.as_ref().unwrap().dialog_omitted).unwrap();
         let (Reply::TicketDetail { ticket }, bytes) =
-            d.control_ticket_detail(&Principal::Local, &dropped.id, false, false, None)
+            d.control_ticket_detail(&Principal::Local, &dropped.id, false, false, None, false)
         else {
             panic!("the open ticket's details");
         };
@@ -18395,6 +18516,7 @@ mod board_fit_tests {
             false,
             false,
             None,
+            false,
         ) else {
             panic!("the open ticket's details");
         };
@@ -18514,7 +18636,7 @@ mod board_fit_tests {
         assert!(finished.detail_omitted);
         assert!(finished.workspace.as_ref().unwrap().branch.is_empty());
         let (Reply::TicketDetail { ticket }, _) =
-            d.control_ticket_detail(&Principal::Local, &finished.id, false, false, None)
+            d.control_ticket_detail(&Principal::Local, &finished.id, false, false, None, false)
         else {
             panic!("the open ticket's details")
         };
@@ -18984,6 +19106,7 @@ mod keys_resume_tests {
                     tool: "Bash".into(),
                     input: serde_json::json!({"command": "ls"}),
                     expires_at: 0,
+                    shown: None,
                 },
                 road: PermissionRoad::Codex,
                 offered: now,
@@ -19029,7 +19152,9 @@ mod keys_resume_tests {
         // A plan card answers here; the same state with no card does not.
         d.board.sessions[0].set_state(SessionState::RequiresAction { reason: Reason::Plan });
         let plan = api::DialogContent::Plan { markdown: "p".into() };
-        d.control.dialogs.insert(id, api::Dialog { request: "p1".into(), content: plan });
+        d.control
+            .dialogs
+            .insert(id, api::Dialog { request: "p1".into(), content: plan, shown: None });
         assert_eq!(refusal(d.control_keys(&phone(), &ticket, &session, tab, None)), card);
         d.control.dialogs.clear();
         assert_eq!(refusal(d.control_keys(&phone(), &ticket, &session, tab, None)), went);
@@ -19151,6 +19276,7 @@ mod keys_resume_tests {
                     &id.to_string(),
                     &request,
                     api::PermissionDecision::Allow,
+                    None,
                 )
             };
             assert!(
@@ -19290,7 +19416,8 @@ mod keys_resume_tests {
                 &ticket.to_string(),
                 &id.to_string(),
                 &request,
-                api::DialogAnswer::Accept
+                api::DialogAnswer::Accept,
+                None,
             ),
             Reply::Rejected { .. }
         ));
@@ -19321,6 +19448,7 @@ mod keys_resume_tests {
         let plan = |words: &str| api::Dialog {
             request: "9".into(),
             content: api::DialogContent::Plan { markdown: words.into() },
+            shown: None,
         };
         d.board.sessions[0].set_state(SessionState::RequiresAction { reason: Reason::Plan });
         d.stand_dialog(id, plan("add the parser"));
@@ -19333,6 +19461,7 @@ mod keys_resume_tests {
             &id.to_string(),
             "9",
             api::DialogAnswer::Accept,
+            None,
         );
         assert!(!matches!(sent, Reply::Rejected { .. }), "{sent:?}");
         assert!(d.dialog_delivery_stands(id));
@@ -19469,6 +19598,7 @@ mod keys_resume_tests {
                 api::Dialog {
                     request: req.into(),
                     content: api::DialogContent::Plan { markdown: "# Plan".into() },
+                    shown: None,
                 },
             );
         }
@@ -19483,6 +19613,7 @@ mod keys_resume_tests {
                 &sid.to_string(),
                 req,
                 resp,
+                None,
             )
         };
 
@@ -19590,7 +19721,9 @@ mod keys_resume_tests {
             multi_select: false,
         };
         let batch = api::DialogContent::Questions { questions: vec![ask("Size?"), ask("Colour?")] };
-        d.control.dialogs.insert(id, api::Dialog { request: "q1".into(), content: batch });
+        d.control
+            .dialogs
+            .insert(id, api::Dialog { request: "q1".into(), content: batch, shown: None });
         d.board.sessions[0].set_state(SessionState::RequiresAction { reason: Reason::Question });
         let says = |d: &Daemon| {
             let (Reply::Board { tickets, .. }, _) = d.control_board() else { panic!("board") };
@@ -19857,6 +19990,7 @@ mod keys_resume_tests {
                 "n": 3,
             }),
             expires_at: 9,
+            shown: None,
         };
         let phone = phone_permission(&raw);
         assert_eq!(phone.request, "req-1");
@@ -19924,6 +20058,7 @@ mod keys_resume_tests {
                     multi_select: false,
                 }],
             },
+            shown: None,
         };
         let phone = phone_dialog(&raw);
         assert_eq!(phone.request, "toolu_q", "an answer binds to the same request");
@@ -19960,6 +20095,7 @@ mod keys_resume_tests {
         let plan = |markdown: &str| api::Dialog {
             request: "toolu_p".into(),
             content: api::DialogContent::Plan { markdown: markdown.into() },
+            shown: None,
         };
         let markdown = |d: api::Dialog| match d.content {
             api::DialogContent::Plan { markdown } => (d.request, markdown),
@@ -19974,12 +20110,14 @@ mod keys_resume_tests {
         let trust = |folder: &str| api::Dialog {
             request: "trust-1".into(),
             content: api::DialogContent::Trust { folder: Some(folder.into()) },
+            shown: None,
         };
         assert_eq!(
             phone_trust(&trust("/tmp/\u{202e}txt.exe")),
             Some(api::Trust {
                 request: "trust-1".into(),
                 folder: Some("/tmp/txt.exe [hidden characters removed]".into()),
+                shown: None,
             })
         );
         assert_eq!(phone_trust(&trust("/x")).and_then(|t| t.folder).as_deref(), Some("/x"));
@@ -20012,6 +20150,7 @@ mod keys_resume_tests {
             tool: tool.into(),
             input,
             expires_at: 99_999,
+            shown: None,
         };
         // 1. Command dialog (captured on agy 1.5.13), cursor at row 1 or moved.
         let cmd_screen = "\
@@ -20191,6 +20330,7 @@ Allow calling this tool?
                 tool: s.tool.clone(),
                 input: input.clone(),
                 expires_at: 99_999,
+                shown: None,
             };
             agy_approval_step(screen, (s.cols, s.rows), allow, &p)
         };
@@ -20228,6 +20368,7 @@ Allow calling this tool?
             tool: "run_command".into(),
             input: input.clone(),
             expires_at: 99_999,
+            shown: None,
         };
         for cols in [0, 100] {
             let miss = agy_approval_step(&wrapped.screen, (cols, 50), true, &p(&wrapped.input));
@@ -20426,6 +20567,7 @@ Allow calling this tool?
                     ],
                 }],
             },
+            shown: None,
         };
         let single_screen = "\
 Question
@@ -20504,7 +20646,7 @@ Question 1/1: Which color?
                 {"question": "Crust?", "options": ["Thin", "Thick"], "is_multi_select": false},
             ]
         }))
-        .map(|content| api::Dialog { request: "call-b".into(), content })
+        .map(|content| api::Dialog { request: "call-b".into(), content, shown: None, })
         .unwrap();
         let batch_ans = api::DialogAnswer::Answers {
             answers: vec![
@@ -21624,6 +21766,7 @@ mod t1527_remote_awake_tests {
                 device: phone_keys.id(),
                 channel,
                 hand_decision_v1: Some(true),
+                answer_shown_v1: false,
                 push_visible: false,
                 foreground: None,
                 foreground_seen: None,
@@ -21740,6 +21883,7 @@ mod t1527_remote_awake_tests {
                 device: d.control.stored.as_ref().unwrap().grants[0].device,
                 channel: ch2,
                 hand_decision_v1: Some(true),
+                answer_shown_v1: false,
                 push_visible: false,
                 foreground: None,
                 foreground_seen: None,
@@ -21983,6 +22127,7 @@ mod seat_control_tests {
                 device: phone.id(),
                 channel,
                 hand_decision_v1: Some(true),
+                answer_shown_v1: false,
                 push_visible: false,
                 foreground: None,
                 foreground_seen: None,
@@ -25438,7 +25583,7 @@ exit 1
         ));
         assert!(b.d.board.ticket(ticket).unwrap().open_hands[0].responses.is_empty());
         let (Reply::TicketDetail { ticket: detail }, _) =
-            b.d.control_ticket_detail(&paired, &ticket.to_string(), false, false, None)
+            b.d.control_ticket_detail(&paired, &ticket.to_string(), false, false, None, false)
         else {
             panic!("detail")
         };

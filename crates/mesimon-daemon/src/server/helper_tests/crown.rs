@@ -299,7 +299,7 @@ fn question() -> Dialog {
         "options": [{ "label": "a", "description": "" }, { "label": "b", "description": "" }],
     });
     let questions = vec![serde_json::from_value::<Question>(q).unwrap()];
-    Dialog { request: "9".into(), content: DialogContent::Questions { questions } }
+    Dialog { request: "9".into(), content: DialogContent::Questions { questions }, shown: None }
 }
 
 /// Two agents of a ticket at one provider id and one question: each handle
@@ -439,7 +439,11 @@ fn the_setup_stamp_covers_the_helpers() {
 }
 
 fn plan_of(request: &str, markdown: &str) -> Dialog {
-    Dialog { request: request.into(), content: DialogContent::Plan { markdown: markdown.into() } }
+    Dialog {
+        request: request.into(),
+        content: DialogContent::Plan { markdown: markdown.into() },
+        shown: None,
+    }
 }
 
 /// A helper on the worker's ticket, stopped at a plan of `markdown`.

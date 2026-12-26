@@ -1,4 +1,5 @@
 // The bounded host projection and local list preferences, one instance per board.
+import { cardKey } from "./sessions.js";
 import { LEDGER, TIES, claimsHolder, claimsOf, isMoment, ledgerOf, withClaims } from "./cluster.js";
 // A remembered crown carries only this board-owned vocabulary. No pane or
 // ticket text and no clock enter saved storage with the reason.
@@ -425,11 +426,11 @@ export function withTicketDetail(card, detail) {
   const queued = card.queued ?? (card.queue && sameSeat ? detail.queued : undefined);
   if (!base || !seat || !sameSeat || base.state !== seat.state || base.since !== seat.since)
     return { ...card, workspace, queued };
-  const dialog = seat.dialog && (base.dialog_omitted || seat.dialog.request === base.dialog?.request);
+  const dialog = seat.dialog && (base.dialog_omitted || cardKey(seat.dialog) === cardKey(base.dialog));
   const permission = seat.permission && base.permission_omitted;
   return { ...card, workspace, queued, agent: {
     ...base,
-    ...(dialog && { dialog: seat.dialog, dialog_omitted: false, card_answers: seat.card_answers }),
+    ...(dialog && { dialog: seat.dialog, dialog_omitted: false, card_answers: seat.card_answers, text_left: seat.text_left }),
     ...(permission && { permission: seat.permission, permission_omitted: false, permission_refusal: seat.permission_refusal }),
     ...(seat.hands?.length && { hands: seat.hands, hand: seat.hand }),
   } };

@@ -197,7 +197,7 @@ impl Daemon {
         if self.crown_denials.contains_key(&id) {
             return Err(format!("a denial for {who}'s permission is already on its way"));
         }
-        if self.dialog_delivery_pending(id) {
+        if self.answer_claimed(id) {
             return Err(format!("the person's answer to {who}'s permission is already on its way"));
         }
         if self.person_at_pane(&sid) {
@@ -273,20 +273,21 @@ impl Daemon {
         }
     }
 
-    /// Whether a person's answer to `id`'s permission may go: nothing of the
-    /// crown's is on its way, or only a walk that decided nothing, which ends
-    /// here.
-    pub(super) fn crown_denial_yields(&mut self, id: uuid::Uuid) -> bool {
-        match self.crown_denials.get(&id).map(|d| d.step) {
-            None => true,
-            Some(Step::Walking) => {
-                if let Some(denial) = self.crown_denials.remove(&id) {
-                    let why = Some("a_person_answered".into());
-                    self.crown_denial_settled(id, denial, "unknown", why);
-                }
-                true
-            }
-            Some(_) => false,
+    /// Whether the crown's denial on its way to `id` has decided; `None` with
+    /// none on its way. Its deciding key goes in the writer turn that marks
+    /// it, so no answer comes between the two.
+    pub(super) fn crown_denial_decided(&self, id: uuid::Uuid) -> Option<bool> {
+        self.crown_denials.get(&id).map(|d| d.step != Step::Walking)
+    }
+
+    /// A person answers `id`'s permission: a walk that decided nothing ends.
+    pub(super) fn crown_denial_yields(&mut self, id: uuid::Uuid) {
+        if self.crown_denial_decided(id) != Some(false) {
+            return;
+        }
+        if let Some(denial) = self.crown_denials.remove(&id) {
+            let why = Some("a_person_answered".into());
+            self.crown_denial_settled(id, denial, "unknown", why);
         }
     }
 

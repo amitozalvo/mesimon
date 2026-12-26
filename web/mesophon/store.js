@@ -3,7 +3,7 @@
 // requests and the theme attribute. Transport stays in connection.js.
 import { Connection } from "./connection.js";
 import { BoardState, handCount, handCounts, needsYou, newHands, refusedBoardWords, withTicketDetail } from "./board.js";
-import { LATE_STATUS_MS, Sessions, answerBusy, answerWords, nextAnswer, draftPictures, dropPictures, editPrompt, maskedBy, ghostly, receiptTick } from "./sessions.js";
+import { LATE_STATUS_MS, Sessions, answerBusy, answerWords, cardKey, nextAnswer, draftPictures, dropPictures, editPrompt, maskedBy, ghostly, receiptTick } from "./sessions.js";
 import { replacedWords, sendRefused, waitsOnYou } from "./queue.js";
 import { Sent } from "./sent.js";
 import { Mailbox, PushControl, extractSubscriptionKeys, parsePushInfo, randomObjectId, subscriptionDigest } from "./mailbox.js";
@@ -35,8 +35,8 @@ function ticketDetailKey(ticket) {
   const agent = ticket.agent;
   return JSON.stringify([ticket.id, ticket.detail_stamp ?? [
     ticket.column, ticket.workspace, ticket.queued, ticket.queue,
-    agent?.session, agent?.state, agent?.since, agent?.dialog?.request,
-    agent?.dialog_omitted, agent?.permission?.request, agent?.permission_omitted, agent?.hands,
+    agent?.session, agent?.state, agent?.since, cardKey(agent?.dialog),
+    agent?.dialog_omitted, cardKey(agent?.permission), agent?.permission_omitted, agent?.hands,
   ]]);
 }
 // Why a ticket appears in Needs You.
@@ -1322,7 +1322,7 @@ export class Store {
       });
     }
   }
-  // Permission and dialog answers, bound to the exact ticket, session and request.
+  // Permission and dialog answers, bound to the exact ticket, session and card.
   sendInteraction(body, target) {
     const c = this.via(body.ticket);
     if (!this.live || !c.online || !c.features?.includes(body.op) || !target || answerBusy(target))
@@ -1339,7 +1339,7 @@ export class Store {
     const current = this.currentTicket;
     const agent = (current?.id === body.ticket ? current : this.board?.tickets.find((t) => t.id === body.ticket))?.agent;
     target.answer.said = answerWords(agent, body);
-    if (body.response?.answer === "choice") target.answer.pick = { request: body.request, index: body.response.index };
+    if (body.response?.answer === "choice") target.answer.pick = { card: cardKey(body), index: body.response.index };
     this.sync();
     return true;
   }
