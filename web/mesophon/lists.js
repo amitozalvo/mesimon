@@ -392,7 +392,7 @@ function Card({ store, ticket, board, column, drag, onBoard, inbox = false }) {
 
 // A ticket written here that has not landed yet (T-497), dashed; it opens Sent.
 function Ghost({ store, item, column }) {
-  return html`<button data-press="sent" type="button" class="ticket card ghost" data-id=${item.id} data-acts-on=${JSON.stringify(["sent", item.id])} onClick=${() => store.setMode("sent")}>
+  return html`<button data-press="sent" type="button" class="ticket card ghost" data-id=${item.id} data-acts-on=${JSON.stringify(["sent", item.id])} onClick=${() => store.setMode("sent", item.id)}>
     <span class="ticket-meta"><span>New</span><${Tick} state=${tickOf[item.status]} /><span>${item.status === "relay" ? "At the relay" : "In this browser"} · ${clock(item.at)}${column ? ` · → ${item.column}` : ""}</span></span>
     <span class="ticket-title" dir="auto">${item.title}</span>
   </button>`;
@@ -744,22 +744,33 @@ function SentItem({ store, board, item }) {
   </article>`;
 }
 
-// Find (T-1208), a narrow screen's fourth tab: the tickets the words match,
-// or the last few touched while there are none. It lists tickets and
-// Sent's way in (T-1600): the things to do it once held were taken out by
-// the person's decision, and Sent's entry is back, since a narrow screen has
-// no other way to it but a ticket still waiting to land.
-export function FindList({ store, board }) {
+// Find (T-1208, T-2120): the tickets the words match, or the last few touched
+// while there are none. On a phone, "Sent from this phone" lives right under
+// it with Unsend and Edit; tablets keep Sent's own entry button.
+export function FindList({ store, board, phone = false }) {
   const query = board.search.trim();
   const hits = board.found();
-  const unsettled = store.unsettledCount;
+  if (!phone) {
+    const unsettled = store.unsettledCount ?? (store.sent?.unsettled?.(store.active?.pin.board) || 0);
+    return html`
+      ${hits.length > 0 && html`<${Group} label=${query ? "Tickets" : "Recent"} count=${hits.length}>
+        <div class="cards">${hits.map((t) => html`<${Card} key=${t.id} store=${store} ticket=${t} board=${board} column=${true} />`)}</div>
+      </${Group}>`}
+      ${query && !hits.length && html`<p class="empty">No tickets match your search.</p>`}
+      <button id="find-sent" type="button" class="btn btn-quiet find-sent" onClick=${() => store.setMode("sent")}>
+        <${Icon} name="send" size=${16} /><span>Sent</span>${unsettled > 0 && html`<span class="badge badge-quiet" aria-label=${`${unsettled} not landed yet`}>${unsettled}</span>`}</button>
+    `;
+  }
+  const sentCount = store.sentCount ?? (store.sent?.forBoard?.(store.active?.pin.board)?.length || 0);
   return html`
     ${hits.length > 0 && html`<${Group} label=${query ? "Tickets" : "Recent"} count=${hits.length}>
       <div class="cards">${hits.map((t) => html`<${Card} key=${t.id} store=${store} ticket=${t} board=${board} column=${true} />`)}</div>
     </${Group}>`}
     ${query && !hits.length && html`<p class="empty">No tickets match your search.</p>`}
-    <button id="find-sent" type="button" class="btn btn-quiet find-sent" onClick=${() => store.setMode("sent")}>
-      <${Icon} name="send" size=${16} /><span>Sent</span>${unsettled > 0 && html`<span class="badge badge-quiet" aria-label=${`${unsettled} not landed yet`}>${unsettled}</span>`}</button>
+    <section id="find-sent" class="group find-sent-section" aria-labelledby="find-sent-heading">
+      <h3 id="find-sent-heading" class="group-label"><span>Sent from this phone</span>${sentCount > 0 && html`<span class="group-count">${sentCount}</span>`}</h3>
+      <${SentList} store=${store} board=${board} phone=${true} />
+    </section>
   `;
 }
 
@@ -784,21 +795,25 @@ function SentLetter({ store, item }) {
   </section>`;
 }
 
-// Oldest first, the newest by the bar, the way a conversation reads.
-export function SentList({ store, board }) {
-  const letters = store.promptMail.forBoard(store.active?.pin.board);
+// Oldest first, the newest by the bar on wide screens; newest first under
+// Find on phones (T-2120).
+export function SentList({ store, board, phone = false }) {
+  const letters = store.promptMail?.forBoard?.(store.active?.pin.board) || [];
   const items = [...store.sent.forBoard(store.active?.pin.board), ...letters].sort((a, b) => a.at - b.at);
+  if (phone) items.reverse();
   if (!items.length)
-    return html`<div class="sent-empty">
-      <${Shin} size="medium" scale=${4} />
-      <h3>Nothing sent yet</h3>
-      <p>Tickets you write here land on your board, quietly: no agent starts until you start one at your terminal.</p>
-    </div>`;
+    return phone
+      ? html`<p class="sent-empty-phone">Nothing sent yet. Tickets you file here land on your board quietly.</p>`
+      : html`<div class="sent-empty">
+          <${Shin} size="medium" scale=${4} />
+          <h3>Nothing sent yet</h3>
+          <p>Tickets you write here land on your board, quietly: no agent starts until you start one at your terminal.</p>
+        </div>`;
   let day;
   return html`<div class="sent-feed">
     ${items.map((item) => {
       const label = dayOf(item.at);
-      const heading = label !== day && html`<h3 class="sent-day" key=${`day-${label}`}>${label}</h3>`;
+      const heading = !phone && label !== day && html`<h3 class="sent-day" key=${`day-${label}`}>${label}</h3>`;
       day = label;
       if (store.promptMail.get(item.id) === item) return [heading, html`<${SentLetter} key=${item.id} store=${store} item=${item} />`];
       return [heading, html`<${SentItem} key=${item.id} store=${store} board=${board} item=${item} />`];

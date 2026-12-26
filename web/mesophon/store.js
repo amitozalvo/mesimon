@@ -21,7 +21,7 @@ import { Cluster, TIES, cardSessions, claimsOf, groupBoards, isMoment, joinRoste
 import { PromptMail, waitingLetter, trackingLetter } from "./letters.js";
 import { paintBar, wornTheme } from "./themes.js";
 
-const narrow = () => matchMedia("(max-width: 700px)").matches;
+const narrow = () => typeof matchMedia === "function" && matchMedia("(max-width: 700px)").matches;
 // What the page says when phone notifications did not turn on (T-2117), by the
 // relay's outcome or the computer's refusal. `REFUSED` are the relay outcomes
 // that mean it sends nothing for this phone now, whatever was on before; the
@@ -48,7 +48,6 @@ const COMPUTER_FAILED = {
   "could not save notification settings": "Your computer couldn’t save this",
 };
 const OFF_UNCONFIRMED = "Off here, not yet confirmed by the relay";
-
 // Full ticket reads are expensive. Board pushes can arrive far more
 // often than the two-second tick, including on a turn with no words yet.
 const PREVIEW_INTERVAL_MS = 5000;
@@ -753,7 +752,11 @@ export class Store {
     const held = this.boards.get(id);
     let holders = false;
     if (saved?.snapshot && (!held || (held.cached && (saved.savedAt || 0) > (held.receivedAt || 0)))) {
-      const board = held || new BoardState(chosen.selected);
+      const board = held || this.makeBoard(chosen.selected, this.active === chosen);
+      if (this.active === chosen && this.pendingMode) {
+        board.mode = this.pendingMode;
+        this.pendingMode = undefined;
+      }
       holders = board.update(saved.snapshot, { cached: true, at: saved.savedAt });
       this.boards.set(id, board);
       this.settleStops(id, board);
@@ -1021,12 +1024,32 @@ export class Store {
     this.sync();
     this.loadTicketDetail();
   }
-  setMode(mode) {
-    if (!this.board) return;
+  makeBoard(selected, applyPending = true) {
+    const board = new BoardState(selected);
+    if (applyPending && this.pendingMode) {
+      board.mode = this.pendingMode;
+      this.pendingMode = undefined;
+    }
+    return board;
+  }
+  setMode(mode, sentId) {
+    const toSent = narrow() && mode === "sent";
+    const next = toSent ? "find" : mode;
+    const target = sentId || true;
+    if (!this.board) {
+      this.pendingMode = next;
+      if (toSent || sentId) this.scrollToSent = target;
+      this.emit();
+      return;
+    }
+    this.pendingMode = undefined;
     // A phone's search is Find's own (T-1208): its words leave with it, or
     // they would narrow an Inbox that shows no field to clear them in.
-    if (narrow() && this.board.mode === "find" && mode !== "find") this.board.search = "";
-    this.board.mode = mode;
+    // Sent lives under Find on a phone (T-2120): opening Sent clears Find's
+    // search and scrolls to Sent from this phone (and the tapped receipt).
+    if ((narrow() && this.board.mode === "find" && next !== "find") || toSent) this.board.search = "";
+    if (toSent || sentId) this.scrollToSent = target;
+    this.board.mode = next;
     // Wide screens show the board as columns; a card opens the side panel.
     if (!narrow()) this.detailOpen = false;
     this.loadTicketDetail();
@@ -1126,6 +1149,8 @@ export class Store {
       clearAlerts();
       this.live = false;
       this.active = this.board = this.entry = undefined;
+      this.pendingMode = undefined;
+      this.scrollToSent = false;
     }
     const drops = [];
     for (const b of group) {
@@ -3697,7 +3722,7 @@ export class Store {
       // board this page remembered newer than every shelf (T-1634).
       const at = Math.max(...this.cluster.list().map((h) => h.at || 0));
       if (!this.board) {
-        this.board = new BoardState(this.active.selected);
+        this.board = this.makeBoard(this.active.selected);
         this.boards.set(this.active.pin.board, this.board);
       }
       if (this.board.shelved || at > (this.board.receivedAt || 0)) {
@@ -3720,7 +3745,7 @@ export class Store {
         return;
       }
       if (!this.board) {
-        this.board = new BoardState(this.active.selected);
+        this.board = this.makeBoard(this.active.selected);
         this.boards.set(board, this.board);
       }
       this.board.update(shelf, { cached: true, at: item.at, shelved: true });
@@ -4938,6 +4963,8 @@ export class Store {
     this.identity.name = this.deviceName.trim() || "My browser";
     this.stopMail();
     this.active = this.board = this.entry = undefined;
+    this.pendingMode = undefined;
+    this.scrollToSent = false;
     this.live = false;
     clearAlerts();
     this.pairReady = false;
@@ -4960,6 +4987,8 @@ export class Store {
     this.down = false;
     this.refused = undefined;
     this.active = chosen;
+    this.pendingMode = undefined;
+    this.scrollToSent = false;
     this.board = this.boards.get(chosen.pin.board);
     this.entry = undefined;
     this.outputKey = undefined;
@@ -5096,6 +5125,8 @@ export class Store {
     this.reading = this.noteDraft = undefined;
     this.composer = emptyDraft(undefined);
     this.active = this.board = this.entry = this.returnBoard = undefined;
+    this.pendingMode = undefined;
+    this.scrollToSent = false;
     clearAlerts();
     this.stopMail();
     const crypto = new this.Browser();
@@ -5898,12 +5929,18 @@ export class Store {
         revocationSaved = this.save();
       }
       this.board = this.entry = undefined;
+      this.pendingMode = undefined;
+      this.scrollToSent = false;
       this.stopMail();
       clearAlerts();
       this.showPairing();
     }
     if (state === "unpaired") this.codeNotice = message;
-    if (["unpaired", "revoked"].includes(state)) this.pairReady = true;
+    if (["unpaired", "revoked"].includes(state)) {
+      this.pairReady = true;
+      this.pendingMode = undefined;
+      this.scrollToSent = false;
+    }
     this.sync();
     if (revocationSaved) {
       try {
@@ -6104,7 +6141,7 @@ export class Store {
       }
       this.refused = undefined;
       if (!this.board) {
-        this.board = new BoardState(this.active.selected);
+        this.board = this.makeBoard(this.active.selected);
         this.boards.set(here, this.board);
       }
       this.board.update({ ...reply, tickets: this.edits.wear(here, reply.tickets) }, { at });
@@ -8832,6 +8869,8 @@ export class Store {
           this.cluster.stop(this.base);
           this.base.stop();
           this.board = this.active = undefined;
+          this.pendingMode = undefined;
+          this.scrollToSent = false;
           this.showPairing();
         }
       }

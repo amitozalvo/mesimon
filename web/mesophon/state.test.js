@@ -15360,3 +15360,65 @@ test("person-closed exits read Ended in stoppedWhen while crashes keep Crashed",
     Date.now = origNow;
   }
 });
+
+test("phone setMode routes sent into find, clears Find's filter, keeps sayOfSent audible on Find, and clears pendingMode on unpair (T-2120)", async (t) => {
+  const prevMatchMedia = globalThis.matchMedia;
+  const prevDocument = globalThis.document;
+  t.after(() => {
+    globalThis.matchMedia = prevMatchMedia;
+    globalThis.document = prevDocument;
+  });
+  let isPhone = true;
+  globalThis.document = { hidden: false, documentElement: { dataset: {} }, getElementById: () => ({ replaceChildren() {} }) };
+  globalThis.matchMedia = (q) => ({ matches: q === "(max-width: 700px)" ? isPhone : false });
+
+  const store = new Store(null);
+  t.after(() => clearTimeout(store.calmTimer));
+  for (const method of ["emit", "loadTicketDetail"]) t.mock.method(store, method, () => {});
+  const toasts = [];
+  t.mock.method(store, "say", (text) => toasts.push(text));
+  store.board = new BoardState();
+  store.board.update({ title: "mesimon", columns: ["TODO"], tickets: [] });
+
+  // Phone: Find holds a search string; opening Sent maps to Find, clears the filter, and marks scrollToSent (with optional receipt id).
+  store.setMode("find");
+  store.setSearch("stale-filter");
+  assert.equal(store.board.mode, "find");
+  assert.equal(store.board.search, "stale-filter");
+  store.setMode("sent", "sent-7");
+  assert.equal(store.board.mode, "find");
+  assert.equal(store.board.search, "");
+  assert.equal(store.scrollToSent, "sent-7");
+
+  // Phone: Sent sits below Recent on Find, so sayOfSent still announces there as on Inbox/Board.
+  store.sayOfSent("Landed while on Find");
+  assert.deepEqual(toasts, ["Landed while on Find"]);
+  store.setMode("agents");
+  store.sayOfSent("Landed while on Inbox");
+  assert.deepEqual(toasts, ["Landed while on Find", "Landed while on Inbox"]);
+
+  // A tab tapped while the board snapshot is still loading applies once the board arrives, and clears on unpair.
+  store.board = undefined;
+  store.setMode("board");
+  assert.equal(store.pendingMode, "board");
+  store.board = store.makeBoard();
+  assert.equal(store.board.mode, "board");
+  assert.equal(store.pendingMode, undefined);
+
+  store.board = undefined;
+  store.setMode("sent", "sent-9");
+  assert.equal(store.pendingMode, "find");
+  assert.equal(store.scrollToSent, "sent-9");
+  await store.onState("unpaired", "Unpaired");
+  assert.equal(store.pendingMode, undefined);
+  assert.equal(store.scrollToSent, false);
+
+  // Wide screens keep standalone sent mode unchanged and silence sayOfSent on it.
+  isPhone = false;
+  store.board = store.makeBoard();
+  store.setMode("sent");
+  assert.equal(store.board.mode, "sent");
+  assert.equal(store.scrollToSent, false);
+  store.sayOfSent("Quiet on wide Sent");
+  assert.deepEqual(toasts, ["Landed while on Find", "Landed while on Inbox"]);
+});

@@ -1080,13 +1080,13 @@ function noisePng(width, height) {
   ]);
 }
 
-// A view by its button: the one on screen, else the sidebar's own. Sent
-// has no way in on a narrow screen (T-1208), so the suite reaches it through
-// the sidebar's button, which such a screen does not draw.
+// A view by its button: the one on screen, else the sidebar's own. Sent has
+// no tab on a narrow screen (T-1208, T-2120: under Find on a phone, a link in
+// Find on a tablet), so the suite reaches it through the sidebar's button,
+// which such a screen does not draw.
 async function pressMode(page, name) {
-  // The mode buttons are drawn before the board is back, and a press then
-  // does nothing (`setMode` needs a board): after a reload, wait for it. The
-  // Board button's count is drawn only once there is one.
+  // After a reload, wait for the snapshot before switching views so callers
+  // inspect a populated board; the Board button's count marks its arrival.
   await until(page, () => !!document.querySelector('.side-nav button[data-mode="board"] .count'));
   const press = page.locator(`button[data-mode="${name}"]`).locator("visible=true");
   if (await press.count()) return press.click();
@@ -1268,10 +1268,16 @@ async function hostAway(page) {
 async function ticketFlow(browser, engineName, size, viewport) {
   const context = await browser.newContext({ viewport, colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block" });
   await context.addInitScript(fixture);
+  await context.route("**/app.js", async (route) => {
+    const response = await route.fetch();
+    const body = (await response.text()).replace("setInterval(() => store.tick()", "window.fixture.store = store;\nsetInterval(() => store.tick()");
+    await route.fulfill({ response, body });
+  });
   const { page, errors } = await fixturePage(context);
   const sheet = page.locator("#new-ticket-sheet");
   const mode = (name) => pressMode(page, name);
   const openSheet = () => page.locator(size === "desktop" ? "#new-ticket" : "#new-ticket-fab").click();
+  const openFromSent = () => page.locator(size === "phone" ? "#new-ticket-fab" : "#quick-more").click();
   const connected = () =>
     until(page, () => document.querySelector("#connection").textContent === "Connected");
   const status = (name) => page.locator(`.sent-item[data-status="${name}"]`);
@@ -1287,6 +1293,14 @@ async function ticketFlow(browser, engineName, size, viewport) {
       document.querySelector(`.theme-tile[data-theme-id="${name}"]`).click();
     }, name);
   const quick = async (title) => {
+    if (size === "phone") {
+      await openSheet();
+      await sheet.waitFor({ state: "visible" });
+      await page.locator("#new-title").fill(title);
+      await page.locator("#send-ticket").click();
+      await sheet.waitFor({ state: "hidden" });
+      return;
+    }
     await page.locator("#quick-title").fill(title);
     await page.locator("#quick-send").click();
   };
@@ -1429,12 +1443,24 @@ async function ticketFlow(browser, engineName, size, viewport) {
       fixture.update();
     });
     await landedCard.waitFor();
-    await page.locator("#quick-column").selectOption("IN PROGRESS");
-    await page.locator("#quick-title").fill("Quick one");
-    await page.locator("#quick-title").press("Enter");
-    await count("landed", 2);
-    assert.equal(await page.evaluate(() => fixture.deposits.at(-1).column), "IN PROGRESS");
-    assert.equal(await page.locator("#quick-title").inputValue(), "");
+    if (size === "phone") {
+      await openSheet();
+      await sheet.waitFor({ state: "visible" });
+      await sheet.getByRole("radio", { name: "IN PROGRESS", exact: true }).check();
+      await page.locator("#new-title").fill("Quick one");
+      await page.locator("#send-ticket").click();
+      await sheet.waitFor({ state: "hidden" });
+      await until(page, () => /Landed as T-\d+ in IN PROGRESS/.test(document.querySelector("#toast")?.textContent || ""));
+      await count("landed", 2);
+      assert.equal(await page.evaluate(() => fixture.deposits.at(-1).column), "IN PROGRESS");
+    } else {
+      await page.locator("#quick-column").selectOption("IN PROGRESS");
+      await page.locator("#quick-title").fill("Quick one");
+      await page.locator("#quick-title").press("Enter");
+      await count("landed", 2);
+      assert.equal(await page.evaluate(() => fixture.deposits.at(-1).column), "IN PROGRESS");
+      assert.equal(await page.locator("#quick-title").inputValue(), "");
+    }
 
     // The terminal away: a ticket still goes, sealed, and waits at the relay
     // with one tick, where it can be taken back or edited.
@@ -1456,7 +1482,7 @@ async function ticketFlow(browser, engineName, size, viewport) {
     // to a screen reader; the pill alone draws how the link stands (T-1656).
     assert.deepEqual(strip, ["Computer away · waiting for mesimon|sr-only"]);
     assert.notEqual(await page.locator("#link-pill .pill-word").textContent(), "Live");
-    await page.locator("#quick-more").click();
+    await openFromSent();
     await sheet.waitFor({ state: "visible" });
     assert.match(await sheet.locator(".compose-dest").textContent(), /waits at the relay/);
     await page.locator("#new-title").fill("Written while away");
@@ -1496,13 +1522,60 @@ async function ticketFlow(browser, engineName, size, viewport) {
     if (size === "phone") await page.locator('.column-tab[data-column="IN PROGRESS"]').click();
     assert.equal(await page.locator(".ticket.card.ghost").count(), 2);
     await shot("board-ghosts");
-    // A ghost is a narrow screen's one way into Sent (T-1208), where its
-    // ticket is taken back or edited; no tab is the open one over it.
+    // A ghost opens Sent on a tablet (no tab pressed) and Find's Sent section
+    // on a phone (T-2120), where its ticket is taken back or edited — even
+    // with 8+ earlier receipts before it.
     if (size !== "desktop") {
-      await page.locator(".ticket.card.ghost").first().click();
+      await page.evaluate(() => {
+        const s = fixture.store;
+        const baseAt = Date.now() - 1_000_000;
+        for (let i = 1; i <= 8; i++) {
+          const item = s.sent.add("board-a", { title: `History ${i}`, description: "", column: "TODO", tags: [] }, baseAt + i * 10_000);
+          s.sent.reply(item, { result: "created", key: `T-10${i}`, ticket: `hist-${i}`, column: "TODO" });
+        }
+        s.persistSent("board-a");
+        s.emit();
+      });
+      const ghost = page.locator(".ticket.card.ghost").first();
+      const tappedId = await ghost.getAttribute("data-id");
+      await ghost.click();
       await count("relay", 2);
-      assert.equal(await page.locator("#list-title").textContent(), "Sent");
-      assert.equal(await page.locator('#modes .mode[aria-pressed="true"]').count(), 0);
+      const viewCheck = await page.evaluate((id) => {
+        const list = document.querySelector("#tickets").getBoundingClientRect();
+        const item = [...document.querySelectorAll(".sent-item")].find((el) => el.dataset.id === id);
+        const box = item.getBoundingClientRect();
+        const unsend = item.querySelector('[data-press="unsend"]').getBoundingClientRect();
+        const labels = [...document.querySelectorAll(".sent-item")].map((el) => el.getAttribute("aria-label") || "");
+        return {
+          first: labels[0],
+          last: labels.at(-1),
+          focused: document.activeElement === item,
+          itemInView: box.top >= list.top - 1 && box.bottom <= list.bottom + 1,
+          unsendInView: unsend.top >= list.top - 1 && unsend.bottom <= list.bottom + 1 && unsend.bottom <= innerHeight,
+        };
+      }, tappedId);
+      assert(viewCheck.itemInView, `tapped ghost receipt is inside #tickets viewport: ${JSON.stringify(viewCheck)}`);
+      assert(viewCheck.unsendInView, `tapped ghost Unsend button is inside #tickets viewport: ${JSON.stringify(viewCheck)}`);
+      assert.equal(viewCheck.focused, true, "tapped ghost receipt receives focus");
+      if (size === "phone") {
+        assert.equal(await page.locator("#list-title").textContent(), "Find");
+        assert.deepEqual(
+          await page.locator('#modes .mode[aria-pressed="true"]').evaluateAll((all) => all.map((n) => n.dataset.mode)),
+          ["find"],
+        );
+        assert(await page.locator("section#find-sent").isVisible());
+        assert.match(viewCheck.first, /^Edited while away,/, "phone Sent renders newest-first");
+        assert.match(viewCheck.last, /^History 1,/, "oldest history sits at the bottom on phone");
+      } else {
+        assert.equal(await page.locator("#list-title").textContent(), "Sent");
+        assert.equal(await page.locator('#modes .mode[aria-pressed="true"]').count(), 0);
+      }
+      await page.evaluate(() => {
+        const s = fixture.store;
+        s.sent.items = s.sent.items.filter((i) => !/^History \d+$/.test(i.title));
+        s.persistSent("board-a");
+        s.emit();
+      });
       await mode("board");
     }
     // A receipt the relay forges does not count: only the host's seal does.
@@ -1539,7 +1612,7 @@ async function ticketFlow(browser, engineName, size, viewport) {
       for (const socket of fixture.sockets) socket.close();
     });
     await until(page, () => document.querySelector("#shell").dataset.link === "nonet");
-    await page.locator("#quick-more").click();
+    await openFromSent();
     await sheet.waitFor({ state: "visible" });
     assert.match(await sheet.locator(".compose-dest").textContent(), /stays in this browser/);
     await page.locator("#new-title").fill("Written with no signal");
@@ -1572,7 +1645,7 @@ async function ticketFlow(browser, engineName, size, viewport) {
       for (const socket of fixture.sockets) socket.close();
     });
     await until(page, () => document.querySelector("#shell").dataset.link === "relay");
-    await page.locator("#quick-more").click();
+    await openFromSent();
     await sheet.waitFor({ state: "visible" });
     assert.match(await sheet.locator(".compose-dest").textContent(), /relay is out of reach/);
     await page.locator("#new-title").fill("Written with the relay away");
@@ -1608,6 +1681,9 @@ async function ticketFlow(browser, engineName, size, viewport) {
       fixture.mailRefusal = "capacity";
     });
     await quick("Refused one");
+    if (size === "phone") {
+      await until(page, () => /Not sent:.*too many tickets/.test(document.querySelector("#toast")?.textContent || ""));
+    }
     await count("rejected", 1);
     assert.match(await status("rejected").textContent(), /too many tickets are waiting at the relay/);
     await page.evaluate(() => {
@@ -1623,8 +1699,7 @@ async function ticketFlow(browser, engineName, size, viewport) {
     await until(page, () => /Copied|Could not copy/.test(document.querySelector("#toast")?.textContent || ""));
     if (size === "phone") {
       await mode("find");
-      await page.locator("#find-sent").click();
-      await page.locator(".sent-feed").waitFor();
+      await page.locator("#find-sent .sent-feed").waitFor();
     } else await mode("sent");
     await status("rejected").getByRole("button", { name: "Edit and send again" }).click();
     await sheet.waitFor({ state: "visible" });
@@ -1672,7 +1747,7 @@ async function ticketFlow(browser, engineName, size, viewport) {
     });
     // Away, the older host keeps nothing for later: the sheet says so.
     await hostAway(page);
-    await page.locator("#quick-more").click();
+    await openFromSent();
     await sheet.waitFor({ state: "visible" });
     assert.match(await sheet.locator(".compose-dest").textContent(), /kept no tickets for later/);
     await page.locator("#new-title").fill("Nowhere to go");
@@ -1688,7 +1763,7 @@ async function ticketFlow(browser, engineName, size, viewport) {
     if (size === "phone") {
       // A keyboard-sized viewport keeps the sheet's Send reachable.
       await page.setViewportSize({ width: 390, height: 500 });
-      await page.locator("#quick-more").click();
+      await openFromSent();
       await sheet.waitFor({ state: "visible" });
       const send = await sheet.locator(".compose-send-top").boundingBox();
       assert(send.y >= 0 && send.y + send.height <= 500);
@@ -3470,21 +3545,17 @@ async function tagInkFlow(browser, engineName, size, viewport) {
       fixture.tickets.find((t) => t.id === "mailed-1").tags = [{ group: 1, name: "BUG", tint: 0 }, { group: 2, name: "QUESTION", tint: 9 }];
       fixture.update();
     });
-    if (phone) {
-      await mode("find");
-      await page.locator("#find-sent").click();
-    } else await mode("sent");
+    if (phone) await mode("find");
+    else await mode("sent");
     const landed = page.locator('.sent-item[data-where="board"] .ticket.card[data-id="mailed-1"]');
     await landed.click();
     await back();
-    if (phone && !(await page.locator(".sent-feed").isVisible())) {
-      await mode("find");
-      await page.locator("#find-sent").click();
-    }
+    if (phone && !(await page.locator(".sent-feed").isVisible())) await mode("find");
     await page.mouse.move(0, 0);
     await page.locator('.sent-item .ticket.card[data-id="mailed-1"][aria-pressed="true"]').waitFor();
     const sentCard = await check('.sent-item .ticket.card[data-id="mailed-1"]', "a selected Sent card after Back", 2);
-    assert(sentCard.fell > 0, "a selected Sent card is --s3: Nord's tints take --ink there");
+    if (phone) assert.equal(sentCard.fell, 0, "phone Sent under Find stays on --s1, where every tint clears AA");
+    else assert(sentCard.fell > 0, "a selected Sent card is --s3: Nord's tints take --ink there");
     await page.evaluate(() => { fixture.tickets = fixture.tickets.filter((t) => t.id !== "mailed-1"); fixture.update(); });
     await page.locator('.sent-item[data-where="gone"] .sent-bubble').waitFor();
     await check('.sent-item[data-where="gone"] .sent-meta', "a Sent bubble", 2);
@@ -4334,7 +4405,7 @@ async function restartFlow(browser, engineName, size, viewport) {
     await pairPage(page);
     await page.locator('.ticket[data-id="ticket-0"]').first().waitFor();
     if (size === "desktop") await dismissBoardBackdrop(page);
-    await page.locator("#settings-mode:visible, #settings:visible").first().click();
+    await page.locator("#settings-mode:visible, #settings:visible, #board-header #link-pill:visible").first().click();
     const row = page.locator("#terminal-restart");
     await row.scrollIntoViewIfNeeded();
     assert.match(await row.textContent(), /A new mesimon is on your computer.*Running 0\.1\.0-beta\.31.*Restart/);
@@ -8159,7 +8230,10 @@ async function mailPromptFlow(browser, engineName, size, viewport) {
     await view("sent");
     const uncertain = page.locator(".sent-feed .bubble-row").filter({ hasText: "Keep through restart" });
     await uncertain.getByText(/could not confirm/).waitFor();
-    assert.equal(await page.locator("#count").textContent(), "1 sent");
+    assert.equal(
+      await page.locator(size === "phone" ? "#find-sent-heading .group-count" : "#count").textContent(),
+      size === "phone" ? "1" : "1 sent",
+    );
     assert.doesNotMatch(await uncertain.textContent(), /not sent/i);
     assert.equal(await page.evaluate(() => fixture.deposits.length), 0);
     await shot("letter-unknown");
@@ -9740,6 +9814,25 @@ async function keyboardFlow(browser, engineName, size, viewport) {
     await pairPage(page);
     await page.locator('.ticket[data-id="ticket-0"]').waitFor();
     assert.deepEqual(await body(), { top: 0, height: viewport.height });
+    if (size === "phone") {
+      // Pinch-zoom shrinks visualViewport without focusing a field (T-2120):
+      // data-keyboard="up" clears --safe-bottom, while the tab pill and + stay visible.
+      await page.evaluate(() => window.visualViewport.keyboard(true));
+      assert.equal(await page.evaluate(() => document.documentElement.dataset.keyboard), "up");
+      assert(await page.locator("#modes .mode-pill").isVisible(), "pinch-zoom keeps the tab pill visible");
+      assert(await page.locator("#modes #new-ticket-fab").isVisible(), "pinch-zoom keeps + visible");
+      await page.evaluate(() => window.visualViewport.keyboard(false));
+      await page.locator("#find-mode").click();
+      await page.locator("#search").waitFor();
+      await page.evaluate(() => window.visualViewport.keyboard(true));
+      assert(await page.locator("#modes .mode-pill").isVisible(), "Find pinch-zoom without focus keeps #modes");
+      await page.locator("#search").focus();
+      assert(await page.locator("#modes").isHidden(), "focusing Find search with keyboard up hides #modes");
+      await page.locator("#search").evaluate((el) => el.blur());
+      await page.evaluate(() => window.visualViewport.keyboard(false));
+      await page.locator("#agents-mode").click();
+      await page.locator('.ticket[data-id="ticket-0"]').waitFor();
+    }
     await page.locator('.ticket[data-id="ticket-0"]').click();
     await page.locator("#prompt").waitFor();
     await page.locator("#prompt").focus();
@@ -9800,12 +9893,19 @@ async function tabsFlow(browser, engineName, size, viewport) {
         return [r.x, r.y, r.width, r.height].map((v) => Math.round(v * 10) / 10);
       };
       const modes = document.querySelector("#modes");
+      const pillHost = modes.querySelector(".mode-pill");
       return {
-        ground: rgb(getComputedStyle(modes).backgroundColor),
+        ground: rgb(getComputedStyle(pillHost || modes).backgroundColor),
+        floating: !!pillHost,
+        fab: (() => {
+          const f = modes.querySelector("#new-ticket-fab");
+          return f ? { box: box(f), radius: getComputedStyle(f).borderRadius } : null;
+        })(),
+        settingsCount: modes.querySelectorAll("#settings-mode").length,
         // A label's own width follows its weight, centred in its tab; its
         // height and line do not.
         boxes: [
-          ...[modes, ...modes.querySelectorAll(".mode, .mode > .icon, .mode > .badge")].map(box),
+          ...[modes, ...(pillHost ? [pillHost] : []), ...modes.querySelectorAll(".mode, .mode > .icon, .mode > .badge, #new-ticket-fab")].map(box),
           ...[...modes.querySelectorAll(".mode > span:not(.badge)")].map((n) => box(n).filter((_, i) => i % 2)),
         ],
         tabs: [...modes.querySelectorAll(".mode")].map((n) => {
@@ -9814,6 +9914,7 @@ async function tabsFlow(browser, engineName, size, viewport) {
           return {
             mode: n.dataset.mode,
             pressed: n.getAttribute("aria-pressed") === "true",
+            tabFill: rgb(getComputedStyle(n).backgroundColor),
             ink: rgb(getComputedStyle(label).color),
             weight: Number(getComputedStyle(label).fontWeight),
             stroke: rgb(getComputedStyle(icon).color),
@@ -9849,20 +9950,34 @@ async function tabsFlow(browser, engineName, size, viewport) {
         const open = drawn.tabs.filter((t) => t.pressed);
         assert.deepEqual(open.map((t) => t.mode), [mode]);
         const [on] = open;
-        for (const off of drawn.tabs.filter((t) => !t.pressed)) {
-          measured.push(`${name} ${mode}: label ${contrast(on.ink, off.ink).toFixed(2)}:1 apart, weight ${on.weight} to ${off.weight}`);
-          assert(on.weight - off.weight >= 100, `${name}, ${mode} open: its label is heavier than ${off.mode}'s (${on.weight} to ${off.weight})`);
-          assert(contrast(on.ink, drawn.ground) > contrast(off.ink, drawn.ground), `${name}, ${mode} open: its label reads stronger than ${off.mode}'s`);
-          assert(!off.pill || off.pill.a === 0, `${name}, ${mode} open: ${off.mode}'s icon has no pill (${JSON.stringify(off.pill)})`);
+        if (size === "phone") {
+          assert(drawn.floating, "phone renders floating .mode-pill");
+          assert.equal(drawn.settingsCount, 0, "Settings leaves the phone bottom bar");
+          assert.deepEqual(drawn.tabs.map((t) => t.mode), ["agents", "board", "find"]);
+          assert(drawn.fab && drawn.fab.box[2] === 54 && drawn.fab.box[3] === 54 && drawn.fab.radius === "50%", "round 54x54 New ticket button beside the pill");
+          assert(on.tabFill && on.tabFill.a === 1, `${name}, ${mode} open: active phone tab has a filled capsule`);
+          for (const off of drawn.tabs.filter((t) => !t.pressed)) {
+            assert(!off.tabFill || off.tabFill.a === 0, `${name}, ${mode} open: ${off.mode} tab has no capsule fill`);
+            assert(on.weight - off.weight >= 100, `${name}, ${mode} open: its label is heavier than ${off.mode}'s (${on.weight} to ${off.weight})`);
+            assert(contrast(on.ink, on.tabFill) >= 4.5, `${name}, ${mode} open: active label clears 4.5:1 on its capsule`);
+            assert(contrast(on.stroke, on.tabFill) >= 4.5, `${name}, ${mode} open: active icon clears 4.5:1 on its capsule`);
+          }
+        } else {
+          for (const off of drawn.tabs.filter((t) => !t.pressed)) {
+            measured.push(`${name} ${mode}: label ${contrast(on.ink, off.ink).toFixed(2)}:1 apart, weight ${on.weight} to ${off.weight}`);
+            assert(on.weight - off.weight >= 100, `${name}, ${mode} open: its label is heavier than ${off.mode}'s (${on.weight} to ${off.weight})`);
+            assert(contrast(on.ink, drawn.ground) > contrast(off.ink, drawn.ground), `${name}, ${mode} open: its label reads stronger than ${off.mode}'s`);
+            assert(!off.pill || off.pill.a === 0, `${name}, ${mode} open: ${off.mode}'s icon has no pill (${JSON.stringify(off.pill)})`);
+          }
+          // The pill stands off the bar as a control's edge must (3:1), and
+          // the icon off the pill.
+          assert(on.pill && on.pill.a === 1, `${name}, ${mode} open: its icon has a filled pill (${JSON.stringify(on.pill)})`);
+          const pill = contrast(on.pill, drawn.ground);
+          const stroke = contrast(on.stroke, on.pill);
+          measured.push(`${name} ${mode}: pill ${pill.toFixed(2)}:1 on the bar, icon ${stroke.toFixed(2)}:1 on the pill`);
+          assert(pill >= 3, `${name}, ${mode} open: the pill against the bar is ${pill.toFixed(2)}:1`);
+          assert(stroke >= 3, `${name}, ${mode} open: the icon against its pill is ${stroke.toFixed(2)}:1`);
         }
-        // The pill stands off the bar as a control's edge must (3:1), and
-        // the icon off the pill.
-        assert(on.pill && on.pill.a === 1, `${name}, ${mode} open: its icon has a filled pill (${JSON.stringify(on.pill)})`);
-        const pill = contrast(on.pill, drawn.ground);
-        const stroke = contrast(on.stroke, on.pill);
-        measured.push(`${name} ${mode}: pill ${pill.toFixed(2)}:1 on the bar, icon ${stroke.toFixed(2)}:1 on the pill`);
-        assert(pill >= 3, `${name}, ${mode} open: the pill against the bar is ${pill.toFixed(2)}:1`);
-        assert(stroke >= 3, `${name}, ${mode} open: the icon against its pill is ${stroke.toFixed(2)}:1`);
         if (boxes) assert.deepEqual(drawn.boxes, boxes, `${name}: choosing ${mode} moved or resized nothing in the bar`);
         boxes = drawn.boxes;
       }
@@ -10077,7 +10192,7 @@ async function resumedOn(browser, engineName) {
     await page.waitForTimeout(150);
   };
   const settings = async () => {
-    await page.locator("#settings-mode:visible, #settings:visible").first().click();
+    await page.locator("#settings-mode:visible, #settings:visible, #board-header #link-pill:visible").first().click();
     await page.locator("#build").scrollIntoViewIfNeeded();
   };
   const value = () => page.locator("#build .set-value").textContent().then((t) => t.trim());
@@ -10572,8 +10687,8 @@ async function tapWalk(browser, engine, size, viewport) {
       assert.deepEqual((await writes()).at(-1), ["A","deny"]);
       if (phone) {
         await pressMode(page, "find");
-        await page.locator("#find-sent").click();
-        assert.equal(await page.locator("#shell").getAttribute("data-mode"), "sent");
+        assert(await page.locator("section#find-sent").isVisible());
+        assert.equal(await page.locator("#shell").getAttribute("data-mode"), "find");
       }
     });
     await check("Inbox approval closes Chat", async () => {
@@ -11324,12 +11439,23 @@ async function tapWalk(browser, engine, size, viewport) {
     await check("stuck Dismiss repeat preserves Second and works after 500 ms", async () => {
       await page.setViewportSize({ width: 393, height: 851 });
       await page.evaluate(() => { fixture.mailRefusal = "capacity"; });
+      const fileRejected = async (title) => {
+        if (phone) {
+          await page.locator("#new-ticket-fab").click();
+          await page.locator("#new-ticket-sheet").waitFor({ state: "visible" });
+          await page.locator("#new-title").fill(title);
+          await page.locator("#send-ticket").click();
+          await page.locator("#new-ticket-sheet").waitFor({ state: "hidden" });
+        } else {
+          await page.locator("#quick-title").fill(title);
+          await page.locator("#quick-send").click();
+        }
+        await page.locator('.sent-item[data-status="rejected"]').filter({ hasText: title }).waitFor();
+      };
       try {
         await pressMode(page, "sent");
         for (const title of ["First", "Second"]) {
-          await page.locator("#quick-title").fill(title);
-          await page.locator("#quick-send").click();
-          await page.locator('.sent-item[data-status="rejected"]').filter({ hasText: title }).waitFor();
+          await fileRejected(title);
         }
         await pressMode(page, "agents");
         const first = page.locator(".stuck").filter({ hasText: "First" }).locator(".stuck-dismiss");
@@ -11354,9 +11480,7 @@ async function tapWalk(browser, engine, size, viewport) {
         // Also verify Second survives across a page reload after the 130 ms repeat.
         await pressMode(page, "sent");
         for (const title of ["KeepA", "KeepB"]) {
-          await page.locator("#quick-title").fill(title);
-          await page.locator("#quick-send").click();
-          await page.locator('.sent-item[data-status="rejected"]').filter({ hasText: title }).waitFor();
+          await fileRejected(title);
         }
         await pressMode(page, "agents");
         const keepA = page.locator(".stuck").filter({ hasText: "KeepA" }).locator(".stuck-dismiss");
@@ -11407,9 +11531,9 @@ async function tapWalk(browser, engine, size, viewport) {
       await pressMode(page, "sent");
       await page.evaluate(() => {
         const s = fixture.store;
-        for (const title of ["Unsend top", "Edit shifted"]) {
-          s.sent.add("board-a", { title, description: "Body " + title, column: "TODO", tags: [] }, Date.now(), { id: "env-" + title });
-        }
+        const now = Date.now();
+        s.sent.add("board-a", { title: "Edit shifted", description: "Body Edit shifted", column: "TODO", tags: [] }, now - 1000, { id: "env-Edit shifted" });
+        s.sent.add("board-a", { title: "Unsend top", description: "Body Unsend top", column: "TODO", tags: [] }, now, { id: "env-Unsend top" });
         s.persistSent("board-a");
         s.emit();
       });
@@ -11757,12 +11881,23 @@ async function tapWalk(browser, engine, size, viewport) {
       // board 45 ms later with a Bash request whose Approve once lands there, the repeat 65 ms after that.
       await page.evaluate(() => { fixture.tickets = []; fixture.update(); fixture.mailRefusal = "capacity"; });
       await saved("");
+      const fileRejected = async (title) => {
+        if (phone) {
+          await page.locator("#new-ticket-fab").click();
+          await page.locator("#new-ticket-sheet").waitFor({ state: "visible" });
+          await page.locator("#new-title").fill(title);
+          await page.locator("#send-ticket").click();
+          await page.locator("#new-ticket-sheet").waitFor({ state: "hidden" });
+        } else {
+          await page.locator("#quick-title").fill(title);
+          await page.locator("#quick-send").click();
+        }
+        await page.locator('.sent-item[data-status="rejected"]').filter({ hasText: title }).waitFor();
+      };
       try {
         await pressMode(page, "sent");
         for (const title of ["First", "Second"]) {
-          await page.locator("#quick-title").fill(title);
-          await page.locator("#quick-send").click();
-          await page.locator('.sent-item[data-status="rejected"]').filter({ hasText: title }).waitFor();
+          await fileRejected(title);
         }
         await pressMode(page, "agents");
         await page.locator(".stuck").filter({ hasText: "Second" }).waitFor();
@@ -12750,11 +12885,12 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
       assert.equal(await page.locator("#search").count(), 0, "no field over a phone's Inbox");
       await mode("find");
       assert.equal(await page.locator("#list-title").textContent(), "Find");
-      // Find lists tickets and Sent's way in (T-1600, the person's
-      // decision overturning T-1208's): no other things to do.
-      assert.equal(await page.locator(".find-do, #find-new, #find-theme").count(), 0);
-      assert.equal(await page.locator("#find-sent").count(), 1, "Sent's way in, from Find");
-      assert.equal(await page.locator('button[data-mode="sent"]').locator("visible=true").count(), 0, "Sent has no tab on a phone, only its entry in Find");
+      // Find lists tickets and "Sent from this phone" right under them (T-2120),
+      // while Settings leaves the phone bottom bar for the header chip.
+      assert.equal(await page.locator(".find-do, #find-new, #find-theme, #settings-mode").count(), 0);
+      assert.equal(await page.locator("section#find-sent").count(), 1, "Sent from this phone lives under Find");
+      assert.match(await page.locator("#find-sent-heading").textContent(), /^Sent from this phone/);
+      assert.equal(await page.locator('button[data-mode="sent"]').locator("visible=true").count(), 0, "Sent has no tab on a phone");
       assert(await page.locator(".ticket").count() > 0, "the last few touched, before any words");
     }
     await page.locator("#search").fill("nothing-matches");
@@ -12966,7 +13102,21 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
         await auditPhone("Inbox", w, h);
         await mode("board");
         await auditPhone("Board", w, h);
+        await mode("find");
+        await auditPhone("Find", w, h);
       }
+      // RTL check on the phone floating tab pill and round + button at 320 px (T-2120).
+      await page.setViewportSize({ width: 320, height: 568 });
+      const rtlNav = await page.evaluate(() => {
+        document.documentElement.dir = "rtl";
+        const pill = document.querySelector("#modes .mode-pill").getBoundingClientRect();
+        const fab = document.querySelector("#modes #new-ticket-fab").getBoundingClientRect();
+        const tabs = [...document.querySelectorAll("#modes .mode")].map((n) => n.getBoundingClientRect().left);
+        const scrollWidth = document.documentElement.scrollWidth;
+        document.documentElement.removeAttribute("dir");
+        return { pillLeft: pill.left, fabRight: fab.right, tabsRtl: tabs[0] > tabs[1] && tabs[1] > tabs[2], scrollWidth };
+      });
+      assert(rtlNav.tabsRtl && rtlNav.fabRight <= rtlNav.pillLeft && rtlNav.scrollWidth <= 320, `RTL bottom pill reads right at 320: ${JSON.stringify(rtlNav)}`);
       await mode("agents");
       await select(2);
       for (const [w, h] of [[viewport.width, viewport.height], [393, 851], [320, 568]]) {
@@ -19884,7 +20034,7 @@ async function buildStampWalk(context, size) {
   let loads = 0;
   page.on("load", () => loads++);
   const settings = async () => {
-    await page.locator("#settings-mode:visible, #settings:visible").first().click();
+    await page.locator("#settings-mode:visible, #settings:visible, #board-header #link-pill:visible").first().click();
     await page.locator("#build").scrollIntoViewIfNeeded();
   };
   const value = () => page.locator("#build .set-value").textContent().then((t) => t.trim());
@@ -21581,7 +21731,7 @@ async function pushFlow(browser, engineName, size, viewport) {
 
   const openSettings = async (page) => {
     if (size === "phone") {
-      await page.locator("#settings-mode").click();
+      await page.locator("#board-header #link-pill").click();
     } else if (size === "desktop") {
       await page.locator("#settings").click();
     } else {

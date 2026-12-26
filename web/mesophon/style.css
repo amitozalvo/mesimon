@@ -8371,7 +8371,259 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
 /* ---- end slice 10 --------------------------------------------------------- */
 
 /* ==== T-1890 slice 11: Phone: tab pill, round New ticket, Sent under Find == */
-
+@media (max-width: 700px) {
+  #shell #tickets {
+    padding-bottom: 20px;
+  }
+  #modes {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    padding: 4px 12px max(8px, var(--safe-bottom));
+    border-top: 0;
+    background: transparent;
+  }
+  :root[data-keyboard="up"]:has(#work-list :is(input:not([type="checkbox"]):not([type="radio"]):not([type="file"]), textarea):focus) #modes {
+    display: none;
+  }
+  #modes .mode-pill {
+    flex: 0 1 264px;
+    min-width: 0;
+    display: flex;
+    gap: 2px;
+    padding: 4px;
+    border-radius: 27px;
+    background: var(--s1);
+    box-shadow: 0 0 0 1px var(--line), 0 8px 24px rgba(0, 0, 0, 0.18);
+  }
+  #modes .mode {
+    flex: 1 1 0;
+    min-width: 44px;
+    min-height: 46px;
+    padding: 4px 0 3px;
+    gap: 2px;
+    border-radius: 23px;
+    background: transparent;
+    color: var(--ink2);
+    font-size: 0.78125rem;
+    line-height: 16px;
+    font-weight: 400;
+  }
+  #modes .mode .icon {
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border-radius: 0;
+    background: none;
+    color: inherit;
+  }
+  #modes .mode[aria-pressed="true"] {
+    background: var(--s3);
+    color: var(--ink);
+    font-weight: 500;
+  }
+  #modes .mode[aria-pressed="true"] .icon {
+    background: none;
+    color: inherit;
+  }
+  #modes .badge {
+    top: 3px;
+    left: auto;
+    inset-inline-start: calc(50% + 6px);
+    box-shadow: 0 0 0 2px var(--s1);
+  }
+  #modes .mode[aria-pressed="true"] .badge {
+    box-shadow: 0 0 0 2px var(--s3);
+  }
+  #modes .mode-fab {
+    flex: none;
+    width: 54px;
+    height: 54px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    background: var(--pri);
+    color: var(--pri-ink);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+    cursor: pointer;
+    transition: transform 0.12s, background-color 0.15s, opacity 0.15s, color 0.15s;
+  }
+  #modes .mode-fab:active:not(:disabled) {
+    transform: scale(0.92);
+  }
+  #modes .mode-fab:disabled {
+    background: var(--s3);
+    color: var(--ink4);
+    box-shadow: none;
+    cursor: not-allowed;
+  }
+  .toast {
+    bottom: calc(70px + var(--safe-bottom));
+  }
+  .search .icon {
+    left: auto;
+    inset-inline-start: 14px;
+  }
+  .search input {
+    padding-left: 0;
+    padding-inline: 40px 14px;
+  }
+  #shell[data-mode="find"] #count,
+  #shell[data-mode="find"] #tickets .group-count {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  #shell[data-mode="find"] .sent-empty-phone {
+    margin: 0;
+    padding: 13px 14px;
+    border-radius: var(--r-card);
+    background: var(--s1);
+    color: var(--ink2);
+    font-size: 0.9375rem;
+    line-height: 1.4;
+  }
+  #shell[data-mode="find"] .sent-feed {
+    gap: 10px;
+  }
+  #shell[data-mode="find"] .sent-item {
+    align-items: stretch;
+    gap: 6px;
+  }
+  .sent-item:focus {
+    outline: none;
+  }
+  #shell[data-mode="find"] :is(.sent-bubble, .sent-item > .ticket.card, .sent-problem, .sent-waiting) {
+    max-width: none;
+    width: 100%;
+  }
+  #shell[data-mode="find"] .sent-bubble {
+    padding: 13px 14px;
+    border-radius: var(--r-card);
+    background: var(--s1);
+  }
+  #shell[data-mode="find"] .sent-item[data-status="sending"] .sent-bubble {
+    background: color-mix(in srgb, var(--s1) 82%, transparent);
+  }
+  #shell[data-mode="find"] .sent-meta {
+    justify-content: flex-start;
+  }
+  #shell[data-mode="find"] .sent-sys {
+    min-height: 0;
+    padding: 0 4px;
+    justify-content: flex-start;
+    text-align: start;
+  }
+  #shell[data-mode="find"] .sent-waiting {
+    justify-content: space-between;
+    padding: 0 4px;
+    font-size: 0.875rem;
+    color: var(--ink2);
+  }
+  #shell[data-mode="find"] .sent-problem {
+    border-radius: var(--r-card);
+    background: var(--s1);
+  }
+  #shell[data-mode="find"] .sent-gone {
+    align-self: stretch;
+    padding: 10px 14px;
+    border-radius: var(--r-card);
+    background: var(--s1);
+    color: var(--ink2);
+    font-size: 0.875rem;
+    text-align: start;
+  }
+  #shell[data-mode="find"] .sent-feed .bubble-row {
+    align-items: stretch;
+    gap: 6px;
+  }
+  #shell[data-mode="find"] .sent-feed .bubble {
+    max-width: none;
+    width: 100%;
+    padding: 13px 14px;
+    border-radius: var(--r-card);
+    background: var(--s1);
+  }
+  #shell[data-mode="find"] .sent-feed .bubble-meta {
+    justify-content: flex-start;
+  }
+  #shell[data-mode="find"] .sent-feed .bubble-actions .btn {
+    min-height: 44px;
+  }
+}
+@media (max-width: 700px) and (max-height: 600px) {
+  #modes {
+    padding-block: 2px max(4px, var(--safe-bottom));
+  }
+  #modes .mode-pill {
+    padding: 3px;
+    border-radius: 25px;
+  }
+  #modes .mode {
+    min-height: 44px;
+    padding-block: 2px 1px;
+    gap: 1px;
+    border-radius: 22px;
+  }
+  #modes .badge {
+    top: 2px;
+  }
+  #modes .mode-fab {
+    width: 50px;
+    height: 50px;
+  }
+  .toast {
+    bottom: calc(60px + var(--safe-bottom));
+  }
+}
+@media (max-width: 280px) {
+  #modes {
+    gap: 4px;
+    padding-inline: 4px;
+  }
+  #modes .mode-pill {
+    gap: 0;
+    padding: 3px;
+  }
+  #modes .mode {
+    min-width: 0;
+    font-size: 0.6875rem;
+  }
+  #modes .mode-fab {
+    width: 44px;
+    height: 44px;
+  }
+}
+@media (max-width: 700px) and (max-height: 500px) and (orientation: landscape) {
+  #modes {
+    padding-block: 4px max(6px, var(--safe-bottom));
+  }
+  #modes .mode-pill {
+    padding: 3px;
+  }
+  #modes .mode {
+    min-height: 44px;
+    padding-block: 0;
+  }
+  #modes .badge {
+    top: 1px;
+  }
+  #modes .mode-fab {
+    width: 46px;
+    height: 46px;
+  }
+  .toast {
+    bottom: calc(60px + var(--safe-bottom));
+  }
+}
 /* ---- end slice 11 --------------------------------------------------------- */
 
 /* ==== T-1890 slice 12: Phone New ticket: the full form in the new sheet ==== */

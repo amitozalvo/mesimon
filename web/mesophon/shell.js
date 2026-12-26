@@ -166,7 +166,7 @@ const modeTab = (store, mode, id, m, icon, label, extra) => html`<button id=${id
       <${Icon} name=${icon} size=${22} width=${1.8} /><span>${label}</span>${extra}</button>`;
 
 function ModeButtons({ store, board }) {
-  const mode = board?.mode || "agents";
+  const mode = board?.mode || store.pendingMode || "agents";
   const needs = needsCount(board);
   const unsettled = store.unsettledCount;
   return html`
@@ -176,13 +176,22 @@ function ModeButtons({ store, board }) {
       unsettled > 0 && html`<span class="badge badge-quiet" aria-label=${`${unsettled} not landed yet`}>${unsettled}</span>`)}`;
 }
 
-// The phone's tab bar (T-1208): Inbox and Board, New ticket in the middle,
-// then Find and Settings. Sent has no tab here: a ticket still waiting to
-// land opens it, and over it no tab is the open one. On the Board the new
-// ticket starts in the column on screen.
-function TabBar({ store, board }) {
-  const mode = board?.mode || "agents";
+// The narrow screen's tab bar: on a phone (T-2120), a floating pill with
+// Inbox, Board and Find, and a round New ticket button beside it (Settings
+// opens from the header's connection chip). Tablets keep the five-button bar.
+function TabBar({ store, board, phone = false }) {
+  const rawMode = board?.mode || store.pendingMode || "agents";
+  const mode = phone && rawMode === "sent" ? "find" : rawMode;
   const needs = needsCount(board);
+  if (phone)
+    return html`
+      <div class="mode-pill">
+        ${modeTab(store, mode, "agents-mode", "agents", "inbox", "Inbox", needs > 0 && html`<span class="badge">${needs}</span>`)}
+        ${modeTab(store, mode, "board-mode", "board", "kanban", "Board", null)}
+        ${modeTab(store, mode, "find-mode", "find", "search", "Find", null)}
+      </div>
+      <button id="new-ticket-fab" type="button" class="mode-fab" disabled=${!board || !store.filesHere} aria-label="New ticket"
+        onClick=${() => store.openComposer(mode === "board" ? board.column : undefined)}><${Icon} name="plus" size=${20} width=${2.2} /></button>`;
   return html`
     ${modeTab(store, mode, "agents-mode", "agents", "inbox", "Inbox", needs > 0 && html`<span class="badge">${needs}</span>`)}
     ${modeTab(store, mode, "board-mode", "board", "kanban", "Board", null)}
@@ -669,22 +678,66 @@ function useSwipe(on, step) {
 
 function WorkList({ store, bp }) {
   const board = store.board;
-  const mode = board?.mode || "agents";
-  const sent = mode === "sent" ? store.sentCount : 0;
+  const phone = bp === "phone";
+  const rawMode = board?.mode || store.pendingMode || "agents";
+  const mode = phone && rawMode === "sent" ? "find" : rawMode;
+  const sent = mode === "sent" || (phone && mode === "find") ? store.sentCount : 0;
   const list = useRef();
-  // A page narrowed to a phone shows no search field outside Find, so its
-  // words go: they would narrow the list unseen (`Store.setMode` alike).
+  // A page narrowed to a phone folds Sent into Find and shows no search field
+  // outside Find, so any unseen filter words go (`Store.setMode` alike).
   useLayoutEffect(() => {
-    if (bp === "phone" && mode !== "find" && board?.search) store.setSearch("");
-  }, [store, board, mode, bp]);
+    if (phone && board?.mode === "sent") store.setMode("find");
+    else if (phone && mode !== "find" && board?.search) store.setSearch("");
+  }, [store, board, board?.mode, mode, phone]);
   // A list hidden behind the phone's detail view forgets its scroll offset;
   // put back the reader's place whenever the list shows again. Sent reads
   // like a conversation: it opens at the newest, by the bar.
   useLayoutEffect(() => {
     const node = list.current;
     if (!node || !board || !node.getClientRects().length) return;
+    if (phone && mode === "find" && store.scrollToSent) {
+      const targetId = typeof store.scrollToSent === "string" ? store.scrollToSent : "";
+      store.scrollToSent = false;
+      const section = node.querySelector("#find-sent");
+      const item = targetId
+        ? [...node.querySelectorAll("#find-sent .sent-item")].find((el) => el.dataset.id === targetId)
+        : undefined;
+      if (section || item) {
+        const listTop = node.getBoundingClientRect().top;
+        const yOf = (el, edge = "top") => el.getBoundingClientRect()[edge] - listTop + node.scrollTop;
+        let want = section ? Math.max(0, yOf(section) - 8) : 0;
+        if (item) {
+          const top = yOf(item), bottom = yOf(item, "bottom");
+          if (!section || bottom > want + node.clientHeight - 8) want = Math.max(0, top - 12);
+        }
+        node.scrollTop = want;
+        board.scroll.find = node.scrollTop;
+        if (item) {
+          item.tabIndex = -1;
+          item.focus({ preventScroll: true });
+        }
+        return;
+      }
+    }
+    if (!phone && mode === "sent" && typeof store.scrollToSent === "string") {
+      const targetId = store.scrollToSent;
+      store.scrollToSent = false;
+      const item = [...node.querySelectorAll(".sent-item")].find((el) => el.dataset.id === targetId);
+      if (item) {
+        const listTop = node.getBoundingClientRect().top;
+        const top = item.getBoundingClientRect().top - listTop + node.scrollTop;
+        const bottom = item.getBoundingClientRect().bottom - listTop + node.scrollTop;
+        const maxScroll = Math.max(0, node.scrollHeight - node.clientHeight);
+        node.scrollTop = bottom <= maxScroll + node.clientHeight && top >= maxScroll
+          ? node.scrollHeight
+          : Math.max(0, top - 12);
+        item.tabIndex = -1;
+        item.focus({ preventScroll: true });
+        return;
+      }
+    }
     node.scrollTop = mode === "sent" ? node.scrollHeight : board.scroll[mode];
-  }, [board, mode, store.detailOpen, bp, sent]);
+  }, [store, board, mode, store.detailOpen, bp, phone, sent]);
   const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
   // Now counts its agents, and the tickets in Recently created as new (T-668).
   const now = mode === "agents" && board?.sections();
@@ -700,7 +753,7 @@ function WorkList({ store, bp }) {
           ? "tickets"
           : `${sent} sent`;
   const loading = store.screen === "shell" && store.active && !board;
-  const swipe = useSwipe(mode === "board" && bp === "phone" && !!board, (step) => store.stepColumn(step));
+  const swipe = useSwipe(mode === "board" && phone && !!board, (step) => store.stepColumn(step));
   return html`<section id="work-list" aria-label="Work list">
     <div class="list-tools">
       <div class="list-heading">
@@ -710,10 +763,10 @@ function WorkList({ store, bp }) {
         ${bp === "desktop" && html`<${NewTicketButton} store=${store} board=${board} id="new-ticket" cls="btn btn-pri new-ticket" />`}
       </div>
       <${HostChips} store=${store} />
-      ${(mode === "find" || (mode !== "sent" && bp !== "phone")) && html`<label class="search"><${Icon} name="search" size=${16} /><span class="sr-only">Find a ticket</span>
-            <input id="search" type="search" placeholder=${mode === "find" ? "A ticket, a key, or something to do" : "Find a ticket…"} value=${board?.search || ""}
+      ${(mode === "find" || (mode !== "sent" && !phone)) && html`<label class="search"><${Icon} name="search" size=${16} /><span class="sr-only">Find a ticket</span>
+            <input id="search" type="search" placeholder=${mode === "find" ? (phone ? "A ticket, a key, a word" : "A ticket, a key, or something to do") : "Find a ticket…"} value=${board?.search || ""}
               onInput=${(e) => store.setSearch(e.currentTarget.value)} /></label>`}
-      ${mode === "board" && bp === "phone" && board && html`<${ColumnTabs} store=${store} board=${board} />`}
+      ${mode === "board" && phone && board && html`<${ColumnTabs} store=${store} board=${board} />`}
     </div>
     <nav id="tickets" aria-label=${mode === "sent" ? "Sent tickets" : "Tickets"} ref=${list} ...${swipe}
       onScroll=${(e) => {
@@ -721,16 +774,16 @@ function WorkList({ store, bp }) {
       }}>
       ${board
         ? mode === "agents"
-          ? html`<${NowList} store=${store} board=${board} live=${store.live} phone=${bp === "phone"} />`
+          ? html`<${NowList} store=${store} board=${board} live=${store.live} phone=${phone} />`
           : mode === "board"
             ? html`<${BoardList} store=${store} board=${board} bp=${bp} />`
             : mode === "find"
-              ? html`<${FindList} store=${store} board=${board} />`
+              ? html`<${FindList} store=${store} board=${board} phone=${phone} />`
               : html`<${SentList} store=${store} board=${board} />`
         : loading && html`<div class="loading"><${Shin} size="medium" scale=${4} mood="awake" light="dim" />${!store.refused && html`<p>Reaching your board…</p>`}</div>`}
     </nav>
     ${board && mode === "sent" && html`<${QuickNew} store=${store} />`}
-    <nav id="modes" aria-label="View"><${TabBar} store=${store} board=${board} /></nav>
+    <nav id="modes" aria-label="View"><${TabBar} store=${store} board=${board} phone=${phone} /></nav>
   </section>`;
 }
 
@@ -745,8 +798,9 @@ function Strip({ store }) {
 
 function Shell({ store, bp, hidden }) {
   const board = store.board;
-  const mode = board?.mode || "agents";
   const phone = bp === "phone";
+  const rawMode = board?.mode || store.pendingMode || "agents";
+  const mode = phone && rawMode === "sent" ? "find" : rawMode;
   const title = board?.title || store.active?.title || "Paired board";
   return html`<div id="shell" hidden=${hidden} data-mode=${mode} data-detail=${String(store.detailOpen)} data-link=${store.link} data-calm=${String(store.calm)}
     data-side=${store.rail ? "rail" : "full"}>
