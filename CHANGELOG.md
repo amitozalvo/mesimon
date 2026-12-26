@@ -10,6 +10,63 @@ A heading whose version ends `unstable.N` is an unstable build's. A stable
 release's notes cover every unstable build before it, and a stable build's
 `Release notes` list stable releases alone.
 
+## v0.1.0-beta.33 — 2026-12-26
+
+### Upgrade
+
+- **Update your computer for phone notifications.** Press `U` on the
+  board to restart with the new version. Existing boards and pairings
+  still work. Notifications are off until you turn them on.
+
+### Added
+
+- **Get a phone alert when a board needs you**, even with Remote Control
+  closed. In `Settings › Notifications`, turn on `Notify this phone` and
+  choose your boards. On iPhone or iPad, add the page to your Home Screen
+  first and pair from there. Tap a notification to open the ticket.
+- **Choose what reaches your lock screen.** Turn on `Finished turns too`
+  to hear when an agent finishes, or `Hide details` to keep board names,
+  ticket titles and hand reasons private. Your computer encrypts alerts
+  before sending them. Use `Send a test` to check delivery. If setup
+  fails, the board says where it failed and offers `Try again`.
+- **The crown can decline a permission request** from an agent it started
+  and tell the agent how to continue. Only you can grant permission.
+
+### Changed
+
+- **Remote Control reconnects faster** when you return to your phone.
+  The board stays in place while the connection recovers. Buttons show
+  when they’re briefly unavailable after something moves under your tap.
+- **The ticket page shows why a message is waiting.** When there’s room,
+  the top bar names the ticket ahead of it. If only a helper holds up a
+  plan or command, the card says `queued ∙ after helper`.
+- **Find related tickets from the board.** In `Ctrl+J`, pointing to a
+  summary row highlights the visible card it names. Hover over a ticket
+  ID in an open hand to preview it. `Ctrl+K` still opens links without
+  the extra `↗` mark on cards.
+- **Cost estimates include Opus 5.6 and Sonnet 5.6.** Mesimon no longer
+  applies an older model’s price to an unknown Claude version.
+
+### Fixed
+
+- **An idle agent gets your queued message while its helpers work.**
+  Plans, commands and changes of model still wait for the checkout.
+- **Agents keep using the board tools a running daemon supports** when
+  you install a newer version. You decide when to restart the daemon.
+- **Phone messages stay with the session you wrote to.** If the agent
+  changes, you can review the draft. A reply to a question or permission
+  request is checked against the prompt you saw.
+- **The controls under the phone’s message box fit on one row**, even
+  with the keyboard open. Inbox rows line up with the ones that need you.
+- **Typing and moving through a long crown conversation are faster.**
+  Running pipelines keep animating even when no agent spinner is moving.
+- **Claude Code’s new folder and repository trust questions appear on
+  the board.** Press `w` to answer. Your first prompt waits through setup.
+  On Team and Enterprise accounts, a raised hand can now show delivery
+  as soon as Claude Code queues your answer during a turn.
+- **Restarting Mesimon preserves parked and recently woken agy sessions**
+  that could previously appear to have crashed.
+
 ## v0.1.0-beta.32 — 2026-12-24
 
 ### Upgrade

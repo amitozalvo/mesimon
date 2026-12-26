@@ -405,8 +405,7 @@ impl Daemon {
                     let items: Vec<_> =
                         batch.serials.iter().filter_map(|s| pending.get(s).copied()).collect();
                     if !items.is_empty() || batch.test.is_some() {
-                        if let Some(job) =
-                            self.push_job(&phone, board, device, grant, batch, &items, now)
+                        if let Some(job) = self.push_job(&phone, board, device, grant, &items, now)
                         {
                             jobs.push(job);
                         }
@@ -440,10 +439,10 @@ impl Daemon {
         board: BoardId,
         device: DeviceId,
         grant: BoardId,
-        batch: &Batch,
         items: &[&Item],
         now: u64,
     ) -> Option<(Flight, Wire)> {
+        let batch = p.batch.as_ref()?;
         let keys = p.keys.as_ref()?;
         let subscription = p.subscription_id?;
         let plain = payload(

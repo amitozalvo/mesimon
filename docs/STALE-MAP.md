@@ -72502,3 +72502,14 @@ initial when a notification has no icon. It does not look at transparency, so a 
 the real worker. A file, since the page's policy refuses a `data:` picture; not in `PAGE`, since a
 notification's icon never passes through the worker. Only on Android: elsewhere no icon draws
 nothing, and a clear one could leave a gap. Phone makers' own notification styles were not tried.
+
+## Prepare v0.1.0-beta.33 (T-2126, 2026-12-26)
+
+The stable channel lets paired computers update for phone notifications. Push is
+opt-in and the grant's new field is optional. Existing boards need no migration.
+The faster reconnect is in, the saved-copy-first opening reverted in T-2087 is out.
+
+Pre-bump Clippy found eight arguments on `push_job`. A separate batch could
+only be the phone's current one, so the sender takes it from the phone. The
+delivery checks and the wire are unchanged. Relay tests and lock, see the
+matching ticket in mesimon-relay.
