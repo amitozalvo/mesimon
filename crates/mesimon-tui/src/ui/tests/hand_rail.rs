@@ -405,12 +405,11 @@ fn lower_by_id_keeps_cursor_rows_and_reading_position() {
             assert_eq!(row(&before_lines), row(&after_lines), "reading position of {context}");
         }
         assert!(!after_lines.last().unwrap().contains("enter answer"));
-        // The faded row opens to read alone (T-2029), and `X` lowers nothing.
+        // The faded row holds no detail, so Enter opens nothing (T-2131),
+        // and `X` lowers nothing.
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-        assert!(app.answers.sheet.as_ref().is_some_and(|s| s.read));
-        press(&mut app, 'X');
-        app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
         assert!(app.answers.sheet.is_none());
+        assert!(matches!(app.mode, crate::app::Mode::Normal));
         press(&mut app, 'X');
         assert_eq!(app.open_hand_ids(ulid_n(5)), ["h1", "h3"]);
     }

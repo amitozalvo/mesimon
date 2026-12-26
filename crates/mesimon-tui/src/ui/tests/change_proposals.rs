@@ -1491,10 +1491,9 @@ fn terminal_undelivered_proposals_dismiss_but_unknown_delivery_can_be_recovered(
     for status in ["asker_unavailable", "stale"] {
         let mut page = applied_page(status, (80, 24));
         assert!(page.text().contains("undelivered"), "{}", page.text());
-        // Enter opens it to read alone (T-2029).
+        // Nothing inside, so Enter opens nothing (T-2131).
         page.enter();
-        assert!(page.app.answers.sheet.as_ref().is_some_and(|s| s.read));
-        page.press(KeyCode::Esc);
+        assert!(page.app.answers.sheet.is_none(), "{}", page.text());
         page.press(KeyCode::Char('X'));
         assert_eq!(sent_of(&page, "dismiss_proposal").len(), 1);
     }
@@ -1503,6 +1502,33 @@ fn terminal_undelivered_proposals_dismiss_but_unknown_delivery_can_be_recovered(
     assert!(sent_of(&page, "dismiss_proposal").is_empty());
     page.enter();
     assert!(page.text().contains("Resend"), "{}", page.text());
+}
+
+/// T-2131: an approved proposal has nothing inside, on its way or arrived.
+/// Enter and a second Enter change nothing, the footer names no `enter`, and
+/// `X` and `u` still act.
+#[test]
+fn enter_on_an_approved_proposal_opens_nothing() {
+    for size in [(80, 24), (120, 30)] {
+        for status in ["queued", "sending", "delivered", "asker_unavailable", "stale"] {
+            let mut page = applied_page(status, size);
+            let (text, rail) = (page.text(), format!("{:?}", page.app.rail_row()));
+            assert!(!footer(&page).contains("enter"), "{status}: {text}");
+            for _ in 0..2 {
+                page.enter();
+                assert!(page.app.answers.sheet.is_none(), "{status}: {}", page.text());
+                assert!(matches!(page.app.mode, crate::app::Mode::Normal), "{status}");
+                assert_eq!(page.text(), text, "{status}");
+                assert_eq!(format!("{:?}", page.app.rail_row()), rail, "{status}");
+            }
+        }
+        let mut page = applied_page("delivered", size);
+        page.enter();
+        page.press(KeyCode::Char('u'));
+        assert!(row_of(&page, "claude raised a hand").contains("u again undoes"), "{size:?}");
+        page.press(KeyCode::Char('X'));
+        assert_eq!(sent_of(&page, "dismiss_proposal").len(), 1, "{size:?}");
+    }
 }
 
 /// N8: an applied proposal says `u undo` at its head's right; the first `u`

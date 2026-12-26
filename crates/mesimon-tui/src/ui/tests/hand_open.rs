@@ -1772,11 +1772,10 @@ fn a_plain_hand_leaves_the_whole_screen_on_esc_and_tab() {
     }
 }
 
-/// A hand answered and still on its way to its agent opens on the whole
-/// screen to read (T-1931): its answer under it, nothing to send,
-/// and Esc back to the page as it was.
+/// A hand answered and still on its way to its agent, with no detail, has
+/// nothing inside (T-2131): the page draws the answer, and Enter leaves it.
 #[test]
-fn a_hand_answered_on_its_way_reads_on_the_whole_screen() {
+fn a_hand_answered_on_its_way_without_a_detail_opens_nothing() {
     for size in [BIG, SMALL] {
         let mut h = hand(
             "paper",
@@ -1789,26 +1788,12 @@ fn a_hand_answered_on_its_way_reads_on_the_whole_screen() {
             "position":0,"queued_ms":1730973800000u64}]);
         let mut p = page_of(vec![h], Vec::new(), size);
         let before = settle(&p, now() - T0);
-        onto_whole_screen(&mut p);
-        let lines = whole_screen(&p);
-        let shown = lines.join("\n");
-        assert!(p.app.answers.sheet.as_ref().is_some_and(|s| s.read), "{size:?}\n{shown}");
-        assert!(
-            holds(&lines, "The printer holds both") && holds(&lines, "Matte"),
-            "{size:?}\n{shown}"
-        );
-        assert!(
-            !holds(&lines, "❯") && !holds(&lines, "Clarify"),
-            "{size:?}: nothing to send\n{shown}"
-        );
-        for k in [KeyCode::Enter, KeyCode::Char('1'), KeyCode::Char('2')] {
-            p.press(k);
-        }
+        assert!(holds(&before, "Matte"), "{size:?}\n{}", before.join("\n"));
+        p.enter();
+        assert!(p.app.answers.sheet.is_none(), "{size:?}");
+        assert!(matches!(p.app.mode, crate::app::Mode::Normal), "{size:?}: no reader");
+        assert_eq!(settle(&p, now() - T0), before, "{size:?}");
         p.untouched();
-        p.press(KeyCode::Esc);
-        p.press(KeyCode::Esc);
-        assert!(!p.app.hand_full() && p.app.answers.sheet.is_none(), "{size:?}");
-        assert_eq!(settle(&p, now() - T0), before, "{size:?}: the page as it was");
     }
 }
 

@@ -72616,3 +72616,22 @@ plan, a crash. An ended agent reads **Ended** with the moon, in the Inbox too, w
 **Refuted.** (1) *Pass `inbox` and nothing else*: on the Board a crashed agent read "Idle" and a
 permission showed the agent's old words. (2) *Keep `work_notice` and `repeated_asks` as the
 button's children*: the card is a row now, so they stood beside the face; they are inside it.
+## Enter opens a settled hand only where it holds a detail (T-2131, 2026-12-27)
+
+The person: "enter on an approved hand enters it when there's nothing to do inside. should not
+be enterable". The read sheet of a hand without a detail drew nothing the page had not.
+
+**The rule.** A hand with something to do (an answer, a recovery, a live proposal, a Lower row)
+opens as before. Any other hand (answered, lowered, withdrawn, a decided proposal, an answer
+still on its way) opens to read only where `has_detail`, the case its row names
+`+ detail ∙ enter more`. Otherwise Enter does nothing, on the page and full screen.
+`X dismiss` and `u undo` are unchanged.
+
+**This supersedes T-2029's "Enter on an answered, lowered or withdrawn hand opens it to read,
+detail or no".** A folded `why` is read by `tab`, the page's full screen, as its row says.
+
+- **Given up with it:** a settled hand without a detail no longer reaches the hand alone on the
+  whole screen (Enter, then `tab`), nor its `c copy your answer`. The answer is on the page.
+- **Refuted: a written answer counts as something to do.** A decided proposal carries one too,
+  so the hand in the report would still open.
+- A detail this computer cannot show is as before: a closed hand goes to the reader.

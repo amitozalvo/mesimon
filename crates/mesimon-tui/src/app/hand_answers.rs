@@ -1465,7 +1465,7 @@ impl App {
         }
         let shift_enter = code == KeyCode::Enter && mods == KeyModifiers::SHIFT;
         // Enter on a hand with nothing left to answer opens it to read
-        // (T-1884), its detail or no (T-2029: `tab` there is the page's).
+        // (T-1884) only where it holds a detail (T-2131).
         if code == KeyCode::Enter && mods.is_empty() && self.selected_hand(ticket).is_none() {
             if let Some(id) = self.reading_hand(ticket) {
                 return Ok(self.open_whole(ticket, &id) || self.open_hand_reader(ticket, id));
@@ -1530,7 +1530,8 @@ impl App {
     }
 
     /// Hand `id` opened where it is: one that takes an answer to answer,
-    /// any other to read. True with nothing opened for another computer's
+    /// any other to read where it has a detail. True with nothing opened
+    /// where there is nothing inside (T-2131) and for another computer's
     /// proposal (T-1573 N9); false where its record or detail is gone, whose
     /// words are the reader's.
     fn open_whole(&mut self, ticket: Ulid, id: &str) -> bool {
@@ -1544,7 +1545,10 @@ impl App {
             }
             // Answered or lowered, and on its way to its agent.
             if !Self::answerable(&h) && !Self::recovery(&h) {
-                self.open_to_read(ticket, &h);
+                // Without a detail the page already draws all of it.
+                if has_detail(&h) {
+                    self.open_to_read(ticket, &h);
+                }
                 return true;
             }
         }
@@ -1552,7 +1556,10 @@ impl App {
             t.closed_hands.iter().rev().find(|c| c.hand.id == id).map(|c| c.hand.clone())
         });
         let Some(h) = closed else { return false };
-        if has_detail(&h) && self.detail_gone(ticket, id).is_some() {
+        if !has_detail(&h) {
+            return true;
+        }
+        if self.detail_gone(ticket, id).is_some() {
             return false;
         }
         self.open_to_read(ticket, &h);

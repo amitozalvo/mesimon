@@ -2486,10 +2486,10 @@ fn an_ask_answered_this_visit_is_lit_under_the_cursor() {
         assert_eq!(f[(wx, wy)].fg, theme.rest.dim1, "{place}: the answer keeps its ink");
         let (ox, oy) = spot_of(&lines, RUN);
         assert_eq!(f[(ox, oy)].fg, theme.recede(theme.attn), "{place}: {lines:#?}");
-        // Answered: Enter opens it to read (T-2029), and nothing is sent.
+        // Answered, with no detail: Enter opens nothing (T-2131).
         p.enter();
-        assert!(p.app.answers.sheet.as_ref().is_some_and(|s| s.read), "{place}");
-        p.enter();
+        assert!(p.app.answers.sheet.is_none(), "{place}");
+        assert!(matches!(p.app.mode, crate::app::Mode::Normal), "{place}");
         p.untouched();
     }
 }

@@ -279,9 +279,10 @@ fn tab_reads_the_whole_hand_and_comes_back_to_the_sheet_as_it_was() {
     }
 }
 
-/// R5 (E12): an answered hand reads its words on Enter, then `tab`, too.
+/// R5 (E12), T-2131: an answered hand without a detail opens nothing on
+/// Enter; `tab`, the page's full screen, reads its words.
 #[test]
-fn enter_then_tab_reads_an_answered_hand() {
+fn tab_reads_an_answered_hand_that_enter_leaves_shut() {
     let mut p = Page::new(snapshot(vec![uploaded(), paper()]), (120, 30));
     let mut closed = uploaded();
     closed["closed_by"] = json!(mesimon_core::person_hand::ANSWERED);
@@ -291,9 +292,12 @@ fn enter_then_tab_reads_an_answered_hand() {
         serde_json::from_value(json!([closed])).unwrap();
     p.refresh(b);
     assert_eq!(p.app.reading_hand(ulid_n(5)).as_deref(), Some("desk"));
-    onto_whole_screen(&mut p);
-    assert!(full_text(&p).contains("Not verified: the store's processing"));
-    assert!(p.app.answers.sheet.as_ref().is_some_and(|s| s.read), "to read");
+    p.enter();
+    assert!(p.app.answers.sheet.is_none() && !p.app.page_full(), "{}", p.text());
+    p.press(KeyCode::Tab);
+    still(&p);
+    assert!(p.app.page_full());
+    assert!(p.text().contains("Not verified: the store's processing"), "{}", p.text());
 }
 
 /// A `why` whose link and command are only in its folded tail.
