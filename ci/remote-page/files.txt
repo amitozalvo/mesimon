@@ -21,6 +21,7 @@ fonts/plex-sans-latin.woff2
 html.js
 icons.js
 icons/apple-touch-icon.png
+icons/clear.png
 icons/icon-192.png
 icons/icon-512.png
 icons/maskable-512.png

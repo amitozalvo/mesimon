@@ -605,7 +605,9 @@ function fixture() {
         } else if (["push_get", "push_set", "push_clear", "push_clear_all"].includes(wire.kind)) {
           this.pushControl = true;
           state.relayPush.frames.push({ ...wire, credential: this._authedCred });
-          if (wire.kind === "push_get") {
+          if (state.relayPush.refuse) {
+            this.message({ kind: "push_result", id: wire.id, outcome: state.relayPush.refuse, retry_after: null });
+          } else if (wire.kind === "push_get") {
             const row = state.relayPush.rows[wire.board];
             this.message({
               kind: "push_state",
@@ -21645,7 +21647,7 @@ async function pushFlow(browser, engineName, size, viewport) {
     await page.locator('.ticket[data-id="ticket-0"]').waitFor();
     await until(page, async () => !!navigator.serviceWorker?.controller);
 
-    // Hold Mac push_configure initially so "Waiting for your Mac" renders before acknowledgement.
+    // Hold Mac push_configure initially so "Turning on…" renders before acknowledgement.
     await page.evaluate(() => { fixture.macPush.holdConfigure = true; });
     await openSettings(page);
     const settings = page.locator("#settings-sheet");
@@ -21654,7 +21656,7 @@ async function pushFlow(browser, engineName, size, viewport) {
     assert.match(await settings.locator("#notify-disclosure").textContent(), /encrypts alerts before sending/);
 
     await settings.locator("#notify-phone").click();
-    await until(page, () => document.querySelector(".push-board-state")?.textContent === "Waiting for your Mac");
+    await until(page, () => document.querySelector(".push-board-state")?.textContent === "Turning on…");
     assert.equal(await settings.locator("#notify-finished").isChecked(), false, "Finished turns too defaults OFF");
     assert.equal(await settings.locator("#notify-hide-details").isChecked(), false, "Hide details defaults OFF");
     assert.equal(await settings.locator("#notify-test").isDisabled(), true, "Send a test disabled while waiting for Mac");
@@ -21697,7 +21699,21 @@ async function pushFlow(browser, engineName, size, viewport) {
       fixture.macPush.last_test.outcome = "accepted";
     });
     await until(page, () =>
-      document.querySelector("#notify-test-status")?.textContent.includes("Handed to the push service"),
+      document.querySelector("#notify-test-status")?.textContent.includes("Waiting for this phone to show it"),
+    );
+    // The worker shows the test and tells the page, which leaves it alone.
+    await page.evaluate((origin) =>
+      new Promise((resolve) => {
+        const ch = new MessageChannel();
+        ch.port1.onmessage = resolve;
+        const navigate = `${origin}/#board=board-a&test=${fixture.macPush.last_test.operation}`;
+        navigator.serviceWorker.controller.postMessage(
+          { testPush: true, payload: { web_push: 8030, notification: { title: "Mesimon", body: "Phone notifications are on", navigate } } },
+          [ch.port2],
+        );
+      }), origin);
+    await until(page, () =>
+      document.querySelector("#notify-test-status")?.textContent === "This phone showed the test notification.",
     );
     await page.screenshot({ path: path.join(output, `${engineName}-${size}-push-on.png`) });
     await settings.locator("#settings-done").click();
@@ -21800,6 +21816,21 @@ async function pushFlow(browser, engineName, size, viewport) {
 
     await settings.locator(".push-board-toggle").first().click();
     await until(page, () => document.querySelector(".push-board-state")?.textContent === "On");
+
+    // The relay refuses this phone: the board says so and Try again brings it back.
+    await settings.locator(".push-board-toggle").first().click();
+    await until(page, () => document.querySelector(".push-board-state")?.textContent === "Off");
+    await page.evaluate(() => { fixture.relayPush.refuse = "denied"; });
+    await settings.locator(".push-board-toggle").first().click();
+    await until(page, () => document.querySelector(".push-board-state")?.textContent === "The relay refused this phone");
+    await settings.locator("#notify-retry").scrollIntoViewIfNeeded();
+    assert((await settings.locator("#notify-retry").boundingBox()).height >= 44);
+    await page.screenshot({ path: path.join(output, `${engineName}-${size}-push-refused.png`) });
+    await page.evaluate(() => { fixture.relayPush.refuse = undefined; });
+    // The page may get there first by itself.
+    await settings.locator("#notify-retry").click({ timeout: 5000 }).catch(() => {});
+    await until(page, () => document.querySelector(".push-board-state")?.textContent === "On");
+    assert.equal(await settings.locator("#notify-retry").count(), 0);
 
     const oldCred = await page.evaluate(
       () =>

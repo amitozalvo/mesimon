@@ -72452,3 +72452,47 @@ Not the helper's name: a card's row has 22 cells. The phone still says `after it
 - **Not fixed here:** on Android the other `data-keyboard="up"` rules (the hand's chip in
   place of the hand bar, the 36 px pills) still never apply.
 - Flows `composer-row` and `inbox-align`.
+## Phone notifications say what failed, and Send a test is a real one (T-2117, 2026-12-26)
+
+An Android phone sat at "Waiting for your Mac" on every board while the relay was refusing it.
+`PushControl` threw the relay's answer away as a bare message, and `_runSyncPushPass`,
+`replayPendingClears` and `configureMacConnection` swallowed it. Every rejection now carries an
+`outcome` word. The board's row names who failed, the relay or your computer, and stays that way
+until that step succeeds. **Try again** is a row of its own. The page also retries by itself: the
+open board every 10 s as before, anything else and an Off the relay has not confirmed every 60 s.
+A definite refusal takes "On" away, since the relay then sends nothing.
+
+Failures live in the page, not in IndexedDB. A reload asks again at once, and one more write of
+the push record could undo an opt-out another open page had just saved.
+
+**Send a test never showed, though the push service accepted it.** `clearSettledNotifications`
+closed any notification of the open board that named no ticket, within 2 s. Only a test names
+none, and it can only be sent with its board open. A unit test asserted the closing; it now
+asserts the opposite. Seen on the owner's phone: pressed and left for the home screen at once, the
+test stayed. The same page works with a computer of either build.
+
+- A test goes out as a raised hand does, `high` for 24 h. It was `normal` for 120 s, which a
+  sleeping phone could lose. That was a real difference, not the cause: Google delivers `normal`
+  at once to a phone that is awake.
+- A finished turn stays `normal`, because it asks nothing of the person and should not wake the
+  phone. It is now kept 24 h, not 1 h: a phone asleep for longer never got it.
+- The daemon puts `&test=<operation>` in the test's link. The note under the button says "Waiting
+  for this phone to show it…" until `sw.js` posts back what it showed, or until the page finds it
+  with `getNotifications()`, as iOS shows a declarative push without running the worker. After
+  30 s it says the phone has not shown it. Sending a test closes the earlier one, so an old
+  notification cannot answer for a new one from a computer that sends no operation.
+
+**The board's name starts the text under the title** (owner's pick from real pictures): the title
+is the ticket's, without its key, and the text `simbly · Hand raised: …`. Several tickets, or a
+test, have no ticket to name, so there the title is the board's. The name went first in the title
+at first. Folded, Android cut that to `simbly · R…`. Chrome locks the small line above to the
+site. `control_board_title` answers for the page and the notification. The page reads a finished
+turn by the end of its text now, which also catches a helper's.
+**Hide details** hides the name too and keeps "Mesimon"; so does a retry after a rejected push.
+
+**The grey letter on Android's right side** is Chrome's: `ensureNormalizedIcon` draws the site's
+initial when a notification has no icon. It does not look at transparency, so a clear
+`icons/clear.png` leaves the side empty. Seen on an Android 15 emulator with Chrome 124, through
+the real worker. A file, since the page's policy refuses a `data:` picture; not in `PAGE`, since a
+notification's icon never passes through the worker. Only on Android: elsewhere no icon draws
+nothing, and a clear one could leave a gap. Phone makers' own notification styles were not tried.

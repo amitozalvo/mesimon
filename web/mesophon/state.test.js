@@ -13499,11 +13499,12 @@ const TEST_P256DH_2 =
   "BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8";
 const TEST_AUTH_2 = "DGv6ra1nlYgDCS1FRnbzlw";
 
-function loadServiceWorkerHarness({ clients = [], onOpenWindow = () => {}, origin = "https://example.test" } = {}) {
+function loadServiceWorkerHarness({ clients = [], onOpenWindow = () => {}, origin = "https://example.test", userAgent } = {}) {
   const listeners = {};
   const shown = [];
   const self = {
     location: { origin },
+    navigator: { userAgent },
     registration: {
       scope: `${origin}/`,
       showNotification: async (title, options) => {
@@ -13579,6 +13580,114 @@ test("sw.js push handles declarative JSON, malformed fallback, and same-origin n
     }),
   );
   assert.equal(shown[2].options.data.navigate, "https://example.test/");
+});
+
+test("sw.js tells the open page what it showed, and leaves Android's right side empty (T-2117)", async () => {
+  const navigate = "https://example.test/#board=b1&test=op-1";
+  const push = async (options) => {
+    const { listeners, shown } = loadServiceWorkerHarness(options);
+    let task;
+    listeners.push({
+      waitUntil: (p) => (task = p),
+      data: { json: () => ({ web_push: 8030, notification: { title: "Mesimon", body: "Phone notifications are on", navigate } }) },
+    });
+    await task;
+    return shown[0].options;
+  };
+  const told = [];
+  const clients = [{ controlled: false, postMessage: (m) => told.push(m.pushShown) }];
+  const android = await push({ clients, userAgent: "Mozilla/5.0 (Linux; Android 14)" });
+  assert.deepEqual(told, [navigate]);
+  assert.equal(android.icon, "./icons/clear.png");
+  assert.equal(android.data.navigate, navigate);
+  assert(!("icon" in (await push({ userAgent: "Mozilla/5.0 (Macintosh)" }))), "no gap where no icon draws nothing");
+  // A page that cannot be told never costs the notification.
+  await push({ clients: [{ postMessage: () => { throw new Error("gone"); } }] });
+});
+
+test("a push failure names who refused, offers a retry and clears itself once it works (T-2117)", async (t) => {
+  const env = setupPushEnv(t);
+  const store = new Store(env.PushBrowser);
+  await store.boot(env.storage, {
+    seed: "s",
+    credential: "cred-1",
+    boards: [{ pin: { board: "board-a", grant: "grant-board-a" }, title: "Alpha" }],
+  });
+  await flushPushTasks(15);
+  const words = () => store.boardPushStatusWords(store.boardRows[0]);
+  const again = async () => {
+    store.relayPushOk.clear();
+    await store.syncPush({ activeOpen: true });
+    await flushPushTasks(15);
+  };
+
+  // The relay refuses the first read, as it did the phone this was found on.
+  env.relayState.getOutcome = "denied";
+  await store.setNotifyPhone(true);
+  await flushPushTasks(15);
+  assert.equal(words(), "The relay refused this phone");
+  assert.equal(store.pushTestNote, "The relay refused this phone");
+  assert.equal(store.canSendPushTest, false);
+  assert.equal(store.pushNeedsRetry, true);
+  assert.equal(env.macFrames.some((f) => f.request.op === "push_configure"), false, "nothing reached the computer");
+
+  // Try again, once the relay takes it.
+  await store.retryPush();
+  await flushPushTasks(20);
+  assert.equal(words(), "On");
+  assert.equal(store.pushNeedsRetry, false);
+  assert.equal(store.pushFails.size, 0);
+
+  // Refused later, a board that was on is not On: the relay sends nothing.
+  env.relayState.getOutcome = "denied";
+  await again();
+  assert.equal(words(), "The relay refused this phone");
+  await again();
+  assert.equal(words(), "On");
+
+  // Each other failure in the relay's write or its silence, while turning on.
+  for (const [arrange, said] of [
+    [() => (env.relayState.nextOutcome = "invalid"), "The relay couldn’t use this browser’s push address"],
+    [() => (env.relayState.nextOutcome = "unavailable"), "The relay couldn’t do this right now"],
+    [() => (env.relayState.nextOutcome = "a_word_from_later"), "The relay didn’t register this phone"],
+    [() => (env.relayState.getOutcome = "drop"), "The relay didn’t answer"],
+    [() => (env.relayState.getOutcome = "silent"), "The relay didn’t answer"],
+  ]) {
+    await store.setNotifyPhone(false);
+    await flushPushTasks(20);
+    arrange();
+    const turning = store.setNotifyPhone(true);
+    await flushPushTasks(20);
+    if (env.relayFrames.at(-1).kind === "push_get" && store.pushControl.inflight) store.pushControl.frameTimer._onTimeout();
+    await turning;
+    await flushPushTasks(20);
+    assert.equal(words(), said);
+    // Nobody presses anything: the page's own tick tries again.
+    store._lastPushRetryAt = Date.now() - 60000;
+    store.pollPushTick();
+    await flushPushTasks(20);
+    assert.equal(words(), "On", `recovers by itself after: ${said}`);
+  }
+
+  // An Off the relay does not take stays off here, says so, and is tried again.
+  env.relayState.nextOutcome = "unavailable";
+  await store.setNotifyPhone(false);
+  await flushPushTasks(20);
+  assert.equal(store.pushClearFailed(), true);
+  assert.equal(words(), "Off here, not yet confirmed by the relay");
+  assert.equal(env.relayState.rows.size, 1);
+  store._lastPushRetryAt = Date.now() - 60000;
+  store.pollPushTick();
+  await flushPushTasks(20);
+  assert.equal(env.relayState.rows.size, 0);
+  assert.equal(words(), "Off");
+  assert.equal(store.pushNeedsRetry, false);
+
+  store.pushControl.stop();
+  store.cluster.stop(store.base);
+  store.base.stop();
+  store.mailbox.stop();
+  clearTimeout(store.calmTimer);
 });
 
 test("sw.js notificationclick focuses and navigates existing window, or opens a new window (T-2097)", async () => {
@@ -13801,6 +13910,8 @@ function setupPushEnv(t, { pushInfo = { version: 1, public_key: TEST_VAPID_KEY, 
             if (relayState.getOutcome) {
               const outcome = relayState.getOutcome;
               relayState.getOutcome = null;
+              if (outcome === "silent") return;
+              if (outcome === "drop") return this.onclose?.();
               this.onmessage?.({ data: JSON.stringify({ kind: "push_result", id: wire.id, outcome, retry_after: null }) });
               return;
             }
@@ -14075,8 +14186,36 @@ test("PushSet registers at relay before push_configure, retries stale revisions,
   macSt.last_test.outcome = "accepted";
   await store.readMacPushStatus("board-a", store.base, true);
   assert.equal(store.pushTestPending, false);
-  assert.match(store.pushTestNote, /Handed to the push service/);
-  assert.doesNotMatch(store.pushTestNote, /delivered/i);
+  assert.equal(store.pushTestNote, "The push service took it. Waiting for this phone to show it…");
+
+  // Only this test's own notification says it was shown: not a ticket's, another board's or an older test's.
+  const op = macSt.last_test.operation;
+  for (const other of ["#board=board-a&ticket=01TICKET1", "#board=board-z", "#board=board-a&test=older", ""])
+    store.pushShown(`https://example.test/${other}`);
+  assert.match(store.pushTestNote, /Waiting for this phone/);
+  store.pushTestState.startedAt -= 30000;
+  store.pollPushTick();
+  assert.match(store.pushTestNote, /has not shown it/);
+  store.pushShown(`https://example.test/#board=board-a&test=${op}`);
+  assert.equal(store.pushTestNote, "This phone showed the test notification.");
+  await store.readMacPushStatus("board-a", store.base, true);
+  store.pollPushTick();
+  assert.equal(store.pushTestNote, "This phone showed the test notification.", "a later status never takes it back");
+
+  // A computer before T-2117 names the board alone, and a phone that shows a push without asking sw.js
+  // is found by looking. The last test's notification is closed first, so it cannot answer for this one.
+  let olderClosed = false;
+  env.setSwNotifications([{ data: { navigate: "https://example.test/#board=board-a" }, close() { olderClosed = true; env.setSwNotifications([]); } }]);
+  await store.sendPushTest();
+  assert.equal(olderClosed, true);
+  env.ensureMac("board-a").last_test.outcome = "accepted";
+  await store.readMacPushStatus("board-a", store.base, true);
+  await flushPushTasks();
+  assert.match(store.pushTestNote, /Waiting for this phone/);
+  env.setSwNotifications([{ navigate: "https://example.test/#board=board-a", close() {} }]);
+  store.pollPushTick();
+  await flushPushTasks();
+  assert.equal(store.pushTestNote, "This phone showed the test notification.");
 
   store.pushControl.stop();
   store.cluster.stop(store.base);
@@ -14145,15 +14284,34 @@ test("multi-Mac peerPin shares one logical board group, resolves cold deep links
   assert.equal(latestMacCfg.request.subscription_id, renewedSubId);
   assert.equal(latestMacCfg.request.p256dh, TEST_P256DH_2);
 
-  // Best-effort clearSettledNotifications closes settled/visible notifications and keeps open needs on other tickets.
+  // clearSettledNotifications closes settled notifications and leaves a test alone, from a computer of
+  // either build: closing it under the open page hid every Send a test (T-2117).
   const closedIds = [];
   env.setSwNotifications([
     { body: "Hand raised", data: { navigate: "https://example.test/#board=board-a&ticket=01TICKET1" }, close() { closedIds.push("01TICKET1"); } },
     { body: "Phone notifications are on", data: { navigate: "https://example.test/#board=board-a" }, close() { closedIds.push("test"); } },
+    { body: "Phone notifications are on", data: { navigate: "https://example.test/#board=board-a&test=op-1" }, close() { closedIds.push("test"); } },
   ]);
   store.clearSettledNotifications();
   await flushPushTasks();
-  assert.deepEqual(closedIds.sort(), ["01TICKET1", "test"]);
+  assert.deepEqual(closedIds, ["01TICKET1"]);
+
+  // A finished turn asks nothing, so it stays until its agent works again, with the board's name first or not.
+  const doneClosed = [];
+  const done = { ...store.board.tickets[0], id: "01DONE" };
+  store.board.tickets.push(done);
+  env.setSwNotifications(
+    ["Turn finished", "simbly · Turn finished", "simbly · Review · Turn finished"].map((body) => ({
+      body, data: { navigate: "https://example.test/#board=board-a&ticket=01DONE" }, close() { doneClosed.push(body); },
+    })),
+  );
+  store.clearSettledNotifications();
+  await flushPushTasks();
+  assert.deepEqual(doneClosed, []);
+  done.agent = { state: "working" };
+  store.clearSettledNotifications();
+  await flushPushTasks();
+  assert.equal(doneClosed.length, 3);
 
   store.pushControl.stop();
   store.cluster.stop(store.base);
@@ -14236,7 +14394,8 @@ test("Mac available:false recovery, concurrent Hide details toggle serialization
 
   await store.setNotifyPhone(true);
   await flushPushTasks(15);
-  assert.equal(store.boardPushStatusWords(store.boardRows[0]), "Waiting for your Mac");
+  assert.equal(store.boardPushStatusWords(store.boardRows[0]), "Your computer isn’t ready to send notifications");
+  assert.equal(store.pushTestNote, "Your computer isn’t ready to send notifications");
 
   // Mac becomes available -> pollPushTick re-reads push_status over the wire (never wedged on cached available:false) and configures!
   env.ensureMac("board-a").available = true;

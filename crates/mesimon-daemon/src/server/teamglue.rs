@@ -800,6 +800,12 @@ impl Daemon {
             .unwrap_or_else(|| self.board_title())
     }
 
+    /// The name Remote Control shows for this board, on the page and in a
+    /// phone notification.
+    pub(super) fn control_board_title(&self) -> String {
+        self.team_joined_title().unwrap_or_else(|| self.board_title())
+    }
+
     fn board_title(&self) -> String {
         self.paths
             .repo_root

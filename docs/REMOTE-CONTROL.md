@@ -449,9 +449,10 @@ the computer can send a Web Push alert even with the page closed. The computer
 must be running and able to reach the relay. A page without this option can
 still use connected-browser alerts.
 
-By default, the phone gets requests for your attention. A ticket title and the
-reason for a raised hand can appear on your lock screen. Commands, tool inputs
-and conversation excerpts are excluded. **Hide details** uses a generic message.
+By default, the phone gets requests for your attention. The board’s name, a ticket
+title and the reason for a raised hand can appear on your lock screen. Commands,
+tool inputs and conversation excerpts are excluded. **Hide details** uses a generic
+message without the board’s name.
 **Finished turns too** starts off. News for the crown stays with the crown.
 A permission prompt still belongs to you.
 
@@ -462,9 +463,10 @@ recent input is the signal. The computer waits 20 seconds once you’re away,
 combines outstanding needs and drops those already resolved. A need visible
 on this phone counts as seen here. Other boards and phones act independently.
 
-A push service can hold a request for up to a day, a finished turn for an hour,
-or a test for two minutes. Acceptance does not guarantee a notification will
-appear. One can arrive twice or after you answered it. Open the ticket for its
+A push service can hold a notification for up to a day. A finished turn never
+wakes a sleeping phone, so it can come late. **Send a test** goes out exactly as a
+request does and says when this phone showed it. Acceptance by the push service
+does not guarantee a notification will appear. One can arrive twice or after you answered it. Open the ticket for its
 current state. Revoking access stops future sends but cannot recall a message
 already sent or remove it from notification history.
 

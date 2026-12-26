@@ -49,14 +49,13 @@ struct Batch {
 }
 
 impl Batch {
+    /// Urgency and how long the push service keeps it. A test goes exactly as
+    /// a raised hand does, or it proves nothing about one (T-2117). A finished
+    /// turn may wait for a sleeping phone to wake, so it never spends a
+    /// wake-up, but it is kept as long: late is fine, lost is not.
     fn delivery(&self) -> (&'static str, u32) {
-        if self.test.is_some() {
-            ("normal", 120)
-        } else if self.finished {
-            ("normal", 3600)
-        } else {
-            ("high", 86400)
-        }
+        let urgency = if self.finished && self.test.is_none() { "normal" } else { "high" };
+        (urgency, 86400)
     }
 }
 
@@ -450,10 +449,11 @@ impl Daemon {
         let plain = payload(
             &self.control.origin,
             board,
+            &self.control_board_title(),
             &self.board,
             items,
             p.hide_details || batch.generic,
-            batch.test.is_some(),
+            batch.test,
         )?;
         let body = seal::encrypt(&keys.p256dh, &keys.auth, &plain)?;
         let topic = seal::topic(&keys.topic_key, batch.id.as_bytes());
@@ -592,10 +592,11 @@ fn clipped(raw: &str, limit: usize) -> String {
 fn payload(
     origin: &str,
     board: BoardId,
+    name: &str,
     data: &mesimon_core::board::Board,
     items: &[&Item],
     hidden: bool,
-    test: bool,
+    test: Option<Uuid>,
 ) -> Option<Vec<u8>> {
     let uri = origin.parse::<http::Uri>().ok()?;
     let authority = uri.authority()?.as_str();
@@ -609,8 +610,18 @@ fn payload(
         return None;
     }
     let mut navigate = format!("https://{authority}/#board={board}");
-    let (title, body) = if test {
-        ("Mesimon".to_string(), "Phone notifications are on".to_string())
+    // The board starts the text, not the title: a folded notification cuts the
+    // title to a word or two, and the ticket's own are worth more there. A hidden notification does not name it.
+    let name = scrub_text(name);
+    let name = match name.trim() {
+        n if n.is_empty() || hidden => "Mesimon",
+        n => n,
+    };
+    let (title, body) = if let Some(operation) = test {
+        // Which test this is, so the page can tell its own notification from
+        // a real one and say when this phone showed it.
+        navigate.push_str(&format!("&test={operation}"));
+        (name.to_string(), "Phone notifications are on".to_string())
     } else {
         let first = *items.first()?;
         let t = data.ticket(first.ticket)?;
@@ -618,12 +629,12 @@ fn payload(
         let count = items.iter().map(|i| i.ticket).collect::<BTreeSet<_>>().len();
         if hidden {
             (
-                "Mesimon".into(),
+                name.into(),
                 if first.finished { "A turn finished" } else { "Your board needs you" }.into(),
             )
         } else if count > 1 {
             (
-                "Mesimon".into(),
+                name.into(),
                 if first.finished {
                     format!("{count} tickets finished a turn")
                 } else {
@@ -636,7 +647,7 @@ fn payload(
                 .find(|i| i.reason.starts_with("Hand raised: "))
                 .copied()
                 .unwrap_or(first);
-            (format!("{} · {}", t.short_key, t.title), item.reason.clone())
+            (t.title.clone(), format!("{name} · {}", item.reason))
         }
     };
     let plain = serde_json::to_vec(&serde_json::json!({"web_push":8030,"notification":{
@@ -682,13 +693,20 @@ mod tests {
         let items = tracker.pending(&levels).into_values().collect::<Vec<_>>();
         assert_eq!(items.len(), 1);
         let body = |hidden| {
-            let bytes =
-                payload("https://remote.example", BoardId::random(), &data, &items, hidden, false)
-                    .unwrap();
+            let bytes = payload(
+                "https://remote.example",
+                BoardId::random(),
+                "Simbly",
+                &data,
+                &items,
+                hidden,
+                None,
+            )
+            .unwrap();
             let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             value["notification"]["body"].clone()
         };
-        assert_eq!(body(false), "Hand raised: Review · Which rows?");
+        assert_eq!(body(false), "Simbly · Hand raised: Review · Which rows?");
         assert_eq!(body(true), "Your board needs you");
     }
 
@@ -708,7 +726,9 @@ mod tests {
         let mut tracker = Tracker::default();
         tracker.observe(&levels, false, false, &Default::default());
         let items = tracker.pending(&levels).into_values().collect::<Vec<_>>();
-        let make = |origin, hidden| payload(origin, board, &data, &items, hidden, false);
+        let make = |origin, hidden| {
+            payload(origin, board, "Sim\u{202e}bly\n", &data, &items, hidden, None)
+        };
         let page = "https://remote.example";
         let read = |hidden| {
             serde_json::from_slice::<serde_json::Value>(&make(page, hidden).unwrap()).unwrap()
@@ -718,12 +738,12 @@ mod tests {
         assert_eq!(detail["web_push"], 8030);
         assert_eq!(detail.as_object().unwrap().len(), 2);
         assert_eq!(n.as_object().unwrap().len(), 3);
-        assert_eq!(n["title"], "T-1 · Title");
+        assert_eq!(n["title"], "Title");
         let body = n["body"].as_str().unwrap();
-        assert!(body.starts_with("Hand raised: Which rows?😀") && body.len() <= 480);
+        assert!(body.starts_with("Simbly · Hand raised: Which rows?😀") && body.len() <= 480);
         assert_eq!(n["navigate"], format!("{page}/#board={board}&ticket={ticket}"));
         let hidden = read(true).to_string();
-        for canary in ["Title", "Which", "T-1"] {
+        for canary in ["Title", "Which", "T-1", "Simbly"] {
             assert!(!hidden.contains(canary))
         }
         for bad in [
@@ -738,7 +758,54 @@ mod tests {
         }
         let first = Item { ticket, reason: "One".into(), finished: false };
         let other = Item { ticket: ulid::Ulid(2), reason: "Two".into(), finished: false };
-        let batch = payload(page, board, &data, &[&first, &first, &other], false, false).unwrap();
-        assert!(String::from_utf8(batch).unwrap().contains("2 tickets need you"));
+        let done = Item { finished: true, ..first.clone() };
+        let later = Item { finished: true, ..other.clone() };
+        let words = |name, items: &[&Item], hidden, test| {
+            let bytes = payload(page, board, name, &data, items, hidden, test).unwrap();
+            let n = serde_json::from_slice::<serde_json::Value>(&bytes).unwrap();
+            let word = |k: &str| n["notification"][k].as_str().unwrap().to_owned();
+            (word("title"), word("body"))
+        };
+        let test = Some(Uuid::from_u128(7));
+        // Every kind names the board first, and none does with details hidden.
+        for (items, test, title, body, hidden_body) in [
+            (&[&first][..], None, "Title", "Simbly · One", "Your board needs you"),
+            (&[&done], None, "Title", "Simbly · One", "A turn finished"),
+            (
+                &[&first, &first, &other],
+                None,
+                "Simbly",
+                "2 tickets need you",
+                "Your board needs you",
+            ),
+            (&[&done, &later], None, "Simbly", "2 tickets finished a turn", "A turn finished"),
+            (&[], test, "Simbly", "Phone notifications are on", "Phone notifications are on"),
+        ] {
+            assert_eq!(words("Simbly", items, false, test), (title.into(), body.into()));
+            assert_eq!(words("Simbly", items, true, test), ("Mesimon".into(), hidden_body.into()));
+        }
+        assert_eq!(words(" \n", &[&first, &other], false, None).0, "Mesimon");
+    }
+    #[test]
+    fn a_test_travels_as_a_raised_hand_does_and_names_itself() {
+        let hand = Batch::default();
+        let test = Batch { test: Some(Uuid::from_u128(7)), ..Default::default() };
+        let finished = Batch { finished: true, ..Default::default() };
+        assert_eq!(hand.delivery(), ("high", 86400));
+        assert_eq!(test.delivery(), hand.delivery());
+        assert_eq!(finished.delivery(), ("normal", 86400));
+
+        let board = BoardId::random();
+        let data = mesimon_core::board::Board::default();
+        let bytes =
+            payload("https://remote.example", board, "", &data, &[], false, test.test).unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let n = &value["notification"];
+        assert_eq!(n.as_object().unwrap().len(), 3);
+        assert_eq!(n["body"], "Phone notifications are on");
+        assert_eq!(
+            n["navigate"],
+            format!("https://remote.example/#board={board}&test={}", Uuid::from_u128(7))
+        );
     }
 }

@@ -576,7 +576,7 @@ mod web_push {
         assert_eq!(r["finished_turns"], false);
         (b, phone, sub)
     }
-    fn tick(b: &mut Bed, now: u64) -> Option<(ObjectId, String, u32)> {
+    fn tick(b: &mut Bed, now: u64) -> Option<(ObjectId, String, String)> {
         b.d.push_tick(now);
         let mut sent = None;
         for wire in b.wires.try_iter() {
@@ -587,8 +587,8 @@ mod web_push {
                 assert_eq!(topic.len(), 22);
                 assert_eq!(B64.decode(&topic).unwrap().len(), 16);
                 assert_eq!(B64.decode(body).unwrap().len(), 2048);
-                assert_eq!(urgency, if ttl == 86400 { "high" } else { "normal" });
-                sent = Some((id, topic, ttl));
+                assert_eq!(ttl, 86400);
+                sent = Some((id, topic, urgency));
             }
         }
         sent
@@ -660,8 +660,8 @@ mod web_push {
         t.woke_at = Some("@1".into());
         b.d.board.tickets.push(t);
         assert!(tick(&mut b, 19_999).is_none());
-        let (id, _, ttl) = tick(&mut b, 20_000).unwrap();
-        assert_eq!(ttl, 86400);
+        let (id, _, urgency) = tick(&mut b, 20_000).unwrap();
+        assert_eq!(urgency, "high");
         assert!(tick(&mut b, 21_000).is_none());
         b.d.push_result(id, "accepted", None, 21_000);
         assert!(tick(&mut b, 22_000).is_none());
@@ -773,8 +773,8 @@ mod web_push {
         assert!(tick(&mut b, 0).is_none());
         b.d.board.sessions[0].state = SessionState::Idle { stop_reason: StopReason::EndTurn };
         assert!(tick(&mut b, 1).is_none());
-        let (old, topic, ttl) = tick(&mut b, 20_001).unwrap();
-        assert_eq!(ttl, 3600);
+        let (old, topic, urgency) = tick(&mut b, 20_001).unwrap();
+        assert_eq!(urgency, "normal");
         let path = b.d.paths.state_dir.join("mesophon.json");
         b.d.control.stored = Some(serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap());
         b.d.control.push.connect(true);
@@ -793,9 +793,9 @@ mod web_push {
         assert!(tick(&mut b, 21_000).is_none());
         assert!(tick(&mut b, 41_000).is_none());
         publish(&mut b);
-        let (id, retried, ttl) = tick(&mut b, 41_001).unwrap();
+        let (id, retried, urgency) = tick(&mut b, 41_001).unwrap();
         assert_ne!(old, id);
-        assert_eq!((retried, ttl), (topic, 3600));
+        assert_eq!((retried, urgency), (topic, "normal".into()));
         b.d.push_result(id, "accepted", None, 41_002);
         b.d.control.stored = Some(serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap());
         assert!(tick(&mut b, 42_000).is_none());
@@ -867,8 +867,8 @@ mod web_push {
             let op = Uuid::new_v4();
             send(&mut b, &mut phone, 2, Some(op), json!({"op":"push_test","expected_revision":1}));
             assert_eq!(receive(&mut b, &mut phone, 2)["status"], "queued");
-            let (id, _, ttl) = tick(&mut b, 0).unwrap();
-            assert_eq!(ttl, 120);
+            let (id, _, urgency) = tick(&mut b, 0).unwrap();
+            assert_eq!(urgency, "high", "a test goes as a raised hand does");
             b.d.push_result(id, word, None, 1);
             if matches!(word, "invalid" | "rejected") {
                 let (id, _, _) = tick(&mut b, 2).unwrap();

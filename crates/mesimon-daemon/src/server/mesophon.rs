@@ -7867,13 +7867,7 @@ impl Daemon {
             .collect();
         let mut reply = Reply::Board {
             tiers,
-            title: self.team_joined_title().unwrap_or_else(|| {
-                self.paths
-                    .repo_root
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default()
-            }),
+            title: self.control_board_title(),
             columns: columns.iter().map(|c| c.name.clone()).collect(),
             default_column: self.board.landing_column(),
             column_descriptions: columns

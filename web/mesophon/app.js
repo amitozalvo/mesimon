@@ -106,6 +106,9 @@ addEventListener("appinstalled", () => store.installable(undefined, true));
 // The kept copy for opening with no signal. A browser without service
 // workers, or one that refuses this one, just has no offline page.
 navigator.serviceWorker?.register("./sw.js").catch(() => {});
+navigator.serviceWorker?.addEventListener("message", (event) => {
+  if (typeof event.data?.pushShown === "string") store.pushShown(event.data.pushShown);
+});
 
 // A control acts only on a press that began on it (T-1900). When the page
 // moves between a finger or a button going down and coming up, the

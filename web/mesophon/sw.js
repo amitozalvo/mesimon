@@ -224,6 +224,17 @@ function pushPayload(data) {
   return { title, body, navigate: safeNavigate(n.navigate) };
 }
 
+// With no icon, Chrome on Android draws the site's first letter in a grey
+// circle on the right. A clear picture leaves that side empty (T-2117); the
+// app's own logo on the left is Android's. Elsewhere no icon draws nothing.
+const ICON = /Android/.test(self.navigator?.userAgent || "") ? { icon: "./icons/clear.png" } : {};
+
+// Tells the open page what this phone has shown, so Send a test can say so.
+async function tellShown(navigate) {
+  for (const client of await self.clients.matchAll({ type: "window", includeUncontrolled: true }))
+    client.postMessage({ pushShown: navigate });
+}
+
 // Android Chrome and iOS 16.4–18.3 deliver declarative JSON here; iOS 18.4+
 // displays `web_push: 8030` directly. Always show a notification with no
 // storage or network dependency.
@@ -231,8 +242,9 @@ self.addEventListener("push", (event) => {
   const { title, body, navigate } = pushPayload(event.data);
   event.waitUntil(
     self.registration
-      .showNotification(title, { body, data: { navigate } })
-      .catch(() => self.registration.showNotification("Mesimon")),
+      .showNotification(title, { body, data: { navigate }, ...ICON })
+      .catch(() => self.registration.showNotification("Mesimon"))
+      .then(() => tellShown(navigate).catch(() => {})),
   );
 });
 

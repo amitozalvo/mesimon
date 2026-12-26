@@ -283,7 +283,9 @@ function Notifications({ store }) {
           ? "Quiet while you’re active on that board"
           : offlineProbe
             ? "Offline — reconnect to turn on"
-            : "When an agent needs you and you’re away";
+            : store.pushClearFailed()
+              ? "Off here, not yet confirmed by the relay"
+              : "When an agent needs you and you’re away";
   const inPageAlertsRow = html`<button id="alerts" type="button" class="set-row" onClick=${() => store.enableAlerts()}>
     <span class="set-icon"><${Icon} name="bell" size=${16} /></span>
     <span class="set-label">Alerts while this page is open${store.alertStatus && html`<small id="alert-status">${store.alertStatus}</small>`}</span>
@@ -332,6 +334,12 @@ function Notifications({ store }) {
                     onChange=${(e) => store.setBoardPush(b.pin.board, e.currentTarget.checked)} />
                 </label>`;
               })}
+              ${(store.pushNeedsRetry || store.pushRetrying) && html`<button id="notify-retry" type="button" class="set-row"
+                  disabled=${store.pushRetrying || store.pushBusy}
+                  onClick=${() => store.retryPush()}>
+                  <span class="set-icon"><${Icon} name="refresh" size=${16} /></span>
+                  <span class="set-label">Try again<small id="notify-retry-status" role="status">${store.pushRetrying ? "Trying…" : "Also retries by itself while this page is open"}</small></span>
+                </button>`}
               ${store.pushEnabled && html`<label class="set-row" for="notify-finished">
                   <span class="set-icon"><${Icon} name="circleCheck" size=${16} /></span>
                   <span class="set-label">Finished turns too<small>Also notify when an agent finishes a turn</small></span>
@@ -342,7 +350,7 @@ function Notifications({ store }) {
                 </label>
                 <label class="set-row" for="notify-hide-details">
                   <span class="set-icon"><${Icon} name="lock" size=${16} /></span>
-                  <span class="set-label">Hide details<small>Hide ticket titles and hand reasons on the lock screen</small></span>
+                  <span class="set-label">Hide details<small>Hide board names, ticket titles and hand reasons on the lock screen</small></span>
                   <input id="notify-hide-details" type="checkbox" role="switch"
                     checked=${store.pushHideDetails}
                     disabled=${store.pushBusy}

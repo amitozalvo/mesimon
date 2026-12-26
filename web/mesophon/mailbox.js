@@ -216,6 +216,10 @@ export async function subscriptionDigest(p256dh, auth) {
   return h1.toString(16).padStart(8, "0") + h2.toString(16).padStart(8, "0");
 }
 
+// Why a push request failed, as one word the page can explain: the relay's own
+// outcome, or `timeout`, `lost` or `offline` when no answer came (T-2117).
+const pushError = (message, outcome) => Object.assign(new Error(message), { outcome });
+
 // Separate authenticated `/control` socket for PushGet / PushSet / PushClear /
 // PushClearAll. Opened on demand only after `/push-info` confirms v1 support
 // (or `clear: true`), serialized so expected_revision never races itself, and
@@ -246,8 +250,8 @@ export class PushControl {
     const socket = this.socket;
     this.socket = undefined;
     socket?.close?.();
-    rejectOpening?.(new Error("push control closed"));
-    inflight?.reject(new Error("push control closed"));
+    rejectOpening?.(pushError("push control closed", "lost"));
+    inflight?.reject(pushError("push control closed", "lost"));
   }
   touchIdle() {
     clearTimeout(this.idleTimer);
@@ -260,7 +264,7 @@ export class PushControl {
     const authCrypto = authOverride?.crypto ?? this.crypto;
     const name = authOverride?.name ?? this.identity?.name ?? "My browser";
     if (!credential || !authCrypto || (typeof navigator !== "undefined" && navigator.onLine === false))
-      return Promise.reject(new Error("push control offline"));
+      return Promise.reject(pushError("push control offline", "offline"));
     if (this.ready && this.socket?.readyState === 1 && this.authedCredential === credential)
       return Promise.resolve();
     if (this.opening && this.openingCredential === credential) return this.opening;
@@ -283,14 +287,14 @@ export class PushControl {
         return;
       }
       let authed = false;
-      const fail = (reason = "push control lost") => {
+      const fail = (reason = "push control lost", outcome = "lost") => {
         if (gen !== this.generation) return;
         this.rejectOpening = undefined;
         this.openingCredential = undefined;
         this.stop();
-        reject(new Error(reason));
+        reject(pushError(reason, outcome));
       };
-      this.deadline = setTimeout(() => fail("push control timeout"), PUSH_CONNECT_MS);
+      this.deadline = setTimeout(() => fail("push control timeout", "timeout"), PUSH_CONNECT_MS);
       ws.onopen = () => {
         if (gen !== this.generation) return;
         try {
@@ -319,7 +323,7 @@ export class PushControl {
             this.openingCredential = undefined;
             this.touchIdle();
             resolve();
-          } else fail(wire.code || "push control denied");
+          } else fail(wire.code || "push control denied", wire.code || "denied");
           return;
         }
         const active = this.inflight;
@@ -328,7 +332,7 @@ export class PushControl {
           this.inflight = undefined;
           clearTimeout(this.frameTimer);
           this.frameTimer = undefined;
-          active.reject(new Error(wire.code || "push control error"));
+          active.reject(pushError(wire.code || "push control error", wire.code || "failed"));
           this.stop();
           return;
         }
@@ -343,7 +347,7 @@ export class PushControl {
           clearTimeout(this.frameTimer);
           this.frameTimer = undefined;
           this.touchIdle();
-          active.reject(new Error(wire.outcome || "push_get failed"));
+          active.reject(pushError(wire.outcome || "push_get failed", wire.outcome || "failed"));
         }
       };
       ws.onclose = ws.onerror = () => {
@@ -359,7 +363,7 @@ export class PushControl {
       () =>
         new Promise((resolve, reject) => {
           if (!this.ready || this.socket?.readyState !== 1) {
-            reject(new Error("push control not open"));
+            reject(pushError("push control not open", "lost"));
             return;
           }
           clearTimeout(this.idleTimer);
@@ -369,7 +373,7 @@ export class PushControl {
           this.frameTimer = setTimeout(() => {
             if (this.inflight?.id === id) {
               this.inflight = undefined;
-              reject(new Error("push frame timeout"));
+              reject(pushError("push frame timeout", "timeout"));
               this.stop();
             }
           }, SILENCE_MS);
@@ -408,7 +412,7 @@ export class PushControl {
           if (result.outcome === "stale" && attempt + 1 < maxAttempts) continue;
           return { state, result };
         }
-        throw new Error("stale");
+        throw pushError("stale", "stale");
       } finally {
         if (authOverride) this.stop();
       }

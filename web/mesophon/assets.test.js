@@ -70,6 +70,10 @@ test("the deployable browser package contains every referenced file and no test 
     const kept = [...worker.slice(worker.indexOf("const PAGE"), worker.indexOf("];")).matchAll(/"\.\/([^"]*)"/g)]
       .map(([, file]) => file || "index.html")
       .sort();
+    // The one picture only a notification uses. Its request never passes
+    // through the worker, so keeping a copy would serve nobody.
+    const [, clear] = worker.match(/icon: "\.\/(icons\/[^"]+)"/);
+    assert(staged.includes(clear), `${clear} is published`);
     const reached = [...visited, "pkg/mesimon_web_bg.wasm"].filter((name) => name !== "sw.js").sort();
     assert.deepEqual(kept, reached, "sw.js's PAGE is the page's files, no more and no fewer");
     for (const name of [
