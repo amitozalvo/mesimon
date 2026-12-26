@@ -7,7 +7,7 @@ import { LATE_STATUS_MS, LATE_STATUS_LIMIT, Sessions, answerBusy, answerWords, c
 import { replacedWords, sendRefused, waitsOnYou } from "./queue.js";
 import { Sent } from "./sent.js";
 import { Mailbox, PushControl, extractSubscriptionKeys, parsePushInfo, randomObjectId, subscriptionDigest } from "./mailbox.js";
-import { Starts, startWaiting } from "./starts.js";
+import { Starts, startWaiting, wakeWords } from "./starts.js";
 import { Edits } from "./edits.js";
 import { NoteBook, NoteMail, NOTE_MAX_BYTES, firstRegularRow, isCrownId, isCrownRow, nameOf } from "./notes.js";
 import { extract, toggle as toggleBox } from "./summary.js";
@@ -80,6 +80,11 @@ export function helperRecipient(helper) {
   if (!helper) return "helper";
   return helper.tier ? `${helper.name} · ${helper.tier}` : helper.name || helper.provider || "helper";
 }
+const helperSnapshot = (h) => ({ name: h.name, tier: h.tier, crown_started: !!h.crown_started, provider: h.provider, session: h.session });
+// A helper's part of the card in a card's own shape (T-2109): what the queue
+// words and the prompt roads read of the ticket's agent, read of this one.
+const helperSeat = (ticket, helper) => ({ ...ticket, helper: true, agent: helper, tier: undefined,
+  queue: helper?.queue, queued: helper?.queued, waiting: helper?.waiting });
 export function sessionAgent(ticket, session) {
   if (!ticket || !session) return undefined;
   if (ticket.agent?.session === session) return ticket.agent;
@@ -218,7 +223,8 @@ const KEPT_FEATURES = {
   transcript: "transcript",
 };
 const sentContext = (item) => `sent:${item.id}`;
-const startContext = (ticket) => `start:${ticket}`;
+// A helper's wake names its session too (T-2109); neither id holds a colon.
+const startContext = (ticket, session) => `start:${ticket}${session ? `:${session}` : ""}`;
 // The tier a start or a prompt carries (T-643): a pick this ticket may make
 // that is not already its own, and only to a host that takes one.
 const tierPick = (store, ticket, tier) =>
@@ -568,6 +574,7 @@ export class Store {
           ? this.sessions.get(board, current, helper.session, { helper: true })
           : this.sessions.get(board, current)
         : undefined;
+    if (helper && this.entry) this.entry.who = helperSnapshot(helper);
     // Back to live, there is nothing left to queue for later (T-1906).
     if (this.awayAsk && (this.live || this.awayAsk.entry !== this.entry)) this.awayAsk = undefined;
     this.visitHands();
@@ -590,13 +597,7 @@ export class Store {
       if (!sel.main && sel.session) {
         const live = ticket.helpers?.find((h) => h.session === sel.session);
         if (live) {
-          sel.snapshot = {
-            name: live.name,
-            tier: live.tier,
-            crown_started: !!live.crown_started,
-            provider: live.provider,
-            session: live.session,
-          };
+          sel.snapshot = helperSnapshot(live);
         }
         return;
       }
@@ -607,7 +608,7 @@ export class Store {
           ticket: ticket.id,
           main: false,
           session: first.session,
-          snapshot: { name: first.name, tier: first.tier, crown_started: !!first.crown_started, provider: first.provider, session: first.session },
+          snapshot: helperSnapshot(first),
         };
       }
       return;
@@ -621,7 +622,7 @@ export class Store {
         ticket: ticket.id,
         main: false,
         session: first.session,
-        snapshot: { name: first.name, tier: first.tier, crown_started: !!first.crown_started, provider: first.provider, session: first.session },
+        snapshot: helperSnapshot(first),
       };
     }
   }
@@ -646,15 +647,52 @@ export class Store {
     }
     return orderedHelpers(ticket.helpers || [])[0];
   }
+  // Helpers no longer on the card whose unsent words this page still holds
+  // (T-2109): the words stay under their name, to be read and copied.
+  keptHelpers(ticket) {
+    return [...this.sessions.entries.values()]
+      .filter((e) => e.helper && e.who && e.board === this.active?.pin.board && e.ticket === ticket.id &&
+        !ticket.helpers?.some((h) => h.session === e.session) && (e.draft.trim() || e.returned || e.pictures.length))
+      .map((e) => ({ ...e.who, state: "gone", gone: true, promptable: false }));
+  }
+  // The card as the agent on screen reads it: the ticket itself for its main
+  // agent, and the same shape for a helper.
+  seatOf(ticket = this.currentTicket) {
+    return ticket && this.viewingHelper(ticket) ? helperSeat(ticket, this.activeAgent(ticket)) : ticket;
+  }
+  // The same for the agent an entry was written to, on screen or not.
+  seatFor(entry, ticket) {
+    return ticket && entry?.helper ? helperSeat(ticket, ticket.helpers?.find((h) => h.session === entry.session)) : ticket;
+  }
+  // Whether the ticket's computer takes words for helpers (T-2109): what it
+  // says while live, what it last said while it is away.
+  helperWrites(ticket) {
+    if (!ticket || !this.active || !this.boardAllows("prompt")) return false;
+    const route = this.routeOf(ticket.id, ticket);
+    if (route?.unreachable) return false;
+    const key = route?.key || this.active.pin.board;
+    const conn = this.outcomeHost(key);
+    return conn?.online ? !!conn.features?.includes("helper_writes_v1") : !!this.active.helperHosts?.[key];
+  }
+  // Why the helper on screen takes no words from here, or "".
+  helperShut(ticket = this.currentTicket) {
+    const agent = this.activeAgent(ticket);
+    if (!agent || agent.gone) return "gone";
+    if (!this.helperWrites(ticket)) return "prompt at your terminal";
+    if (agent.blocked) return agent.blocked;
+    return ["exited", "failed"].includes(agent.state) ? "bring it back at your terminal" : "";
+  }
   switcherAgents(ticket = this.currentTicket) {
     if (!ticket) return [];
     const helpers = orderedHelpers(ticket.helpers || []);
-    const gone = this.viewingGoneHelper(ticket);
-    if (!helpers.length && !(ticket.helpers_omitted > 0) && !gone) return [];
+    const viewed = this.viewingGoneHelper(ticket);
+    const kept = this.keptHelpers(ticket);
+    const gone = viewed && !kept.some((h) => h.session === viewed.session) ? [...kept, viewed] : kept;
+    if (!helpers.length && !(ticket.helpers_omitted > 0) && !gone.length) return [];
     const items = [];
     if (ticket.agent) items.push({ main: true, session: ticket.agent.session, agent: ticket.agent });
     for (const h of helpers) items.push({ main: false, session: h.session, agent: h });
-    if (gone) items.push({ main: false, session: gone.session, agent: gone });
+    for (const h of gone) items.push({ main: false, session: h.session, agent: h });
     return items;
   }
   selectAgent(ticketId, session, main = false) {
@@ -665,14 +703,15 @@ export class Store {
       this.selectedAgent = { board, ticket: ticket.id, main: true, session: ticket.agent?.session };
     } else {
       const h = ticket.helpers?.find((x) => x.session === session) ||
-        (this.selectedAgent?.session === session ? this.selectedAgent.snapshot : undefined);
+        (this.selectedAgent?.session === session ? this.selectedAgent.snapshot : undefined) ||
+        this.keptHelpers(ticket).find((x) => x.session === session);
       if (!h) return;
       this.selectedAgent = {
         board,
         ticket: ticket.id,
         main: false,
         session: h.session,
-        snapshot: { name: h.name, tier: h.tier, crown_started: !!h.crown_started, provider: h.provider, session: h.session },
+        snapshot: helperSnapshot(h),
       };
     }
     if (this.viewingHelper(ticket) && this.outputView === "raw") {
@@ -1599,8 +1638,12 @@ export class Store {
     if (!this.active || !conn) return;
     const hosts = this.active.deliveryHosts ||= {};
     const on = !!conn.features?.includes("delivery_outcome_v1");
-    if (hosts[key] !== on) {
+    // And whether it takes words for helpers, read while it is away (T-2109).
+    const helpers = this.active.helperHosts ||= {};
+    const writes = !!conn.features?.includes("helper_writes_v1");
+    if (hosts[key] !== on || !!helpers[key] !== writes) {
       hosts[key] = on;
+      helpers[key] = writes;
       this.persist();
     }
     for (const entry of this.sessions.entries.values())
@@ -1721,7 +1764,9 @@ export class Store {
     follow(this.noteMail.unresolved(board), noteContext, (item, reply) => this.onNoteReply(item.id, reply));
     // A start is followed until its session runs: the host's receipt moves
     // on its own, so it is asked after on every tick until it settles.
-    follow(this.starts.unresolved(board), (item) => startContext(item.ticket), (item, reply) => this.onStartReply(item.ticket, reply));
+    follow(this.starts.unresolved(board).filter((item) => !item.operation), (item) => startContext(item.ticket, item.session),
+      (item, reply) => this.onStartReply(item.ticket, reply, item.session));
+    this.pollWakes(board);
 
     // Edits lose their optimistic patch on disconnect and Tell has no
     // receipt row. Check anything the visible receipts didn't cover, only
@@ -1730,7 +1775,8 @@ export class Store {
       if (write.board !== board) continue;
       const { host, operation, command } = write;
       if ([...this.sessions.entries.values()].some(e => e.receipt?.operation === operation) ||
-          this.promptMail.items.some(i => i.operation === operation && trackingLetter(i))) continue;
+          this.promptMail.items.some(i => i.operation === operation && trackingLetter(i)) ||
+          this.starts.unresolved(board).some(i => i.operation === operation)) continue;
       const at = this.cluster.host(host)?.conn || (host === board ? this.base : undefined);
       if (this.goneHost(host) || (!at && this.peersKnown(board)) || (at?.online && (at.incarnation !== write.incarnation ||
           (at.entry?.pin ?? this.pinOf(host))?.grant !== write.grant))) {
@@ -1752,6 +1798,26 @@ export class Store {
     if (!card?.shown || !["helper_agents_v1", "answer_shown_v1", "helper_answers_v1", agent.permission ? "permission" : "dialog"]
       .every(word => features?.includes(word))) return "Answer this helper at your terminal.";
     return agent.blocked || agent.answer_blocked;
+  }
+  // A helper's wake can wait an hour behind another agent, across as many
+  // connections (T-2109): asked after by its operation, on the computer it
+  // went to, and answered with why it was dropped.
+  pollWakes(board) {
+    for (const item of this.starts.unresolved(board)) {
+      if (!item.operation) continue;
+      const host = this.outcomeHost(item.host);
+      const settle = (reply) => {
+        if (this.active?.pin.board !== board || this.starts.get(board, item.ticket, item.session) !== item) return;
+        if (definitive(reply)) this.retire(item.operation);
+        this.onStartReply(item.ticket, reply.result === "delivery" ? reply : { result: "delivery", status: "unknown" }, item.session);
+      };
+      const lost = this.goneHost(item.host) || (host?.online &&
+        ((host.entry?.pin || this.pinOf(item.host))?.grant !== item.grant || !host.features?.includes("delivery_outcome_v1")));
+      if (lost) settle({ result: "delivery", status: "unknown" });
+      else if (host?.online && ![...host.pending.values()].some((p) => p.operation === item.operation ||
+          (p.body.op === "status" && p.body.operation === item.operation)))
+        host.request({ op: "status", operation: item.operation }, settle);
+    }
   }
   // Permission and dialog answers, bound to the exact ticket, session and card.
   sendInteraction(body, target) {
@@ -1809,6 +1875,11 @@ export class Store {
   startOf(ticket) {
     return ticket && this.active ? this.starts.get(this.active.pin.board, ticket.id) : undefined;
   }
+  // The start or wake of the agent on screen: a helper's wake is its own.
+  seatStart(ticket) {
+    if (!this.viewingHelper(ticket)) return this.startOf(ticket);
+    return this.starts.get(this.active.pin.board, ticket.id, this.activeAgent(ticket)?.session);
+  }
   // The seat a start reaches (T-510): empty, or a parked agent it wakes.
   // A stopped agent's seat is free too (T-1208): a start there begins anew.
   startable(ticket) {
@@ -1820,7 +1891,7 @@ export class Store {
   openStart(id) {
     const ticket = this.board?.tickets.find((t) => t.id === id);
     if (!this.startable(ticket) || !this.canStart || startWaiting(this.startOf(ticket))) return;
-    this.startAsk = { ticket: id, entry: this.entryFor(ticket), text: "", tier: ticket.tier || "" };
+    this.startAsk = { ticket: id, entry: this.sessions.get(this.active.pin.board, ticket), text: "", tier: ticket.tier || "" };
     this.emit();
   }
   closeStart() {
@@ -1868,13 +1939,15 @@ export class Store {
   // The one road a start, a wake and a resume leave by: the words, the tier
   // and the pictures ride only when there are any, and `extra` is what the
   // op names beside the ticket (a resume's session).
-  launch(board, ticket, text, tier, uploads, { conn, op, extra = {}, kind, dropped, saying }) {
+  // `helper` is the sleeping one a wake is for (T-2109), else the ticket's seat.
+  launch(board, ticket, text, tier, uploads, { conn, op, extra = {}, kind, dropped, saying, helper }) {
     const id = ticket.id;
+    const session = helper?.session;
     // A wake or a resume goes to the computer the session is on, and says so
     // when it sleeps; a fresh start to the computer picked (T-1618).
     const route = this.routeOf(id);
     if (route?.asleep) {
-      this.say(awayWords("Not started", route), undefined, undefined, { ticket: id, err: true });
+      this.say(awayWords("Not started", route), undefined, undefined, { ticket: id, session, err: true });
       this.emit();
       return false;
     }
@@ -1884,16 +1957,24 @@ export class Store {
     const command = this.write(c,
       { op, ticket: id, ...extra, ...(prompt ? { prompt } : {}), ...(pick ? { tier: pick } : {}),
         ...(uploads.length ? { uploads } : {}) },
-      startContext(id), undefined, ticket.agent?.session,
+      startContext(id, session), undefined, session || ticket.agent?.session,
     );
     if (command === undefined) {
-      this.say(dropped, undefined, undefined, { ticket: id, err: true });
+      this.say(dropped, undefined, undefined, { ticket: id, session, err: true });
       this.emit();
       return false;
     }
-    const item = this.starts.sent(board, id, command, c.incarnation, ticket.key, kind);
+    const item = this.starts.sent(board, id, command, c.incarnation, ticket.key, kind,
+      helper && { session, who: helperRecipient(helper) });
     if (this.cluster.size > 1) item.host = this.keyOf(c);
-    this.say(saying, "clock", undefined, { ticket: id, start: item });
+    if (helper) {
+      item.words = !!prompt;
+      item.host = this.keyOf(c);
+      const write = c.features?.includes("delivery_outcome_v1") &&
+        this.pendingWrite(item.host, c.incarnation, command, startContext(id, session));
+      if (write) Object.assign(item, { operation: write.operation, grant: write.grant });
+    }
+    this.say(saying, "clock", undefined, { ticket: id, session, start: item });
     this.emit();
     return true;
   }
@@ -1904,7 +1985,11 @@ export class Store {
   // Over a stopped agent (T-1208) the press resumes its conversation with
   // the words, on a host that resumes.
   composerStarts(ticket) {
-    if (this.viewingHelper(ticket) || this.ownerAsleep(ticket)) return false;
+    if (this.ownerAsleep(ticket)) return false;
+    // A sleeping helper wakes on its own session (T-2109); one that ended
+    // is brought back at the terminal, and none is ever started from here.
+    if (this.viewingHelper(ticket))
+      return this.activeAgent(ticket)?.state === "sleeping" && this.resumes && !this.helperShut(ticket);
     return (this.startsAgents && this.startable(ticket)) || (this.stopped(ticket) && this.resumes);
   }
   // A start asked from the field shows where its agent will speak (T-1208):
@@ -2069,13 +2154,54 @@ export class Store {
       saying: `Resuming the agent on ${ticket.key}…`,
     });
   }
+  // Wake the sleeping helper on screen (T-2109), with words when there are
+  // any: the host puts them behind whatever works on its checkout.
+  wakeHelper(id, session, text = "", uploads = [], conn = undefined) {
+    const board = this.active?.pin.board;
+    const ticket = this.board?.tickets.find((t) => t.id === id);
+    const helper = ticket?.helpers?.find((h) => h.session === session);
+    if (!board || helper?.state !== "sleeping" || !this.canResume || !this.helperWrites(ticket) ||
+        startWaiting(this.starts.get(board, id, session))) return false;
+    const who = helperRecipient(helper);
+    return this.launch(board, ticket, text, "", uploads, {
+      conn,
+      op: "resume",
+      extra: { session },
+      kind: "wake",
+      helper,
+      dropped: `Not woken: the connection dropped. Try again ${this.whenBack}.`,
+      saying: `Waking ${who} on ${ticket.key}…`,
+    });
+  }
+  // Whether the sleeping agent on screen has a wake waiting its turn, this
+  // page's or another's.
+  wakeWaits(ticket) {
+    const seat = this.seatOf(ticket);
+    return !!seat?.helper && seat.agent?.state === "sleeping" &&
+      (seat.queue != null || this.seatStart(ticket)?.status === "queued");
+  }
+  // A waiting wake taken back (T-2109): its own words are the draft again,
+  // pictures and all, and its receipt has nothing more to say.
+  wakeTaken(entry, text) {
+    const item = entry.helper && this.starts.get(entry.board, entry.ticket, entry.session);
+    if (!startWaiting(item)) return;
+    const draft = item.sentDraft;
+    if (draft && entry.draft === text) entry.draft = entry.pinnedDraft = draft.words;
+    if (draft) entry.pictures.push(...draft.pictures);
+    this.retire(item.operation);
+    this.starts.drop(item);
+    const line = this.lines.get(entry.board)?.get(entry.ticket)?.find((l) => l.start === item);
+    if (line) this.dropLine(entry.board, entry.ticket, line);
+  }
   get canComposeStart() {
     const ticket = this.board?.current;
+    if (this.viewingHelper(ticket))
+      return this.composerStarts(ticket) && this.canResume && !this.wakeWaits(ticket) && !startWaiting(this.seatStart(ticket));
     return this.composerStarts(ticket) && (this.stopped(ticket) ? this.canResume : this.canStart) &&
       !startWaiting(this.startOf(ticket));
   }
-  onStartReply(id, reply) {
-    const item = this.starts.get(this.active?.pin.board, id);
+  onStartReply(id, reply, session = undefined) {
+    const item = this.starts.get(this.active?.pin.board, id, session);
     if (!item) return;
     const before = item.status;
     this.starts.reply(item, reply);
@@ -2103,10 +2229,13 @@ export class Store {
       // The start's own line follows it (T-1245); the pill says the news
       // only where that line and the start's receipt are both off screen.
       const said = (text, tick) => {
-        if (!this.paneOnScreen(item.board, id)) this.say(text, tick, undefined, { ticket: id, start: item });
+        if (!this.paneOnScreen(item.board, id) || !this.seatShown(session)) this.say(text, tick, undefined, { ticket: id, session, start: item });
         else if (tick === "two") this.tap();
       };
-      if (item.status === "started") said(`An agent is working on ${item.key}`, "two");
+      if (session) {
+        if (["queued", "started", "rejected", "unknown"].includes(item.status))
+          said(`${item.key} · ${wakeWords(item)}`, item.status === "started" ? "two" : undefined);
+      } else if (item.status === "started") said(`An agent is working on ${item.key}`, "two");
       else if (item.status === "rejected") said(`Not started: ${item.message || "the terminal refused it"}`);
       else if (item.status === "unknown") said("Start unknown. Check the board before you start it again.");
       // The board shows the new agent; its output follows.
@@ -3971,11 +4100,13 @@ export class Store {
   addLine(about, text, tick, action) {
     const board = about.board || this.active?.pin.board;
     if (!board) return false;
+    if (!this.seatShown(about.session)) return false;
     if (!(about.start ? this.paneOnScreen(board, about.ticket) : this.chatOnScreen(board, about.ticket))) return false;
     const ticket = this.boards.get(board)?.tickets.find((t) => t.id === about.ticket) ||
       (board === this.active?.pin.board ? this.board?.tickets.find((t) => t.id === about.ticket) : undefined);
     // A tail held beside a reader scrolled up (T-1599) is where it was said.
-    const entry = about.answerEntry || (ticket?.agent ? this.sessions.get(board, ticket) : undefined);
+    const entry = about.answerEntry ? about.answerEntry : about.session ? this.sessions.get(board, ticket, about.session, { helper: true })
+      : ticket?.agent ? this.sessions.get(board, ticket) : undefined;
     const chat = entry?.chatPendingTail || entry?.chat;
     const at = Date.now();
     let tickets = this.lines.get(board);
@@ -3987,7 +4118,8 @@ export class Store {
       // A line from another conversation than the one shown leads it: an
       // empty seat's start, before its agent wrote anything, leads the new one.
       conversation: chat?.conversation,
-      after: chat ? chat.end : entry ? undefined : -1,
+      after: chat ? chat.end : entry || about.session ? undefined : -1,
+      session: about.session,
       answerSession: about.answerEntry?.session,
       text,
       tick,
@@ -4021,14 +4153,23 @@ export class Store {
     const kept = receipt.line && this.lines.get(entry.board)?.get(entry.ticket)?.includes(receipt.line);
     if (kept) Object.assign(receipt.line, { text: entry.delivery, tick, err });
     else receipt.line = this.addLine({
-      board: entry.board, ticket: entry.ticket, err, answerEntry: receipt.answers ? entry : undefined,
+      ...this.aboutEntry(entry), err, answerEntry: receipt.answers ? entry : undefined,
     }, entry.delivery, tick) || undefined;
+  }
+  // Whose news a line is (T-2109): a helper's by its session, the ticket's
+  // own agent's without one. Only the agent on screen shows its own.
+  aboutEntry(entry) {
+    return { board: entry.board, ticket: entry.ticket, session: entry.helper ? entry.session : undefined };
+  }
+  seatShown(session) {
+    const current = this.board?.current;
+    return (this.viewingHelper(current) ? this.activeAgent(current)?.session : undefined) === session;
   }
   // Words that did not go, and why: under the field, or in the
   // conversation while that is on screen (T-1312).
   refuse(entry, words) {
     entry.delivery = entry.refused = words;
-    this.addLine({ board: entry.board, ticket: entry.ticket, err: true }, words);
+    this.addLine({ ...this.aboutEntry(entry), err: true }, words);
     this.sync();
   }
   // A picture refused (`entry.error`), said as words that did not go.
@@ -4039,10 +4180,14 @@ export class Store {
   }
   linesOf(ticket) {
     const board = this.active?.pin.board;
-    const lines = ticket && this.lines.get(board)?.get(ticket.id);
-    if (!lines) return [];
-    const session = this.activeAgent(ticket)?.session;
-    return lines.filter(line => !line.answerSession || line.answerSession === session);
+    const list = (ticket && this.lines.get(board)?.get(ticket.id)) || [];
+    const session = this.viewingHelper(ticket) ? this.activeAgent(ticket)?.session : undefined;
+    // A wake that waits its turn is the mascot's label and its bubble's words.
+    // An answer's line stays with the very session it was given to.
+    const seat = this.activeAgent(ticket)?.session;
+    const shown = (line) => line.session === session && (!line.answerSession || line.answerSession === seat) &&
+      !(line.start?.session && line.start.status === "queued");
+    return list.every(shown) ? list : list.filter(shown);
   }
   dropLine(board, ticket, line) {
     const list = this.lines.get(board)?.get(ticket);
@@ -4091,7 +4236,8 @@ export class Store {
   // The first read of a conversation places the lines said before it.
   placeLines(entry) {
     for (const line of this.lines.get(entry.board)?.get(entry.ticket) || [])
-      if (line.after === undefined && (!line.answerSession || line.answerSession === entry.session)) {
+      if (line.after === undefined && line.session === (entry.helper ? entry.session : undefined) &&
+          (!line.answerSession || line.answerSession === entry.session)) {
         const chat = entry.chatPendingTail || entry.chat;
         line.after = chat.end;
         line.conversation = chat.conversation;
@@ -5790,7 +5936,8 @@ export class Store {
   // The one connection a ticket's request and its pictures go over: a fresh
   // start's chosen computer, else the session's own, else the board's.
   targetOf(ticket, starts = false) {
-    const on = starts && ticket && !this.routeOf(ticket.id, ticket) ? this.startHost(ticket) : undefined;
+    // A helper wakes where it slept, never on a computer picked for a start.
+    const on = starts && ticket && !this.viewingHelper(ticket) && !this.routeOf(ticket.id, ticket) ? this.startHost(ticket) : undefined;
     return (on && this.cluster.host(on)?.conn) || this.via(ticket?.id);
   }
   startHost(ticket) {
@@ -5827,7 +5974,9 @@ export class Store {
     (this.rerouting ||= new Map());
     const gone = new Set(this.clusterGone());
     for (const { item, to, withdraw } of reroutes(rows.map(({ kind, item }) => ({ ...own(item), kind, withdrawing: this.rerouting.has(item.id) || !!item.heldThere })), hosts,
-      (i) => (i.kind === "prompt" ? this.routeOf(i.ticket)?.key : lead), gone)) {
+      // A helper's letter follows its own session (T-2109), never the ticket.
+      (i) => (i.kind !== "prompt" ? lead : !i.helper ? this.routeOf(i.ticket)?.key
+        : hosts.find((h) => h.live && this.cluster.sessionOn(i.ticket, h.key, i.session))?.key), gone)) {
       const row = rows.find((r) => r.item.id === item.id);
       if (this.mailbox.send(withdraw)) this.rerouting.set(item.id, { ...row, to });
     }
@@ -6107,7 +6256,8 @@ export class Store {
       return;
     }
     if (typeof original?.context === "string" && original.context.startsWith("start:")) {
-      this.onStartReply(original.context.slice("start:".length), reply);
+      const [, id, session] = original.context.split(":");
+      this.onStartReply(id, reply, session);
       return;
     }
     if (original?.context === "edit") {
@@ -6246,6 +6396,7 @@ export class Store {
       if (command !== undefined) {
         if (!source || this.goneHost(key) || (inc === undefined && this.cluster.size > 1) ||
           !this.sessions.reply(session, reply, command, inc, source.entry?.pin)) return;
+        if (reply.result === "taken_back") this.wakeTaken(session, reply.text);
         this.tell(session);
       } else if (reply.result === "rejected" && original?.body.op === "transcript" && session) {
         session.chatOlder = false;
@@ -6595,13 +6746,22 @@ export class Store {
     const agent = ticket?.agent;
     return !!pick && !!agent?.tier && this.tierChoices(ticket).length > 0 && pick !== agent.tier;
   }
+  // Whether the queued row's button acts now. A helper's needs the entry it
+  // drew (T-2109), and words waiting for its wake can still be taken back.
+  queueReady(op) {
+    const entry = this.entry;
+    const ticket = this.currentTicket;
+    const seat = this.seatOf(ticket);
+    if (!entry || !this.hostLive(ticket) || (seat?.queued == null && seat?.queue == null) ||
+        (entry.receipt?.waiting && entry.receipt.status !== "queued") || (op === "send_now" && sendRefused(seat))) return false;
+    if (!seat.helper) return !!seat.agent?.promptable;
+    return !!this.live && seat.queue?.entry != null && this.helperWrites(ticket) &&
+      (!!seat.agent?.promptable || (op === "take_back" && seat.agent?.state === "sleeping"));
+  }
   queueAction(op) {
     const entry = this.entry;
-    const current = this.currentTicket;
-    if (!this.hostLive(current) || !current?.agent?.promptable || (current.queued == null && current.queue == null) ||
-      (entry.receipt?.waiting && entry.receipt.status !== "queued") ||
-      (op === "send_now" && sendRefused(current)))
-      return;
+    const current = this.seatOf();
+    if (!this.queueReady(op)) return;
     const c = this.via(entry.ticket);
     // The entry the page drew, where the host names one (T-1872): a key
     // pressed on words since gone acts on nothing, never the next words.
@@ -6637,7 +6797,7 @@ export class Store {
   submitPrompt(began, { resume = false } = {}) {
     const entry = this.entry;
     if (entry) entry.why = false;
-    const agent = this.board?.current?.agent;
+    const agent = this.seatOf(this.board?.current)?.agent;
     // A picture still being read would be left out of the words (T-1219).
     if (!entry || entry.sending || entry.held || entry.reading > 0 || maskedBy(entry) ||
         !this.pinned(entry, this.board?.current)) return;
@@ -6726,11 +6886,12 @@ export class Store {
       return;
     }
     if (starts) {
-      const resumes = this.resumes && this.stopped(target);
+      const wakes = entry.helper;
+      const resumes = !wakes && this.resumes && this.stopped(target);
       // The conversation first, so the start's news is said there (T-1245).
       this.showChat(entry.ticket);
-      if (resumes ? this.resumeAgent(entry.ticket, text, entry.tier, uploads, conn, entry.session) : this.startAgent(entry.ticket, text, entry.tier, uploads, conn)) {
-        const item = this.startOf(target);
+      if (wakes ? this.wakeHelper(entry.ticket, entry.session, text, uploads, conn) : resumes ? this.resumeAgent(entry.ticket, text, entry.tier, uploads, conn, entry.session) : this.startAgent(entry.ticket, text, entry.tier, uploads, conn)) {
+        const item = wakes ? this.starts.get(entry.board, entry.ticket, entry.session) : this.startOf(target);
         if (!entry.session && entry.pictures.some(p => p.name)) item.fileDraft = { entry, words };
         else {
           if (entry.session) item.sentDraft = { entry, words, pictures: entry.pictures };
@@ -6744,14 +6905,15 @@ export class Store {
       this.sync();
       return;
     }
-    const agent = target.agent;
-    const pick = tierPick(this, target, entry.tier);
+    const agent = this.seatFor(entry, target).agent;
+    // A helper keeps the tier it was started on (T-2109).
+    const pick = entry.helper ? undefined : tierPick(this, target, entry.tier);
     const c = conn || this.via(entry.ticket);
     const id = this.write(c,
       // Steer is off while the agent waits on you (T-568), and while a tier
       // switch waits for the turn's end (T-643): the words queue.
       { op: "prompt", ticket: entry.ticket, session: entry.session, text,
-        queued: entry.mode === "queue" || (waitsOnYou(agent) && !agent?.pane_review) || this.switchesTier(target, entry),
+        queued: entry.mode === "queue" || (waitsOnYou(agent) && !agent?.pane_review) || (!entry.helper && this.switchesTier(target, entry)),
         ...(pick ? { tier: pick } : {}), ...(uploads.length ? { uploads } : {}) },
       entry.key,
     );
@@ -6775,13 +6937,14 @@ export class Store {
   // while an earlier Send's outcome is unknown: the board going live would
   // send again before it had said whether those words arrived.
   holdsSend(ticket) {
-    if (this.viewingHelper(ticket)) return false;
+    if (this.viewingHelper(ticket) && this.helperShut(ticket)) return false;
     if (this.entry?.receipt?.unresolved && this.entry.ticket === ticket?.id) return false;
-    return !this.live && this.steady && !!ticket?.agent && !["sleeping", "exited"].includes(ticket.agent.state) &&
+    const agent = this.seatOf(ticket)?.agent;
+    return !this.live && this.steady && !!agent && !["sleeping", "exited"].includes(agent.state) &&
       !this.ownerAsleep(ticket) && !this.letterOf(ticket);
   }
   holdPrompt(entry, ticket, began) {
-    if (!ticket.agent.promptable || entry.review || entry.receipt?.waiting || entry.answer?.waiting) return;
+    if (!this.seatFor(entry, ticket).agent?.promptable || entry.review || entry.receipt?.waiting || entry.answer?.waiting) return;
     if (byteCount(entry.draft) > PROMPT_MAX_BYTES) return this.refuse(entry, "Prompt must fit in 32 KiB.");
     // Shown as words on their way; they leave this page only from `sendHeld`.
     entry.held = { text: entry.draft, key: ticket.key, timer: setTimeout(() => this.unhold(entry), HOLD_MS) };
@@ -6795,7 +6958,7 @@ export class Store {
     for (const entry of [...this.held]) {
       if (entry.board !== this.active?.pin.board) continue;
       const ticket = this.board.tickets.find((t) => t.id === entry.ticket);
-      const agent = ticket?.agent;
+      const agent = this.seatFor(entry, ticket)?.agent;
       if (!this.pinned(entry, ticket)) this.unhold(entry, "the agent on this ticket changed");
       else if (["sleeping", "exited"].includes(agent.state) || !agent.promptable) this.unhold(entry, "the agent takes no words now");
       // Its own computer may still be on its way back.
@@ -6842,8 +7005,8 @@ export class Store {
   // and the ticket's agent was awake then. A parked agent wakes from a live
   // page only: a wake hours later, with nobody watching, is not asked for.
   mailsPrompt(ticket) {
-    if (this.viewingHelper(ticket)) return false;
-    const agent = ticket?.agent;
+    if (this.viewingHelper(ticket) && this.helperShut(ticket)) return false;
+    const agent = this.seatOf(ticket)?.agent;
     // On a board on several computers, the ticket's own computer asleep is
     // away too (T-1618): its words wait for it, never another's agent.
     // A holder out of reach (T-1630) has no mailbox this page can name.
@@ -6856,8 +7019,10 @@ export class Store {
     const active = ticket ? this.activeAgent(ticket) : undefined;
     return ticket && this.active ? this.promptMail.of(this.active.pin.board, ticket.id, active?.session) : undefined;
   }
+  // Whether the agent an entry was written to still holds its seat: that
+  // session and no other, whichever agent is on screen (T-2109).
   pinned(entry, ticket) {
-    const active = ticket ? this.activeAgent(ticket) : undefined;
+    const active = this.seatFor(entry, ticket)?.agent;
     return !!entry && !!ticket && !entry.review && entry.board === this.active?.pin.board &&
       entry.ticket === ticket.id && entry.session === active?.session &&
       this.sessions.entries.get(entry.key) === entry;
@@ -6902,7 +7067,7 @@ export class Store {
     if (this.boardReads.has(this.active?.pin.board)) return;
     const text = entry.draft;
     // The card can lose its agent while the away sheet is open (T-1667).
-    if (Date.now() < entry.sendUntil || maskedBy(entry) || !text.trim() || !ticket?.agent || this.letterOf(ticket)) return;
+    if (Date.now() < entry.sendUntil || maskedBy(entry) || !text.trim() || !this.seatFor(entry, ticket)?.agent || this.letterOf(ticket)) return;
     if (entry.pictures.length) {
       this.refuse(entry, this.attachmentRefusal(attachmentKind(entry.pictures), { ticket, onSend: true, mails: this.mailsPrompt(ticket) }));
       return;
@@ -6912,7 +7077,8 @@ export class Store {
       this.refuse(entry, tooLongToWait(bytes - MAIL_PROMPT_MAX_BYTES));
       return;
     }
-    const { session, provider } = ticket.agent;
+    const { session, provider, ...agent } = this.seatFor(entry, ticket).agent;
+    const helper = entry.helper ? helperRecipient(agent) : undefined;
     // For the computer the session runs on (T-1618); never sealed for
     // another when the one holding it is out of reach (T-1630).
     const route = this.routeOf(ticket.id, ticket);
@@ -6934,7 +7100,7 @@ export class Store {
     const to = owner || board;
     if (this.maySpan(board) && !this.cluster.sessionOn(ticket.id, to, session)) {
       const name = route?.name || this.cluster.host(to)?.name || "your computer";
-      this.refuse(entry, `Not sent: this page has not seen this ticket's agent on ${name} yet. Send it again once ${name} answers.`);
+      this.refuse(entry, `Not sent: this page has not seen ${helper || "this ticket's agent"} on ${name} yet. Send it again once ${name} answers.`);
       return;
     }
     if (!this.pinned(entry, ticket) || !this.pinned(entry, this.board?.current) || !this.mailsPrompt(ticket)) return;
@@ -6962,7 +7128,7 @@ export class Store {
       this.refuse(entry, tooLongToWait(Math.ceil(((sealed - MAIL_BYTES) * bytes) / sealed)));
       return;
     }
-    const item = this.promptMail.add(board, { ticket: ticket.id, key: ticket.key, session, provider, text }, envelope);
+    const item = this.promptMail.add(board, { ticket: ticket.id, key: ticket.key, session, provider, text, helper }, envelope);
     this.guardSend(entry);
     const chat = entry.chatPendingTail || entry.chat;
     Object.assign(item, { operation, entry, grant: this.active.pin.grant, hostGrant: this.pinOf(to)?.grant,
@@ -6981,7 +7147,7 @@ export class Store {
           : "Saved in this browser. It goes out when the relay answers.",
         "clock",
         undefined,
-        { ticket: ticket.id, board },
+        this.aboutMail(item),
       );
     this.sync();
   }
@@ -7027,7 +7193,7 @@ export class Store {
     return back ? "Your words are back in the box." : "Copy your words in Sent.";
   }
   aboutMail(item, err = false) {
-    return { ticket: item.ticket, board: item.board, err };
+    return { ticket: item.ticket, board: item.board, session: item.helper ? item.session : undefined, err };
   }
   onPromptMail(wire, item) {
     if (this.promptMail.get(item.id) !== item || !waitingLetter(item)) return;
@@ -7065,7 +7231,7 @@ export class Store {
       else this.promptMail.remove(item.id); // Legacy hosts have only the admission receipt.
       this.persistPrompt(item);
       const replaced = replacedWords(body.replaced);
-      const queued = `Queued for ${item.provider || "the agent"}`;
+      const queued = `Queued for ${item.helper || item.provider || "the agent"}`;
       this.say(`${queued} on ${item.key}.${replaced ? ` ${replaced}` : ""}`, "two", undefined,
         { ...this.aboutMail(item), line: `${queued}.${replaced ? ` ${replaced}` : ""}` });
       this.pollLetters(Date.now());

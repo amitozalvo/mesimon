@@ -23399,6 +23399,9 @@ impl Daemon {
                 self.refused_for_person = Some(id);
                 return Response::Err { message: REMOTE_CONTROL_HELD.into() };
             }
+            if phone && matches!(seat, QueuedSeat::Wake(_)) {
+                self.control_hand_wake(id);
+            }
             if let Err(message) = self.authorize_queued_delivery(id) {
                 return Response::Err { message: message.into() };
             }
@@ -23409,26 +23412,17 @@ impl Daemon {
         if let Some(id) = id.filter(|_| phone) {
             // The queued words' own entry carries the phone's delivery from
             // here (T-1679, Carbon B1), and only that one.
-            if let Some(receipt) =
-                self.resume_prompt_receipt(id).filter(|r| Some(*r) != before_resume)
-            {
-                self.control_bind_queued(id, receipt);
-            }
-            self.control_own_new(id, before);
-            self.control_mark_handed(id);
-            self.control_stamp_owed(id);
-            if self.control_delivery_principal(id).is_some() && self.parked(id) {
-                if let Some(rec) = self.board.sessions.iter_mut().find(|r| r.id == id) {
-                    rec.pending_prefill = false;
-                }
-            }
+            self.control_carried(id, before, before_resume);
             // A person at the pane (T-958) cancels nothing: the caller puts
             // the entry back, and the phone's receipt waits with it.
-            if matches!(response, Response::Err { .. }) {
+            if let Response::Err { message } = &response {
                 if self.refused_for_person != Some(id) {
-                    self.control_cancel(id);
+                    self.control_wake_failed(id, message);
                 }
-            } else if !self.control_input_waits(id)
+            } else if self.control_wakes_bare(id) {
+                self.control_place_wake(id);
+            } else if self.control_place_wake(id)
+                && !self.control_input_waits(id)
                 && !self.queued.iter().any(|q| matches!(q.seat, QueuedSeat::Wake(s) if s == id))
             {
                 // Words down the mod wait for its bridge to take them
@@ -26434,7 +26428,12 @@ impl Daemon {
                 if let Some(ride) = &ride {
                     self.assistant_ride_requeued(ride);
                 }
-                if let Err(message) = self.park_ask(key, seat, text, asker, false, r.plan) {
+                let phone = self.control_wake_replays(r.session, r.prompt_receipt);
+                let parked = self.park_ask(key, seat, text, asker, false, r.plan);
+                if phone {
+                    self.control_wake_requeued(r.session, parked.as_ref().err());
+                }
+                if let Err(message) = parked {
                     eprintln!("mesimon: parked wake could not queue: {message}");
                     self.feed.board("daemon", "resume_replay_failed", Some(ticket));
                     if let Some(crown) = r.by {

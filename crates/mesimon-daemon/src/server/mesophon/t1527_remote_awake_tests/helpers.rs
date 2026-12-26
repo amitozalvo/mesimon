@@ -26,8 +26,9 @@ fn receipt(d: &Daemon, id: u64) -> &Reply {
     d.control.receipts[&grant].get(&id).unwrap_or_else(|| panic!("no answer to {id}"))
 }
 
-/// Each terminal-only request naming a helper is refused with its name, and
-/// nothing reaches the helper or the primary in its place.
+/// What stays closed on a helper's session is refused with its name, and
+/// nothing reaches the helper or the primary in its place. Its words and its
+/// wake are `helper_writes`' (T-2109), its answers `helper_answers`' (T-2110).
 #[test]
 fn terminal_only_requests_are_refused_by_helper_name() {
     let dir = tempfile::tempdir().unwrap();
@@ -39,13 +40,12 @@ fn terminal_only_requests_are_refused_by_helper_name() {
     };
     let queued = d.queued.len();
     let requests = [
-        serde_json::json!({"op":"prompt","text":"hello","queued":true}),
-        serde_json::json!({"op":"prompt","text":"hello","queued":false}),
+        serde_json::json!({"op":"prompt","text":"hello","queued":true,"tier":"astra"}),
         serde_json::json!({"op":"send_now"}),
         serde_json::json!({"op":"take_back"}),
         serde_json::json!({"op":"park"}),
         serde_json::json!({"op":"keys","text":"y"}),
-        serde_json::json!({"op":"resume"}),
+        serde_json::json!({"op":"resume","tier":"astra"}),
     ];
     for (i, request) in requests.into_iter().enumerate() {
         let id = i as u64 + 1;
@@ -79,10 +79,10 @@ fn terminal_only_requests_are_refused_by_helper_name() {
     );
 }
 
-/// A mailed prompt that names a helper is refused and never queued at the
-/// primary; one that names the primary goes to it.
+/// A mailed prompt goes to the seat it names, the helper's or the primary's,
+/// and one never takes the other's place.
 #[test]
-fn a_mailed_prompt_never_reaches_a_helper() {
+fn a_mailed_prompt_goes_to_the_agent_it_names() {
     let dir = tempfile::tempdir().unwrap();
     let (mut d, _, ticket) = helped(dir.path());
     d.queued.clear();
@@ -93,12 +93,16 @@ fn a_mailed_prompt_never_reaches_a_helper() {
         let from = (grant.id, grant.device, 9);
         d.control_mail_prompt(&Principal::Local, from, (&ticket, session), "look".into())
     };
-    let Reply::Rejected { message } = mail(Some(&helper)) else { panic!("it was taken") };
-    assert!(message.starts_with("Review is a helper"), "{message}");
-    let taken = mail(Some(&primary));
-    assert!(!matches!(taken, Reply::Rejected { .. }), "{taken:?}");
+    for session in [&helper, &primary] {
+        let taken = mail(Some(session));
+        assert!(
+            matches!(&taken, Reply::Delivery { status, .. } if status == "queued"),
+            "{taken:?}"
+        );
+    }
     let seats: Vec<_> = d.queued.iter().map(|q| q.key()).collect();
-    assert_eq!(seats, [SeatKey::primary(ulid::Ulid::from_string(&ticket).unwrap())]);
+    let id = ulid::Ulid::from_string(&ticket).unwrap();
+    assert_eq!(seats, [SeatKey::helper(id, HELPER), SeatKey::primary(id)]);
 }
 
 #[test]
@@ -271,14 +275,14 @@ fn helper_agents_v1_negotiation_keeps_single_agent_bytes_and_gates_helper_projec
     assert!(without_json["tickets"][0].get("helpers").is_none());
     assert!(without_json["tickets"][0].get("helpers_omitted").is_none());
 
-    // With opt-in, standing helper is projected with name, tier and read-only promptable=false.
+    // With opt-in, a standing helper is projected with its name and tier, and takes words.
     let (with_opt, _) = d.control_browser_board(&by, true, false, false, false, HelperView::Read);
     let with_json = serde_json::to_value(&with_opt).unwrap();
     let helpers = with_json["tickets"][0]["helpers"].as_array().expect("helpers array");
     assert_eq!(helpers.len(), 1);
     assert_eq!(helpers[0]["name"], "Review");
     assert_eq!(helpers[0]["session"], HELPER.to_string());
-    assert_eq!(helpers[0]["promptable"], false);
+    assert_eq!(helpers[0]["promptable"], true);
     assert!(helpers[0]["tier"].as_str().is_some_and(|t| !t.is_empty()));
 
     // 2. Single-agent ticket (no helpers): opt-in vs no opt-in produces identical JSON bytes!
@@ -324,16 +328,25 @@ fn helper_target_matrix_across_states_and_other_ticket_never_touches_primary() {
     let dir = tempfile::tempdir().unwrap();
     let (mut d, peer, ticket) = helped(dir.path());
     let other_ticket = ulid::Ulid(9999);
-    d.board
-        .tickets
-        .push(super::super::super::queued_person_push_tests::worker_ticket(other_ticket, "TODO", "z"));
+    d.board.tickets.push(super::super::super::queued_person_push_tests::worker_ticket(
+        other_ticket,
+        "TODO",
+        "z",
+    ));
 
     // Seed primary queued words to prove no helper request ever mutates primary state.
     d.queued.clear();
     let primary_seat = SeatKey::primary(ticket);
     let primary_id = d.board.sessions[1].id;
-    d.park_ask(primary_seat, QueuedSeat::Pane(primary_id), "keep primary words".into(), super::super::super::Asker::Person, false, false)
-        .unwrap();
+    d.park_ask(
+        primary_seat,
+        QueuedSeat::Pane(primary_id),
+        "keep primary words".into(),
+        super::super::super::Asker::Person,
+        false,
+        false,
+    )
+    .unwrap();
 
     let states = [
         ("awake", SessionState::Idle { stop_reason: StopReason::EndTurn }, ticket, false),
@@ -396,11 +409,9 @@ fn helper_target_matrix_across_states_and_other_ticket_never_touches_primary() {
             serde_json::json!({"op":"preview","ticket":t_str,"session":h_str}),
             serde_json::json!({"op":"keys","ticket":t_str,"session":h_str,"text":"x"}),
             serde_json::json!({"op":"park","ticket":t_str,"session":h_str}),
-            serde_json::json!({"op":"prompt","ticket":t_str,"session":h_str,"text":"hi","queued":true}),
             serde_json::json!({"op":"prompt","ticket":t_str,"session":h_str,"text":"hi","queued":true,"tier":"astra"}),
             serde_json::json!({"op":"send_now","ticket":t_str,"session":h_str}),
             serde_json::json!({"op":"take_back","ticket":t_str,"session":h_str}),
-            serde_json::json!({"op":"resume","ticket":t_str,"session":h_str}),
             serde_json::json!({"op":"dialog","ticket":t_str,"session":h_str,"request":"r1","response":{"answer":"accept"}}),
             serde_json::json!({"op":"permission","ticket":t_str,"session":h_str,"request":"p1","decision":"allow"}),
         ];
@@ -415,7 +426,10 @@ fn helper_target_matrix_across_states_and_other_ticket_never_touches_primary() {
             } else if label == "other_ticket" {
                 assert_eq!(message, "session is no longer available");
             } else {
-                assert!(message.starts_with("Review is a helper on this ticket:"), "{label}: {message}");
+                assert!(
+                    message.starts_with("Review is a helper on this ticket:"),
+                    "{label}: {message}"
+                );
                 assert!(!message.contains("Mac"), "never hard-code Mac: {message}");
             }
             cmd_id += 1;

@@ -3,36 +3,57 @@
 // cut, then `starting`), two ticks once its session runs (`started`), or why
 // not (`rejected`, `unknown`). Kept in this tab only, as a prompt's receipt
 // is: after a reload the board itself says whether the agent is there.
-const waitingStatuses = ["sending", "provisioning", "starting"];
-const hostStatuses = ["provisioning", "starting", "started"];
+// A sleeping helper's wake (T-2109) is its own session's: two wakes on one
+// ticket have two receipts. It can wait its turn behind another agent
+// (`queued`), and words it carried went in at `submitted`.
+const waitingStatuses = ["sending", "queued", "provisioning", "starting"];
+const hostStatuses = { provisioning: "provisioning", starting: "starting", started: "started" };
+const wakeStatuses = { ...hostStatuses, queued: "queued", awaiting_delivery: "starting", submitted: "started" };
 
 export const startWaiting = (item) => waitingStatuses.includes(item?.status);
+
+// A sleeping helper's wake (T-2109), by the helper's name. Where it is not
+// known what became of it, it never says the words were not sent.
+export const wakeWords = (item) =>
+  ({
+    queued: "Waiting to wake",
+    started: `${item.who} is awake`,
+    rejected: `Not woken: ${item.message || "the terminal refused it"}`,
+    unknown: item.words ? "We could not confirm it got your message." : "We could not confirm it woke.",
+  })[item.status] || `Waking ${item.who}…`;
 
 export class Starts {
   constructor() {
     this.items = new Map();
   }
-  key(board, ticket) {
-    return JSON.stringify([board, ticket]);
+  // `session` names a helper; without one it is the ticket's own seat.
+  key(board, ticket, session) {
+    return JSON.stringify(session ? [board, ticket, session] : [board, ticket]);
   }
-  get(board, ticket) {
-    return this.items.get(this.key(board, ticket));
+  get(board, ticket, session) {
+    return this.items.get(this.key(board, ticket, session));
   }
   // A new press replaces whatever the last one on this ticket came to.
   // `kind` is what the press asked: a start, a wake or a resume (T-1245).
-  sent(board, ticket, command, incarnation, key = "", kind = "start") {
-    const item = { board, ticket, key, kind, command, incarnation, status: "sending", message: "", at: Date.now() };
-    this.items.set(this.key(board, ticket), item);
+  // `helper` is the one a wake names: its session and its name.
+  sent(board, ticket, command, incarnation, key = "", kind = "start", { session, who } = {}) {
+    const item = { board, ticket, key, kind, command, incarnation, session, who, status: "sending", message: "", at: Date.now() };
+    this.items.set(this.key(board, ticket, session), item);
     return item;
+  }
+  drop(item) {
+    const key = this.key(item.board, item.ticket, item.session);
+    if (this.items.get(key) === item) this.items.delete(key);
   }
   // The host's answer, to the start op or a status query. A settled start
   // stays settled: a late `status` cannot take two ticks back.
   reply(item, reply) {
     if (!startWaiting(item)) return;
-    if (reply.result === "rejected") {
+    const statuses = item.session ? wakeStatuses : hostStatuses;
+    if (reply.result === "rejected" || (reply.result === "delivery" && reply.status === "rejected")) {
       item.status = "rejected";
-      item.message = reply.message || "";
-    } else if (reply.result === "delivery" && hostStatuses.includes(reply.status)) item.status = reply.status;
+      item.message = reply.message || reply.reason || "";
+    } else if (reply.result === "delivery" && Object.hasOwn(statuses, reply.status)) item.status = statuses[reply.status];
     else item.status = "unknown";
     if (item.status === "started") item.at = Date.now();
   }

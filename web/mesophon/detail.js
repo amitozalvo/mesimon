@@ -14,6 +14,7 @@ import { modeHelp, queueWords, sendRefused, shellLine, waitingWords, waitsOnYou 
 import { TicketHands, Chat, turnWords } from "./transcript.js";
 import { DetailsPane, ShellNote, editScope, useTapPause } from "./compose.js";
 import { letterWords, waitingLetter, trackingLetter } from "./letters.js";
+import { copyText } from "./markdown.js";
 import { KEYS_TEXT_MAX_BYTES, helperRecipient, hostState } from "./store.js";
 import { swipeAway, swipePanes } from "./swipe.js";
 import { enterSends, keepAtEnd, onPhone } from "./viewport.js";
@@ -291,6 +292,20 @@ function startPlaceholder(store, ticket, asleep) {
   return asleep ? `Wake ${who} with these words…` : "Start an agent with these words…";
 }
 
+async function copyWords(store, text) {
+  store.say((await copyText(text)) ? "Copied" : "Could not copy");
+  store.emit();
+}
+
+// The helper the field writes to, always by name (T-2109). A sleeping one's
+// field is off while nothing can wake it, and says what it waits for.
+function helperPlaceholder(store, ticket, helper, starts, who) {
+  if (helper?.gone) return `To ${who} (gone)`;
+  if (starts && !store.steady)
+    return store.noSignal ? `Needs a connection to wake ${who}` : `Needs your terminal connected to wake ${who}`;
+  return helper?.state === "stopping" ? `${who} is stopping · words wait here…` : `To ${who}`;
+}
+
 // What the press says it does there: the field's words when it has any,
 // and a plain start, wake or resume when it has none (T-1208).
 function startLabel(store, ticket, asleep, stopped, words) {
@@ -430,10 +445,15 @@ function AgentRow({ store, ticket, entry, running }) {
   // turn's start is marked even while the bar says something else.
   const said = turnWords(store, entry, agent);
   const now = turn ? said : null;
+  // A sleeping helper's wake (T-2109): waiting its turn, or on its way.
+  const waking = isHelper && state === "sleeping" && (store.wakeWaits(ticket) ? "Waiting to wake" : startWaiting(store.seatStart(ticket)) && "Waking…");
+  const replaced = agent.gone && ticket.helpers?.some((h) => h.name === agent.name && h.tier === agent.tier && h.state !== "exited");
   const words = !live
     ? `Last seen ${lastSeenState(agent, waiting)}`
     : agent.gone
-      ? "Gone"
+      ? replaced ? "Gone · another has its place" : "Gone"
+      : waking
+      ? waking
       : waiting
         ? "Waiting for you"
         : state === "working"
@@ -458,10 +478,13 @@ function Composer({ store, ticket, entry, live, agentRow }) {
   const active = ticket ? store.activeAgent(ticket) : undefined;
   const hasSwitcher = ticket ? store.switcherAgents(ticket).length > 0 : false;
   // A parked agent has no pane to type at: the field is its wake (T-709).
-  const asleep = !isHelper && active?.state === "sleeping";
+  // A helper's too (T-2109), where its computer takes words for helpers;
+  // `shut` says why this one takes none.
+  const shut = isHelper ? store.helperShut(ticket) : "";
+  const asleep = !shut && active?.state === "sleeping";
   // A stopped agent (T-1208) has no pane either: the field resumes it.
   const stopped = store.stopped(ticket);
-  const agent = isHelper || asleep || stopped ? undefined : active;
+  const agent = shut || asleep || stopped ? undefined : active;
   // The desk's Shift+Enter on an empty or a parked seat (T-709): the same
   // field, and the press starts or wakes the agent on the words. A host
   // that starts no agents from here keeps the field off, as before.
@@ -470,28 +493,26 @@ function Composer({ store, ticket, entry, live, agentRow }) {
   // The terminal is away (T-881): the words are sealed for the relay and
   // queue when it is back. One waits per ticket.
   // Pressed while the connection is remade, Send waits for it (T-2087).
-  const holds = !isHelper && !starts && !entry?.pictures.length && store.holdsSend(ticket);
-  const mails = !isHelper && !starts && !holds && store.mailsPrompt(ticket);
+  const holds = !starts && !entry?.pictures.length && store.holdsSend(ticket);
+  const mails = !starts && !holds && store.mailsPrompt(ticket);
   // On a phone the chip says the outage and the bubble says it waits, so the
   // box says nothing of its own (T-2122). One computer asleep under a live
   // board is not the chip's to say.
   const phoneWaits = mails && !store.live && onPhone();
   const kept = store.letterOf(ticket);
-  const queueSeat = isHelper ? active : ticket;
+  const queueSeat = store.seatOf(ticket);
   const letter = kept?.status === "queued" && !kept.unconfirmed && queueSeat?.queued === kept.text ? undefined : kept;
-  const acting = entry?.receipt?.waiting && entry.receipt.status !== "queued";
   // The queued row is the person's own words, or words held for their
   // send that someone else wrote: those say who, never the words (T-1872).
   const queuedRow = queueSeat?.queued != null || queueSeat?.queue != null;
   const othersHeld = queueSeat?.queued == null && queueSeat?.queue != null;
   const waiting = queueSeat?.waiting || [];
-  const queueOff = isHelper || !live || !agent?.promptable || !queuedRow || !!acting;
   // At a dialog a steer would be its answer (T-568): Steer is off, and the
   // words queue, until the agent no longer waits on you. A tier switch
   // (T-643) restarts the agent at its turn's end, so its words queue too.
-  const tiers = agent || starts ? store.tierChoices(ticket) : [];
+  const tiers = !isHelper && (agent || starts) ? store.tierChoices(ticket) : [];
   const pick = store.promptTier(ticket);
-  const switching = !!agent && store.switchesTier(ticket);
+  const switching = !isHelper && !!agent && store.switchesTier(ticket);
   const steerOff = (waitsOnYou(agent) && !agent?.pane_review) || switching;
   // A Codex agent still stopping (T-1218) takes no words yet (T-1219): the
   // field keeps them, and says why Send waits.
@@ -522,7 +543,7 @@ function Composer({ store, ticket, entry, live, agentRow }) {
   // shown in Send's place waits until it has sat still. The field as shown
   // decides: words in flight leave it empty while their backing draft is
   // kept for a refusal to restore, and Stop is there meanwhile.
-  const running = ["working", "starting"].includes((isHelper ? active : agent)?.state);
+  const running = ["working", "starting"].includes((shut ? active : agent)?.state);
   const stops = !isHelper && running && !draft.trim() && store.keysReach(ticket);
   // A picture with the words (T-853): offered wherever the words can go,
   // to a host that keeps it with the ticket.
@@ -587,8 +608,11 @@ function Composer({ store, ticket, entry, live, agentRow }) {
   }, [draft]);
   const hands = store.handBarShown(ticket);
   const recipient = isHelper ? helperRecipient(active) : "";
+  // Words for a helper that takes none now stay under its name (T-2109): to
+  // read and copy, never sent to another. Lost sends are not "not sent".
+  const keptWords = !!shut && !!draft.trim();
+  const unsure = entry?.receipt?.status === "unknown" && entry.receipt.text === entry.draft;
   const messagePlaceholder = hasSwitcher && agent ? `To ${agent.provider}…` : agent ? `Message ${agent.provider}…` : "";
-  const queueView = isHelper ? { key: ticket?.key, agent: active, queue: active?.queue } : ticket;
   return html`<footer class="composer-area" data-session=${active?.session} data-acts-on=${ticket ? JSON.stringify(["composer", ticket.id, isHelper ? active?.session : undefined]) : undefined}>
     <p id="hand-said" class="sr-only" aria-live="polite">${hands ? store.handSaid || "" : ""}</p>
     ${passive && html`<section id="sending-row" class="bubble-row" aria-label="Sending prompt">
@@ -604,6 +628,7 @@ function Composer({ store, ticket, entry, live, agentRow }) {
           && html`<${Tick} state=${letter.status === "local" ? "clock" : letter.status === "relay" ? "one" : ""} />`}</p>
       </div>
       <div class="bubble-actions" hidden=${trackingLetter(letter)} data-acts-on=${letter ? JSON.stringify(["letter", letter.id, letter.status]) : undefined}>
+        ${isHelper && letter && !waitingLetter(letter) && html`<button id="letter-copy" type="button" class="btn btn-quiet" onClick=${() => copyWords(store, letter.text)}>Copy words</button>`}
         <button id="letter-back" type="button" class="btn btn-quiet" onClick=${() => store.retractPrompt(letter.id)}>${waitingLetter(letter) ? "Take back" : "Discard"}</button>
       </div>
     </section>
@@ -612,12 +637,12 @@ function Composer({ store, ticket, entry, live, agentRow }) {
     </section>
     <section id="queued-row" data-acts-on=${JSON.stringify(["queue", ticket?.id, queueSeat?.queue?.entry])} class="bubble-row" aria-label="Queued prompt" hidden=${!queuedRow}>
       <div class=${othersHeld ? "bubble plain" : "bubble"}>
-        <pre id="queued-text" dir="auto" hidden=${othersHeld}>${queueSeat?.queued || ""}</pre>
-        <p class="bubble-meta"><${Icon} name="hourglass" size=${13} /><span id="queued-meta">${queueWords(queueView)}</span><${Tick} state="one" /></p>
+        <pre id="queued-text" dir="auto" hidden=${othersHeld || !queueSeat?.queued}>${queueSeat?.queued || ""}</pre>
+        <p class="bubble-meta"><${Icon} name="hourglass" size=${13} /><span id="queued-meta">${queueWords(queueSeat)}</span><${Tick} state="one" /></p>
       </div>
-      <div class="bubble-actions" hidden=${isHelper}>
-        <button id="take-back" data-press="take-back" type="button" class="btn btn-quiet" disabled=${queueOff} onClick=${() => store.queueAction("take_back")}>Take back</button>
-        <button id="send-now" data-press="send-now" type="button" class="btn" disabled=${queueOff} hidden=${sendRefused(queueView)}
+      <div class="bubble-actions" hidden=${!!shut}>
+        <button id="take-back" data-press="take-back" type="button" class="btn btn-quiet" disabled=${!live || !store.queueReady("take_back")} onClick=${() => store.queueAction("take_back")}>Take back</button>
+        <button id="send-now" data-press="send-now" type="button" class="btn" disabled=${!live || !store.queueReady("send_now")} hidden=${sendRefused(queueSeat)}
           onClick=${() => store.queueAction("send_now")}>Send now</button>
       </div>
     </section>
@@ -634,7 +659,7 @@ function Composer({ store, ticket, entry, live, agentRow }) {
       store.submitPrompt(began);
     }}>
       <p id="target" class="sr-only">${isHelper
-        ? `Viewing helper ${recipient} on ${ticket.key} · session ${(active?.session || "").slice(0, 8)}`
+        ? `${shut ? "Viewing helper" : asleep ? "Wake" : "Message"} ${recipient} on ${ticket.key} · session ${(active?.session || "").slice(0, 8)}`
         : agent
           ? `Message ${agent.provider} on ${ticket.key} · session ${agent.session.slice(0, 8)}`
           : starts
@@ -648,8 +673,8 @@ function Composer({ store, ticket, entry, live, agentRow }) {
         </p>
         <${ShellNote} id="shell-note" text=${draft} />
         <textarea id="prompt" ref=${field} aria-label=${starts ? "First prompt" : "Prompt"} aria-describedby="target" rows="1" dir="auto"
-          placeholder=${isHelper ? `To ${recipient}…` : entry?.why && agent ? "Say what to do differently…" : mails ? messagePlaceholder : stopping ? `${agent.provider} is stopping · words wait here…` : agent ? messagePlaceholder : starts ? (stopped && store.resumes ? `Resume ${ticket.agent.provider} with these words…` : startPlaceholder(store, ticket, asleep)) : "No agent to message"}
-          required=${!starts} disabled=${fieldOff}
+          placeholder=${isHelper ? helperPlaceholder(store, ticket, active, starts, recipient) : entry?.why && agent ? "Say what to do differently…" : mails ? messagePlaceholder : stopping ? `${agent.provider} is stopping · words wait here…` : agent ? messagePlaceholder : starts ? (stopped && store.resumes ? `Resume ${ticket.agent.provider} with these words…` : startPlaceholder(store, ticket, asleep)) : "No agent to message"}
+          required=${!starts} disabled=${fieldOff && !keptWords} readOnly=${keptWords}
           value=${draft} onInput=${(e) => {
             mark(e);
             store.setDraft(e.currentTarget.value);
@@ -684,13 +709,14 @@ function Composer({ store, ticket, entry, live, agentRow }) {
         <div class="composer-bar">
           ${attaches && html`<button id="attach" type="button" class="attach-press" aria-label="Attach" aria-expanded=${String(!!attach)}
             aria-controls="attach-menu" onClick=${() => setAttach(attach ? "" : "menu")}><${Icon} name=${attach ? "x" : "plus"} size=${17} /></button>`}
-          ${isHelper
-            ? html`<p id="helper-what" class="start-what helper-what"><span dir="auto">${active?.gone ? "gone" : active?.blocked || "prompt at your terminal"}</span></p>`
+          ${shut
+            ? html`<p id="helper-what" class="start-what helper-what"><span dir="auto">${!keptWords ? shut : unsure ? "not confirmed" : `not sent${active?.gone ? "" : ` · ${shut}`}`}</span></p>
+              ${keptWords && html`<button id="copy-words" type="button" class="btn btn-quiet" onClick=${() => copyWords(store, draft)}>Copy words</button>`}`
             : phoneWaits && !waitStatus && (!kept || waitingLetter(kept))
             ? null
             : mails || waitStatus
             ? html`<p id="away-what" class="start-what"><${Icon} name="moon" size=${13} /><span>${mails && kept && !waitingLetter(kept) ? letterWords(kept) : mails && letter
-                ? "One message waits for this ticket · take it back to change it."
+                ? `One message waits for ${isHelper ? recipient : "this ticket"} · take it back to change it.`
                 : waitStatus || `Queues ${store.whenBack}`}</span></p>`
             : starts
             ? null
@@ -699,17 +725,17 @@ function Composer({ store, ticket, entry, live, agentRow }) {
                 <option value="queue">Queue</option>
                 <option value="steer" disabled=${steerOff}>${steerOff ? `Steer · ${switching ? "after the restart" : "answer first"}` : "Steer"}</option>
               </select></label>`}
-          ${!isHelper && tiers.length > 0 && !mails && !waitStatus && html`<label class="chip-pick tier-pick"><span class="sr-only">Agent tier</span>
+          ${tiers.length > 0 && !mails && !waitStatus && html`<label class="chip-pick tier-pick"><span class="sr-only">Agent tier</span>
             <select id="prompt-tier" value=${pick} onChange=${(e) => store.setPromptTier(e.currentTarget.value)}>
               ${!pick && html`<option value="">Default</option>`}
               ${tiers.map((t) => html`<option key=${t.id} value=${t.id}>${switching && t.id === pick ? `${t.name} · at the turn’s end` : t.name}</option>`)}
             </select></label>`}
-          ${!isHelper && !starts && !mails && !waitStatus && html`<p class="mode-help">${modeHelp(mode, agent)}</p>`}
+          ${!shut && !starts && !mails && !waitStatus && html`<p class="mode-help">${modeHelp(mode, agent)}</p>`}
           ${hands && html`<${HandChip} store=${store} />`}
           <button key=${agent?.session} id="stop" type="button" class="send send-stop" hidden=${!stops} aria-label="Stop the turn"
             onClick=${() => store.stopTurn()}><${Icon} name="stop" size=${16} /></button>
           <button id="send" type="submit" class="send" hidden=${stops} disabled=${sendOff}
-            aria-label=${starts ? startLabel(store, ticket, asleep, stopped, !!draft.trim()) : mails ? `Queue for ${store.whenBack}` : shell ? (mode === "steer" ? "Run shell command" : "Queue shell command") : mode === "steer" ? "Send prompt" : "Queue prompt"}>${starts
+            aria-label=${isHelper && starts ? `Wake ${recipient}${draft.trim() ? " with these words" : ""}` : starts ? startLabel(store, ticket, asleep, stopped, !!draft.trim()) : mails ? `Queue for ${store.whenBack}` : shell ? (mode === "steer" ? "Run shell command" : "Queue shell command") : mode === "steer" ? "Send prompt" : "Queue prompt"}>${starts
             ? html`<${Icon} name="play" size=${16} />`
             : html`<${Icon} name="up" size=${18} width=${2.2} />`}</button>
         </div>

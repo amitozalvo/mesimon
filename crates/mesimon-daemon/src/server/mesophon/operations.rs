@@ -159,7 +159,12 @@ impl Control {
             Reply::Delivery { status, reason, replaced }
                 if matches!(
                     status.as_str(),
-                    "queued" | "awaiting_delivery" | "starting" | "submitted" | "unknown"
+                    "queued"
+                        | "awaiting_delivery"
+                        | "starting"
+                        | "started"
+                        | "submitted"
+                        | "unknown"
                 ) =>
             {
                 Reply::Delivery { status, reason, replaced }

@@ -15449,3 +15449,235 @@ test("phone setMode routes sent into find, clears Find's filter, keeps sayOfSent
   store.sayOfSent("Quiet on wide Sent");
   assert.deepEqual(toasts, ["Landed while on Find", "Landed while on Inbox"]);
 });
+
+// ---- T-2109: helper_writes_v1, words, queue, mail and wake for a helper ----
+
+const REVIEWER = { name: "reviewer", tier: "Astra", session: "h-astra", provider: "claude", state: "working", since: 10, promptable: true };
+// A ticket whose main agent and two helpers all hold words, with one helper
+// on screen. `box.primary()` is what no helper write may touch.
+function helperBox(t, over = {}, { features = ["helper_writes_v1"], entry: kept = {} } = {}) {
+  const box = phoneWrites(t);
+  const { store, base, entry } = box;
+  Object.assign(entry, { collects: true, ...kept });
+  base.features.push("helper_agents_v1", "delivery_outcome_v1", ...features);
+  store.rememberOutcomes(entry.pin.board, base);
+  const helper = { ...REVIEWER, ...over };
+  const sibling = { ...REVIEWER, tier: "Fable", session: "h-fable" };
+  const at = (h = helper) => {
+    store.onReply(boardOf([card("x", working("s"), { queue: { entry: 1 }, queued: "main's words", helpers: h ? [h, sibling] : [sibling] })]));
+    store.sync();
+  };
+  at();
+  box.target.draft = "main's draft";
+  box.target.pictures = [{ n: 9 }];
+  store.selectAgent("x", helper.session);
+  const primary = () => ({ draft: box.target.draft, pictures: box.target.pictures.length, returned: box.target.returned,
+    receipt: box.target.receipt, delivery: box.target.delivery, start: store.starts.get(entry.pin.board, "x"),
+    letter: store.promptMail.of(entry.pin.board, "x", "s") });
+  const before = primary();
+  t.after(() => assert.deepEqual(primary(), before, "the main agent's words, pictures and receipts are untouched"));
+  const writes = () => base.sent.filter((r) => ["prompt", "resume", "start", "send_now", "take_back", "tell_agent"].includes(r.op));
+  const type = (text) => { store.entry.sendUntil = undefined; store.setDraft(text); store.submitPrompt(); };
+  return { ...box, helper, sibling, at, writes, type, hEntry: store.entry };
+}
+const asleepReviewer = { state: "sleeping", promptable: false };
+
+test("words for a helper go to its session alone, with no tier, and come back to its own box", t => {
+  const { store, writes, type, last, hEntry, at } = helperBox(t);
+  hEntry.tier = "fable";
+  type("look at the header");
+  assert.deepEqual(writes(), [{ op: "prompt", ticket: "x", session: "h-astra", text: "look at the header", queued: false }]);
+  const sent = last("prompt");
+  // The reply lands after another agent was chosen, and after this one slept.
+  store.selectAgent("x", "h-fable");
+  at({ ...REVIEWER, ...asleepReviewer });
+  sent.reply({ result: "rejected", message: "reviewer · Astra ended" });
+  assert.equal(hEntry.draft, "look at the header");
+  assert.equal(store.entry.session, "h-fable");
+  assert.equal(store.entry.draft, "");
+});
+
+test("a helper that waits on the person queues words, and a host without the word takes none", t => {
+  const { store, writes, type } = helperBox(t, { state: "needs attention", dialog: { request: "d", kind: "plan", markdown: "p" } });
+  type("one more thing");
+  assert.equal(writes()[0].queued, true);
+  store.base.features = store.base.features.filter((f) => f !== "helper_writes_v1");
+  assert.equal(store.helperShut(), "prompt at your terminal");
+  assert.equal(store.composerStarts(store.currentTicket), false);
+  assert.equal(store.mailsPrompt(store.currentTicket), false);
+});
+
+for (const op of ["send_now", "take_back"]) test(`${op} on a helper names the entry it drew and its session`, t => {
+  const { store, writes, at } = helperBox(t, { queue: { entry: 7 }, queued: "later" });
+  store.queueAction(op);
+  assert.deepEqual(writes(), [{ op, ticket: "x", session: "h-astra", entry: 7 }]);
+  at({ ...REVIEWER, queue: {}, queued: "later" });
+  store.entry.receipt = undefined;
+  store.queueAction(op);
+  assert.equal(writes().length, 1, "no entry named, nothing asked");
+});
+
+test("a sleeping helper wakes by resume on its own session, words optional, and never by start", t => {
+  const { store, writes, type, last, at, hEntry } = helperBox(t, asleepReviewer);
+  assert.equal(store.canComposeStart, true);
+  type("carry on");
+  assert.deepEqual(writes(), [{ op: "resume", ticket: "x", session: "h-astra", prompt: "carry on" }]);
+  assert.equal(store.startOf(store.currentTicket), undefined, "the board's card shows no start of the main agent's");
+  assert.equal(store.canComposeStart, false, "one wake at a time");
+  last("resume").reply({ result: "delivery", status: "queued" });
+  assert.equal(store.wakeWaits(store.currentTicket), true);
+  store.receipts();
+  const ask = last("status");
+  assert.equal(ask.body.operation, store.seatStart(store.currentTicket).operation, "asked by operation, not by command");
+  ask.reply({ result: "delivery", status: "starting" });
+  at({ ...REVIEWER, state: "starting" });
+  store.receipts();
+  last("status").reply({ result: "delivery", status: "submitted" });
+  assert.equal(store.seatStart(store.currentTicket).status, "started");
+  assert.equal(hEntry.draft, "");
+  // A second helper on the same ticket has a receipt of its own.
+  at({ ...REVIEWER, ...asleepReviewer });
+  hEntry.sendUntil = undefined;
+  store.submitPrompt();
+  assert.deepEqual(writes().at(-1), { op: "resume", ticket: "x", session: "h-astra" }, "a blank press is a plain wake");
+  assert.equal(store.starts.get(store.active.pin.board, "x", "h-fable"), undefined);
+});
+
+test("a waiting wake survives a reconnect, then gives its words and pictures back with the reason", t => {
+  const { store, base, last, hEntry } = helperBox(t, asleepReviewer);
+  const image = { n: 1 };
+  hEntry.pictures.push(image);
+  hEntry.draft = "[Image #1] look";
+  store.sendPrompt(hEntry, "[Image #1](mesimon-attachment:id) look", ["id"], true);
+  last("resume").reply({ result: "delivery", status: "queued" });
+  base.pending.clear();
+  store.onLost();
+  base.incarnation = "another";
+  base.online = true;
+  store.onReady(store.active);
+  assert.equal(store.seatStart(store.currentTicket).status, "queued", "a new connection does not lose it");
+  last("status").reply({ result: "delivery", status: "rejected", reason: "reviewer · Astra ended" });
+  assert.equal(hEntry.draft, "[Image #1] look");
+  assert.deepEqual(hEntry.pictures, [image]);
+  assert.equal(store.seatStart(store.currentTicket).message, "reviewer · Astra ended");
+});
+
+test("a wake whose outcome is lost keeps the words and never says they were not sent", async t => {
+  const { store, last, type, hEntry } = helperBox(t, asleepReviewer);
+  const { wakeWords } = await import("./starts.js");
+  type("carry on");
+  last("resume").reply({ result: "delivery", status: "unknown" });
+  assert.equal(hEntry.draft, "carry on");
+  assert.equal(wakeWords(store.seatStart(store.currentTicket)), "We could not confirm it got your message.");
+});
+
+test("a waiting wake is taken back once: words, pictures, and no refusal behind it", t => {
+  const { store, last, at, hEntry, writes } = helperBox(t, asleepReviewer);
+  hEntry.pictures.push({ n: 1 });
+  hEntry.draft = "[Image #1] look";
+  store.sendPrompt(hEntry, "[Image #1](mesimon-attachment:id) look", ["id"], true);
+  last("resume").reply({ result: "delivery", status: "queued" });
+  at({ ...REVIEWER, ...asleepReviewer, queue: { entry: 8, waits: ["T-9"] }, queued: "[Image #1](mesimon-attachment:id) look" });
+  assert.equal(store.queueReady("take_back"), true);
+  assert.equal(store.queueReady("send_now"), false, "it goes in when it wakes");
+  store.queueAction("take_back");
+  assert.deepEqual(writes().at(-1), { op: "take_back", ticket: "x", session: "h-astra", entry: 8 });
+  last("take_back").reply({ result: "taken_back", text: "[Image #1](mesimon-attachment:id) look" });
+  assert.equal(hEntry.draft, "[Image #1] look");
+  assert.equal(hEntry.pictures.length, 1);
+  assert.equal(hEntry.returned, undefined);
+  assert.equal(store.seatStart(store.currentTicket), undefined, "nothing left to say it was refused");
+});
+
+test("one letter waits for each agent, sealed to that session and shown under its name", t => {
+  const { store, base, type, mail, sibling } = helperBox(t);
+  base.online = store.live = false;
+  type("for astra");
+  store.selectAgent("x", sibling.session);
+  type("for fable");
+  const letters = mail.filter((m) => m.kind === "deposit").map((m) => m.envelope.body);
+  assert.deepEqual(letters.map((b) => [b.kind, b.ticket, b.session, b.text]),
+    [["prompt", "x", "h-astra", "for astra"], ["prompt", "x", "h-fable", "for fable"]]);
+  assert.equal(store.letterOf(store.currentTicket).helper, "reviewer · Fable");
+  type("a second one");
+  assert.equal(mail.filter((m) => m.kind === "deposit").length, 2, "one per agent");
+});
+
+test("away, a sleeping or ended helper and one whose computer never said the word get no letter", t => {
+  const { store, base, at } = helperBox(t, asleepReviewer);
+  base.online = store.live = false;
+  const mails = () => store.mailsPrompt(store.currentTicket);
+  assert.equal(mails(), false);
+  at({ ...REVIEWER, state: "exited" });
+  base.online = store.live = false;
+  assert.equal(mails(), false);
+  at({ ...REVIEWER });
+  base.online = store.live = false;
+  assert.equal(mails(), true);
+  store.active.helperHosts = {};
+  assert.equal(mails(), false);
+});
+
+test("words for a helper that is replaced stay under its name and are never sent", t => {
+  globalThis.history = { replaceState() {}, back() {} };
+  t.after(() => { delete globalThis.history; });
+  const { store, at, writes, hEntry } = helperBox(t);
+  store.setDraft("half a thought");
+  const next = { ...REVIEWER, session: "h-next" };
+  at(next);
+  assert.equal(store.helperShut(), "gone");
+  store.submitPrompt();
+  assert.deepEqual(writes(), []);
+  store.back();
+  store.select("x");
+  store.selectAgent("x", "h-next");
+  assert.equal(store.entry.draft, "", "the slot's next session starts empty");
+  assert.ok(store.switcherAgents().some((i) => i.session === "h-astra" && i.agent.gone), "its name stays while its words do");
+  store.selectAgent("x", "h-astra");
+  assert.equal(store.entry, hEntry);
+  assert.equal(store.entry.draft, "half a thought");
+  store.setDraft("");
+  store.selectAgent("x", "h-next");
+  assert.ok(!store.switcherAgents().some((i) => i.session === "h-astra"));
+});
+
+test("a held Send reaches the helper it was written to after another agent was chosen", t => {
+  const { store, base, writes, hEntry } = helperBox(t);
+  store.live = false;
+  store.gap = true;
+  t.mock.getter(store, "steady", () => true);
+  store.setDraft("held for astra");
+  store.submitPrompt();
+  assert.ok(hEntry.held);
+  store.selectAgent("x", "s", true);
+  store.live = base.online = true;
+  store.sendHeld();
+  assert.deepEqual(writes().map((r) => [r.session, r.text]), [["h-astra", "held for astra"]]);
+});
+
+test("a helper's letter moves only to the computer its own session runs on", t => {
+  const { store, base, mail, type } = helperBox(t);
+  base.online = store.live = false;
+  type("follow me");
+  const item = store.letterOf(store.currentTicket);
+  store.onPromptMail({ kind: "deposited" }, item);
+  const boardId = store.active.pin.board;
+  const seen = [];
+  t.mock.method(store.cluster, "list", () => [{ key: boardId, live: false }, { key: "b", live: true }, { key: "c", live: true }]);
+  Object.defineProperty(store.cluster, "size", { get: () => 3, configurable: true });
+  t.mock.method(store.cluster, "sessionOn", (ticket, key, session) => { seen.push([ticket, key, session]); return key === "c"; });
+  t.mock.method(store, "routeOf", () => ({ key: "b" }));
+  store.rerouteMail();
+  assert.equal(store.rerouting.get(item.id).to, "c", "not the ticket's holder");
+  assert.ok(seen.every(([, , session]) => session === "h-astra"));
+  assert.equal(mail.at(-1).kind, "withdraw");
+  // Withdrawn there, it goes live on that computer to the same session, and
+  // is a receipt until its outcome; a host without the word gives it back.
+  const sent = [];
+  const conn = { online: true, incarnation: "c1", entry: { pin: { board: "c", grant: "gc" } }, features: ["helper_writes_v1", "delivery_outcome_v1"],
+    request: (body, context, operation) => { sent.push({ body, operation }); return 1; } };
+  t.mock.method(store.cluster, "host", (key) => key === "c" ? { key, conn, pin: conn.entry.pin, name: "Laptop" } : undefined);
+  store.onRerouted({ id: item.id, removed: true });
+  assert.deepEqual(sent.map((r) => r.body), [{ op: "prompt", ticket: "x", session: "h-astra", text: "follow me", queued: true }]);
+  assert.deepEqual([item.host, item.status, item.operation], ["c", "awaiting_delivery", sent[0].operation]);
+});

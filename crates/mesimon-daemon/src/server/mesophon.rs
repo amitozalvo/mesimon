@@ -524,13 +524,38 @@ struct Pending {
     /// The receipt of the Owed entry or pending resume carrying these words.
     /// While the words wait in the queue this is `None`.
     owed: Option<ulid::Ulid>,
+    /// These words, or none, wake a sleeping helper (T-2109).
+    wake: Option<Wake>,
+}
+
+/// Why a queued message ended with nobody refusing it.
+const TAKEN_OR_REPLACED: &str = "the message was taken back or replaced by a newer message";
+
+/// A phone's wake of a helper, from the ask to its launch (T-2109). Its
+/// receipt is this delivery's alone: `control.starts` never follows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Wake {
+    /// The launch owes words, so it ends `submitted`; one with none ends
+    /// `started`, once the pane is up.
+    words: bool,
+    at: WakeAt,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WakeAt {
+    /// Asked, or taken from the queue, and on its way into the launch.
+    Handing,
+    /// The one queue entry it waits in, by `queued_order`.
+    Queued(u64),
+    /// Its pane is coming up, or waits for its folder.
+    Launched,
 }
 
 impl Pending {
     /// A phone's delivery of its own words, not yet pasted.
     fn new(grant: BoardId, device: DeviceId, command: u64, ticket: ulid::Ulid) -> Self {
-        let (pasted, send_now_receipt, mail, owed) = (false, None, false, None);
-        Self { grant, device, command, ticket, pasted, send_now_receipt, mail, owed }
+        let (pasted, send_now_receipt, mail, owed, wake) = (false, None, false, None, None);
+        Self { grant, device, command, ticket, pasted, send_now_receipt, mail, owed, wake }
     }
 
     /// The phone receipts this delivery answers: its send-now's, then its
@@ -1629,6 +1654,7 @@ impl Daemon {
         for id in pending {
             self.control_delivery_allowed(id);
         }
+        self.control_follow_wakes();
         self.control_follow_starts();
         let identity =
             self.team.device().and_then(|d| d.credential.as_ref()).map(|c| hex::encode(&c.hash()));
@@ -2178,6 +2204,9 @@ impl Daemon {
                     "delivery_outcome_v1",
                     "helper_agents_v1",
                     "helper_answers_v1",
+                    // Words for a helper, live or by mail, and its wake
+                    // (T-2109).
+                    "helper_writes_v1",
                     // An idle agent parked, the desk's `x` (T-1090).
                     "park",
                     // The crown put on a ticket or taken off, the desk's
@@ -2654,7 +2683,8 @@ impl Daemon {
                         tier,
                     )
                 };
-                self.control_pictured(grant, &ticket, text, &uploads, send)
+                let seat = self.phone_seat(&ticket, &session);
+                self.control_pictured(grant, seat, text, &uploads, send)
             }
             api::Request::SendNow { ticket, session, entry } => self.control_queue_action(
                 &by,
@@ -2688,7 +2718,8 @@ impl Daemon {
                     d.control_start_agent(&by, (grant, device, command.id), &ticket, prompt, tier)
                 };
                 let text = prompt.unwrap_or_default();
-                self.control_pictured(grant, &ticket, text, &uploads, start)
+                let seat = ulid::Ulid::from_string(&ticket).ok().map(SeatKey::primary);
+                self.control_pictured(grant, seat, text, &uploads, start)
             }
             api::Request::Rename { ticket, title } => self.control_rename(&by, &ticket, &title),
             api::Request::HandDetail { ticket, hand, hand_answers_v2, proposal_decisions_v1 } => {
@@ -2786,7 +2817,8 @@ impl Daemon {
                     d.control_resume(&by, to, &ticket, &session, prompt, tier)
                 };
                 let text = prompt.unwrap_or_default();
-                self.control_pictured(grant, &ticket, text, &uploads, resume)
+                let seat = self.phone_seat(&ticket, &session);
+                self.control_pictured(grant, seat, text, &uploads, resume)
             }
         };
         if interactive && !matches!(reply, Reply::Revoked) {
@@ -6402,7 +6434,190 @@ impl Daemon {
         prompt: Option<String>,
         tier: Option<String>,
     ) -> Reply {
+        // A sleeping helper, admitted by `helper_target`: never this road,
+        // whose seat is the ticket's own agent's.
+        let id = uuid::Uuid::parse_str(session).ok();
+        if let Some(id) = id.filter(|id| self.board.session(*id).is_some_and(|s| s.role.is_some()))
+        {
+            return self.control_wake_helper(by, to, id, prompt);
+        }
         self.control_launch(by, to, ticket, Some(session), prompt, tier)
+    }
+
+    /// A phone's wake of helper `id` (T-2109), by the desktop's own road
+    /// (`tell_helper`): behind a first prompt it is still owed, and in the
+    /// queue while another agent holds the main checkout it runs in. The
+    /// delivery is made before the wake is queued, so the queue file and
+    /// every check on the way read whose it is.
+    fn control_wake_helper(
+        &mut self,
+        by: &Principal,
+        (grant, device, command): (BoardId, DeviceId, u64),
+        id: uuid::Uuid,
+        prompt: Option<String>,
+    ) -> Reply {
+        let reject = |message: &str| Reply::Rejected { message: message.into() };
+        let words = match prompt.as_deref().map(mesimon_core::command::sanitize_prompt) {
+            Some(Err(message)) => return reject(&message),
+            Some(Ok(words)) => words,
+            None => None,
+        };
+        let Some(rec) = self.board.session(id) else {
+            return reject("session is no longer available");
+        };
+        let (ticket, key) = (rec.ticket, rec.seat_key());
+        let name = mesimon_core::text::scrub_text(rec.role.as_deref().unwrap_or_default());
+        if self.pending_resumes.iter().any(|r| r.session == id)
+            || self.owed.contains_key(&id)
+            || self.control_input_in_flight(id)
+        {
+            return reject(&format!("{name} is already waking"));
+        }
+        if words.is_none() && self.queued.iter().any(|q| q.key() == key) {
+            return reject(&format!("a wake already waits for {name}"));
+        }
+        let replaced = self.queued_replaced(key);
+        self.forget_queued(key, "queued_ask_replaced", "mesophon", "person");
+        let wake = Wake {
+            words: words.is_some() || self.helper_first_prompt(id).is_some(),
+            at: WakeAt::Handing,
+        };
+        let pending = Pending { wake: Some(wake), ..Pending::new(grant, device, command, ticket) };
+        self.control.pending.insert(id, pending);
+        let before = self.owed.get(&id).map(|o| o.receipt_id);
+        let before_resume = self.resume_prompt_receipt(id);
+        let answer = self.tell_helper(id, words);
+        if let Err(message) | Ok(Response::Err { message }) = answer {
+            self.control.pending.remove(&id);
+            return reject(&message);
+        }
+        if !self.control.pending.contains_key(&id) {
+            // The queue took it at once and it already ended.
+            return match self.control.receipt(grant, device, command) {
+                Reply::Delivery { status, reason, .. } if status == "rejected" => {
+                    reject(reason.as_deref().unwrap_or("the agent could not be woken"))
+                }
+                settled => settled,
+            };
+        }
+        self.control_carried(id, before, before_resume);
+        self.control_place_wake(id);
+        self.feed.board(by.actor(), "mesophon_wake_helper", Some(ticket));
+        let queued = self.control_wake(id).is_some_and(|w| matches!(w.at, WakeAt::Queued(_)));
+        let status = if queued { "queued" } else { "starting" };
+        Reply::Delivery { status: status.into(), reason: None, replaced }
+    }
+
+    fn control_wake(&self, id: uuid::Uuid) -> Option<Wake> {
+        self.control.pending.get(&id)?.wake
+    }
+
+    /// A phone's wake with no words waits for the pane, not for a prompt to
+    /// be taken.
+    pub(super) fn control_wakes_bare(&self, id: uuid::Uuid) -> bool {
+        self.control_wake(id).is_some_and(|w| !w.words)
+    }
+
+    /// Whether the resume about to replay for `id`, with the prompt `receipt`
+    /// names or none, is the phone's wake.
+    pub(super) fn control_wake_replays(&self, id: uuid::Uuid, receipt: Option<ulid::Ulid>) -> bool {
+        self.control
+            .pending
+            .get(&id)
+            .is_some_and(|p| p.owed == receipt && p.wake.is_some_and(|w| w.at == WakeAt::Launched))
+    }
+
+    /// The phone's wake of `id` goes back to waiting: the folder it waited
+    /// for was freed, and an agent works on the main checkout it goes to
+    /// instead. The entry it now waits in carries it, on disk too.
+    pub(super) fn control_wake_requeued(&mut self, id: uuid::Uuid, failed: Option<&String>) {
+        if let Some(message) = failed {
+            return self.control_wake_failed(id, message);
+        }
+        if let Some(p) = self.control.pending.get_mut(&id) {
+            p.owed = None;
+        }
+        self.control_place_wake(id);
+        self.persist_queue();
+    }
+
+    /// Where the phone's wake of `id` stands now: in its own queue entry, or
+    /// past it. True for its caller's chain, with no wake there too.
+    pub(super) fn control_place_wake(&mut self, id: uuid::Uuid) -> bool {
+        let order = self
+            .queued
+            .iter()
+            .find(|q| matches!(q.seat, QueuedSeat::Wake(s) if s == id) && q.persons())
+            .map(|q| q.queued_order);
+        if let Some(wake) = self.control.pending.get_mut(&id).and_then(|p| p.wake.as_mut()) {
+            wake.at = order.map_or(WakeAt::Launched, WakeAt::Queued);
+        }
+        true
+    }
+
+    /// The queue hands the phone's wake of `id` over: its entry has left the
+    /// list, and no pane is up yet to stand for it.
+    pub(super) fn control_hand_wake(&mut self, id: uuid::Uuid) {
+        if let Some(wake) = self.control.pending.get_mut(&id).and_then(|p| p.wake.as_mut()) {
+            wake.at = WakeAt::Handing;
+        }
+    }
+
+    /// The phone's wake of `id` could not launch, and why.
+    pub(super) fn control_wake_failed(&mut self, id: uuid::Uuid, message: &str) {
+        let wake = self.control.pending.get(&id).filter(|p| p.wake.is_some());
+        let slots: Vec<_> = wake.map(|p| p.slots().collect()).unwrap_or_default();
+        self.control_cancel(id);
+        for (grant, command) in slots {
+            let reply = self.control.receipts.get(&grant).and_then(|r| r.get(&command));
+            if matches!(reply, Some(Reply::Delivery { status, .. }) if status == "rejected") {
+                let reason = Some(mesimon_core::text::scrub_text(message));
+                let reply = Reply::Delivery { status: "rejected".into(), reason, replaced: None };
+                self.control.remember(grant, command, reply);
+            }
+        }
+    }
+
+    /// Follow each phone's wake of a helper: `queued` in its own entry,
+    /// `starting` from there, and `started` once a pane with nothing owed is
+    /// up. Words end it as any delivery's do.
+    fn control_follow_wakes(&mut self) {
+        let handing = |p: &Pending| p.wake.is_some_and(|w| w.at == WakeAt::Handing);
+        let pending = self.control.pending.iter();
+        let handing: Vec<_> = pending.filter(|(_, p)| handing(p)).map(|(id, _)| *id).collect();
+        for id in handing {
+            self.control_place_wake(id);
+        }
+        let wakes: Vec<_> = self
+            .control
+            .pending
+            .iter()
+            .filter_map(|(id, p)| Some((*id, p.wake?, p.grant, p.command)))
+            .collect();
+        for (id, wake, grant, command) in wakes {
+            let status = match wake.at {
+                WakeAt::Queued(_) => "queued",
+                _ if wake.words => "starting",
+                _ => {
+                    let resuming = self.pending_resumes.iter().any(|r| r.session == id);
+                    match start_progress(&self.board, Some(id), resuming, None) {
+                        Progress::Started => {
+                            self.control_settle_pending(id, "started");
+                            continue;
+                        }
+                        Progress::Failed(message) => {
+                            self.control_wake_failed(id, &message);
+                            continue;
+                        }
+                        Progress::Provisioning | Progress::Starting => "starting",
+                    }
+                }
+            };
+            let said = self.control.receipts.get(&grant).and_then(|r| r.get(&command));
+            if !matches!(said, Some(Reply::Delivery { status: s, .. }) if s == status) {
+                self.control.remember(grant, command, Reply::delivery(status));
+            }
+        }
     }
 
     /// The one road of a phone's `Start` and `Resume`: the same gates in the
@@ -6544,6 +6759,7 @@ impl Daemon {
                 .pending_spawns
                 .iter()
                 .any(|s| s.key() == SeatKey::primary(ticket) && s.kind.is_agent())
+                || self.pending_resumes.iter().any(|r| Some(r.session) == session)
                 || self.team_key_spawn_pending(ticket, true);
             let cut_failed = self.worktrees.get(&ticket).and_then(|b| match &b.status {
                 BindingStatus::Error { message, .. } => Some(message.clone()),
@@ -7392,24 +7608,25 @@ impl Daemon {
                 .any(|q| matches!(q.seat, QueuedSeat::Pane(s) if s == id) && q.recipient.is_some())
     }
 
-    /// Whose queued ask a new prompt for `ticket` replaces, for its receipt
+    /// Whose queued ask a new prompt for a seat replaces, for its receipt
     /// (T-568): the asking crown's key, `held`, or `you`. A linked board's
     /// words are never replaced, and so never named (T-1872).
-    fn queued_replaced(&self, ticket: ulid::Ulid) -> Option<api::Replaced> {
-        self.queued
-            .iter()
-            .find(|q| q.key() == SeatKey::primary(ticket) && q.from_board.is_none())
-            .map(|q| api::Replaced {
+    fn queued_replaced(&self, key: SeatKey) -> Option<api::Replaced> {
+        self.queued.iter().find(|q| q.key() == key && q.from_board.is_none()).map(|q| {
+            api::Replaced {
                 by: q
                     .by
                     .and_then(|c| self.board.ticket(c))
                     .map(|c| c.short_key.clone())
                     .or_else(|| q.held.map(|_| "held".into()))
                     .unwrap_or_else(|| "you".into()),
-            })
+            }
+        })
     }
 
-    fn mail_blocked(&self, by: &Principal, ticket: ulid::Ulid) -> bool {
+    /// Whether the board stops a phone's words that are read when they go in,
+    /// not when they were sent: a letter's, and any for a helper.
+    fn late_words_blocked(&self, by: &Principal, ticket: ulid::Ulid) -> bool {
         self.team_viewer_refusal().is_some()
             || self.board.ticket(ticket).is_some_and(|t| {
                 mesimon_core::authorize::authorize_execution(by, t.effective_execution_policy())
@@ -7426,23 +7643,24 @@ impl Daemon {
         text: String,
     ) -> Reply {
         let reject = |message: &str| Reply::Rejected { message: message.into() };
-        let ticket_str = ticket;
-        let Some(ticket) = self.control_ticket(ticket) else {
+        let named = ticket;
+        let Some(ticket) = self.control_ticket(named) else {
             return reject("ticket unavailable");
         };
-        if let Some(s) = session {
-            if let Err(refusal) = self.helper_target(by, ticket_str, s, HelperOp::MailPrompt) {
-                return refusal;
-            }
-        }
-        let id = match mail_prompt_seat(&self.board, ticket, session) {
-            Ok(id) => id,
-            Err(message) => return reject(message),
+        let helper = session.map(|s| self.helper_target(by, named, s, HelperOp::MailPrompt));
+        let id = match helper {
+            Some(Err(refusal)) => return refusal,
+            Some(Ok(Some(id))) => id,
+            _ => match mail_prompt_seat(&self.board, ticket, session) {
+                Ok(id) => id,
+                Err(message) => return reject(message),
+            },
         };
+        let key = self.seat_key_of(id, ticket);
         if authorize(by, &Action::PromptExisting, &Resource::Session { id }).denied() {
             return Reply::Revoked;
         }
-        if self.mail_blocked(by, ticket) {
+        if self.late_words_blocked(by, ticket) {
             return reject("board policy does not allow this message");
         }
         let text = match mesimon_core::command::sanitize_prompt(&text) {
@@ -7450,21 +7668,19 @@ impl Daemon {
             Ok(None) => return reject("nothing to send"),
             Err(message) => return reject(&message),
         };
+        let text = match self.behind_first_prompt(id, text) {
+            Ok(text) => text,
+            Err(message) => return reject(&message),
+        };
         // As the live Queue: words already going into the pane are not
         // replaced by a letter.
         if self.prompt_going_in(id) {
             return reject("a prompt is already going in to this agent");
         }
-        let replaced = self.queued_replaced(ticket);
-        self.forget_queued(SeatKey::primary(ticket), "queued_ask_replaced", "mesophon", "person");
-        if let Err(message) = self.park_ask(
-            SeatKey::primary(ticket),
-            QueuedSeat::Pane(id),
-            text,
-            super::Asker::Person,
-            false,
-            false,
-        ) {
+        let replaced = self.queued_replaced(key);
+        self.forget_queued(key, "queued_ask_replaced", "mesophon", "person");
+        let asker = super::Asker::Person;
+        if let Err(message) = self.park_ask(key, QueuedSeat::Pane(id), text, asker, false, false) {
             return reject(&message);
         }
         // The browser's words, as the live Queue's (T-1674, Astra round 8
@@ -7815,7 +8031,7 @@ impl Daemon {
     fn control_pictured(
         &mut self,
         grant: BoardId,
-        ticket: &str,
+        seat: Option<SeatKey>,
         text: String,
         uploads: &[String],
         send: impl FnOnce(&mut Self, String) -> Reply,
@@ -7824,11 +8040,11 @@ impl Daemon {
             return send(self, text);
         }
         self.grant_pictures(grant, uploads, |d, owner, ids| {
-            let Ok(id) = ulid::Ulid::from_string(ticket) else {
+            let Some(seat) = seat else {
                 return Reply::Rejected { message: "invalid ticket".into() };
             };
             let refused = |r: &Reply| matches!(r, Reply::Rejected { .. } | Reply::Revoked);
-            match d.with_pictures(owner, SeatKey::primary(id), text, ids, send, refused) {
+            match d.with_pictures(owner, seat, text, ids, send, refused) {
                 Ok(reply) => reply,
                 Err(message) => Reply::Rejected { message },
             }
@@ -8146,7 +8362,10 @@ impl Daemon {
             let mut trimmed = false;
             for h in tickets.iter_mut().flat_map(|t| t.helpers.iter_mut()) {
                 let a = &mut h.agent;
-                if a.doing_row.is_some() || a.doing.is_some() || a.said.is_some() || a.live.is_some()
+                if a.doing_row.is_some()
+                    || a.doing.is_some()
+                    || a.said.is_some()
+                    || a.live.is_some()
                 {
                     (a.doing_row, a.doing, a.said, a.live) = (None, None, None, None);
                     trimmed = true;
@@ -8585,7 +8804,7 @@ impl Daemon {
         order: &[usize],
     ) -> (Option<String>, Option<api::Queue>, Vec<api::Waiting>) {
         let head = self.actionable_head(seat).map(|i| &self.queued[i]);
-        let queued = head.filter(|q| q.persons()).map(|q| q.text.clone());
+        let queued = head.filter(|q| q.persons()).map(|q| self.queued_own_words(q));
         let queue = head.map(|q| self.control_queue(q, order));
         let waiting = self
             .queued
@@ -8635,6 +8854,9 @@ impl Daemon {
         }
         if s.observe_only() {
             return Some("this helper is not one mesimon started".into());
+        }
+        if matches!(s.state, SessionState::Sleeping) {
+            return self.helper_tools_on(t.id).err();
         }
         None
     }
@@ -8690,13 +8912,16 @@ impl Daemon {
     ) -> api::HelperAgent {
         let mut agent = self.control_agent(t, s, self.control_words(s));
         agent.tier = Some(Self::helper_tier_name(s, book));
-        agent.promptable = false;
+        let blocked = self.helper_blocked(by, t, s);
+        // Words open under `helper_writes_v1` (T-2109), card answers under
+        // `helper_answers_v1`.
+        agent.promptable = blocked.is_none() && s.kind.is_agent() && s.state.has_pane();
         let (queued, queue, waiting) = self.control_seat_queue(s.seat_key(), order);
         api::HelperAgent {
             answer_blocked: None,
             name: mesimon_core::text::scrub_text(s.role.as_deref().unwrap_or_default()),
             crown_started: self.board.crown_owns_session(s),
-            blocked: self.helper_blocked(by, t, s),
+            blocked,
             queued,
             queue,
             waiting,
@@ -9369,9 +9594,7 @@ impl Daemon {
         }
         let name = mesimon_core::text::scrub_text(role);
         let refuse = |why: &str| {
-            Err(Reply::Rejected {
-                message: format!("{name} is a helper on this ticket: {why}"),
-            })
+            Err(Reply::Rejected { message: format!("{name} is a helper on this ticket: {why}") })
         };
         match op {
             HelperOp::Transcript => Ok(Some(id)),
@@ -9397,14 +9620,125 @@ impl Daemon {
             HelperOp::Prompt { has_tier: true } => refuse("change its tier at your terminal"),
             HelperOp::Trust => refuse("answer folder trust at your terminal"),
             HelperOp::SignIn => refuse("sign in at your terminal"),
+            HelperOp::SendNow { named: false } | HelperOp::TakeBack { named: false } => {
+                refuse("its queued message changed, open it again")
+            }
             HelperOp::Prompt { has_tier: false }
-            | HelperOp::SendNow
-            | HelperOp::TakeBack
+            | HelperOp::SendNow { named: true }
             | HelperOp::MailPrompt
-            | HelperOp::Wake
-            | HelperOp::Foreground => refuse("prompt it at your terminal"),
+            | HelperOp::TakeBack { named: true }
+            | HelperOp::Wake => self.helper_writable(by, tid, rec, &name, op).map(|()| Some(id)),
+            HelperOp::Foreground => refuse("prompt it at your terminal"),
         }
     }
+
+    /// Whether a phone may write to helper `rec`, or wake it (T-2109), each
+    /// refusal in its own words: the helper replaced, ended or asleep, and
+    /// then what `Ticket.helpers`' `blocked` says of it.
+    fn helper_writable(
+        &self,
+        by: &Principal,
+        ticket: ulid::Ulid,
+        rec: &SessionRecord,
+        name: &str,
+        op: HelperOp,
+    ) -> Result<(), Reply> {
+        let refuse = |message: String| Err(Reply::Rejected { message });
+        let Some(t) = self.board.ticket(ticket).filter(|t| !t.is_archived()) else {
+            return refuse("ticket unavailable".into());
+        };
+        let wakes = op == HelperOp::Wake;
+        let (action, resource) = if wakes {
+            (Action::StartAgent, Resource::Ticket { id: ticket })
+        } else {
+            (Action::PromptExisting, Resource::Session { id: rec.id })
+        };
+        if authorize(by, &action, &resource).denied() {
+            return Err(Reply::Revoked);
+        }
+        if self.standing_helper(ticket, rec.id).is_none() {
+            return refuse(format!("{name} is gone: another has its place"));
+        }
+        let asleep = matches!(rec.state, SessionState::Sleeping);
+        match op {
+            HelperOp::TakeBack { .. } => {
+                return match self.team_viewer_refusal() {
+                    Some(message) => refuse(message),
+                    None => Ok(()),
+                };
+            }
+            _ if rec.codex_stopping => {
+                return refuse(format!("{name} is still stopping: try again in a moment"));
+            }
+            _ if !asleep && !rec.state.has_pane() => {
+                return refuse(format!("{name} ended: bring it back at your terminal"));
+            }
+            HelperOp::SendNow { .. } if asleep => {
+                return refuse(format!("{name} is asleep: its message goes in when it wakes"));
+            }
+            _ if asleep && !wakes => {
+                return refuse(format!("{name} is asleep: wake it with these words"));
+            }
+            _ if wakes && !asleep => {
+                return refuse(format!("{name} is awake: send it the words"));
+            }
+            _ => {}
+        }
+        match self.helper_blocked(Some(by), t, rec) {
+            Some(reason) => refuse(reason),
+            None => Ok(()),
+        }
+    }
+
+    /// Helper `id` while its slot on `ticket` is still its own.
+    fn standing_helper(&self, ticket: ulid::Ulid, id: uuid::Uuid) -> Option<&SessionRecord> {
+        self.helpers_standing(ticket).find(|s| s.id == id)
+    }
+
+    /// The seat `session` names on `ticket`, for a request the gates above
+    /// let through: a helper's own, else the ticket's agent's.
+    fn phone_seat(&self, ticket: &str, session: &str) -> Option<SeatKey> {
+        let ticket = ulid::Ulid::from_string(ticket).ok()?;
+        let helper = uuid::Uuid::parse_str(session)
+            .ok()
+            .and_then(|id| self.board.session(id))
+            .filter(|s| s.ticket == ticket && s.role.is_some());
+        Some(helper.map_or(SeatKey::primary(ticket), SessionRecord::seat_key))
+    }
+
+    /// The session a phone's words for `session` go to, and its seat: the
+    /// ticket's own agent (`control_target`), or that very helper while it
+    /// stands. `helper_target` has said which helper operations open.
+    fn control_seat(&self, ticket: &str, session: &str) -> Option<(uuid::Uuid, SeatKey)> {
+        let key = self.phone_seat(ticket, session)?;
+        if key.is_primary() {
+            return self.control_target(ticket, session).map(|id| (id, key));
+        }
+        let rec = self.standing_helper(key.ticket, uuid::Uuid::parse_str(session).ok()?)?;
+        let writes = rec.kind.is_agent() && rec.state.is_live() && !rec.observe_only();
+        writes.then_some((rec.id, key))
+    }
+
+    /// `text` behind the first prompt helper `id` was never given, as the
+    /// desktop's words to it go (`tell_helper`).
+    fn behind_first_prompt(&self, id: uuid::Uuid, text: String) -> Result<String, String> {
+        let def = self.helper_first_prompt(id);
+        let words = super::helper_start::behind_prompt(def.as_ref(), Some(text))?;
+        Ok(words.unwrap_or_default())
+    }
+
+    /// The person's own words in a queued entry: without the first prompt
+    /// the board put ahead of them, which is not theirs to take back.
+    fn queued_own_words(&self, q: &QueuedAsk) -> String {
+        let (QueuedSeat::Pane(id) | QueuedSeat::Wake(id)) = q.seat else { return q.text.clone() };
+        let own = self
+            .helper_first_prompt(id)
+            .and_then(|def| mesimon_core::command::sanitize_prompt(&def.text).ok().flatten())
+            .and_then(|first| q.text.strip_prefix(&first))
+            .filter(|rest| rest.is_empty() || rest.starts_with("\n\n"));
+        own.map_or(q.text.as_str(), str::trim_start).to_owned()
+    }
+
     /// Only routes converted to session addressing use this. In particular,
     /// terminal keys, preview and park still require the primary control_target.
     fn control_seat_pane(&self, ticket: ulid::Ulid, id: uuid::Uuid) -> bool {
@@ -9571,7 +9905,7 @@ impl Daemon {
         tier: Option<String>,
     ) -> Reply {
         let (ticket, session) = target;
-        let Some(id) = self.control_target(ticket, session) else {
+        let Some((id, key)) = self.control_seat(ticket, session) else {
             return Reply::Rejected {
                 message: "session changed; select a live agent again".into(),
             };
@@ -9584,9 +9918,11 @@ impl Daemon {
             Ok(None) => return Reply::Rejected { message: "nothing to send".into() },
             Err(message) => return Reply::Rejected { message },
         };
-        let Ok(ticket) = ulid::Ulid::from_string(ticket) else {
-            return Reply::Rejected { message: "invalid ticket".into() };
+        let text = match self.behind_first_prompt(id, text) {
+            Ok(text) => text,
+            Err(message) => return Reply::Rejected { message },
         };
+        let ticket = key.ticket;
         if self.prompt_going_in(id) {
             return Reply::Rejected {
                 message: "a prompt is already waiting for this session".into(),
@@ -9603,7 +9939,9 @@ impl Daemon {
             self.persist_sessions();
             self.broadcast();
         }
-        let queued = queued || self.tier_owed(id);
+        // A helper's words wait in the queue wherever the desktop's would.
+        let queued =
+            queued || self.tier_owed(id) || (!key.is_primary() && self.helper_words_wait(id));
         // A steer goes in now, and at a dialog a paste is the dialog's
         // answer (T-568): refused in the board's words, before anything
         // queued is touched. A queued prompt waits for the turn, as the
@@ -9620,23 +9958,18 @@ impl Daemon {
         // ask: whose it was is said on the receipt (T-568), never dropped
         // silently, and the crown's own `get_ticket` says so too. A linked
         // board's queued words stay behind it (T-1872).
-        let replaced = self.queued_replaced(ticket);
+        let replaced = self.queued_replaced(key);
         let pending = Pending::new(grant, device, command, ticket);
         let reply = if queued {
-            self.forget_queued(
-                SeatKey::primary(ticket),
-                "queued_ask_replaced",
-                "mesophon",
-                "person",
-            );
+            self.forget_queued(key, "queued_ask_replaced", "mesophon", "person");
             self.control.pending.insert(id, pending);
-            self.control_queue_prompt(grant, command, (ticket, id), text)
+            self.control_queue_prompt(grant, command, (key, id), text)
         } else {
             // A steer refused before any key leaves the ask it would have
             // replaced as it was (T-958), and says so with no `replaced`.
-            self.ahead_of_queue(SeatKey::primary(ticket), "queued_ask_replaced", "mesophon", |d| {
+            self.ahead_of_queue(key, "queued_ask_replaced", "mesophon", |d| {
                 d.control.pending.insert(id, pending);
-                d.control_steer((grant, device, command), (ticket, id), &text)
+                d.control_steer((grant, device, command), (key, id), &text)
             })
         };
         match reply {
@@ -9651,25 +9984,19 @@ impl Daemon {
         &mut self,
         grant: BoardId,
         command: u64,
-        target: (ulid::Ulid, uuid::Uuid),
+        target: (SeatKey, uuid::Uuid),
         text: String,
     ) -> Reply {
-        let (ticket, id) = target;
-        if let Err(message) = self.park_ask(
-            SeatKey::primary(ticket),
-            QueuedSeat::Pane(id),
-            text,
-            super::Asker::Person,
-            false,
-            false,
-        ) {
+        let (key, id) = target;
+        let asker = super::Asker::Person;
+        if let Err(message) = self.park_ask(key, QueuedSeat::Pane(id), text, asker, false, false) {
             self.control_cancel(id);
             return Reply::Rejected { message };
         }
         self.drain_queue();
         self.broadcast();
         // The phone's words, not a linked board's behind them (T-1872).
-        if self.queued.iter().any(|q| q.key() == SeatKey::primary(ticket) && q.persons()) {
+        if self.queued.iter().any(|q| q.key() == key && q.persons()) {
             Reply::delivery("queued")
         } else if self.control_input_waits(id) {
             // Drained at once down the mod, its bridge yet to take it
@@ -9707,10 +10034,11 @@ impl Daemon {
     fn control_steer(
         &mut self,
         by: (BoardId, DeviceId, u64),
-        target: (ulid::Ulid, uuid::Uuid),
+        target: (SeatKey, uuid::Uuid),
         text: &str,
     ) -> Reply {
-        let ((grant, device, command), (ticket, id)) = (by, target);
+        let ((grant, device, command), (key, id)) = (by, target);
+        let ticket = key.ticket;
         // A phone's words wait while the seat holds Remote Control (T-1669,
         // Carbon R3): no key, and the road keeps its entry. Read here, on
         // the phone's road (T-1679, Carbon B1-R2b), never at a board paste.
@@ -9720,7 +10048,7 @@ impl Daemon {
             return Reply::Rejected { message: super::REMOTE_CONTROL_HELD.into() };
         }
         let before = self.owed.get(&id).map(|o| o.receipt_id);
-        match self.paste_to_ticket(ticket, text, Ack::PROMPT) {
+        match self.paste_at(key, text, Ack::PROMPT, false) {
             Ok(()) => {
                 // A Codex steer (T-845) is owed its runtime's count, as
                 // parked words are their paste: the phone waits for either.
@@ -9780,7 +10108,7 @@ impl Daemon {
         send_now: Option<(BoardId, DeviceId, u64)>,
         entry: Option<u64>,
     ) -> Reply {
-        let Some(id) = self.control_target(ticket, session) else {
+        let Some((id, key)) = self.control_seat(ticket, session) else {
             return Reply::Rejected {
                 message: "session changed; select a live agent again".into(),
             };
@@ -9794,20 +10122,18 @@ impl Daemon {
         // themselves are no button's. A send-now answers a pane's queued
         // ask alone: a Codex tier switch's wake waits for its runtime's
         // stop. A take-back takes either.
-        let ticket = match self.board.session(id).map(|s| s.ticket) {
-            Some(t) => t,
-            None => return Reply::Rejected { message: "nothing queued on this session".into() },
-        };
+        let ticket = key.ticket;
         let i = match self.person_target(ticket, entry) {
             Ok(i) => i,
             Err(message) => return Reply::Rejected { message },
         };
         let q = &self.queued[i];
-        let at_session = match q.seat {
-            QueuedSeat::Pane(s) => s == id,
-            QueuedSeat::Wake(s) => s == id && send_now.is_none(),
-            _ => false,
-        };
+        let at_session = q.key() == key
+            && match q.seat {
+                QueuedSeat::Pane(s) => s == id,
+                QueuedSeat::Wake(s) => s == id && send_now.is_none(),
+                _ => false,
+            };
         if !at_session {
             return Reply::Rejected { message: "nothing queued on this session".into() };
         }
@@ -9878,7 +10204,7 @@ impl Daemon {
             // Only the person's own words come back to their composer
             // (T-1872); another author's held words are dropped, and the
             // reply carries none of them.
-            let text = if q.persons() { q.text.clone() } else { String::new() };
+            let text = if q.persons() { self.queued_own_words(q) } else { String::new() };
             match self.drop_queued_ask(ticket, Some(order)) {
                 Response::Err { message } => Reply::Rejected { message },
                 _ => Reply::TakenBack { text },
@@ -9933,24 +10259,19 @@ impl Daemon {
         {
             return Some("access changed");
         }
-        let seat = self.board.session(id).filter(|s| s.ticket == p.ticket);
-        if let Some(s) = seat.filter(|s| s.role.is_some()) {
-            let by = self.control_delivery_principal(id)?;
-            if authorize(&by, &Action::PromptExisting, &Resource::Session { id }).denied()
-                || !self
-                    .board
-                    .ticket(p.ticket)
-                    .is_some_and(|t| self.helper_blocked(Some(&by), t, s).is_none())
-            {
-                return Some("board policy changed");
-            }
-        } else if p.mail && self.mail_blocked(&self.control_delivery_principal(id)?, p.ticket) {
+        let helper = self.board.session(id).is_some_and(|s| s.role.is_some());
+        if (p.mail || helper)
+            && self.late_words_blocked(&self.control_delivery_principal(id)?, p.ticket)
+        {
             return Some("board policy changed");
+        }
+        if helper {
+            return self.helper_delivery_block(id, p);
         }
         // A Codex seat parked for its tier switch (T-643) has no pane until
         // its runtime stops and the wake follows: the words wait as its
         // `Wake` entry, and so does the phone's receipt.
-        let switching = seat.is_some_and(|s| s.tier_wake && s.role.is_none());
+        let switching = self.board.session(id).is_some_and(|s| s.tier_wake);
         let holder =
             self.board.seat(self.seat_key_of(id, p.ticket)).filter(|s| s.ticket == p.ticket);
         let stands = !self.board.ticket(p.ticket).is_some_and(|t| t.is_archived())
@@ -9962,6 +10283,45 @@ impl Daemon {
         } else {
             "the agent ended or its ticket is gone"
         })
+    }
+    /// `delivery_block` for a helper's own seat (T-2109): that session, never
+    /// whether the ticket has some helper. A wake has no pane until it
+    /// launches, and asks its own rights again until then.
+    fn helper_delivery_block(&self, id: uuid::Uuid, p: &Pending) -> Option<&'static str> {
+        const ENDED: &str = "the agent ended or its ticket is gone";
+        if self.board.ticket(p.ticket).is_none_or(|t| t.is_archived()) {
+            return Some(ENDED);
+        }
+        let Some(rec) = self.standing_helper(p.ticket, id) else {
+            return Some("the agent was replaced");
+        };
+        let resuming = self.pending_resumes.iter().any(|r| r.session == id);
+        let asleep = matches!(rec.state, SessionState::Sleeping);
+        let stands = match p.wake.map(|w| w.at) {
+            Some(at @ (WakeAt::Handing | WakeAt::Queued(_))) => {
+                let by = self.control_delivery_principal(id)?;
+                let starts = Resource::Ticket { id: p.ticket };
+                if authorize(&by, &Action::StartAgent, &starts).denied()
+                    || self.helper_tools_on(p.ticket).is_err()
+                {
+                    return Some("board policy changed");
+                }
+                if let WakeAt::Queued(order) = at {
+                    if rec.state.is_live() && !self.queued.iter().any(|q| q.queued_order == order) {
+                        return Some(TAKEN_OR_REPLACED);
+                    }
+                }
+                rec.state.is_live()
+            }
+            Some(WakeAt::Launched) => rec.state.has_pane() || resuming,
+            None => {
+                (rec.state.has_pane() && !rec.observe_only())
+                    || rec.tier_wake
+                    || self.control_owns_resume(id)
+            }
+        };
+        let slept = asleep && p.wake.is_none();
+        (!stands).then_some(if slept { "the agent went to sleep" } else { ENDED })
     }
     /// Whether keys for a phone's words in `id` may still follow (T-1674,
     /// Carbon N2): every browser they were sent by, receipt settled or
@@ -10027,7 +10387,11 @@ impl Daemon {
     /// replaces that queued entry settle it.
     pub(super) fn control_owns_queued(&self, id: uuid::Uuid) -> bool {
         let Some(p) = self.control.pending.get(&id) else { return false };
-        let Some(receipt) = p.owed else { return true };
+        // A wake past its launch with no words has nothing in the queue: what
+        // waits there since is another's.
+        let Some(receipt) = p.owed else {
+            return p.wake.is_none_or(|w| w.at != WakeAt::Launched);
+        };
         let staged =
             self.owed.get(&id).filter(|o| o.receipt_id == receipt).and_then(|o| o.staged_queue);
         staged.is_some_and(|stamp| {
@@ -10078,6 +10442,27 @@ impl Daemon {
         if now.is_some() && now != before {
             if let Some(p) = self.control.pending.get_mut(&id) {
                 p.owed = now;
+            }
+        }
+    }
+    /// The words just handed to `id` go on under the phone's delivery: the
+    /// owed entry or the waiting resume they went into, when it is a new one.
+    pub(super) fn control_carried(
+        &mut self,
+        id: uuid::Uuid,
+        before: Option<ulid::Ulid>,
+        before_resume: Option<ulid::Ulid>,
+    ) {
+        if let Some(receipt) = self.resume_prompt_receipt(id).filter(|r| Some(*r) != before_resume)
+        {
+            self.control_bind_queued(id, receipt);
+        }
+        self.control_own_new(id, before);
+        self.control_mark_handed(id);
+        self.control_stamp_owed(id);
+        if self.control_delivery_principal(id).is_some() && self.parked(id) {
+            if let Some(rec) = self.board.sessions.iter_mut().find(|r| r.id == id) {
+                rec.pending_prefill = false;
             }
         }
     }
@@ -10199,7 +10584,7 @@ impl Daemon {
         // one riding a Codex tier switch takes its queued wake words.
         let queued_owned = self.control_owns_queued(id);
         let reason = self.delivery_block(id).unwrap_or(if queued_owned {
-            "the message was taken back or replaced by a newer message"
+            TAKEN_OR_REPLACED
         } else {
             "delivery was cancelled"
         });
@@ -12150,9 +12535,18 @@ enum HelperOp {
     TicketDetail,
     #[allow(dead_code)]
     Foreground,
-    Prompt { has_tier: bool },
-    SendNow,
-    TakeBack,
+    Prompt {
+        has_tier: bool,
+    },
+    /// `named`: the request names the queued entry it was drawn on, as a
+    /// helper's must (T-2109): with none, an older client's means the
+    /// ticket's own agent.
+    SendNow {
+        named: bool,
+    },
+    TakeBack {
+        named: bool,
+    },
     MailPrompt,
     Wake,
     Dialog,
@@ -12181,9 +12575,11 @@ fn request_helper_op<'a>(
         api::Request::Prompt { ticket, session, tier, .. } => {
             Some((ticket, session, HelperOp::Prompt { has_tier: tier.is_some() }))
         }
-        api::Request::SendNow { ticket, session, .. } => Some((ticket, session, HelperOp::SendNow)),
-        api::Request::TakeBack { ticket, session, .. } => {
-            Some((ticket, session, HelperOp::TakeBack))
+        api::Request::SendNow { ticket, session, entry } => {
+            Some((ticket, session, HelperOp::SendNow { named: entry.is_some() }))
+        }
+        api::Request::TakeBack { ticket, session, entry } => {
+            Some((ticket, session, HelperOp::TakeBack { named: entry.is_some() }))
         }
         api::Request::Resume { ticket, session, tier, .. } => Some((
             ticket,
@@ -12269,6 +12665,10 @@ fn start_progress(
     };
     match &rec.state {
         SessionState::Spawning => Progress::Starting,
+        // A wake that waits for its folder, or one that never came up: an
+        // agent asleep is not started.
+        SessionState::Sleeping if provisioning => Progress::Provisioning,
+        SessionState::Sleeping => Progress::Failed("the agent did not wake".into()),
         SessionState::Failed { .. } | SessionState::Exited { .. } => {
             Progress::Failed("the agent exited before it started".into())
         }
@@ -22564,6 +22964,7 @@ mod merge_wait_tests;
 mod t1527_remote_awake_tests {
     use super::*;
 
+    mod helper_writes;
     mod helpers;
 
     fn paired_daemon(
@@ -26056,7 +26457,8 @@ exit 1
         // A phone's steer waits the same way, refused on its own road
         // (T-1679, Carbon B1-R2b) before any key.
         let kept = b.d.control.pending.get(&id).cloned().expect("pending");
-        let steered = b.d.control_steer((b.grant, b.phone.id(), 8), (ticket, id), "words");
+        let steered =
+            b.d.control_steer((b.grant, b.phone.id(), 8), (SeatKey::primary(ticket), id), "words");
         assert!(
             matches!(&steered, Reply::Rejected { message } if message == super::super::REMOTE_CONTROL_HELD)
         );
@@ -27230,7 +27632,8 @@ exit 1
         b.d.board.sessions[0].kind = SessionKind::Agy;
         b.d.board.sessions[0].agy_startup = Some(uuid::Uuid::new_v4());
         b.d.board.sessions[0].pane_key = Some("%1".into());
-        let _ = b.d.control_steer((b.grant, b.phone.id(), 21), (ticket, id), "words");
+        let _ =
+            b.d.control_steer((b.grant, b.phone.id(), 21), (SeatKey::primary(ticket), id), "words");
         assert!(b.d.control.pending.contains_key(&id));
         let reply = file_letter(&mut b, id, ticket);
         assert!(matches!(&reply, Reply::Rejected { message } if message == going_in), "{reply:?}");
@@ -27902,7 +28305,8 @@ exit 1
             .push(super::super::queued_person_push_tests::worker_ticket(ticket, "TODO", "a"));
         b.d.board.sessions[0].state = SessionState::Running;
         let rx = parked_bridge(&mut b, id);
-        let reply = b.d.control_steer((b.grant, b.phone.id(), 41), (ticket, id), "words");
+        let reply =
+            b.d.control_steer((b.grant, b.phone.id(), 41), (SeatKey::primary(ticket), id), "words");
         assert!(
             matches!(&reply, Reply::Delivery { status, .. } if status == "awaiting_delivery"),
             "{reply:?}"
@@ -28162,7 +28566,12 @@ exit 1
         b.d.board.sessions[0].state = SessionState::Running;
         let pending = Pending::new(b.grant, b.phone.id(), command, ticket);
         b.d.control.pending.insert(id, pending);
-        let reply = b.d.control_queue_prompt(b.grant, command, (ticket, id), "phone words".into());
+        let reply = b.d.control_queue_prompt(
+            b.grant,
+            command,
+            (SeatKey::primary(ticket), id),
+            "phone words".into(),
+        );
         assert!(
             matches!(&reply, Reply::Delivery { status, .. } if status == "queued"),
             "{reply:?}"
@@ -28998,7 +29407,8 @@ exit 1
         b.d.board.sessions[0].kind = SessionKind::Agy;
         b.d.board.sessions[0].agy_startup = Some(uuid::Uuid::new_v4());
         b.d.board.sessions[0].pane_key = Some("%1".into());
-        let reply = b.d.control_steer((b.grant, b.phone.id(), 21), (ticket, id), "words");
+        let reply =
+            b.d.control_steer((b.grant, b.phone.id(), 21), (SeatKey::primary(ticket), id), "words");
         assert!(
             matches!(&reply, Reply::Delivery { status, .. } if status == "awaiting_delivery"),
             "{reply:?}"

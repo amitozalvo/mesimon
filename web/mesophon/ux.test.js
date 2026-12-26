@@ -272,7 +272,11 @@ function fixture() {
       if (body.kind === "prompt") {
         this.mailedPrompts.push(body);
         const t = this.tickets.find((x) => x.id === body.ticket);
-        if (t?.agent && t.agent.session !== body.session)
+        const helper = t?.helpers?.find((h) => h.session === body.session);
+        if (helper && helper.state !== "sleeping") {
+          Object.assign(helper, { queued: body.text, queue: { entry: 500 } });
+          m.answer = { result: "delivery", status: "queued" };
+        } else if (t?.agent && t.agent.session !== body.session)
           m.answer = { result: "rejected", message: "the ticket has another agent now: read the words again before sending" };
         else if (t?.agent && t.agent.state !== "sleeping") {
           t.queued = body.text;
@@ -297,6 +301,13 @@ function fixture() {
     noteWrites: [],
     told: [],
     mailedPrompts: [],
+    // What became of an operation (`delivery_outcome_v1`), and the ticket a
+    // sleeping helper's wake waits behind (T-2109).
+    outcomes: {},
+    wakeBehind: "",
+    helperOf(request) {
+      return this.tickets.find((t) => t.id === request.ticket)?.helpers?.find((h) => h.session === request.session);
+    },
     noteRow(n) {
       return { id: n.id, name: n.name, by: n.by, at: n.at, rev: n.rev,
         ...(n.opens ? { opens: n.opens } : {}), ...(n.proposed ? { proposed: true } : {}) };
@@ -742,7 +753,14 @@ function fixture() {
           }
           if (request.op === "prompt") {
             state.prompts.push(request);
-            if (state.disposition === "disconnect") this.close();
+            const helper = state.helperOf(request);
+            if (helper) {
+              if (request.queued) Object.assign(helper, { queued: request.text, queue: { entry: id } });
+              const status = request.queued ? "queued" : "submitted";
+              state.outcomes[wire.operation] = { status };
+              answer({ result: "delivery", status });
+              state.update();
+            } else if (state.disposition === "disconnect") this.close();
             else if (state.disposition === "rejected")
               answer({
                 result: "rejected",
@@ -758,7 +776,7 @@ function fixture() {
             }
           }
           if (["send_now", "take_back"].includes(request.op)) {
-            const ticket = state.tickets.find(
+            const ticket = state.helperOf(request) || state.tickets.find(
               (t) =>
                 t.id === request.ticket && t.agent?.session === request.session,
             );
@@ -772,6 +790,7 @@ function fixture() {
             else {
               const text = ticket.queued;
               ticket.queued = null;
+              if (state.helperOf(request)) ticket.queue = undefined;
               if (request.op === "send_now")
                 answer({ result: "delivery", status: "submitted" });
               else if (state.holdTakeBack)
@@ -843,6 +862,17 @@ function fixture() {
             }
             state.resumes.push(request);
             if (state.holdResume) return;
+            const helper = state.helperOf(request);
+            if (helper) {
+              if (helper.state !== "sleeping") return answer({ result: "rejected", message: "the reviewer is awake: send it the words" });
+              const status = state.wakeBehind ? "queued" : "starting";
+              if (state.wakeBehind) Object.assign(helper, { queued: request.prompt || "", queue: { entry: id, waits: [state.wakeBehind] } });
+              else Object.assign(helper, { state: "working", promptable: true, since: Date.now() });
+              state.outcomes[wire.operation] = { status: state.wakeBehind ? "queued" : "submitted" };
+              answer({ result: "delivery", status });
+              state.update();
+              return;
+            }
             if (state.resumeRefusal) {
               answer({ result: "rejected", message: state.resumeRefusal });
               return;
@@ -1032,7 +1062,9 @@ function fixture() {
           }
           if (request.op === "status")
             answer(
-              state.receipt
+              state.outcomes[request.operation]
+                ? { result: "delivery", ...state.outcomes[request.operation] }
+                : state.receipt
                 ? { result: "delivery", status: state.receipt }
                 : state.answers[request.command] || {
                     result: "delivery",
@@ -22371,6 +22403,31 @@ async function offlineFlow(browser, engineName, size, viewport) {
   }
 }
 
+// The person's law: nothing stands between the mascot's line and the input.
+async function noBarOverComposer(page, label) {
+  const check = await page.evaluate(() => {
+    const area = document.querySelector(".composer-area");
+    const row = area?.querySelector(".agent-row");
+    const form = area?.querySelector("#prompt-form");
+    const comp = form?.querySelector(".composer");
+    if (!row || !comp) return { ok: true };
+    const children = [...area.children];
+    const betweenArea = children
+      .slice(children.indexOf(row) + 1, children.indexOf(form))
+      .filter((el) => !el.hidden && getComputedStyle(el).display !== "none" && el.getBoundingClientRect().height > 0);
+    const formChildren = [...form.children];
+    const betweenForm = formChildren
+      .slice(0, formChildren.indexOf(comp))
+      .filter((el) => !el.hidden && !el.classList.contains("sr-only") && getComputedStyle(el).display !== "none" && el.getBoundingClientRect().height > 0);
+    return {
+      ok: betweenArea.length === 0 && betweenForm.length === 0,
+      betweenArea: betweenArea.map((e) => e.id || e.className),
+      betweenForm: betweenForm.map((e) => e.id || e.className),
+    };
+  });
+  assert(check.ok, `${label}: bar found between .agent-row and .composer: ${JSON.stringify(check)}`);
+}
+
 async function helpersFlow(browser, engineName, size, viewport) {
   const effectiveViewport = size === "phone" ? { width: 375, height: 812 } : viewport;
   const context = await browser.newContext({
@@ -22516,29 +22573,7 @@ async function helpersFlow(browser, engineName, size, viewport) {
   });
 
   const { page, errors } = await fixturePage(context);
-  const assertNoBarBetweenMascotAndComposer = async (label) => {
-    const check = await page.evaluate(() => {
-      const area = document.querySelector(".composer-area");
-      const row = area?.querySelector(".agent-row");
-      const form = area?.querySelector("#prompt-form");
-      const comp = form?.querySelector(".composer");
-      if (!row || !comp) return { ok: true };
-      const children = [...area.children];
-      const betweenArea = children
-        .slice(children.indexOf(row) + 1, children.indexOf(form))
-        .filter((el) => !el.hidden && getComputedStyle(el).display !== "none" && el.getBoundingClientRect().height > 0);
-      const formChildren = [...form.children];
-      const betweenForm = formChildren
-        .slice(0, formChildren.indexOf(comp))
-        .filter((el) => !el.hidden && !el.classList.contains("sr-only") && getComputedStyle(el).display !== "none" && el.getBoundingClientRect().height > 0);
-      return {
-        ok: betweenArea.length === 0 && betweenForm.length === 0,
-        betweenArea: betweenArea.map((e) => e.id || e.className),
-        betweenForm: betweenForm.map((e) => e.id || e.className),
-      };
-    });
-    assert(check.ok, `${label}: bar found between .agent-row and .composer: ${JSON.stringify(check)}`);
-  };
+  const assertNoBarBetweenMascotAndComposer = (label) => noBarOverComposer(page, label);
 
   try {
     await page.goto(origin);
@@ -22676,7 +22711,7 @@ async function helpersFlow(browser, engineName, size, viewport) {
       await page.evaluate(() => fixture.requests.some((r) => r.op === "ticket_detail" && r.ticket === "ticket-0" && r.session === "h-astra")),
       "scoped ticket_detail requested for h-astra",
     );
-    assert.equal(await page.locator("#prompt").getAttribute("placeholder"), "To reviewer · Astra…");
+    assert.equal(await page.locator("#prompt").getAttribute("placeholder"), "To reviewer · Astra");
     await assertHelperFooterAligned("helper h-astra view");
     assert.equal(await page.locator("#prompt").inputValue(), "", "main draft never leaks into helper");
     assert(await page.locator("#prompt").isDisabled(), "Slice 4 helper composer is read-only");
@@ -22968,8 +23003,219 @@ async function helperAnswersFlow(browser, engineName) {
   }
 }
 
+// Writing to a helper (T-2109, `helper_writes_v1`): its own words, queue,
+// letter and wake, with the main agent's left as they were throughout.
+async function helperWritesFlow(browser, engineName, size, viewport) {
+  const context = await browser.newContext({
+    viewport: size === "phone" ? { width: 375, height: 812 } : viewport,
+    deviceScaleFactor: size === "phone" ? 2 : 1,
+    hasTouch: size !== "desktop", colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block",
+  });
+  await context.addInitScript(fixture);
+  await context.addInitScript(() => {
+    window.fixture.features.push("helper_agents_v1", "helper_writes_v1", "delivery_outcome_v1", "transcript", "ticket_detail", "resume", "start",
+      "keys", "notes", "mail_prompts", "ask_pictures");
+    localStorage.setItem("mesophon-away-explained", "1");
+    const now = Date.now();
+    const multi = window.fixture.tickets[0];
+    multi.title = "Export the stats table as CSV";
+    multi.agent = { session: "session-0", provider: "claude", state: "idle", since: now - 10000, promptable: true };
+    const helper = (name, tier, session, state, over = {}) =>
+      ({ name, tier, session, provider: "claude", state, since: now - 8000, promptable: state !== "sleeping" && state !== "exited", ...over });
+    multi.helpers = [
+      helper("reviewer", "Astra", "h-astra", "idle"),
+      helper("reviewer", "Fable", "h-fable", "working", { doing: "Bash cargo test" }),
+      helper("verifier", "Opus", "h-verifier", "sleeping", { crown_started: true }),
+      helper("tester", "Sonnet", "h-blocked", "idle", { blocked: "this repository's rules keep phones out", promptable: false }),
+    ];
+    window.fixture.conversations = { "session-0": "conv-main", "h-astra": "conv-astra", "h-fable": "conv-fable", "h-verifier": "conv-verifier" };
+    window.fixture.transcripts = {
+      "session-0": [{ at: 10, kind: "reply", text: "The export is written. The reviewers are reading it." }],
+      "h-astra": [{ at: 10, kind: "prompt", text: "Review the CSV export." },
+        { at: 20, kind: "reply", text: "One problem. A link name with a comma in it breaks the row: names are written unquoted." }],
+      "h-fable": [{ at: 10, kind: "reply", text: "Running the unit tests before I read the diff." }],
+      "h-verifier": [{ at: 10, kind: "reply", text: "The header row matches the board's columns." }],
+    };
+  });
+  const { page, errors } = await fixturePage(context);
+  // Once a press just drawn may act (`guardPresses`), and no toast is over it.
+  const shot = async (name) => {
+    await until(page, () => !document.querySelector("#detail [data-wait]") && !document.querySelector("#toast .toast-body"), undefined, 8000).catch(() => {});
+    await page.screenshot({ path: path.join(output, `${engineName}-${size}-helper-${name}.png`) });
+  };
+  const pill = (session) => page.locator(`#agent-switcher .agent-pill[data-session="${session}"]`);
+  const choose = async (session) => {
+    await pill(session).click();
+    await until(page, (s) => document.querySelector(".composer-area")?.dataset.session === s, session);
+  };
+  const writes = () => page.evaluate(() => fixture.requests.filter((r) => ["prompt", "resume", "start", "send_now", "take_back"].includes(r.op)));
+  const prompt = page.locator("#prompt");
+  const label = async (words) => size === "phone" && until(page, (w) => document.querySelector(".agent-activity")?.textContent === w, words);
+  const link = (want) => until(page, (w) => document.querySelector("#shell").dataset.link === w, want);
+  const noMac = async () => assert.doesNotMatch(await page.locator("#detail").innerText(), /\bMac\b/);
+  try {
+    await page.goto(origin);
+    await pairPage(page);
+    await page.locator('.ticket[data-id="ticket-0"]').locator("visible=true").first().click();
+    await page.locator("#agent-switcher").waitFor();
+    await prompt.fill("The main agent's draft");
+
+    // 1. An awake helper takes words from its own box.
+    await choose("h-astra");
+    assert.equal(await prompt.getAttribute("placeholder"), "To reviewer · Astra");
+    assert.equal(await prompt.inputValue(), "");
+    assert(await prompt.isEnabled());
+    assert.equal(await page.locator("#prompt-tier").count(), 0, "a helper keeps its tier");
+    assert.equal(await page.locator("#helper-what").count(), 0);
+    await until(page, () => document.querySelector("#chat")?.textContent.includes("names are written unquoted"));
+    await noBarOverComposer(page, "awake helper");
+    await shot("empty");
+    await prompt.fill("Quote every name, and check the header too");
+    await noMac();
+    await shot("write");
+    await page.locator("#prompt-mode").selectOption("queue");
+    await page.locator("#send").click();
+    await page.locator("#queued-row").waitFor();
+    assert.equal(await page.locator("#queued-text").textContent(), "Quote every name, and check the header too");
+    let sent = (await writes()).at(-1);
+    assert.deepEqual([sent.op, sent.session, sent.queued, "tier" in sent], ["prompt", "h-astra", true, false]);
+    await until(page, () => !document.querySelector("#prompt").value);
+    await noBarOverComposer(page, "queued helper");
+    await shot("queued");
+
+    // 2. The other reviewer has no part in it; coming back it is still there.
+    await choose("h-fable");
+    assert(await page.locator("#queued-row").isHidden(), "another agent's queued words are not this one's");
+    await choose("h-astra");
+    await page.locator("#take-back").click();
+    await until(page, () => document.querySelector("#prompt").value === "Quote every name, and check the header too");
+    sent = (await writes()).at(-1);
+    assert.deepEqual([sent.op, sent.session, Number.isInteger(sent.entry)], ["take_back", "h-astra", true]);
+    await page.locator("#prompt-mode").selectOption("steer");
+    await page.locator("#send").click();
+    await until(page, () => fixture.prompts.at(-1)?.queued === false);
+    await until(page, () => !document.querySelector("#prompt").value);
+
+    // 3. A sleeping helper: the press wakes it, behind what works before it.
+    await page.evaluate(() => { fixture.wakeBehind = "T-9"; });
+    await choose("h-verifier");
+    await label("Sleeping");
+    assert.equal(await prompt.getAttribute("placeholder"), "To verifier · Opus");
+    assert.equal(await page.locator("#send").getAttribute("aria-label"), "Wake verifier · Opus");
+    await shot("asleep");
+    await prompt.fill("Check the quoted names as well");
+    await page.locator("#send").click();
+    await page.locator("#queued-row").waitFor();
+    assert.equal(await page.locator("#queued-meta").textContent(), "waiting to wake · after T-9");
+    await label("Waiting to wake");
+    assert(await page.locator("#send-now").isHidden(), "it goes in when it wakes");
+    sent = (await writes()).at(-1);
+    assert.deepEqual([sent.op, sent.session, sent.prompt], ["resume", "h-verifier", "Check the quoted names as well"]);
+    assert.doesNotMatch(await page.locator("#chat").innerText(), /started|not sent|waiting to wake/i);
+    await noBarOverComposer(page, "waiting wake");
+    await shot("waiting-wake");
+    await page.locator("#take-back").click();
+    await until(page, () => document.querySelector("#prompt").value === "Check the quoted names as well");
+    assert(await page.locator("#returned-row").isHidden(), "the words come back once");
+    await label("Sleeping");
+    await page.evaluate(() => { fixture.wakeBehind = ""; });
+    await page.locator("#send").click();
+    await until(page, () => fixture.tickets[0].helpers[2].state === "working" && !document.querySelector("#prompt").value);
+    assert.equal(await pill("h-verifier").getAttribute("aria-selected"), "true", "a wake keeps it chosen");
+    assert(!(await writes()).some((r) => r.op === "start"), "a helper is never started from here");
+
+    // 4. One the host refuses says why, and draws no way to write.
+    await choose("h-blocked");
+    assert.equal(await page.locator("#helper-what").textContent(), "this repository's rules keep phones out");
+    assert(await prompt.isDisabled());
+    await noBarOverComposer(page, "blocked helper");
+
+    // 5. The computer away: one letter waits per agent, as the main agent's.
+    await choose("h-astra");
+    await page.evaluate(() => { fixture.refuse = true; for (const s of fixture.sockets) if (s.control !== false && !s.mailbox && s.readyState === 1) s.close(); });
+    await until(page, () => ["asleep", "away"].includes(document.querySelector("#shell").dataset.link));
+    assert.equal(await prompt.getAttribute("placeholder"), "To reviewer · Astra");
+    await prompt.fill("And run it on an empty table");
+    await page.locator("#send").click();
+    await page.locator("#letter-row").waitFor();
+    assert.equal(await page.locator("#letter-text").textContent(), "And run it on an empty table");
+    assert.equal(await page.locator("#letter-back").textContent(), "Take back");
+    if (size === "phone") assert.equal(await page.locator("#letter-meta").textContent(), "Waiting to send");
+    await noBarOverComposer(page, "away helper");
+    await noMac();
+    await shot("away");
+    await choose("h-fable");
+    assert(await page.locator("#letter-row").isHidden(), "one letter per agent");
+    await prompt.fill("Tell me when the tests pass");
+    await page.locator("#send").click();
+    await page.locator("#letter-row").waitFor();
+    await until(page, () => Object.values(fixture.mail).filter((m) => m.envelope.body.kind === "prompt").length === 2);
+    assert.deepEqual(await page.evaluate(() => Object.values(fixture.mail).map((m) => m.envelope.body.session).sort()), ["h-astra", "h-fable"]);
+    await page.locator("#letter-back").click();
+    await until(page, () => document.querySelector("#prompt").value === "Tell me when the tests pass");
+
+    // 6. Back, and the helper is replaced while words are typed: they stay
+    // under its name, to read and copy; the new one starts with none.
+    await page.evaluate(() => { fixture.refuse = false; });
+    await link("live");
+    await until(page, () => document.querySelector("#prompt").value === "Tell me when the tests pass");
+    await page.evaluate(() => {
+      const helpers = fixture.tickets[0].helpers;
+      helpers[1] = { ...helpers[1], session: "h-fable-2", state: "idle", doing: undefined };
+      fixture.update();
+    });
+    await until(page, () => document.querySelector("#prompt").placeholder === "To reviewer · Fable (gone)");
+    await label("Gone · another has its place");
+    assert.equal(await prompt.inputValue(), "Tell me when the tests pass");
+    assert.equal(await prompt.evaluate((n) => n.readOnly && !n.disabled), true, "read and copied, never sent");
+    assert(await page.locator("#send").isDisabled());
+    assert.equal(await page.locator("#helper-what").textContent(), "not sent");
+    await page.locator("#copy-words").waitFor();
+    await noBarOverComposer(page, "gone helper");
+    await noMac();
+    await shot("gone");
+    await choose("h-fable-2");
+    assert.equal(await prompt.inputValue(), "");
+    await choose("h-fable");
+    assert.equal(await prompt.inputValue(), "Tell me when the tests pass");
+
+    // 7. A letter nobody can account for says so, and is never "not sent".
+    await page.evaluate(() => {
+      const letter = Object.values(fixture.mail).find((m) => m.envelope.body.session === "h-astra").envelope.body;
+      fixture.outcomes[letter.operation] = { status: "unknown" };
+      fixture.collect();
+      const h = fixture.tickets[0].helpers[0];
+      h.queued = h.queue = undefined;
+      fixture.update();
+    });
+    await choose("h-astra");
+    await until(page, () => document.querySelector("#letter-meta")?.textContent === "We could not confirm it got your message.", undefined, 20000);
+    assert.equal(await page.locator("#letter-text").textContent(), "And run it on an empty table");
+    assert.doesNotMatch(await page.locator("#letter-row").innerText(), /not sent/i);
+    await page.locator("#letter-copy").waitFor();
+    await noBarOverComposer(page, "unconfirmed helper");
+    await shot("unconfirmed");
+    await page.locator("#letter-back").click();
+    await until(page, () => document.querySelector("#letter-row").hidden);
+
+    // Through all of it, the main agent's box is as it was left.
+    await choose("session-0");
+    assert.equal(await prompt.inputValue(), "The main agent's draft");
+    assert(!(await writes()).some((r) => r.session === "session-0"), "nothing went to the main agent");
+    if (size === "phone") assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "no sideways scroll");
+    assert.deepEqual(errors, []);
+    console.log(`${engineName} ${size}: a helper takes words, queue, letter and wake on its own session alone`);
+  } catch (error) {
+    await shot("writes-failure").catch(() => {});
+    throw error;
+  } finally {
+    await page.evaluate(() => localStorage.clear()).catch(() => {});
+    await context.close();
+  }
+}
+
 const flows = {
-  helpers: helpersFlow,
+  helpers: helpersFlow, "helper-writes": helperWritesFlow,
   "chat-edge": chatEdgeFlow,
   decision: decisionFlow,
   push: pushFlow,

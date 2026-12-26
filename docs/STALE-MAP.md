@@ -72658,3 +72658,38 @@ session still let a ticket-wide chat line show one helper's approval in
 the other's conversation. The line now follows the answering session
 through placement and display. The phone test switches helpers after
 Approve and also opens a fresh page from the notification link.
+## Write to and wake helpers from the phone (T-2109, T-2104 slice 5, 2026-12-27)
+
+`Ready` offers `helper_writes_v1`. With it a phone's `Prompt`, `SendNow`, `TakeBack`, `MailPrompt`
+and `Resume` take a helper's session, and every road reads that seat alone (`SeatKey`): the steer
+pastes at it, pictures are kept or let go by it, and queue, forget and replace name it. `SendNow`
+and `TakeBack` need `entry` as well as `session`; a tier with a helper's prompt is refused. Each
+refusal says which it is in the helper's name: asleep, ended, replaced, blocked. Rights are read
+twice: `PromptExisting` or `StartAgent`, not a viewer, policy and helper tools, at admission and
+again as the words or the wake go in. `control_target` stays the main agent's, and dialogs,
+permissions, `Foreground`, keys, park and sign-in stay closed for a helper (slices 6 and 7).
+
+A phone's wake goes through `tell_helper`, so a first prompt still owed goes in ahead of the words
+and a busy main checkout queues it. `Pending::wake` is made before the wake is queued and is tied
+to its entry by `queued_order`; its receipt goes `queued`, `starting`, then `submitted` (words) or
+`started` (none), and a dropped one is `rejected` with why. `Sleeping` never reads as started. The
+crown keeps a helper it started while a crown is worn; between crowns the wake makes it the
+person's. After a restart the wake waits for review at the terminal and the phone reads `unknown`.
+The board's own first prompt is never shown or given back as the person's words.
+
+On the phone the composer says `To reviewer · Astra` in each state, and nothing stands between the
+mascot's line and the box. A wake that waits reads "Waiting to wake" on the mascot and in its
+bubble; an away message is the main agent's own bubble with Take back, one per agent. Words for a
+helper that went stay under its name (`keptHelpers`), read-only with Copy words; a letter nobody
+can account for says "We could not confirm it got your message." with Copy words and Discard.
+Lines of news belong to one agent (`line.session`), and a wake's receipt is keyed by session and
+asked after by operation, so it outlives a connection. A letter moves only to the computer its own
+session runs on. The host's word is remembered per computer (`helperHosts`) for the away composer.
+
+**Refuted.** *A Snapshot opt-in for writes*: `promptable` is an existing field, and an older page
+draws a helper's composer off whatever it says. *`bound_session` to tell a replaced helper*: it
+answers for the slot, so an ended helper with a successor read as merely ended (`standing_helper`).
+*Dropping a waiting wake on `control_delivery_stands`*: it asks for a live pane, which a sleeping
+helper has not. *A line in the chat for a waiting wake too*: it said the same thing three times on
+one screen. *Reading `submitted` as started for every start*: the main agent's start has no such
+word, and one there stays `unknown`.

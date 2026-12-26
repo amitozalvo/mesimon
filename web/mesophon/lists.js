@@ -7,13 +7,13 @@ import { Fragment, html, useLayoutEffect, useRef, useState } from "./html.js";
 import { Icon, Tick } from "./icons.js";
 import { Shin } from "./shin.js";
 import { CodeBox, DIALOG_OMITTED, RequestFields, SandboxNote, TEXT_LEFT, TrustAccept, actsOn, answerable, optionButton, requestFields } from "./dialogs.js";
-import { startWaiting } from "./starts.js";
+import { startWaiting, wakeWords } from "./starts.js";
 import { letterWords, trackingLetter, waitingLetter } from "./letters.js";
 import { onPhone } from "./viewport.js";
 import { copyText } from "./markdown.js";
 import { answerBusy, forCard, cardKey, permissionClosed, receiptTick } from "./sessions.js";
 import { RECENT_MS, helperCardState, omittedWords, needsYou } from "./board.js";
-import { helperRecipient } from "./store.js";
+import { helperRecipient, sessionAgent } from "./store.js";
 
 const clock = (at) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 export const lastSeen = (board) => (board?.receivedAt ? clock(board.receivedAt) : "");
@@ -149,7 +149,7 @@ export function Headline({ agent }) {
 
 // Starting an agent from here (T-498): a clock while the host starts it,
 // two ticks once its session runs.
-const startTick = { sending: "clock", provisioning: "clock", starting: "clock", started: "two" };
+const startTick = { sending: "clock", queued: "clock", provisioning: "clock", starting: "clock", started: "two" };
 const startWords = (item) =>
   ({
     sending: "Asking your terminal…",
@@ -164,6 +164,7 @@ const startWords = (item) =>
 // waits, then the agent working, or why not. One line that changes.
 const asking = { start: "Starting an agent…", wake: "Waking the agent…", resume: "Resuming the agent…" };
 export function startLine(item) {
+  if (item.session) return { text: wakeWords(item), tick: startTick[item.status], err: item.status === "rejected", at: item.at };
   const waits = item.status === "sending";
   const text = waits
     ? asking[item.kind] || asking.start
@@ -826,7 +827,7 @@ export function FindList({ store, board, phone = false }) {
 // A session may have ended and its ticket may no longer be on the board.
 function SentLetter({ store, item }) {
   const ticket = store.board?.tickets.find(t => t.id === item.ticket);
-  const gone = !ticket?.agent || ticket.agent.session !== item.session;
+  const gone = !sessionAgent(ticket, item.session);
   return html`<section class="bubble-row" data-acts-on=${JSON.stringify(["sent-letter", item.id, item.status])}>
     <div class="bubble">
       <p class="bubble-meta">${item.key || item.ticket} · ${item.helper || item.provider || "Agent"}${gone ? " (gone)" : ""}</p>

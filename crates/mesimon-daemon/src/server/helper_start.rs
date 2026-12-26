@@ -289,7 +289,11 @@ impl Daemon {
 
     /// New words for a helper already on its ticket, or none: its pane as it
     /// stands, or a plain wake.
-    fn tell_helper(&mut self, id: uuid::Uuid, words: Option<String>) -> Result<Response, String> {
+    pub(super) fn tell_helper(
+        &mut self,
+        id: uuid::Uuid,
+        words: Option<String>,
+    ) -> Result<Response, String> {
         let rec = self.board.session(id).ok_or("no such session")?;
         let (key, paned) = (rec.seat_key(), rec.state.has_pane());
         // A conversation that never took its first prompt is still owed it.

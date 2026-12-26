@@ -18,7 +18,9 @@ agent session a card names (T-1208, the Terminal tab's keys and Stop; the daemon
 shell, a terminal or a dead pane; T-1218, the person's decision: at a dialog the phone answers on a card the
 keys are refused, and at every other stop, `Unknown` and an expired card included, they go in and answer the
 agent's own dialog, any option it offers; never beside input the daemon owes the pane, nor within 500 ms of
-an Escape) and a stopped agent's `resume` under `StartAgent` (T-1208): never widen `Paired` to `Mutate`, which also
+an Escape) and a stopped agent's `resume` under `StartAgent` (T-1208), which also wakes a sleeping helper on its own
+session (T-2109, `helper_writes_v1`; a helper is never started from here, and its prompt, queue and mail name
+its session, never the ticket's agent): never widen `Paired` to `Mutate`, which also
 reaches `PromptColumn`, merges and deletes, and a filed ticket starts nothing by itself. Every
 side of the control socket drops a peer on a frame it cannot parse, so mail frames go only where
 they were asked for: a host sends `Collect` after `ControlMail` answered, and the relay sends
@@ -41,6 +43,7 @@ MESOPHON_UX_FLOW=notes MESOPHON_UX_ENGINE=chromium MESOPHON_UX_SIZES=phone node 
 | An outage’s words: the chip says it once (phone) | `offline`, `shelf` |
 | Starting, model/tier choice, terminal keys and resume | `start`, `tier`, `terminal` |
 | Ticket edits and drag, workspace, archive and crown | `edit`, `workspace`, `archive`, `crown` |
+| Helpers: the row of names and reading them; their words, queue, letter and wake | `helpers`, `helper-writes` |
 | Questions, notes and pictures, conversation, offline shelf | `batch`, `notes`, `chat`, `shelf` |
 | The conversation's scroll: anchors, a held tail, the keyboard, a tab away | `scroll`, `chat`, `hands`, `hand-keys` |
 | New words arriving: the thinking block, line-by-line rows, words crossing over (motion on) | `arrive`, `scroll`, `chat` |

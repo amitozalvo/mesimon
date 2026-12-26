@@ -32,9 +32,11 @@ export const modeHelp = (mode, agent) =>
 
 // The host refuses Send now while the agent waits on you, its own question
 // read stale included (`asking` names the ticket's own key then).
+// A sleeping helper's words go in when it wakes (T-2109): nothing to send now.
+const wakesLater = (ticket) => !!ticket?.helper && ticket.agent?.state === "sleeping";
 export const sendRefused = (ticket) =>
-  !ticket?.agent?.pane_review &&
-  (waitsOnYou(ticket?.agent) || !!ticket?.queue?.asking?.includes(ticket.key));
+  wakesLater(ticket) || (!ticket?.agent?.pane_review &&
+  (waitsOnYou(ticket?.agent) || !!ticket?.queue?.asking?.includes(ticket.key)));
 
 // Whose words wait for the turn's end, as `waits` and `asking` name them:
 // `after T-3`, `after T-3 +1`, `after its turn` when only its own agent
@@ -69,10 +71,12 @@ export function queueWords(ticket) {
     queue.board != null ? author(queue.board, true, queue.assistant) : queue.by != null ? author(queue.by) : undefined;
   if (queue.held != null || (from && !queue.sends)) {
     const lead = from ?? `held · ${queue.held}`;
-    return `${lead} · ${sendRefused(ticket) ? "you answer first" : "you send"}`;
+    return `${lead} · ${wakesLater(ticket) ? "release it at your terminal" : sendRefused(ticket) ? "you answer first" : "you send"}`;
   }
-  const lead = from ? `${from} · queued` : "queued";
-  return `${lead} · ${afterWords(queue.waits, queue.asking, ticket.key) || "sends next"}`;
+  const state = wakesLater(ticket) ? "waiting to wake" : "queued";
+  const lead = from ? `${from} · ${state}` : state;
+  const after = afterWords(queue.waits, queue.asking, ticket.key);
+  return wakesLater(ticket) && !after ? lead : `${lead} · ${after || "sends next"}`;
 }
 
 // Words someone other than the person queued that go by themselves
