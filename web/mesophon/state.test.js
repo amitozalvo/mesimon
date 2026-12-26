@@ -14,7 +14,7 @@ import { animOf } from "./shin.js";
 import { Peeks, shelfItem } from "./shelf.js";
 import { Store } from "./store.js";
 import { Connection } from "./connection.js";
-import { Mailbox } from "./mailbox.js";
+import { Mailbox, PushControl } from "./mailbox.js";
 import { chatGeometry, chatScrollStep, enterSends, FADE_PX, keyboardUp, pressAllowed, sameSeat, TAP_WAIT_MS, viewportVars } from "./viewport.js";
 const ticket = (id, session) => ({
   id,
@@ -13739,6 +13739,12 @@ function setupPushEnv(t, { pushInfo = { version: 1, public_key: TEST_VAPID_KEY, 
             });
           } else if (wire.kind === "push_get") {
             relayFrames.push(wire);
+            if (relayState.getOutcome) {
+              const outcome = relayState.getOutcome;
+              relayState.getOutcome = null;
+              this.onmessage?.({ data: JSON.stringify({ kind: "push_result", id: wire.id, outcome, retry_after: null }) });
+              return;
+            }
             const row = relayState.rows.get(wire.board);
             this.onmessage?.({
               data: JSON.stringify({
@@ -13757,6 +13763,18 @@ function setupPushEnv(t, { pushInfo = { version: 1, public_key: TEST_VAPID_KEY, 
               relayState.revision++;
               this.onmessage?.({ data: JSON.stringify({ kind: "push_result", id: wire.id, outcome: "stale", retry_after: null }) });
               return;
+            }
+            if (wire.kind === "push_set") {
+              const existing = relayState.rows.get(wire.board);
+              if (
+                existing &&
+                existing.subscription_id === wire.subscription_id &&
+                existing.group &&
+                existing.group !== wire.group
+              ) {
+                this.onmessage?.({ data: JSON.stringify({ kind: "push_result", id: wire.id, outcome: "invalid", retry_after: null }) });
+                return;
+              }
             }
             const outcome = relayState.nextOutcome;
             relayState.nextOutcome = "ok";
@@ -13978,7 +13996,7 @@ test("PushSet registers at relay before push_configure, retries stale revisions,
   store.onReply({ result: "awareness", ticket: "01OTHER", alert: true, awareness: { phase: "waiting_for_input", headline: "Need input" } });
   assert.equal(env.nativeNotices.length, 1, "awareness alert suppressed while Mac Web Push is on");
 
-  // Active open (visibility return) repeats PushSet to refresh the 60-day confirmation window.
+  // Active open (visibility return) repeats PushSet to refresh the relay registration.
   const setsBeforeOpen = env.relayFrames.filter((f) => f.kind === "push_set").length;
   globalThis.document.hidden = true;
   store.visibility();
@@ -13987,7 +14005,7 @@ test("PushSet registers at relay before push_configure, retries stale revisions,
   await flushPushTasks(20);
   assert(
     env.relayFrames.filter((f) => f.kind === "push_set").length > setsBeforeOpen,
-    "active open repeats PushSet to keep 60-day relay window alive",
+    "active open repeats PushSet to refresh relay registration",
   );
 
   // Send a test -> queued -> accepted honest copy (never claims guaranteed display).
@@ -14202,6 +14220,192 @@ test("Mac available:false recovery, concurrent Hide details toggle serialization
   await store.forget();
   await flushPushTasks(15);
   assert.equal(env.ensureMac("board-a").status, "off", "forget() read Mac revision and disabled Mac push");
+
+  store.pushControl.stop();
+  store.cluster.stop(store.base);
+  store.base.stop();
+  store.mailbox.stop();
+  clearTimeout(store.calmTimer);
+});
+
+test("two open pages share IndexedDB push state without undoing each other's opt-out or opt-in (T-2097 Fable P1 #1)", async (t) => {
+  const env = setupPushEnv(t);
+  const makeBoards = () => [{ pin: { board: "board-a", grant: "grant-board-a" }, title: "Alpha" }];
+
+  // (a) Both pages boot while notifications are ON; Page A turns Notify this phone OFF -> Page B foregrounds/reconnects -> stays OFF!
+  const storeA = new Store(env.PushBrowser);
+  await storeA.boot(env.storage, { seed: "s", credential: "cred-1", boards: makeBoards() });
+  await flushPushTasks(15);
+  await storeA.setNotifyPhone(true);
+  await flushPushTasks(20);
+  assert.equal(storeA.pushEnabled, true);
+  assert.equal(env.ensureMac("board-a").status, "on");
+
+  const storeB = new Store(env.PushBrowser);
+  await storeB.boot(env.storage, { seed: "s", credential: "cred-1", boards: makeBoards() });
+  await flushPushTasks(20);
+  assert.equal(storeB.pushEnabled, true, "Page B booted while notifications were on");
+
+  // Page A turns Notify this phone OFF.
+  await storeA.setNotifyPhone(false);
+  await flushPushTasks(20);
+  assert.equal(env.db.push.enabled, false);
+  assert.equal(env.relayState.rows.size, 0);
+  assert.equal(env.ensureMac("board-a").status, "off");
+  assert.equal(env.getActiveSub(), null);
+
+  // Page B returns to foreground, opens Settings, and reconnects to Mac -> never resubscribes or re-enables!
+  globalThis.document.hidden = true;
+  storeB.visibility();
+  globalThis.document.hidden = false;
+  storeB.visibility();
+  storeB.openSettings(true);
+  await storeB.onHostPushConnected("board-a", storeB.base);
+  await flushPushTasks(25);
+
+  assert.equal(storeB.pushEnabled, false, "Page B picked up Page A's opt-out");
+  assert.equal(env.db.push.enabled, false, "saved state stays disabled");
+  assert.equal(env.getActiveSub(), null, "Page B created zero new browser push subscriptions");
+  assert.equal(env.relayState.rows.size, 0, "relay rows stay empty");
+  assert.equal(env.ensureMac("board-a").status, "off", "Mac push stays off");
+
+  // (b) Reverse direction: both pages have notifications OFF in memory; Page A turns Notify this phone ON -> Page B connects -> does NOT send push_disable!
+  await storeA.setNotifyPhone(true);
+  await flushPushTasks(25);
+  assert.equal(env.db.push.enabled, true);
+  assert.equal(env.ensureMac("board-a").status, "on");
+  assert(env.relayState.rows.has("board-a"));
+
+  const disablesBefore = env.macFrames.filter((f) => f.request.op === "push_disable").length;
+  await storeB.onHostPushConnected("board-a", storeB.base);
+  await storeB.syncPush({ activeOpen: true });
+  await flushPushTasks(25);
+
+  const disablesAfter = env.macFrames.filter((f) => f.request.op === "push_disable").length;
+  assert.equal(disablesAfter, disablesBefore, "Page B did NOT send push_disable over Page A's opt-in");
+  assert.equal(storeB.pushEnabled, true, "Page B picked up Page A's opt-in");
+  assert.equal(env.ensureMac("board-a").status, "on", "Mac push stays on");
+  assert(env.relayState.rows.has("board-a"), "relay registration stays active");
+
+  for (const s of [storeA, storeB]) {
+    s.pushControl.stop();
+    s.cluster.stop(s.base);
+    s.base.stop();
+    s.mailbox.stop();
+    clearTimeout(s.calmTimer);
+  }
+});
+
+test("PushControl.stop() mid-open rejects pending call without wedging queue, and PushGet error push_result fails immediately (T-2097 Fable P2 #2)", async (t) => {
+  const env = setupPushEnv(t);
+  let holdAuth = true;
+  const heldAuthReplies = [];
+  const RealWS = globalThis.WebSocket;
+  globalThis.WebSocket = function () {
+    const ws = new RealWS();
+    const origSend = ws.send.bind(ws);
+    ws.send = (raw) => {
+      const wire = JSON.parse(raw);
+      if (wire.kind === "auth" && holdAuth) {
+        heldAuthReplies.push(() => origSend(raw));
+        return;
+      }
+      origSend(raw);
+    };
+    return ws;
+  };
+
+  const crypto = new env.PushBrowser("seed");
+  const pc = new PushControl({ crypto, identity: { credential: "cred-1", name: "Phone" } });
+
+  // Start a call that hangs mid-handshake, then call stop(): pending call must reject immediately!
+  const first = pc.get("board-a");
+  await flushPushTasks(3);
+  assert.equal(heldAuthReplies.length, 1, "first socket waiting on auth reply");
+  pc.stop();
+  await assert.rejects(first, /push control closed/, "stop() mid-open rejected pending call");
+
+  // Subsequent get() on the same PushControl instance must open a fresh socket and resolve cleanly!
+  holdAuth = false;
+  const state = await pc.get("board-a");
+  assert.equal(state.kind, "push_state");
+
+  // Failed PushGet answered with push_result rejects immediately instead of timing out after 10 s!
+  env.relayState.getOutcome = "denied";
+  const t0 = Date.now();
+  await assert.rejects(pc.get("board-a"), /denied/, "push_result on push_get rejected immediately");
+  assert(Date.now() - t0 < 1000, "did not wait for 10 s frame silence timeout");
+
+  pc.stop();
+});
+
+test("merged pairings clear displaced relay group before PushSet and honor explicit Off, and non-push relays keep in-page alerts reachable (T-2097 Fable P2 #3, #4)", async (t) => {
+  const env = setupPushEnv(t);
+  const store = new Store(env.PushBrowser);
+  await store.boot(env.storage, {
+    seed: "s",
+    credential: "cred-1",
+    boards: [
+      { pin: { board: "board-a", grant: "grant-board-a" }, title: "Alpha Mac 1" },
+      { pin: { board: "board-b", grant: "grant-board-b" }, title: "Alpha Mac 2" },
+      { pin: { board: "board-c", grant: "grant-board-c" }, title: "Beta Mac 1" },
+      { pin: { board: "board-d", grant: "grant-board-d" }, title: "Beta Mac 2" },
+    ],
+  });
+  await flushPushTasks(25);
+  await store.setNotifyPhone(true);
+  await flushPushTasks(35);
+
+  const groupA = env.relayState.rows.get("board-a")?.group;
+  const groupB = env.relayState.rows.get("board-b")?.group;
+  const groupC = env.relayState.rows.get("board-c")?.group;
+  assert(groupA && groupB && groupA !== groupB, "separate pairings initially registered distinct groups");
+  assert(groupC);
+
+  // User explicitly turns board-d OFF while it is still a separate pairing.
+  await store.setBoardPush("board-d", false);
+  await flushPushTasks(20);
+  assert.equal(env.relayState.rows.has("board-d"), false);
+  assert.equal(env.relayState.rows.has("board-c"), true);
+
+  // Now board-a & board-b learn they share team-alpha (both were On), and board-c & board-d learn they share team-beta (one On, one explicitly Off)!
+  store.identity.boards[0].team = "1".repeat(32);
+  store.identity.boards[1].team = "1".repeat(32);
+  store.identity.boards[2].team = "2".repeat(32);
+  store.identity.boards[3].team = "2".repeat(32);
+
+  env.relayFrames.length = 0;
+  await store.syncPush({ activeOpen: true });
+  await flushPushTasks(35);
+
+  // Displaced groupB was cleared BEFORE PushSet moved board-b onto groupA!
+  const clearBIdx = env.relayFrames.findIndex((f) => f.kind === "push_clear" && f.group === groupB);
+  const setBIdx = env.relayFrames.findIndex((f) => f.kind === "push_set" && f.board === "board-b" && f.group === groupA);
+  assert(clearBIdx >= 0, "queued and replayed PushClear for displaced groupB");
+  assert(setBIdx > clearBIdx, "PushClear ran before PushSet with merged groupA");
+  assert.equal(env.relayState.rows.get("board-a")?.group, groupA);
+  assert.equal(env.relayState.rows.get("board-b")?.group, groupA, "board-b re-registered cleanly under groupA");
+
+  // Explicit Off on board-d won over default On on board-c, clearing groupC and disabling board-c's Mac!
+  assert.equal(store.boardPushEnabled("board-c"), false, "explicit Off won on merged logical board");
+  assert.equal(env.relayState.rows.has("board-c"), false, "merged Off board cleared groupC at relay");
+  assert.equal(env.ensureMac("board-c").status, "off", "merged Off board disabled board-c Mac");
+
+  // Non-push relay still keeps in-page alerts reachable via enableAlerts() (P2 #4).
+  env.setPushInfo(null);
+  let askedPerm = 0;
+  env.setPermission("default");
+  globalThis.Notification.requestPermission = async () => {
+    askedPerm++;
+    env.setPermission("granted");
+    return "granted";
+  };
+  await store.probePushInfo({ activeOpen: false });
+  assert.equal(store.pushRelayState, "unsupported");
+  await store.enableAlerts();
+  assert.equal(askedPerm, 1);
+  assert.equal(globalThis.Notification.permission, "granted");
+  assert.equal(store.alertStatus, "Alerts enabled while this browser stays connected.");
 
   store.pushControl.stop();
   store.cluster.stop(store.base);

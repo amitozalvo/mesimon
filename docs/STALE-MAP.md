@@ -72261,21 +72261,26 @@ phone`, per-board switches (`Waiting for your Mac` until acknowledged),
 `Finished turns too` and `Hide details` (both off by default), `Send a test`
 (reporting service acceptance without claiming display), disclosure copy,
 iPhone Home Screen guidance, and `"Not available on this relay"` unless a
-no-store `GET /push-info` reports version 1 (`clear: true` stays clear-only).
+no-store `GET /push-info` reports version 1 (`clear: true` stays clear-only),
+keeping `"Alerts while this page is open"` reachable where Web Push is absent.
 `PushControl` in `mailbox.js` runs `PushGet` and revision-checked
 `PushSet`/`PushClear`/`PushClearAll` on its own authenticated `/control`
 socket before sealed `push_configure`/`push_disable`/`push_test` (sent, like
 `foreground.visible`, only when `Ready` advertises `web_push_v1`). Active
-opens repeat `PushSet` to refresh the registration window; peer pins of one
-logical board share a random `group`; `needs_resubscribe` or `gone` re-probes
-`/push-info` and mints a fresh random `subscription_id`; acknowledged boards
-suppress duplicate foreground alerts; offline clears persist under `"push"` in
-IndexedDB across `dropBoards`, and `forget()` clears the relay under the old
-credential before erasing identity.
+opens repeat `PushSet` to refresh the registration; peer pins of one logical
+board share a random `group` (clearing any displaced group before `PushSet`
+and letting an explicit `Off` win when pairings merge); `needs_resubscribe` or
+`gone` re-probes `/push-info` and mints a fresh random `subscription_id`;
+acknowledged boards suppress duplicate foreground alerts; offline clears
+persist under `"push"` in IndexedDB across `dropBoards`, and `forget()` clears
+the relay under the old credential before erasing identity.
 
 **Refuted.** *A separate push module*: an older active `sw.js` renews its
 offline cache from its own `PAGE` list (`releaseGraphOn`), so a new module
-outside `main`'s list breaks offline loads across an upgrade. *Caching
+outside `main`'s list breaks offline loads across an upgrade. *Trusting
+in-memory push state across passes or tabs*: a second open page would undo an
+opt-out (via `subscribe()`) or an opt-in (via connect-time `push_disable`), so
+each sync pass and connect check re-reads IndexedDB `"push"` first. *Caching
 `push_status` on the phone*: the computer's status (`needs_resubscribe`,
 `available`) changes while the phone is away, so mutations read fresh
 `push_status`. *Awaiting `readPush` before `openBoard` or resetting `Peeks` on

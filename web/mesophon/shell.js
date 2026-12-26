@@ -261,8 +261,17 @@ function Notifications({ store }) {
   const relayState = store.pushRelayState;
   const relayOff = relayState === "unsupported" || relayState === "clear_only";
   const probing = relayState === "probing" || relayState === "unknown";
+  const offlineProbe = probing && (store.kept || !store.online);
   const browserOff = !appleTab && !relayOff && !probing && !store.browserSupportsPush;
   const permDenied = typeof Notification !== "undefined" && Notification.permission === "denied";
+  const alerts =
+    typeof Notification === "undefined"
+      ? "Unavailable"
+      : Notification.permission === "granted"
+        ? "On"
+        : permDenied
+          ? "Blocked"
+          : "Off";
   const boards = store.boardRows.filter((b) => !b.revoked);
   const masterNote = store.pushNotice
     ? store.pushNotice
@@ -272,7 +281,14 @@ function Notifications({ store }) {
         ? "Updating…"
         : store.pushEnabled
           ? "Quiet while you’re active on that board"
-          : "When an agent needs you and you’re away";
+          : offlineProbe
+            ? "Offline — reconnect to turn on"
+            : "When an agent needs you and you’re away";
+  const inPageAlertsRow = html`<button id="alerts" type="button" class="set-row" onClick=${() => store.enableAlerts()}>
+    <span class="set-icon"><${Icon} name="bell" size=${16} /></span>
+    <span class="set-label">Alerts while this page is open${store.alertStatus && html`<small id="alert-status">${store.alertStatus}</small>`}</span>
+    <span class="set-value">${alerts}</span>
+  </button>`;
   return html`<section id="notifications" class="settings-notifications" aria-labelledby="notifications-heading">
     <h3 id="notifications-heading" class="set-head">Notifications</h3>
     <div class="set-list">
@@ -285,18 +301,20 @@ function Notifications({ store }) {
           ? html`<div id="notify-unavailable" class="set-row">
               <span class="set-icon"><${Icon} name="bell" size=${16} /></span>
               <span class="set-label">Notify this phone<small>Not available on this relay</small></span>
-            </div>`
+            </div>
+            ${inPageAlertsRow}`
           : browserOff
             ? html`<div id="notify-unsupported" class="set-row">
                 <span class="set-icon"><${Icon} name="bell" size=${16} /></span>
                 <span class="set-label">Notify this phone<small>Not supported in this browser</small></span>
-              </div>`
+              </div>
+              ${inPageAlertsRow}`
             : html`<label class="set-row" for="notify-phone">
                 <span class="set-icon"><${Icon} name="bell" size=${16} /></span>
-                <span class="set-label">Notify this phone<small id="notify-status">${probing ? "Checking relay…" : masterNote}</small></span>
+                <span class="set-label">Notify this phone<small id="notify-status">${probing && !offlineProbe ? "Checking relay…" : masterNote}</small></span>
                 <input id="notify-phone" type="checkbox" role="switch"
                   checked=${store.pushEnabled}
-                  disabled=${probing || store.pushBusy || (permDenied && !store.pushEnabled)}
+                  disabled=${(probing && !store.pushEnabled) || store.pushBusy || (permDenied && !store.pushEnabled)}
                   onChange=${(e) => store.setNotifyPhone(e.currentTarget.checked)} />
               </label>
               ${store.pushEnabled && boards.map((b) => {

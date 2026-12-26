@@ -295,6 +295,9 @@ export class Store {
     this._pushSyncActive = false;
     this._pushSyncQueued = null;
     this._lastPushRetryAt = 0;
+    this._pushWriteSeq = 0;
+    this._pushWriting = 0;
+    this._pushLastWrite = undefined;
     this.allPushPeersLoaded = false;
     // The desktop sidebar folded to a rail of icons (T-506); app.js reads
     // the remembered choice in.
@@ -819,7 +822,10 @@ export class Store {
     this.restartSaid = undefined;
     this.sheetOpen = false;
     this.boardMenuOpen = false;
-    if (open && !this.kept) this.probePushInfo({ activeOpen: false });
+    if (open) {
+      this.restorePush();
+      if (!this.kept) this.probePushInfo({ activeOpen: false });
+    }
     this.emit();
   }
   openBoardMenu(open) {
@@ -837,17 +843,33 @@ export class Store {
   // which may be long gone; a live one still lists this browser until it is
   // revoked there.
   async forgetBoard(id) {
-    await this.pushLoaded;
     this.forgetting = undefined;
+    const initialChosen = this.identity?.boards.find((b) => b.pin.board === id);
+    if (!initialChosen) return this.emit();
+    const initialGroup = pairingsOf(this.identity.boards, initialChosen, this.peersFor);
+    if (initialGroup.includes(this.active) && this.identity.boards.every((b) => initialGroup.includes(b))) {
+      this.pairReady = false;
+    }
+    this.boardMenuOpen = false;
+    this.emit();
+    await this.pushLoaded;
+    await this.restorePush();
     const chosen = this.identity?.boards.find((b) => b.pin.board === id);
-    if (!chosen) return this.emit();
+    if (!chosen) {
+      this.pairReady = true;
+      return this.emit();
+    }
     // A board on several computers is one row (T-1618): forgetting it lets
     // go of each pairing of it, and of every computer it named.
     const group = pairingsOf(this.identity.boards, chosen, this.peersFor);
     const shown = group.includes(this.active);
+    if (shown && this.identity.boards.every((b) => group.includes(b))) {
+      this.pairReady = false;
+      this.emit();
+    }
     const hadBoardPush = this.boardHasConfiguredPush(group);
     if (shown && hadBoardPush) await this.gracefulDisableLiveMacs();
-    this.cleanupBoardPushOnExit(chosen, group, false);
+    const cleanupPush = this.cleanupBoardPushOnExit(chosen, group, false);
     if (shown) {
       this.rejectAsks();
       this.cluster.stop(this.base);
@@ -893,6 +915,7 @@ export class Store {
       this.pairReady = true;
     }
     this.emit();
+    await cleanupPush;
   }
   resolveBoardEntrySync(boardId) {
     if (!boardId) return undefined;
@@ -4571,7 +4594,10 @@ export class Store {
     this.probePushInfo({ activeOpen: true });
   }
   async forget() {
+    this.pairReady = false;
+    this.emit();
     await this.pushLoaded;
+    await this.restorePush();
     // Exit 4 (T-2097): disable connected Macs and clear relay push rows
     // under the current browser credential BEFORE erasing identity.
     const oldCredential = this.identity?.credential;
@@ -6602,33 +6628,83 @@ export class Store {
     this.relayPushOk.clear();
     this.allPushPeersLoaded = false;
   }
+  parseSavedPush(saved) {
+    if (!saved || typeof saved !== "object") {
+      return {
+        enabled: false,
+        finishedTurns: false,
+        hideDetails: false,
+        subscriptionId: "",
+        vapidKeyId: "",
+        keyDigest: "",
+        boards: {},
+        pendingClears: [],
+        pendingClearAll: false,
+        clearBoard: "",
+      };
+    }
+    const boards = {};
+    if (saved.boards && typeof saved.boards === "object") {
+      for (const [k, v] of Object.entries(saved.boards)) {
+        if (v && typeof v === "object") {
+          boards[k] = {
+            ...v,
+            ...(v.acked && typeof v.acked === "object" ? { acked: { ...v.acked } } : {}),
+          };
+        }
+      }
+    }
+    return {
+      enabled: saved.enabled === true,
+      finishedTurns: saved.finishedTurns === true,
+      hideDetails: saved.hideDetails === true,
+      subscriptionId: typeof saved.subscriptionId === "string" ? saved.subscriptionId : "",
+      vapidKeyId: typeof saved.vapidKeyId === "string" ? saved.vapidKeyId : "",
+      keyDigest: typeof saved.keyDigest === "string" ? saved.keyDigest : "",
+      boards,
+      pendingClears: Array.isArray(saved.pendingClears)
+        ? saved.pendingClears.filter((c) => typeof c?.group === "string" && c.group).map((c) => ({ ...c }))
+        : [],
+      pendingClearAll: saved.pendingClearAll === true,
+      clearBoard: typeof saved.clearBoard === "string" ? saved.clearBoard : "",
+    };
+  }
   async restorePush() {
-    if (typeof this.storage?.readPush !== "function") return;
+    if (typeof this.storage?.readPush !== "function") return this.push;
+    if (this._pushWriting > 0 && this._pushLastWrite) {
+      await this._pushLastWrite.catch(() => {});
+    }
+    const seq = this._pushWriteSeq;
     try {
       const saved = await this.storage.readPush();
-      if (!saved || typeof saved !== "object") return;
-      this.push = {
-        enabled: saved.enabled === true,
-        finishedTurns: saved.finishedTurns === true,
-        hideDetails: saved.hideDetails === true,
-        subscriptionId: typeof saved.subscriptionId === "string" ? saved.subscriptionId : "",
-        vapidKeyId: typeof saved.vapidKeyId === "string" ? saved.vapidKeyId : "",
-        keyDigest: typeof saved.keyDigest === "string" ? saved.keyDigest : "",
-        boards: saved.boards && typeof saved.boards === "object" ? { ...saved.boards } : {},
-        pendingClears: Array.isArray(saved.pendingClears)
-          ? saved.pendingClears.filter((c) => typeof c?.group === "string" && c.group)
-          : [],
-        pendingClearAll: saved.pendingClearAll === true,
-        clearBoard: typeof saved.clearBoard === "string" ? saved.clearBoard : "",
-      };
-      this.emit();
+      if (this._pushWriteSeq !== seq) return this.push;
+      const next = this.parseSavedPush(saved);
+      const changed = JSON.stringify(this.push) !== JSON.stringify(next);
+      if (this.push.enabled !== next.enabled || this.push.subscriptionId !== next.subscriptionId) {
+        this.relayPushOk.clear();
+        if (!next.enabled) this.pushTestState = undefined;
+      }
+      this.push = next;
+      if (changed) this.emit();
+      return next;
     } catch {
-      /* Continue with in-memory defaults when storage is unavailable. */
+      /* Continue with in-memory state when storage cannot be read. */
+      return undefined;
     }
   }
   persistPush() {
+    ++this._pushWriteSeq;
     if (typeof this.storage?.savePush !== "function") return Promise.resolve();
-    return this.storage.savePush(this.push).catch(() => {});
+    const snapshot = structuredClone(this.push);
+    ++this._pushWriting;
+    const write = this.storage
+      .savePush(snapshot)
+      .catch(() => {})
+      .finally(() => {
+        --this._pushWriting;
+      });
+    this._pushLastWrite = write;
+    return write;
   }
   get browserSupportsPush() {
     return (
@@ -6675,30 +6751,36 @@ export class Store {
     if (!pins.length) return undefined;
     let group = "";
     let explicitOff = false;
-    let explicitOn = false;
-    let acked;
     for (const k of pins) {
       const rec = this.push.boards[k];
       if (!group && typeof rec?.group === "string" && /^[0-9a-f]{32}$/.test(rec.group)) group = rec.group;
       if (rec?.enabled === false) explicitOff = true;
-      if (rec?.enabled === true) explicitOn = true;
-      if (!acked && rec?.acked) acked = rec.acked;
     }
     if (!group) group = randomObjectId();
-    const enabled = explicitOn ? true : !explicitOff;
+    const enabled = !explicitOff;
     let dirty = false;
+    let turnedOff = false;
     for (const k of pins) {
       const prev = this.push.boards[k];
-      const ownAck = prev?.acked;
-      if (prev?.group && prev.group !== group && (!this.push.enabled || !enabled))
+      const ownAck = enabled ? prev?.acked : undefined;
+      if (prev?.group && prev.group !== group) {
         this.queueGroupClear(prev.group, k);
-      if (!prev || prev.group !== group || prev.enabled !== enabled) {
+        for (const ok of [...this.relayPushOk]) if (ok.startsWith(`${k}:`)) this.relayPushOk.delete(ok);
+        dirty = true;
+      }
+      if (prev?.enabled === true && !enabled) {
+        this.queueGroupClear(prev.group || group, k);
+        for (const ok of [...this.relayPushOk]) if (ok.startsWith(`${k}:`)) this.relayPushOk.delete(ok);
+        turnedOff = true;
+        dirty = true;
+      }
+      if (!prev || prev.group !== group || prev.enabled !== enabled || (!enabled && prev.acked)) {
         this.push.boards[k] = { group, enabled, ...(ownAck ? { acked: ownAck } : {}) };
         dirty = true;
       }
     }
     if (dirty) this.persistPush();
-    return { group, enabled, pins };
+    return { group, enabled, pins, turnedOff };
   }
   boardHasConfiguredPush(pairings) {
     for (const b of pairings || []) {
@@ -6713,14 +6795,10 @@ export class Store {
     if (!entry || entry.revoked) return false;
     const pins = this.logicalBoardPins(entry);
     if (!pins.length) return false;
-    let explicitOff = false;
-    let explicitOn = false;
     for (const k of pins) {
-      const rec = this.push.boards[k];
-      if (rec?.enabled === false) explicitOff = true;
-      if (rec?.enabled === true) explicitOn = true;
+      if (this.push.boards[k]?.enabled === false) return false;
     }
-    return explicitOn ? true : !explicitOff;
+    return true;
   }
   ackMatchesCurrent(acked) {
     return (
@@ -6960,13 +7038,16 @@ export class Store {
     if (!this.push.pendingClears.some((c) => c.group === group))
       this.push.pendingClears.push({ group, board: board || this.active?.pin.board || "0".repeat(32) });
   }
-  cleanupBoardPushOnExit(entry, pairings, sendLiveDisable) {
+  async cleanupBoardPushOnExit(entry, pairings, sendLiveDisable) {
     ++this._pushEpoch;
     const pins = new Set();
     for (const b of pairings) {
       if (b?.pin?.board) pins.add(b.pin.board);
       for (const p of this.peersFor(b)) if (p?.pin?.board) pins.add(p.pin.board);
     }
+    if (sendLiveDisable) this.sendDisableToLiveMacs();
+    await this.pushLoaded;
+    await this.restorePush();
     let group = "";
     for (const k of pins) {
       if (!group && this.push.boards[k]?.group) group = this.push.boards[k].group;
@@ -6987,14 +7068,13 @@ export class Store {
       }
       for (const ok of [...this.relayPushOk]) if (ok.startsWith(`${k}:`)) this.relayPushOk.delete(ok);
     }
-    if (sendLiveDisable) this.sendDisableToLiveMacs();
     this.closeNotifications(pins);
     if (group) {
       this.queueGroupClear(group, entry?.pin?.board);
-      this.persistPush();
-      this.replayPendingClears();
+      await this.persistPush();
+      await this.replayPendingClears();
     } else {
-      this.persistPush();
+      await this.persistPush();
     }
   }
   async gracefulDisableLiveMacs() {
@@ -7105,11 +7185,15 @@ export class Store {
     }
     this.allPushPeersLoaded = true;
   }
-  async ensureActiveSubscription({ forceReplace = false, brokenSubId = "" } = {}) {
+  async ensureActiveSubscription({ forceReplace = false, brokenSubId = "", userInitiated = false } = {}) {
     if (this.pushRelayState !== "available" || !this.pushInfo || !this.browserSupportsPush)
       return undefined;
     if (typeof Notification === "undefined" || Notification.permission !== "granted")
       return undefined;
+    if (!userInitiated) {
+      const fresh = await this.restorePush();
+      if (!fresh || fresh.enabled !== true) return undefined;
+    }
     if (forceReplace && brokenSubId && this.push.subscriptionId && this.push.subscriptionId !== brokenSubId) {
       forceReplace = false;
     }
@@ -7125,6 +7209,10 @@ export class Store {
     }
     let replaced = false;
     if (!sub) {
+      if (!userInitiated) {
+        const fresh = await this.restorePush();
+        if (!fresh || fresh.enabled !== true) return undefined;
+      }
       sub = await reg.pushManager.subscribe({
         userVisibleOnly: true,
         applicationServerKey: this.pushInfo.applicationServerKey,
@@ -7134,6 +7222,13 @@ export class Store {
       replaced = true;
     }
     const digest = await subscriptionDigest(keys.p256dh, keys.auth);
+    if (!userInitiated) {
+      const fresh = await this.restorePush();
+      if (!fresh || fresh.enabled !== true) {
+        if (replaced) await sub.unsubscribe().catch(() => {});
+        return undefined;
+      }
+    }
     if (
       replaced ||
       !this.push.subscriptionId ||
@@ -7155,6 +7250,7 @@ export class Store {
   }
   async setNotifyPhone(on) {
     await this.pushLoaded;
+    await this.restorePush();
     if (this.pushBusy) return;
     this.pushNotice = "";
     ++this._pushEpoch;
@@ -7203,6 +7299,7 @@ export class Store {
       this.push.pendingClearAll = false;
       const material = await this.ensureActiveSubscription({
         forceReplace: !this.push.subscriptionId,
+        userInitiated: true,
       });
       if (!material) {
         this.pushNotice = "Could not create a push subscription in this browser";
@@ -7223,6 +7320,7 @@ export class Store {
   }
   async setBoardPush(boardId, on) {
     await this.pushLoaded;
+    await this.restorePush();
     const row = this.resolveBoardEntrySync(boardId) || this.identity?.boards?.find((b) => b.pin.board === boardId);
     if (!row || row.revoked) return;
     const info = this.ensureLogicalBoardPush(row);
@@ -7255,6 +7353,7 @@ export class Store {
   }
   async setPushFinishedTurns(on) {
     await this.pushLoaded;
+    await this.restorePush();
     const next = !!on;
     if (this.push.finishedTurns === next) return;
     ++this._pushEpoch;
@@ -7266,6 +7365,7 @@ export class Store {
   }
   async setPushHideDetails(on) {
     await this.pushLoaded;
+    await this.restorePush();
     const next = !!on;
     if (this.push.hideDetails === next) return;
     ++this._pushEpoch;
@@ -7330,15 +7430,21 @@ export class Store {
     }
     return undefined;
   }
-  onHostPushConnected(key, conn) {
+  async onHostPushConnected(key, conn) {
     if (this.kept || !conn?.online || !conn.features?.includes("web_push_v1")) return;
-    if (this.pushRelayState === "available" && this.push.enabled && this.boardPushEnabled(key)) {
-      this.syncPush({ activeOpen: false });
+    await this.pushLoaded;
+    await this.restorePush();
+    if (this.kept || !conn?.online || !conn.features?.includes("web_push_v1")) return;
+    if (this.push.enabled && this.boardPushEnabled(key)) {
+      if (this.pushRelayState === "available") this.syncPush({ activeOpen: false });
     } else {
-      this.syncMacPushDisableIfNeeded(key, conn);
+      await this.syncMacPushDisableIfNeeded(key, conn);
     }
   }
   async syncMacPushDisableIfNeeded(key, conn) {
+    if (!conn?.online || !conn.features?.includes("web_push_v1")) return;
+    await this.pushLoaded;
+    await this.restorePush();
     if (!conn?.online || !conn.features?.includes("web_push_v1")) return;
     if (this.push.enabled && this.boardPushEnabled(key)) return;
     await this.macPushMutate(key, conn, (status) => {
@@ -7486,7 +7592,8 @@ export class Store {
         reply.status === "on" &&
         reply.subscription_id === material.subscriptionId
       ) {
-        if (this.push.boards[key]) {
+        const fresh = await this.restorePush();
+        if (fresh?.enabled === true && this.boardPushEnabled(key) && this.push.boards[key]) {
           this.push.boards[key].acked = {
             sub: reply.subscription_id,
             hide: !!reply.hide_details,
@@ -7544,7 +7651,7 @@ export class Store {
   }
   // Register with the relay (PushSet) FIRST, then configure each Mac over its
   // sealed connection. Serialized so concurrent switch toggles never race or
-  // resurrect an opt-out, and active opens force PushSet to refresh the 60-day window.
+  // resurrect an opt-out, and active opens repeat PushSet to refresh the relay registration.
   syncPush({ activeOpen = false, _resubscribed = false } = {}) {
     if (this.kept || !this.online || this.pushRelayState !== "available") return Promise.resolve();
     if (this._pushSyncActive) {
@@ -7575,6 +7682,7 @@ export class Store {
   }
   async _runSyncPushPass({ activeOpen = false, _resubscribed = false } = {}) {
     await this.pushLoaded;
+    await this.restorePush();
     if (this.kept || !this.online || this.pushRelayState !== "available") return;
     const epoch = this._pushEpoch;
     const aborted = () => this._pushEpoch !== epoch || this.kept || !this.online;
@@ -7616,8 +7724,18 @@ export class Store {
     }
     if (!material || aborted() || !this.push.enabled) return;
 
-    let needsResubscribe = false;
     const rows = this.boardRows.filter((r) => !r.revoked);
+    const turnedOffBoards = new Set();
+    for (const row of rows) {
+      const pre = this.ensureLogicalBoardPush(row);
+      if (pre?.turnedOff) turnedOffBoards.add(row.pin.board);
+    }
+    if (this.push.pendingClears.length) {
+      await this.replayPendingClears();
+      if (aborted() || !this.push.enabled) return;
+    }
+
+    let needsResubscribe = false;
     for (const row of rows) {
       if (aborted() || !this.push.enabled) return;
       const info = this.ensureLogicalBoardPush(row);
@@ -7628,6 +7746,8 @@ export class Store {
           for (const c of this.connections) {
             if (c?.online) await this.syncMacPushDisableIfNeeded(this.keyOf(c), c);
           }
+        } else if (turnedOffBoards.has(row.pin.board)) {
+          await this.disableBoardMacs(row);
         }
         continue;
       }

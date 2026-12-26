@@ -475,7 +475,7 @@ try {
     crypto.free();
     await storage.save(identity);
   }
-  store.boot(storage, identity);
+  await store.boot(storage, identity);
 } catch {
   // The pairing page carries the status line the failure is read from.
   store.screen = "pair";

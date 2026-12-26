@@ -21420,6 +21420,46 @@ async function pushFlow(browser, engineName, size, viewport) {
     }
   }
 
+  // 1b. Non-push relay fallback ("Not available on this relay") keeps in-page alerts reachable (#alerts).
+  {
+    relayPushInfo = null;
+    const noPushCtx = await browser.newContext({
+      viewport,
+      hasTouch: size === "phone",
+      colorScheme: "dark",
+      reducedMotion: "reduce",
+      serviceWorkers: "block",
+    });
+    await noPushCtx.addInitScript(fixture);
+    await noPushCtx.addInitScript(() => {
+      window.alertPerm = "default";
+      window.Notification = class FakeAlertNotification {
+        static get permission() { return window.alertPerm; }
+        static async requestPermission() {
+          window.alertPerm = "granted";
+          return "granted";
+        }
+        close() {}
+      };
+    });
+    const { page: noPushPage, errors: noPushErrors } = await fixturePage(noPushCtx);
+    try {
+      await noPushPage.goto(origin);
+      await pairPage(noPushPage);
+      await noPushPage.locator('.ticket[data-id="ticket-0"]').waitFor();
+      await openSettings(noPushPage);
+      assert(await noPushPage.locator("#notify-unavailable").isVisible());
+      assert(await noPushPage.locator("#alerts").isVisible(), "in-page alerts fallback row visible on non-push relay");
+      assert.equal(await noPushPage.locator("#alerts .set-value").textContent(), "Off");
+      await noPushPage.locator("#alerts").click();
+      await until(noPushPage, () => document.querySelector("#alerts .set-value")?.textContent === "On");
+      assert.match(await noPushPage.locator("#alert-status").textContent(), /Alerts enabled while this browser stays connected/);
+      assert.deepEqual(noPushErrors, []);
+    } finally {
+      await noPushCtx.close();
+    }
+  }
+
   // 2. Full Web Push flow with real service worker, Settings › NOTIFICATIONS, and exits.
   relayPushInfo = { version: 1, public_key: VAPID_PUBLIC, vapid_key_id: "vapid-ux-1" };
   swPushBridge = true;
@@ -21432,11 +21472,13 @@ async function pushFlow(browser, engineName, size, viewport) {
   await context.addInitScript(fixture);
   await context.addInitScript(({ p256dh, auth }) => {
     window.fixture.features.push("web_push_v1");
-    window.pushMock = { permission: "default", subscribed: 0, unsubscribed: 0, notices: [] };
+    window.pushMock = { subscribed: 0, unsubscribed: 0, notices: [] };
     class FakeNotification {
-      static get permission() { return window.pushMock.permission; }
+      static get permission() {
+        try { return localStorage.getItem("push-mock-perm") || "default"; } catch { return "default"; }
+      }
       static async requestPermission() {
-        window.pushMock.permission = "granted";
+        try { localStorage.setItem("push-mock-perm", "granted"); } catch {}
         return "granted";
       }
       constructor(title, options) {

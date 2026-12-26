@@ -225,8 +225,10 @@ export class PushControl {
     Object.assign(this, { crypto, identity });
     this.generation = 0;
     this.ready = false;
+    this.authedCredential = undefined;
     this.queue = Promise.resolve();
     this.inflight = undefined;
+    this.rejectOpening = undefined;
   }
   stop() {
     ++this.generation;
@@ -235,12 +237,16 @@ export class PushControl {
     clearTimeout(this.frameTimer);
     this.idleTimer = this.deadline = this.frameTimer = undefined;
     this.ready = false;
+    this.authedCredential = undefined;
     this.opening = undefined;
+    const rejectOpening = this.rejectOpening;
+    this.rejectOpening = undefined;
     const inflight = this.inflight;
     this.inflight = undefined;
     const socket = this.socket;
     this.socket = undefined;
     socket?.close?.();
+    rejectOpening?.(new Error("push control closed"));
     inflight?.reject(new Error("push control closed"));
   }
   touchIdle() {
@@ -255,22 +261,32 @@ export class PushControl {
     const name = authOverride?.name ?? this.identity?.name ?? "My browser";
     if (!credential || !authCrypto || (typeof navigator !== "undefined" && navigator.onLine === false))
       return Promise.reject(new Error("push control offline"));
-    if (this.ready && this.socket?.readyState === WebSocket.OPEN && !authOverride) return Promise.resolve();
-    if (this.opening && !authOverride) return this.opening;
-    if (authOverride) this.stop();
+    if (this.ready && this.socket?.readyState === 1 && this.authedCredential === credential)
+      return Promise.resolve();
+    if (this.opening && this.openingCredential === credential) return this.opening;
+    if (this.socket || this.opening) this.stop();
     const gen = ++this.generation;
+    this.openingCredential = credential;
     this.opening = new Promise((resolve, reject) => {
+      this.rejectOpening = (err) => {
+        this.openingCredential = undefined;
+        reject(err);
+      };
       let ws;
       try {
         ws = this.socket = new WebSocket(`${location.origin.replace(/^http/, "ws")}/control`);
       } catch (err) {
         this.opening = undefined;
+        this.rejectOpening = undefined;
+        this.openingCredential = undefined;
         reject(err);
         return;
       }
       let authed = false;
       const fail = (reason = "push control lost") => {
         if (gen !== this.generation) return;
+        this.rejectOpening = undefined;
+        this.openingCredential = undefined;
         this.stop();
         reject(new Error(reason));
       };
@@ -297,7 +313,10 @@ export class PushControl {
             clearTimeout(this.deadline);
             this.deadline = undefined;
             this.ready = true;
+            this.authedCredential = credential;
             this.opening = undefined;
+            this.rejectOpening = undefined;
+            this.openingCredential = undefined;
             this.touchIdle();
             resolve();
           } else fail(wire.code || "push control denied");
@@ -319,6 +338,12 @@ export class PushControl {
           this.frameTimer = undefined;
           this.touchIdle();
           active.resolve(wire);
+        } else if (wire.id === active.id && active.expect === "push_state" && wire.kind === "push_result") {
+          this.inflight = undefined;
+          clearTimeout(this.frameTimer);
+          this.frameTimer = undefined;
+          this.touchIdle();
+          active.reject(new Error(wire.outcome || "push_get failed"));
         }
       };
       ws.onclose = ws.onerror = () => {
@@ -333,7 +358,7 @@ export class PushControl {
     return this.ensureOpen(authOverride).then(
       () =>
         new Promise((resolve, reject) => {
-          if (!this.ready || this.socket?.readyState !== WebSocket.OPEN) {
+          if (!this.ready || this.socket?.readyState !== 1) {
             reject(new Error("push control not open"));
             return;
           }

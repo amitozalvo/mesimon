@@ -6992,9 +6992,15 @@ input[type="checkbox"][role="switch"]:checked::before {
 button.set-row:hover:not(:disabled) {
   background: var(--s2);
 }
-button.set-row:disabled,
+button.set-row:disabled {
+  opacity: 0.68;
+  cursor: default;
+}
+button.set-row:disabled .set-label small {
+  color: var(--ink2);
+}
 input[type="checkbox"][role="switch"]:disabled {
-  opacity: 0.45;
+  opacity: 0.5;
   cursor: default;
 }
 .set-icon {
