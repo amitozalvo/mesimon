@@ -72666,8 +72666,9 @@ pastes at it, pictures are kept or let go by it, and queue, forget and replace n
 and `TakeBack` need `entry` as well as `session`; a tier with a helper's prompt is refused. Each
 refusal says which it is in the helper's name: asleep, ended, replaced, blocked. Rights are read
 twice: `PromptExisting` or `StartAgent`, not a viewer, policy and helper tools, at admission and
-again as the words or the wake go in. `control_target` stays the main agent's, and dialogs,
-permissions, `Foreground`, keys, park and sign-in stay closed for a helper (slices 6 and 7).
+again as the words or the wake go in. `control_target` stays the main agent's. Dialogs and
+permissions are `helper_answers_v1`'s (T-2110), whose `project_answers` alone says whether a card
+answers; `Foreground` (slice 7), keys, park and sign-in stay closed for a helper.
 
 A phone's wake goes through `tell_helper`, so a first prompt still owed goes in ahead of the words
 and a busy main checkout queues it. `Pending::wake` is made before the wake is queued and is tied
@@ -72682,6 +72683,9 @@ phone's delivery (`phone`), words or none: a refusal, a revocation or a policy c
 resume with it, and `replay_resumes` reads the rights again before it launches or requeues. A
 person at the desk or the crown who asked for the same wake keeps it, without the phone's words.
 Words too long behind the first prompt are refused before the waiting wake is dropped.
+Ready while this computer's seat holds Remote Control, the phone's wake goes on waiting
+(`control_wake_unheld`) and is read again once it is live. A wake the desk or the crown asked for
+too, queued behind a busy checkout, loses only the phone's words when they are refused.
 
 On the phone the composer says `To reviewer · Astra` in each state, and nothing stands between the
 mascot's line and the box. A wake that waits reads "Waiting to wake" on the mascot and in its

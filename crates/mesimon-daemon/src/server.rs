@@ -22870,6 +22870,7 @@ impl Daemon {
             return dropped;
         }
         self.follow_freed_worktrees();
+        self.control_settle_shared_wakes();
         // An ask held for a person (T-966) has its pane read again, once a
         // second (`want_person`): a client leaving or going idle is heard by
         // the next read, and the box a release waits on is read at all.
@@ -23846,6 +23847,7 @@ impl Daemon {
         if self.tree_held(ticket) {
             return Response::Err { message: WORKTREE_BUSY.into() };
         }
+        self.control_settle_shared_wakes();
         let Some(i) = self.queued.iter().position(|q| q.key() == key) else {
             return Response::Err { message: "nothing queued on this ticket".into() };
         };
@@ -26402,6 +26404,12 @@ impl Daemon {
                 self.feed.board("mesophon", "queued_wake_refused", Some(ticket));
                 continue;
             };
+            // Remote Control held here (T-1669): the wake waits until it is
+            // live, and is read again then.
+            r = match self.control_wake_unheld(r) {
+                Some(r) => r,
+                None => continue,
+            };
             // An assistant's words waited with this wake (T-2062): the
             // grant, its switches, the crown, its session and the ticket's
             // policy are read again before it launches or is queued to wait
@@ -26453,7 +26461,8 @@ impl Daemon {
                     r.phone.is_some() || self.control_wake_replays(r.session, r.prompt_receipt);
                 let parked = self.park_ask(key, seat, text, asker, false, r.plan);
                 if phone {
-                    self.control_wake_requeued(r.session, parked.as_ref().err());
+                    let shared = r.phone.is_none() || r.by.is_some();
+                    self.control_wake_requeued(r.session, shared, parked.as_ref().err());
                 }
                 if let Err(message) = parked {
                     eprintln!("mesimon: parked wake could not queue: {message}");

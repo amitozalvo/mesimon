@@ -14979,13 +14979,16 @@ test("a held upload and a wake sheet cannot follow a replacement session", async
 test("a refused wake puts text and pictures only in the sleeping session's box", t => {
   const { store, target, last } = phoneWrites(t, { ...working("s"), state: "sleeping" });
   target.draft = "[Image #1]";
-  target.pictures.push({ n: 1 });
+  // As a bitmap: closed, it has no size and cannot be drawn again.
+  const thumb = { width: 60, close() { this.width = 0; } };
+  target.pictures.push({ n: 1, thumb });
   store.sendPrompt(target, target.draft, ["id"], true);
   const wake = last("start");
   store.onReply(boardOf([card("x", working("next"))]));
   wake.reply({ result: "rejected", message: "agent replaced" });
   assert.equal(target.draft, "[Image #1]");
   assert.equal(target.pictures.length, 1);
+  assert.equal(target.pictures[0].thumb.width, 60, "the picture is still whole");
   assert.equal(store.entry.draft, "");
   assert.equal(store.entry.pictures.length, 0);
 });

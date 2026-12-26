@@ -281,14 +281,8 @@ fn a_helpers_queue_is_its_own_to_take_back() {
     let sent = b.ask(serde_json::json!({"op":"prompt","text":"the lexer too","queued":true}));
     assert_eq!(b.word(sent), "queued");
     b.primary_untouched("queued");
-    let (board, _) = b.d.control_browser_board(
-        &Principal::Local,
-        true,
-        false,
-        false,
-        false,
-        HelperView::Read,
-    );
+    let (board, _) =
+        b.d.control_browser_board(&Principal::Local, true, false, false, false, HelperView::Read);
     let board = serde_json::to_value(&board).unwrap();
     let rows = board["tickets"].as_array().unwrap();
     let row = rows.iter().find(|t| t["id"] == b.ticket.to_string()).unwrap();
@@ -675,6 +669,108 @@ fn a_wake_someone_else_asked_for_too_outlives_the_phones() {
             let [left] = &b.d.pending_resumes[..] else { panic!("{other}, {words:?}") };
             assert_eq!((&left.prompt, left.phone), (&None, None), "{other}, {words:?}");
             assert_eq!(left.by.is_some(), other == "crown", "{words:?}");
+        }
+    }
+}
+
+/// What a wake waited for ends while Remote Control is held here: nothing
+/// launches until it is live, and then only what still stands.
+#[test]
+fn a_wake_ready_while_remote_control_is_held_waits_until_it_is_live() {
+    for wait in ["teardown", "provisioning"] {
+        for (words, end) in [
+            (None, "stands"),
+            (Some("hi"), "stands"),
+            (None, "owner only"),
+            (Some("hi"), "tools off"),
+            (None, "revoked"),
+            (None, "desk asks"),
+        ] {
+            let case = format!("{wait}, {words:?}, {end}");
+            let mut b = bed(SessionState::Sleeping);
+            if wait == "provisioning" {
+                b.provisioning();
+            } else {
+                b.hold_launch();
+            }
+            let sent = b.wake(words);
+            b.d.control.retire_unknown = true;
+            assert!(b.d.control_delivery_held(HELPER), "{case}");
+            // Ready, on the main checkout, where another agent works: a wake
+            // that goes on is seen in the queue and starts no pane here.
+            b.root_busy();
+            b.d.responsive.resumes.insert(HELPER);
+            b.replay();
+            b.tick();
+            assert_eq!(b.d.pending_resumes.len(), 1, "{case}: kept");
+            assert!(b.queued().is_empty(), "{case}: goes nowhere");
+            assert_eq!(b.word(sent), "starting", "{case}");
+            match end {
+                "owner only" => {
+                    b.d.board.ticket_mut(b.ticket).unwrap().execution_policy =
+                        ExecutionPolicy::OwnerOnly
+                }
+                "tools off" => b.d.board.mcp_tools = false,
+                "revoked" => {
+                    let grant = b.grant().id;
+                    b.d.control_revoke(grant);
+                }
+                "desk asks" => b.d.cancel_pending_takeover(HELPER),
+                _ => {}
+            }
+            // The desk's own ask waits for nobody's Remote Control.
+            if end != "desk asks" {
+                b.d.control.retire_unknown = false;
+            }
+            b.tick();
+            assert!(b.d.pending_resumes.is_empty(), "{case}");
+            assert!(b.d.control.held_wakes.is_empty(), "{case}");
+            let goes = matches!(end, "stands" | "desk asks");
+            let queued: Vec<_> = b.queued().iter().map(|q| q.text.clone()).collect();
+            let want = goes.then(|| words.unwrap_or_default().to_string());
+            assert_eq!(queued, want.into_iter().collect::<Vec<_>>(), "{case}");
+            assert_eq!(b.helper().state, SessionState::Sleeping, "{case}");
+            if end == "stands" {
+                assert_eq!(b.word(sent), "queued", "{case}");
+            }
+            b.primary_untouched(&case);
+        }
+    }
+}
+
+/// A wake the desk asked for too goes to wait behind a busy checkout with the
+/// phone's words in it: refused there, the words go and the wake stays.
+#[test]
+fn a_queued_wake_the_desk_asked_for_too_outlives_the_phones_words() {
+    for end in ["revoked", "owner only", "tools off"] {
+        for joined in [true, false] {
+            let case = format!("{end}, joined {joined}");
+            let mut b = bed(SessionState::Sleeping);
+            b.hold_launch();
+            let sent = b.wake(Some("the phone's"));
+            if joined {
+                let _ = b.d.tell_helper(HELPER, None);
+            }
+            b.root_busy();
+            b.replay();
+            assert_eq!(b.word(sent), "queued", "{case}");
+            assert_eq!(b.queued()[0].text, "the phone's", "{case}");
+            match end {
+                "revoked" => {
+                    let grant = b.grant().id;
+                    b.d.control_revoke(grant);
+                }
+                "owner only" => {
+                    b.d.board.ticket_mut(b.ticket).unwrap().execution_policy =
+                        ExecutionPolicy::OwnerOnly
+                }
+                _ => b.d.board.mcp_tools = false,
+            }
+            b.tick();
+            let left: Vec<_> = b.queued().iter().map(|q| q.text.clone()).collect();
+            assert_eq!(left, vec![String::new(); usize::from(joined)], "{case}");
+            assert!(!b.d.control.pending.contains_key(&HELPER), "{case}");
+            b.primary_untouched(&case);
         }
     }
 }

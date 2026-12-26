@@ -6930,13 +6930,15 @@ export class Store {
         const item = wakes ? this.starts.get(entry.board, entry.ticket, entry.session) : this.startOf(target);
         if (!entry.session && entry.pictures.some(p => p.name)) item.fileDraft = { entry, words };
         else {
+          // Pictures the item holds go back whole on a refusal, a main
+          // agent's wake too: only those nobody holds are let go.
           if (entry.session) item.sentDraft = { entry, words, pictures: entry.pictures };
+          else dropPictures(entry);
           if (wakes) {
             const chat = entry.chatPendingTail || entry.chat;
             Object.assign(item, { said: words, conversation: chat?.conversation, from: chat?.end });
             entry.wake = item;
           }
-          else dropPictures(entry);
           entry.pictures = [];
           entry.draft = "";
           entry.tier = undefined;

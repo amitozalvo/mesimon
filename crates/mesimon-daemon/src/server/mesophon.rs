@@ -544,6 +544,9 @@ struct Wake {
     /// `started`, once the pane is up.
     words: bool,
     at: WakeAt,
+    /// The desk or the crown asked for the same wake before it went to wait
+    /// in the queue: the entry outlives this delivery, without its words.
+    shared: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -616,6 +619,9 @@ pub(super) struct Control {
     /// a browser the relay does not list yet would be refused its pairing.
     welcomes_waiting: Vec<WaitingWelcome>,
     high: HashMap<BoardId, u64>,
+    /// Phones' wakes whose teardown or folder is done and that wait only for
+    /// Remote Control to be live again (`control_wake_unheld`).
+    held_wakes: HashSet<uuid::Uuid>,
     operations: HashMap<operations::Origin, operations::Ledger>,
     mail_command: u64,
     receipts: HashMap<BoardId, indexmap::IndexMap<u64, Reply>>,
@@ -847,6 +853,7 @@ impl Control {
             peers: HashMap::new(),
             welcomes_waiting: Vec::new(),
             high: HashMap::new(),
+            held_wakes: HashSet::new(),
             operations: HashMap::new(),
             // Internal mail slots are above the browser's safe integer range.
             mail_command: u64::MAX,
@@ -1637,6 +1644,7 @@ impl Daemon {
         self.control_deliver_dialogs();
         self.control_sync_dialogs();
         self.control_drive_remote_awake();
+        self.control_release_wakes();
         self.push_tick(now_ms());
         // A withdrawal stripped in memory whose grant file did not save
         // (T-1636, A-H4): saved again until it is, whatever the identity
@@ -6493,7 +6501,8 @@ impl Daemon {
         }
         let replaced = self.queued_replaced(key);
         self.forget_queued(key, "queued_ask_replaced", "mesophon", "person");
-        let wake = Wake { words: words.is_some() || owed.is_some(), at: WakeAt::Handing };
+        let words_owed = words.is_some() || owed.is_some();
+        let wake = Wake { words: words_owed, at: WakeAt::Handing, shared: false };
         let pending = Pending { wake: Some(wake), ..Pending::new(grant, device, command, ticket) };
         self.control.pending.insert(id, pending);
         let before = self.owed.get(&id).map(|o| o.receipt_id);
@@ -6560,6 +6569,43 @@ impl Daemon {
         Some(self.pending_resumes.remove(at))
     }
 
+    /// The phone's own wake `r`, ready to launch while this computer's seat
+    /// holds Remote Control, goes back to waiting, as its words in the queue
+    /// do (`control_delivery_held`): `None` where it did. One the crown asked
+    /// for too is made for the crown.
+    pub(super) fn control_wake_unheld(&mut self, r: PendingResume) -> Option<PendingResume> {
+        if r.phone.is_none() || r.by.is_some() || !self.control_delivery_held(r.session) {
+            return Some(r);
+        }
+        self.control.held_wakes.insert(r.session);
+        self.pending_resumes.push(r);
+        None
+    }
+
+    /// The wakes `control_wake_unheld` kept, made once Remote Control is live
+    /// again, or once the desk or the crown asks for the same one. What they
+    /// waited for is done, so nothing else would replay them.
+    fn control_release_wakes(&mut self) {
+        let ids = std::mem::take(&mut self.control.held_wakes);
+        if ids.is_empty() {
+            return;
+        }
+        let (kept, rest) = self.pending_resumes.drain(..).partition(|r| ids.contains(&r.session));
+        self.pending_resumes = rest;
+        self.replay_resumes(kept);
+    }
+
+    /// A phone's words refused in a queued wake others asked for too leave it
+    /// before the queue hands it over, so theirs is still made.
+    pub(super) fn control_settle_shared_wakes(&mut self) {
+        let shared = |p: &Pending| p.wake.is_some_and(|w| w.shared);
+        let pending = self.control.pending.iter();
+        let ids: Vec<_> = pending.filter(|(_, p)| shared(p)).map(|(id, _)| *id).collect();
+        for id in ids {
+            self.control_delivery_allowed(id);
+        }
+    }
+
     /// Whether the resume about to replay for `id`, with the prompt `receipt`
     /// names or none, is the phone's wake.
     pub(super) fn control_wake_replays(&self, id: uuid::Uuid, receipt: Option<ulid::Ulid>) -> bool {
@@ -6571,13 +6617,22 @@ impl Daemon {
 
     /// The phone's wake of `id` goes back to waiting: the folder it waited
     /// for was freed, and an agent works on the main checkout it goes to
-    /// instead. The entry it now waits in carries it, on disk too.
-    pub(super) fn control_wake_requeued(&mut self, id: uuid::Uuid, failed: Option<&String>) {
+    /// instead. The entry it now waits in carries it, on disk too. `shared`
+    /// where another asked for the same wake.
+    pub(super) fn control_wake_requeued(
+        &mut self,
+        id: uuid::Uuid,
+        shared: bool,
+        failed: Option<&String>,
+    ) {
         if let Some(message) = failed {
             return self.control_wake_failed(id, message);
         }
         if let Some(p) = self.control.pending.get_mut(&id) {
             p.owed = None;
+            if let Some(wake) = &mut p.wake {
+                wake.shared = shared;
+            }
         }
         self.control_place_wake(id);
         self.persist_queue();
@@ -10658,14 +10713,22 @@ impl Daemon {
         });
         // The phone's words are the person's (T-1872): a linked board's or
         // the crown's queued at the same seat are not this delivery's.
-        if queued_owned {
+        let shared = queued_owned && p.wake.is_some_and(|w| w.shared);
+        if shared {
+            // The wake another asked for too stays, with none of these words.
+            for q in self.queued.iter_mut().filter(|q| q.persons()) {
+                if matches!(q.seat, QueuedSeat::Wake(s) if s == id) {
+                    q.text.clear();
+                }
+            }
+        } else if queued_owned {
             self.queued.retain(|q| {
                 !matches!(q.seat, QueuedSeat::Pane(s) | QueuedSeat::Wake(s) if s == id)
                     || q.recipient.as_ref().is_some_and(|r| r.dispatch.is_some())
                     || !q.persons()
             });
         }
-        if self.queued.len() != queued {
+        if shared || self.queued.len() != queued {
             self.persist_queue();
         }
         let codex_due = if owned { self.codex_input_due.remove(&id) } else { None };
