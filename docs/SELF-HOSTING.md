@@ -82,10 +82,10 @@ Choose the address you will keep: phones pair with it, and pair again if it chan
 ## 2. Add your certificate
 
 Put your trusted certificate for that address in `certs/` as `fullchain.pem`, and its private
-key as `privkey.pem`. On Linux, let the relay read them:
+key as `privkey.pem`. On Linux, then give the folder to the relay, even if you leave it empty:
 
 ```sh
-sudo chown 10001 certs/fullchain.pem certs/privkey.pem
+sudo chown -R 10001 certs
 ```
 
 With `certs/` empty, the relay makes a certificate of its own. Your Mac can use that one, and a
@@ -153,8 +153,8 @@ docker compose pull
 docker compose up -d
 ```
 
-Sign-ins and pairings are kept. After you replace the files in `certs/`, run
-`docker compose restart relay`.
+Sign-ins and pairings are kept. After you replace the files in `certs/`, repeat the `chown` from
+step 2 on Linux, then run `docker compose restart relay`.
 
 ## Back up and restore
 
@@ -174,7 +174,7 @@ cp certificate-backup/relay-cert.pem certs/fullchain.pem
 cp certificate-backup/relay-key.pem certs/privkey.pem
 ```
 
-On Linux, repeat the `chown` from step 2. Then:
+On Linux, run the `chown` from step 2 again. Then:
 
 ```sh
 docker compose up -d --wait postgres
@@ -190,7 +190,8 @@ docker compose up -d
 |---|---|
 | `invalid request` when signing in | Clear **Relay** with `ctrl-u` and enter the address again. |
 | `This relay needs a license key.` | The relay is closed to newcomers: make a code, as above. |
-| `… is missing, or user 10001 may not read it` in the log | Put both files in `certs/`, and on Linux run the `chown` from step 2. |
+| `may not open the certs folder` in the log | On Linux, run the `chown` from step 2. |
+| `is missing or may not be read` in the log | Put both files in `certs/`, and on Linux run the `chown` from step 2. |
 | The phone warns about the certificate | It is not one the phone trusts, or it is for another address. |
 
 ## License
