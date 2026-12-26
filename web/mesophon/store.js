@@ -6,7 +6,7 @@ import { BoardState, handCount, handCounts, needsYou, newHands, refusedBoardWord
 import { LATE_STATUS_MS, Sessions, answerBusy, answerWords, nextAnswer, draftPictures, dropPictures, editPrompt, maskedBy, ghostly, receiptTick } from "./sessions.js";
 import { replacedWords, sendRefused, waitsOnYou } from "./queue.js";
 import { Sent } from "./sent.js";
-import { Mailbox } from "./mailbox.js";
+import { Mailbox, PushControl, extractSubscriptionKeys, parsePushInfo, randomObjectId, subscriptionDigest } from "./mailbox.js";
 import { Starts, startWaiting } from "./starts.js";
 import { Edits } from "./edits.js";
 import { NoteBook, NoteMail, NOTE_MAX_BYTES, firstRegularRow, isCrownId, isCrownRow, nameOf } from "./notes.js";
@@ -269,6 +269,33 @@ export class Store {
     // How tight the lists sit: "compact" or "comfortable" (T-1208).
     this.density = "compact";
     this.alertStatus = "";
+    // Web Push enrollment, per-board groups, and offline pending clears (T-2097).
+    this.push = {
+      enabled: false,
+      finishedTurns: false,
+      hideDetails: false,
+      subscriptionId: "",
+      vapidKeyId: "",
+      keyDigest: "",
+      boards: {},
+      pendingClears: [],
+      pendingClearAll: false,
+      clearBoard: "",
+    };
+    this.pushRelayState = "probing";
+    this.pushInfo = undefined;
+    this.pushBusy = false;
+    this.pushNotice = "";
+    this.pushTestState = undefined;
+    this.macPushStates = new Map();
+    this.macPushSyncing = new Map();
+    this.relayPushOk = new Set();
+    this.pushBgConns = new Map();
+    this._pushEpoch = 0;
+    this._pushSyncActive = false;
+    this._pushSyncQueued = null;
+    this._lastPushRetryAt = 0;
+    this.allPushPeersLoaded = false;
     // The desktop sidebar folded to a rail of icons (T-506); app.js reads
     // the remembered choice in.
     this.rail = false;
@@ -356,7 +383,7 @@ export class Store {
   // The connection the board speaks over: the paired computer's, or while it
   // is away and another of the board's computers is awake, that one's.
   get connection() {
-    return this.cluster ? this.cluster.lead(this.base) : this.base;
+    return this.cluster?.lead ? this.cluster.lead(this.base) : this.base;
   }
   set connection(c) {
     this.base = c;
@@ -636,7 +663,7 @@ export class Store {
     this.noteBook(board).restore(saved?.tickets);
     this.noteMail.restore(board, saved?.outbox);
     if (this.active?.pin.board === board && this.connection?.online) this.receipts();
-    if (this.active?.pin.board === board && this.mailbox?.ready) this.mailReady();
+    if (this.active?.pin.board === board && this.mailbox?.ready) this.mailReady({ peekAgain: false });
     this.emit();
   }
   persistNotes(board = this.active?.pin.board) {
@@ -660,7 +687,7 @@ export class Store {
     }
     if (!this.promptsLoaded.has(board)) return;
     this.promptMail.restore(board, saved?.items);
-    if (this.active?.pin.board === board && this.mailbox?.ready) this.mailReady();
+    if (this.active?.pin.board === board && this.mailbox?.ready) this.mailReady({ peekAgain: false });
     this.sync();
   }
   persistPrompts(board = this.active?.pin.board) {
@@ -679,7 +706,7 @@ export class Store {
   // pressed card and a wide screen's pane, and open no ticket. A reload keeps
   // `history.state`, so a closed ticket's entry is written over, or the next
   // tap would stack no entry and Back from the list would leave twice.
-  detail(open) {
+  detail(open, { replaceHistory = false, skipHistory = false } = {}) {
     if (open && !this.detailOpen) this.outputKey = undefined;
     this.detailOpen = open;
     if (!open) {
@@ -688,10 +715,14 @@ export class Store {
       this.ticketDetail = this.detailAsked = undefined;
       this.proposalOpen = undefined;
     }
-    if (open && narrow() && !history.state?.detail) history.pushState({ detail: true }, "");
+    if (skipHistory) return;
+    if (open && narrow() && !history.state?.detail) {
+      if (replaceHistory) history.replaceState({ detail: true }, "");
+      else history.pushState({ detail: true }, "");
+    }
     if (!open && history.state?.detail) history.replaceState({ detail: false }, "");
   }
-  select(id) {
+  select(id, detailOpts) {
     if (!this.board) return;
     if (this.board.selected !== id) {
       this.renaming = undefined;
@@ -705,7 +736,7 @@ export class Store {
     this.board.selected = id;
     this.active.selected = id;
     this.persist();
-    this.detail(true);
+    this.detail(true, detailOpts);
     this.focus = "selection";
     this.sync();
     this.loadTicketDetail();
@@ -724,6 +755,17 @@ export class Store {
     this.sync();
   }
   popstate(state) {
+    if (this._collapseLinkHistory) {
+      const target = this._collapseLinkHistory;
+      this._collapseLinkHistory = undefined;
+      history.replaceState({ detail: target.detail }, "");
+      if (this.detailOpen !== target.detail) {
+        this.detail(target.detail, { skipHistory: true });
+        this.sync();
+        this.loadTicketDetail();
+      }
+      return;
+    }
     this.detail(!!state?.detail);
     this.sync();
     this.loadTicketDetail();
@@ -777,6 +819,7 @@ export class Store {
     this.restartSaid = undefined;
     this.sheetOpen = false;
     this.boardMenuOpen = false;
+    if (open && !this.kept) this.probePushInfo({ activeOpen: false });
     this.emit();
   }
   openBoardMenu(open) {
@@ -794,6 +837,7 @@ export class Store {
   // which may be long gone; a live one still lists this browser until it is
   // revoked there.
   async forgetBoard(id) {
+    await this.pushLoaded;
     this.forgetting = undefined;
     const chosen = this.identity?.boards.find((b) => b.pin.board === id);
     if (!chosen) return this.emit();
@@ -801,7 +845,11 @@ export class Store {
     // go of each pairing of it, and of every computer it named.
     const group = pairingsOf(this.identity.boards, chosen, this.peersFor);
     const shown = group.includes(this.active);
+    const hadBoardPush = this.boardHasConfiguredPush(group);
+    if (shown && hadBoardPush) await this.gracefulDisableLiveMacs();
+    this.cleanupBoardPushOnExit(chosen, group, false);
     if (shown) {
+      this.rejectAsks();
       this.cluster.stop(this.base);
       this.base.stop();
       this.stopMail();
@@ -846,22 +894,107 @@ export class Store {
     }
     this.emit();
   }
-  navigateTicket(boardId, ticket) {
-    const chosen = this.identity?.boards.find((b) => b.pin.board === boardId && !b.revoked);
+  resolveBoardEntrySync(boardId) {
+    if (!boardId) return undefined;
+    const boards = this.identity?.boards || [];
+    const direct = boards.find((b) => b.pin.board === boardId && !b.revoked);
+    if (direct) return direct;
+    return boards.find((b) =>
+      !b.revoked &&
+      this.peersFor(b).some((p) => p.pin?.board === boardId && !this.peerRevoked(p, b.pin.board)),
+    );
+  }
+  async findStoredPeerBoard(boardId) {
+    if (!boardId || typeof this.storage?.readPeers !== "function") return undefined;
+    for (const b of this.identity?.boards || []) {
+      if (b.revoked) continue;
+      let saved;
+      try {
+        saved = await Promise.race([
+          this.storage.readPeers(b.pin.board),
+          new Promise((resolve) => setTimeout(resolve, 1500)),
+        ]);
+      } catch {
+        saved = undefined;
+      }
+      if (!Array.isArray(saved?.peers)) continue;
+      const revoked = new Set(Array.isArray(saved.revoked) ? saved.revoked : []);
+      if (revoked.has(boardId)) continue;
+      const hit = saved.peers.find(
+        (p) =>
+          p?.pin?.board === boardId &&
+          !(typeof p.device === "string" && revoked.has(p.device.toLowerCase())),
+      );
+      if (hit) return b;
+    }
+    return undefined;
+  }
+  applyNavigateTicket(chosen, ticket, { fromLink = false, wasDetail = false } = {}) {
     if (!chosen) return;
+    if (this.settingsOpen) this.openSettings(false);
+    const phoneLink = fromLink && narrow();
+    const collapseTo = (detail) => {
+      if (phoneLink && typeof history.back === "function") {
+        this._collapseLinkHistory = { detail };
+        history.back();
+      }
+    };
+    if (!ticket) {
+      if (!this.showsBoard(chosen)) this.openBoard(chosen);
+      else if (phoneLink && wasDetail) {
+        this.detail(false, { skipHistory: true });
+        this.sync();
+      }
+      if (phoneLink) collapseTo(false);
+      return;
+    }
+    const detailOpts = phoneLink
+      ? wasDetail
+        ? { skipHistory: true }
+        : { replaceHistory: true }
+      : undefined;
     chosen.selected = ticket;
-    if (this.active?.pin.board === boardId && this.board?.tickets.some((t) => t.id === ticket))
-      this.select(ticket);
-    else {
-      this.boards.delete(boardId);
+    if (this.showsBoard(chosen)) {
+      if (this.active) this.active.selected = ticket;
+      if (this.board?.tickets.some((t) => t.id === ticket)) {
+        this.select(ticket, detailOpts);
+      } else {
+        if (this.board) this.board.selected = ticket;
+        this.persist();
+        this.detail(true, detailOpts);
+        this.sync();
+        if (this.live) this.refresh();
+      }
+    } else {
+      const held = this.boards.get(chosen.pin.board);
+      if (held) held.selected = ticket;
       this.openBoard(chosen);
-      this.detail(true);
+      this.detail(true, detailOpts);
       this.sync();
     }
+    if (phoneLink && wasDetail) collapseTo(true);
+  }
+  navigateTicket(boardId, ticket, opts = undefined) {
+    if (!boardId && ticket && this.active && !this.active.revoked) {
+      this.applyNavigateTicket(this.active, ticket, opts);
+      return;
+    }
+    const chosen = this.resolveBoardEntrySync(boardId);
+    if (chosen) {
+      this.applyNavigateTicket(chosen, ticket, opts);
+      return;
+    }
+    if (!boardId || typeof this.storage?.readPeers !== "function") return;
+    const token = (this._navToken = Symbol());
+    return this.findStoredPeerBoard(boardId).then((found) => {
+      if (this._navToken === token && found) this.applyNavigateTicket(found, ticket, opts);
+    });
+  }
+  pageVisible() {
+    return !document.hidden && (typeof document.hasFocus !== "function" || document.hasFocus());
   }
   visibleTicket() {
-    return !document.hidden &&
-      document.hasFocus() &&
+    return this.pageVisible() &&
       this.board?.current &&
       (!narrow() || this.detailOpen)
       ? this.board.current.id
@@ -999,9 +1132,15 @@ export class Store {
     this.preview();
   }
   foreground() {
-    const c = this.connection;
-    if (c?.online && c.features?.includes("awareness") && !c.has("foreground"))
-      c.request({ op: "foreground", ticket: this.visibleTicket() });
+    const ticket = this.visibleTicket();
+    const visible = this.pageVisible();
+    for (const c of this.connections) {
+      if (!c?.online || c.has("foreground")) continue;
+      const wp1 = c.features?.includes("web_push_v1");
+      if (!c.features?.includes("awareness") && !wp1) continue;
+      c.request(wp1 ? { op: "foreground", ticket, visible } : { op: "foreground", ticket });
+    }
+    if (visible && this.live) this.clearSettledNotifications();
   }
   refresh() {
     for (const c of this.connections) if (!c.has("snapshot")) c.request({ op: "snapshot" });
@@ -2998,7 +3137,7 @@ export class Store {
     this.clearMailRequests();
   }
   // Ask what became of what is at the relay and hand over what waited here.
-  mailReady() {
+  mailReady({ peekAgain = true } = {}) {
     const board = this.active?.pin.board;
     if (!board || !this.sent) return;
     const atRelay = [...this.sent.forBoard(board), ...this.noteMail.forBoard(board), ...this.promptMail.forBoard(board)]
@@ -3011,7 +3150,7 @@ export class Store {
     for (const item of this.sent.waiting(board)) this.deposit(item);
     for (const item of this.noteMail.waiting(board)) this.deposit(item);
     for (const item of this.promptMail.waiting(board)) this.deposit(item);
-    for (const key of this.clusterKeys) this.peeks.again(key);
+    if (peekAgain) for (const key of this.clusterKeys) this.peeks.again(key);
     this.rerouteMail();
     this.peekShelf();
     this.emit();
@@ -4429,10 +4568,54 @@ export class Store {
     } else this.base.connect(chosen);
     this.mailbox?.want(true);
     if (this.mailbox?.ready) this.mailReady();
+    this.probePushInfo({ activeOpen: true });
   }
   async forget() {
+    await this.pushLoaded;
+    // Exit 4 (T-2097): disable connected Macs and clear relay push rows
+    // under the current browser credential BEFORE erasing identity.
+    const oldCredential = this.identity?.credential;
+    const oldName = this.identity?.name || "My browser";
+    const oldCrypto = this.crypto;
+    const oldBoard =
+      this.active?.pin.board ||
+      this.identity?.boards?.[0]?.pin.board ||
+      this.push.clearBoard ||
+      "0".repeat(32);
+    const hadPush =
+      this.push.enabled ||
+      this.push.pendingClearAll ||
+      this.push.pendingClears.length > 0 ||
+      !!this.push.subscriptionId ||
+      Object.keys(this.push.boards).length > 0;
+    ++this._pushEpoch;
+    this._pushSyncQueued = null;
+    if (hadPush) await this.gracefulDisableLiveMacs();
+    this.stopPushBgConns();
+    clearTimeout(this.calmTimer);
+    this.rejectAsks();
     this.cluster.stop(this.base);
     this.base.stop();
+    if (oldCredential && oldCrypto && !this.kept && this.online && (hadPush || this.pushRelayState !== "unsupported")) {
+      if (this.pushRelayState === "probing" || (hadPush && this.pushRelayState === "unknown")) {
+        await Promise.race([
+          this.probePushInfo({ activeOpen: false, skipSync: true }),
+          new Promise((resolve) => setTimeout(resolve, 1500)),
+        ]);
+      }
+      if (this.pushControl && (this.pushRelayState === "available" || this.pushRelayState === "clear_only")) {
+        await Promise.race([
+          this.pushControl.mutate(oldBoard, () => ({ kind: "push_clear_all" }), {
+            authOverride: { credential: oldCredential, crypto: oldCrypto, name: oldName },
+          }),
+          new Promise((resolve) => setTimeout(resolve, 2000)),
+        ]).catch(() => {});
+      }
+    }
+    this.pushControl?.stop();
+    this.unsubscribeBrowserPush();
+    this.closeNotifications();
+    this.resetPushState();
     this.peerLists.clear();
     this.pendingShelfPeers?.clear();
     this.pendingShelfHost?.clear();
@@ -4479,11 +4662,12 @@ export class Store {
     this.identity = { seed: crypto.seed(), boards: [] };
     crypto.free();
     this.base.identity = this.identity;
-    this.crypto?.free?.();
+    oldCrypto?.free?.();
     this.crypto = new this.Browser(this.identity.seed);
     if (this.mailbox) Object.assign(this.mailbox, { crypto: this.crypto, identity: this.identity });
+    if (this.pushControl) Object.assign(this.pushControl, { crypto: this.crypto, identity: this.identity });
     try {
-      await Promise.all([this.save(), this.storage.dropBoards()]);
+      await Promise.all([this.save(), this.storage.dropBoards(), this.storage.dropPush?.()]);
       this.status = "Browser forgotten. Pair again to connect.";
     } catch {
       this.status = "Could not forget the saved identity. Clear this site's browser storage.";
@@ -4696,7 +4880,7 @@ export class Store {
     if (merged || owed || (this.cluster.size > 1 && this.cluster.host(id)?.reply)) this.persistPeers(id);
     // A mailbox up before this read synced and peeked the paired computer
     // only: the others now too.
-    if (this.mailbox?.ready) this.mailReady();
+    if (this.mailbox?.ready) this.mailReady({ peekAgain: this.cluster.size > 1 });
     this.sync();
   }
   // A kept record whose read failed (T-1673) is read again on any word from
@@ -4859,6 +5043,8 @@ export class Store {
     if (!shelved) this.trimShelfPeerHosts(next.roster_at);
     this.joinPeers(chosen);
     this.persistPeers(id);
+    if (!shelved && this.push.enabled && this.pushRelayState === "available")
+      this.syncPush({ activeOpen: false });
   }
   // A board from every computer that answered: the board on screen.
   clusterBoard(key, reply, at = this.nextLiveAt(this.active?.pin.board)) {
@@ -4917,8 +5103,11 @@ export class Store {
   onPeerReady(key) {
     const h = this.cluster.host(key);
     if (!h) return;
+    h.conn._pushStatus = undefined;
+    this.macPushStates.delete(key);
     h.conn.request({ op: "snapshot" });
     this.receipts();
+    this.onHostPushConnected(key, h.conn);
   }
   onPeerState(key, state, message) {
     // A computer that revoked this browser is dropped from the board: the
@@ -4938,6 +5127,8 @@ export class Store {
   // it: what was on its way to the lost one is unknown until asked again.
   hostLost(key) {
     const h = this.cluster.host(key);
+    if (h?.conn) h.conn._pushStatus = undefined;
+    this.macPushStates.delete(key);
     // A proposal read that went there is answered by no one now.
     for (const [k, host] of [...this.proposalLoading]) if (host === key) this.proposalLoading.delete(k);
     this.cluster.lost(key);
@@ -4965,6 +5156,11 @@ export class Store {
     const id = this.active?.pin.board;
     const h = this.cluster.host(key);
     if (!id || !h || key === id) return;
+    this.rejectAsks(h.conn);
+    this.macPushStates.delete(key);
+    delete this.push.boards[key];
+    for (const ok of [...this.relayPushOk]) if (ok.startsWith(`${key}:`)) this.relayPushOk.delete(ok);
+    this.persistPush();
     this.peerLists.set(id, (this.peerLists.get(id) || []).filter((p) => p.pin?.board !== key && p.device !== h.device));
     this.cluster.drop(key, this.base);
     this.peeks.again(key);
@@ -5037,9 +5233,12 @@ export class Store {
     const id = this.active?.pin.board;
     this.shelves?.delete(key);
     if (key !== id) return this.forgetPeer(key);
+    this.macPushStates.delete(key);
+    for (const ok of [...this.relayPushOk]) if (ok.startsWith(`${key}:`)) this.relayPushOk.delete(ok);
     this.active.hostRevoked = true;
     this.persist();
     this.cluster.revoke(key, this.base);
+    this.rejectAsks(this.base);
     // Its loss is the board's like any computer's (`onBaseLost`).
     this.base.stop();
     this.dropRevokedMail();
@@ -5224,6 +5423,10 @@ export class Store {
       this.rejectAsks();
       this.cluster.stop(this.base);
       if (this.active) {
+        const revokedEntry = this.active;
+        const group = pairingsOf(this.identity.boards, revokedEntry, this.peersFor);
+        this.active.revoked = true;
+        if (group.every((b) => b.revoked)) this.cleanupBoardPushOnExit(revokedEntry, group, false);
         this.sessions.purge(this.active.pin.board);
         this.starts.purge(this.active.pin.board);
         this.lines.delete(this.active.pin.board);
@@ -5231,7 +5434,6 @@ export class Store {
         this.boards.delete(this.active.pin.board);
         this.forgetRemembered(this.active.pin.board);
         if (this.composer.board === this.active.pin.board) this.composer = emptyDraft(undefined);
-        this.active.revoked = true;
         revocationSaved = this.save();
       }
       this.board = this.entry = undefined;
@@ -5276,6 +5478,9 @@ export class Store {
     this.receipts();
     this.mailbox?.want(true);
     if (this.mailbox?.ready) this.mailReady();
+    if (this.base) this.base._pushStatus = undefined;
+    this.macPushStates.delete(chosen.pin.board);
+    this.onHostPushConnected(chosen.pin.board, this.base);
   }
   // A connection ended under what this page sent (T-2087). Words, starts and
   // answers have a receipt that is asked after; a card's edit and a key into
@@ -5305,6 +5510,9 @@ export class Store {
   onSwapped(key) {
     const only = this.cluster.size > 1 ? key : undefined;
     for (const [k, host] of [...this.proposalLoading]) if (!only || host === only) this.proposalLoading.delete(k);
+    const swappedConn = this.cluster.host(key)?.conn || this.base;
+    if (swappedConn) swappedConn._pushStatus = undefined;
+    if (key) this.macPushStates.delete(key);
     this.lostHandDrafts(only);
     this.rejectAsks(this.cluster.host(key)?.conn || this.base);
     this.edits.lost(only);
@@ -5316,6 +5524,8 @@ export class Store {
     if (this.live) this.keepCalm();
     this.gap ||= this.live;
     this.live = false;
+    for (const c of this.connections) if (c) c._pushStatus = undefined;
+    this.macPushStates.clear();
     // The next board is a baseline again (T-1598). Its cards and counts
     // already reflect any hands raised while disconnected.
     this.handCounts = undefined;
@@ -5384,7 +5594,8 @@ export class Store {
     if (context.startsWith("tell:")) return this.onTold(reply);
     if (reply.result === "awareness") {
       const originBoard = this.active?.pin.board;
-      showAlert(reply, this.visibleTicket(), (ticket) => this.navigateTicket(originBoard, ticket));
+      if (!this.macPushAcknowledged(key))
+        showAlert(reply, this.visibleTicket(), (ticket) => this.navigateTicket(originBoard, ticket));
       this.refresh();
       return;
     }
@@ -5683,7 +5894,7 @@ export class Store {
     const shown = !document.hidden && ticket && this.chatOnScreen(board, ticket.id) ? ticket.id : null;
     for (const rise of newHands(before, counts, shown)) {
       const t = this.board.tickets.find((x) => x.id === rise.ticket);
-      if (!t) continue;
+      if (!t || this.macPushAcknowledgedForTicket(t, board)) continue;
       showHandAlert({
         ticket: t.id,
         sibling: rise.sibling,
@@ -6367,6 +6578,1232 @@ export class Store {
     this.emit();
   }
 
+  // ---- Web Push notifications (T-2097) ---------------------------------------
+  resetPushState() {
+    ++this._pushEpoch;
+    this._pushSyncQueued = null;
+    this.push = {
+      enabled: false,
+      finishedTurns: false,
+      hideDetails: false,
+      subscriptionId: "",
+      vapidKeyId: "",
+      keyDigest: "",
+      boards: {},
+      pendingClears: [],
+      pendingClearAll: false,
+      clearBoard: "",
+    };
+    this.pushBusy = false;
+    this.pushNotice = "";
+    this.pushTestState = undefined;
+    this.macPushStates.clear();
+    this.macPushSyncing.clear();
+    this.relayPushOk.clear();
+    this.allPushPeersLoaded = false;
+  }
+  async restorePush() {
+    if (typeof this.storage?.readPush !== "function") return;
+    try {
+      const saved = await this.storage.readPush();
+      if (!saved || typeof saved !== "object") return;
+      this.push = {
+        enabled: saved.enabled === true,
+        finishedTurns: saved.finishedTurns === true,
+        hideDetails: saved.hideDetails === true,
+        subscriptionId: typeof saved.subscriptionId === "string" ? saved.subscriptionId : "",
+        vapidKeyId: typeof saved.vapidKeyId === "string" ? saved.vapidKeyId : "",
+        keyDigest: typeof saved.keyDigest === "string" ? saved.keyDigest : "",
+        boards: saved.boards && typeof saved.boards === "object" ? { ...saved.boards } : {},
+        pendingClears: Array.isArray(saved.pendingClears)
+          ? saved.pendingClears.filter((c) => typeof c?.group === "string" && c.group)
+          : [],
+        pendingClearAll: saved.pendingClearAll === true,
+        clearBoard: typeof saved.clearBoard === "string" ? saved.clearBoard : "",
+      };
+      this.emit();
+    } catch {
+      /* Continue with in-memory defaults when storage is unavailable. */
+    }
+  }
+  persistPush() {
+    if (typeof this.storage?.savePush !== "function") return Promise.resolve();
+    return this.storage.savePush(this.push).catch(() => {});
+  }
+  get browserSupportsPush() {
+    return (
+      typeof Notification !== "undefined" &&
+      typeof navigator !== "undefined" &&
+      !!navigator.serviceWorker &&
+      typeof PushManager !== "undefined"
+    );
+  }
+  get pushSupported() {
+    if (this.install.apple && !this.install.standalone) return false;
+    return this.pushRelayState === "available" && this.browserSupportsPush;
+  }
+  get pushEnabled() {
+    return !!this.push.enabled;
+  }
+  get pushFinishedTurns() {
+    return !!this.push.finishedTurns;
+  }
+  get pushHideDetails() {
+    return !!this.push.hideDetails;
+  }
+  logicalBoardPins(entry) {
+    if (!entry) return [];
+    const pairings = pairingsOf(this.identity?.boards || [], entry, this.peersFor);
+    const members = membersOf(this.identity?.boards || [], entry, this.peersFor);
+    const pins = new Set();
+    for (const b of pairings) if (b?.pin?.board) pins.add(b.pin.board);
+    for (const m of members) if (m?.pin?.board) pins.add(m.pin.board);
+    return [...pins];
+  }
+  logicalBoardMembers(entry) {
+    if (!entry || entry.revoked) return [];
+    return membersOf(this.identity?.boards || [], entry, this.peersFor).filter((m) => {
+      if (!m?.pin?.board || !m?.pin?.grant) return false;
+      if (m.key === entry.pin.board && entry.hostRevoked) return false;
+      const pairing = this.identity?.boards?.find((b) => b.pin.board === m.key);
+      if (pairing?.revoked || pairing?.hostRevoked) return false;
+      return !this.peerRevoked({ pin: m.pin, device: m.device }, entry.pin.board);
+    });
+  }
+  ensureLogicalBoardPush(entry) {
+    const pins = this.logicalBoardPins(entry);
+    if (!pins.length) return undefined;
+    let group = "";
+    let explicitOff = false;
+    let explicitOn = false;
+    let acked;
+    for (const k of pins) {
+      const rec = this.push.boards[k];
+      if (!group && typeof rec?.group === "string" && /^[0-9a-f]{32}$/.test(rec.group)) group = rec.group;
+      if (rec?.enabled === false) explicitOff = true;
+      if (rec?.enabled === true) explicitOn = true;
+      if (!acked && rec?.acked) acked = rec.acked;
+    }
+    if (!group) group = randomObjectId();
+    const enabled = explicitOn ? true : !explicitOff;
+    let dirty = false;
+    for (const k of pins) {
+      const prev = this.push.boards[k];
+      const ownAck = prev?.acked;
+      if (prev?.group && prev.group !== group && (!this.push.enabled || !enabled))
+        this.queueGroupClear(prev.group, k);
+      if (!prev || prev.group !== group || prev.enabled !== enabled) {
+        this.push.boards[k] = { group, enabled, ...(ownAck ? { acked: ownAck } : {}) };
+        dirty = true;
+      }
+    }
+    if (dirty) this.persistPush();
+    return { group, enabled, pins };
+  }
+  boardHasConfiguredPush(pairings) {
+    for (const b of pairings || []) {
+      const k = b?.pin?.board;
+      if (k && this.push.boards[k]) return true;
+      for (const p of this.peersFor(b)) if (p?.pin?.board && this.push.boards[p.pin.board]) return true;
+    }
+    return this.push.enabled;
+  }
+  boardPushEnabled(boardId) {
+    const entry = this.resolveBoardEntrySync(boardId) || this.identity?.boards?.find((b) => b.pin.board === boardId);
+    if (!entry || entry.revoked) return false;
+    const pins = this.logicalBoardPins(entry);
+    if (!pins.length) return false;
+    let explicitOff = false;
+    let explicitOn = false;
+    for (const k of pins) {
+      const rec = this.push.boards[k];
+      if (rec?.enabled === false) explicitOff = true;
+      if (rec?.enabled === true) explicitOn = true;
+    }
+    return explicitOn ? true : !explicitOff;
+  }
+  ackMatchesCurrent(acked) {
+    return (
+      !!acked &&
+      !!this.push.subscriptionId &&
+      acked.sub === this.push.subscriptionId &&
+      acked.hide === this.push.hideDetails &&
+      acked.finished === this.push.finishedTurns
+    );
+  }
+  macPushAcknowledged(hostKey = this.active?.pin.board) {
+    if (!this.push.enabled || !hostKey || !this.boardPushEnabled(hostKey)) return false;
+    const live = this.macPushStates.get(hostKey);
+    if (live) {
+      return (
+        live.available === true &&
+        live.status === "on" &&
+        !!this.push.subscriptionId &&
+        live.subscription_id === this.push.subscriptionId &&
+        !!live.hide_details === this.push.hideDetails &&
+        !!live.finished_turns === this.push.finishedTurns
+      );
+    }
+    return this.ackMatchesCurrent(this.push.boards[hostKey]?.acked);
+  }
+  macPushAcknowledgedForTicket(ticket, fallbackBoard) {
+    const host = this.keyOf(this.via(ticket?.id)) || fallbackBoard || this.active?.pin.board;
+    return this.macPushAcknowledged(host);
+  }
+  boardPushStatusWords(entry) {
+    if (!this.push.enabled || !this.boardPushEnabled(entry?.pin?.board)) return "Off";
+    const members = this.logicalBoardMembers(entry);
+    const active = this.showsBoard(entry);
+    let anyAcked = false;
+    let anyRenewing = false;
+    let allLiveOldMac = active && this.live && members.length > 0;
+    for (const m of members) {
+      const liveConn = active
+        ? m.key === this.active?.pin.board
+          ? this.base
+          : this.cluster.host(m.key)?.conn
+        : undefined;
+      if (liveConn?.online) {
+        if (liveConn.features?.includes("web_push_v1")) allLiveOldMac = false;
+      } else {
+        allLiveOldMac = false;
+      }
+      const st = this.macPushStates.get(m.key);
+      if (st && (st.status === "needs_resubscribe" || st.status === "gone")) anyRenewing = true;
+      if (this.macPushAcknowledged(m.key)) anyAcked = true;
+    }
+    if (anyAcked) return "On";
+    if (anyRenewing) return "Renewing…";
+    if (allLiveOldMac) return "Update mesimon on your Mac";
+    return "Waiting for your Mac";
+  }
+  get canSendPushTest() {
+    if (!this.pushSupported || !this.push.enabled || this.pushBusy || !this.active) return false;
+    if (!this.boardPushEnabled(this.active.pin.board)) return false;
+    if (this.pushTestState?.pending) return false;
+    return this.connections.some(
+      (c) =>
+        c?.online &&
+        c.features?.includes("web_push_v1") &&
+        this.macPushAcknowledged(this.keyOf(c)),
+    );
+  }
+  get pushTestPending() {
+    return !!this.pushTestState?.pending;
+  }
+  get pushTestNote() {
+    if (!this.push.enabled) return "";
+    if (this.pushTestState?.board === this.active?.pin.board && this.pushTestState?.note)
+      return this.pushTestState.note;
+    if (this.active && !this.boardPushEnabled(this.active.pin.board))
+      return "Turn on this board above to send a test";
+    if (!this.canSendPushTest) return "Available once your Mac is connected and ready";
+    return "";
+  }
+  async serviceWorkerRegistration() {
+    const sw = typeof navigator !== "undefined" ? navigator.serviceWorker : undefined;
+    if (!sw) return undefined;
+    try {
+      const existing = await sw.getRegistration?.("./");
+      if (existing) return existing;
+      const rootReg = await sw.getRegistration?.();
+      if (rootReg) return rootReg;
+      if (sw.register) return await sw.register("./sw.js");
+    } catch {
+      return undefined;
+    }
+    return undefined;
+  }
+  async getPushSubscription() {
+    const reg = await this.serviceWorkerRegistration();
+    return reg?.pushManager?.getSubscription?.().catch(() => null) ?? null;
+  }
+  unsubscribeBrowserPush() {
+    return this.getPushSubscription()
+      .then((sub) => sub?.unsubscribe?.())
+      .catch(() => {});
+  }
+  closeNotifications(filterBoards = undefined) {
+    return this.serviceWorkerRegistration()
+      .then((reg) => reg?.getNotifications?.())
+      .then((list) => {
+        if (!Array.isArray(list)) return;
+        for (const n of list) {
+          if (!filterBoards) {
+            n?.close?.();
+            continue;
+          }
+          const nav = n?.data?.navigate || n?.navigate || "";
+          try {
+            const hash = new URL(nav, location.origin).hash.slice(1);
+            const b = new URLSearchParams(hash).get("board");
+            if (!b || filterBoards.has(b)) n?.close?.();
+          } catch {
+            /* Ignore malformed notification URLs. */
+          }
+        }
+      })
+      .catch(() => {});
+  }
+  allBoardPeersKnown() {
+    if (this.allPushPeersLoaded) return true;
+    return (this.identity?.boards || []).every(
+      (b) => b.revoked || this.peersKnown(b.pin?.board) || this.peerLists.has(b.pin?.board),
+    );
+  }
+  clearSettledNotifications() {
+    if (!this.live || !this.board || !this.pageVisible()) return;
+    const activePins = new Set(this.logicalBoardPins(this.active));
+    const peersReady = this.allBoardPeersKnown();
+    const knownPins = new Set();
+    for (const b of this.identity?.boards || []) {
+      if (!b.revoked) for (const k of this.logicalBoardPins(b)) knownPins.add(k);
+    }
+    const visibleId = this.visibleTicket();
+    const anyNeeds = this.board.tickets.some(needsYou);
+    this.serviceWorkerRegistration()
+      .then((reg) => reg?.getNotifications?.())
+      .then((list) => {
+        if (!Array.isArray(list) || !list.length) return;
+        for (const n of list) {
+          const nav = n?.data?.navigate || n?.navigate || "";
+          let boardId = null, ticketId = null;
+          try {
+            const params = new URLSearchParams(new URL(nav, location.origin).hash.slice(1));
+            boardId = params.get("board");
+            ticketId = params.get("ticket");
+          } catch {
+            continue;
+          }
+          if (!boardId) {
+            n?.close?.();
+            continue;
+          }
+          if (!knownPins.has(boardId)) {
+            if (peersReady) n?.close?.();
+            continue;
+          }
+          if (!activePins.has(boardId)) continue;
+          if (!ticketId || ticketId === visibleId) {
+            n?.close?.();
+            continue;
+          }
+          const body = typeof n?.body === "string" ? n.body : "";
+          if (/\btickets need you$/.test(body) || body === "Your board needs you") {
+            if (!anyNeeds) n?.close?.();
+            continue;
+          }
+          const card = this.board.tickets.find((t) => t.id === ticketId);
+          if (["Turn finished", "A turn finished"].includes(body) || /\btickets finished a turn$/.test(body)) {
+            if (!card || card.agent?.state === "working") n?.close?.();
+            continue;
+          }
+          if (!card || !needsYou(card)) n?.close?.();
+        }
+      })
+      .catch(() => {});
+  }
+  // Always read no-store GET /push-info first (T-2097). Never trust PushState
+  // or request push permission when /push-info is missing/disabled/unsupported.
+  probePushInfo({ activeOpen = false, skipSync = false } = {}) {
+    if (this.kept) return Promise.resolve();
+    if (typeof fetch !== "function") {
+      this.pushRelayState = "unsupported";
+      this.pushInfo = undefined;
+      return Promise.resolve();
+    }
+    const ask = new AbortController();
+    this.pushInfoAsk?.abort();
+    this.pushInfoAsk = ask;
+    const timer = setTimeout(() => ask.abort(), 10000);
+    return fetch("./push-info", { cache: "no-store", signal: ask.signal })
+      .then(async (res) => {
+        await this.pushLoaded;
+        if (this.pushInfoAsk !== ask) return;
+        if (!res.ok) {
+          if (res.status >= 500) {
+            if (this.pushRelayState === "probing") this.pushRelayState = "unknown";
+          } else {
+            this.pushRelayState = "unsupported";
+            this.pushInfo = undefined;
+            this.pushControl?.stop();
+          }
+          this.emit();
+          return;
+        }
+        const raw = await res.json().catch(() => null);
+        if (this.pushInfoAsk !== ask) return;
+        const parsed = parsePushInfo(raw);
+        this.pushRelayState = parsed.state;
+        this.pushInfo = parsed.state === "available" ? parsed : undefined;
+        if (parsed.state === "unsupported") this.pushControl?.stop();
+        this.emit();
+        if (!skipSync) {
+          if (parsed.state === "clear_only") await this.replayPendingClears();
+          else if (parsed.state === "available") await this.syncPush({ activeOpen });
+        }
+      })
+      .catch(() => {
+        if (this.pushInfoAsk !== ask) return;
+        if (this.pushRelayState === "probing") {
+          this.pushRelayState = "unknown";
+          this.emit();
+        }
+      })
+      .finally(() => {
+        clearTimeout(timer);
+        if (this.pushInfoAsk === ask) this.pushInfoAsk = undefined;
+      });
+  }
+  queueGroupClear(group, board) {
+    if (!group) return;
+    if (!this.push.pendingClears.some((c) => c.group === group))
+      this.push.pendingClears.push({ group, board: board || this.active?.pin.board || "0".repeat(32) });
+  }
+  cleanupBoardPushOnExit(entry, pairings, sendLiveDisable) {
+    ++this._pushEpoch;
+    const pins = new Set();
+    for (const b of pairings) {
+      if (b?.pin?.board) pins.add(b.pin.board);
+      for (const p of this.peersFor(b)) if (p?.pin?.board) pins.add(p.pin.board);
+    }
+    let group = "";
+    for (const k of pins) {
+      if (!group && this.push.boards[k]?.group) group = this.push.boards[k].group;
+    }
+    if (group) {
+      for (const [k, rec] of Object.entries(this.push.boards)) {
+        if (rec?.group === group) pins.add(k);
+      }
+    }
+    for (const k of pins) {
+      delete this.push.boards[k];
+      this.macPushStates.delete(k);
+      const bg = this.pushBgConns.get(k);
+      if (bg) {
+        this.pushBgConns.delete(k);
+        this.rejectAsks(bg);
+        bg.stop();
+      }
+      for (const ok of [...this.relayPushOk]) if (ok.startsWith(`${k}:`)) this.relayPushOk.delete(ok);
+    }
+    if (sendLiveDisable) this.sendDisableToLiveMacs();
+    this.closeNotifications(pins);
+    if (group) {
+      this.queueGroupClear(group, entry?.pin?.board);
+      this.persistPush();
+      this.replayPendingClears();
+    } else {
+      this.persistPush();
+    }
+  }
+  async gracefulDisableLiveMacs() {
+    const conns = (this.cluster?.lead ? this.connections : [this.base].filter(Boolean)).filter(
+      (c) => c?.online && c.features?.includes("web_push_v1"),
+    );
+    if (!conns.length) return;
+    await Promise.race([
+      Promise.all(
+        conns.map((c) =>
+          this.macPushMutate(this.keyOf(c), c, (status) => {
+            if (status.status === "off" && !status.subscription_id) return null;
+            return {
+              body: { op: "push_disable", expected_revision: status.revision },
+              operation: crypto.randomUUID(),
+            };
+          }),
+        ),
+      ),
+      new Promise((resolve) => setTimeout(resolve, 1200)),
+    ]).catch(() => {});
+  }
+  sendDisableToLiveMacs() {
+    for (const c of this.cluster?.lead ? this.connections : [this.base].filter(Boolean)) {
+      if (!c?.online || !c.features?.includes("web_push_v1")) continue;
+      const rev = c._pushStatus?.revision ?? this.macPushStates.get(this.keyOf(c))?.revision ?? 0;
+      c.request({ op: "push_disable", expected_revision: rev }, undefined, crypto.randomUUID());
+    }
+  }
+  stopPushBgConns() {
+    for (const conn of this.pushBgConns.values()) {
+      this.rejectAsks(conn);
+      conn.stop();
+    }
+    this.pushBgConns.clear();
+  }
+  defaultPushBoardId() {
+    return (
+      this.active?.pin.board ||
+      this.identity?.boards?.find((b) => !b.revoked)?.pin.board ||
+      this.identity?.boards?.[0]?.pin.board ||
+      this.push.clearBoard ||
+      "0".repeat(32)
+    );
+  }
+  async replayPendingClears() {
+    await this.pushLoaded;
+    if (this.kept || !this.online || !this.identity?.credential || !this.pushControl) return;
+    if (this.pushRelayState !== "available" && this.pushRelayState !== "clear_only") return;
+    if (this.push.pendingClearAll) {
+      const board = this.defaultPushBoardId();
+      try {
+        const { result } = await this.pushControl.mutate(board, () => ({ kind: "push_clear_all" }));
+        if (result?.outcome === "ok") {
+          this.push.pendingClearAll = false;
+          this.push.pendingClears = [];
+          if (!this.push.enabled) {
+            this.push.subscriptionId = "";
+            this.push.vapidKeyId = "";
+            this.push.keyDigest = "";
+          }
+          await this.persistPush();
+        }
+      } catch {
+        return;
+      }
+    }
+    for (const item of [...this.push.pendingClears]) {
+      const board = item.board || this.defaultPushBoardId();
+      try {
+        const { result } = await this.pushControl.mutate(board, () => ({
+          kind: "push_clear",
+          group: item.group,
+        }));
+        if (result?.outcome === "ok") {
+          this.push.pendingClears = this.push.pendingClears.filter((c) => c.group !== item.group);
+          await this.persistPush();
+        }
+      } catch {
+        return;
+      }
+    }
+  }
+  async loadStoredPeersForPush() {
+    if (typeof this.storage?.readPeers !== "function") {
+      this.allPushPeersLoaded = true;
+      return;
+    }
+    for (const b of this.identity?.boards || []) {
+      const id = b.pin?.board;
+      if (!id || b.revoked || this.peersKnown(id) || this.peerLists.has(id)) continue;
+      try {
+        const saved = await Promise.race([
+          this.storage.readPeers(id),
+          new Promise((resolve) => setTimeout(resolve, 1500)),
+        ]);
+        if (Array.isArray(saved?.peers) && !this.peerLists.has(id)) {
+          for (const rev of Array.isArray(saved.revoked) ? saved.revoked : [])
+            if (typeof rev === "string") this.revokedOf(id).add(rev);
+          this.peerLists.set(
+            id,
+            saved.peers.filter((p) => !this.peerRevoked(p, id)),
+          );
+        }
+      } catch {
+        /* Ignore unreadable stored peer records. */
+      }
+    }
+    this.allPushPeersLoaded = true;
+  }
+  async ensureActiveSubscription({ forceReplace = false, brokenSubId = "" } = {}) {
+    if (this.pushRelayState !== "available" || !this.pushInfo || !this.browserSupportsPush)
+      return undefined;
+    if (typeof Notification === "undefined" || Notification.permission !== "granted")
+      return undefined;
+    if (forceReplace && brokenSubId && this.push.subscriptionId && this.push.subscriptionId !== brokenSubId) {
+      forceReplace = false;
+    }
+    const reg = await this.serviceWorkerRegistration();
+    if (!reg?.pushManager) return undefined;
+    let sub = await reg.pushManager.getSubscription().catch(() => null);
+    let keys = sub ? extractSubscriptionKeys(sub) : undefined;
+    const vapidChanged = !!this.push.vapidKeyId && this.push.vapidKeyId !== this.pushInfo.vapidKeyId;
+    if (forceReplace || vapidChanged || (sub && !keys)) {
+      if (sub) await sub.unsubscribe().catch(() => {});
+      sub = null;
+      keys = undefined;
+    }
+    let replaced = false;
+    if (!sub) {
+      sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: this.pushInfo.applicationServerKey,
+      });
+      keys = extractSubscriptionKeys(sub);
+      if (!keys) throw new Error("invalid subscription keys");
+      replaced = true;
+    }
+    const digest = await subscriptionDigest(keys.p256dh, keys.auth);
+    if (
+      replaced ||
+      !this.push.subscriptionId ||
+      !/^[0-9a-f]{32}$/.test(this.push.subscriptionId) ||
+      (this.push.keyDigest && this.push.keyDigest !== digest)
+    ) {
+      this.push.subscriptionId = randomObjectId();
+      this.relayPushOk.clear();
+      for (const rec of Object.values(this.push.boards)) if (rec) delete rec.acked;
+    }
+    this.push.vapidKeyId = this.pushInfo.vapidKeyId;
+    this.push.keyDigest = digest;
+    await this.persistPush();
+    return {
+      subscriptionId: this.push.subscriptionId,
+      vapidKeyId: this.pushInfo.vapidKeyId,
+      ...keys,
+    };
+  }
+  async setNotifyPhone(on) {
+    await this.pushLoaded;
+    if (this.pushBusy) return;
+    this.pushNotice = "";
+    ++this._pushEpoch;
+    if (!on) {
+      this._pushSyncQueued = null;
+      this.pushBusy = true;
+      this.push.enabled = false;
+      this.push.clearBoard = this.defaultPushBoardId();
+      this.push.pendingClearAll = true;
+      this.push.pendingClears = [];
+      for (const rec of Object.values(this.push.boards)) if (rec) delete rec.acked;
+      this.relayPushOk.clear();
+      this.pushTestState = undefined;
+      await this.persistPush();
+      this.emit();
+      try {
+        await Promise.all([
+          this.disableAllMacs(),
+          this.replayPendingClears(),
+          this.unsubscribeBrowserPush(),
+          this.closeNotifications(),
+        ]);
+      } finally {
+        this.pushBusy = false;
+        this.emit();
+      }
+      return;
+    }
+    if (!this.pushSupported || !this.pushInfo) {
+      this.pushNotice = "Not available on this relay";
+      this.emit();
+      return;
+    }
+    this.pushBusy = true;
+    this.emit();
+    try {
+      let perm = Notification.permission;
+      if (perm === "default") perm = await Notification.requestPermission();
+      if (perm !== "granted") {
+        this.pushNotice =
+          perm === "denied"
+            ? "Blocked in browser or phone settings"
+            : "Notification permission wasn’t granted";
+        return;
+      }
+      this.push.pendingClearAll = false;
+      const material = await this.ensureActiveSubscription({
+        forceReplace: !this.push.subscriptionId,
+      });
+      if (!material) {
+        this.pushNotice = "Could not create a push subscription in this browser";
+        return;
+      }
+      this.push.enabled = true;
+      ++this._pushEpoch;
+      for (const row of this.boardRows) if (!row.revoked) this.ensureLogicalBoardPush(row);
+      await this.persistPush();
+      this.emit();
+      await this.syncPush({ activeOpen: true });
+    } catch {
+      this.pushNotice = "Could not turn on phone notifications. Try again.";
+    } finally {
+      this.pushBusy = false;
+      this.emit();
+    }
+  }
+  async setBoardPush(boardId, on) {
+    await this.pushLoaded;
+    const row = this.resolveBoardEntrySync(boardId) || this.identity?.boards?.find((b) => b.pin.board === boardId);
+    if (!row || row.revoked) return;
+    const info = this.ensureLogicalBoardPush(row);
+    if (!info) return;
+    ++this._pushEpoch;
+    for (const k of info.pins) {
+      this.push.boards[k] = {
+        group: info.group,
+        enabled: !!on,
+        ...(on && this.push.boards[k]?.acked ? { acked: this.push.boards[k].acked } : {}),
+      };
+    }
+    if (on) {
+      this.push.pendingClears = this.push.pendingClears.filter((c) => c.group !== info.group);
+      await this.persistPush();
+      this.emit();
+      await this.syncPush({ activeOpen: true });
+      return;
+    }
+    if (this.pushTestState?.board === row.pin.board) this.pushTestState = undefined;
+    for (const k of info.pins) {
+      for (const ok of [...this.relayPushOk]) if (ok.startsWith(`${k}:`)) this.relayPushOk.delete(ok);
+    }
+    this.queueGroupClear(info.group, row.pin.board);
+    await this.persistPush();
+    this.closeNotifications(new Set(info.pins));
+    this.emit();
+    await Promise.all([this.disableBoardMacs(row), this.replayPendingClears()]);
+    this.emit();
+  }
+  async setPushFinishedTurns(on) {
+    await this.pushLoaded;
+    const next = !!on;
+    if (this.push.finishedTurns === next) return;
+    ++this._pushEpoch;
+    this.push.finishedTurns = next;
+    this.pushTestState = undefined;
+    await this.persistPush();
+    this.emit();
+    if (this.push.enabled) await this.syncPush({ activeOpen: true });
+  }
+  async setPushHideDetails(on) {
+    await this.pushLoaded;
+    const next = !!on;
+    if (this.push.hideDetails === next) return;
+    ++this._pushEpoch;
+    this.push.hideDetails = next;
+    this.pushTestState = undefined;
+    await this.persistPush();
+    this.emit();
+    if (this.push.enabled) await this.syncPush({ activeOpen: true });
+  }
+  requestMacPush(conn, body, operation) {
+    return new Promise((resolve) => {
+      if (!conn?.online || !conn.features?.includes("web_push_v1")) return resolve(undefined);
+      let settled = false;
+      let timer;
+      const item = {
+        conn,
+        reject: () => finish(undefined),
+      };
+      const finish = (value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        this.askings.delete(item);
+        resolve(value);
+      };
+      this.askings.add(item);
+      timer = setTimeout(() => finish(undefined), 12000);
+      const id = conn.request(body, (reply) => finish(reply), operation);
+      if (id === undefined) finish(undefined);
+    });
+  }
+  async readMacPushStatus(key, conn) {
+    if (!conn?.online || !conn.features?.includes("web_push_v1")) return undefined;
+    const reply = await this.requestMacPush(conn, { op: "push_status" });
+    if (reply?.result === "push_status") {
+      conn._pushStatus = reply;
+      this.macPushStates.set(key, reply);
+      this.observePushTestOutcome(key, reply);
+      return reply;
+    }
+    return undefined;
+  }
+  async macPushMutate(key, conn, buildOp) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const status = await this.readMacPushStatus(key, conn);
+      if (!status) return undefined;
+      const spec = buildOp(status);
+      if (!spec) return status;
+      const reply = await this.requestMacPush(conn, spec.body, spec.operation);
+      if (!reply) return undefined;
+      if (reply.result === "push_status") {
+        conn._pushStatus = reply;
+        this.macPushStates.set(key, reply);
+        this.observePushTestOutcome(key, reply);
+        return reply;
+      }
+      if (reply.result === "rejected" && reply.message === "stale") {
+        conn._pushStatus = undefined;
+        continue;
+      }
+      return reply;
+    }
+    return undefined;
+  }
+  onHostPushConnected(key, conn) {
+    if (this.kept || !conn?.online || !conn.features?.includes("web_push_v1")) return;
+    if (this.pushRelayState === "available" && this.push.enabled && this.boardPushEnabled(key)) {
+      this.syncPush({ activeOpen: false });
+    } else {
+      this.syncMacPushDisableIfNeeded(key, conn);
+    }
+  }
+  async syncMacPushDisableIfNeeded(key, conn) {
+    if (!conn?.online || !conn.features?.includes("web_push_v1")) return;
+    if (this.push.enabled && this.boardPushEnabled(key)) return;
+    await this.macPushMutate(key, conn, (status) => {
+      if (status.status === "off" && !status.subscription_id) return null;
+      return {
+        body: { op: "push_disable", expected_revision: status.revision },
+        operation: crypto.randomUUID(),
+      };
+    });
+    if (this.push.boards[key]?.acked) {
+      delete this.push.boards[key].acked;
+      await this.persistPush();
+    }
+    this.emit();
+  }
+  async disableBoardMacs(row) {
+    const members = this.logicalBoardMembers(row);
+    const active = this.showsBoard(row);
+    await Promise.all(
+      members.map((m) => {
+        if (active) {
+          const conn = m.key === this.active?.pin.board ? this.base : this.cluster.host(m.key)?.conn;
+          return this.syncMacPushDisableIfNeeded(m.key, conn);
+        }
+        return this.runOneShotMacSync(m, row.title, "disable");
+      }),
+    );
+  }
+  async disableAllMacs() {
+    const rows = this.boardRows.filter((r) => !r.revoked);
+    await Promise.all(rows.map((r) => this.disableBoardMacs(r)));
+  }
+  runOneShotMacSync(member, title, mode, material) {
+    if (this.kept || !this.online || !member?.pin?.board || !this.identity?.credential)
+      return Promise.resolve();
+    const key = member.pin.board;
+    const prev = this.pushBgConns.get(key);
+    if (prev) {
+      this.pushBgConns.delete(key);
+      this.rejectAsks(prev);
+      prev.stop();
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (this.pushBgConns.get(key) === conn) this.pushBgConns.delete(key);
+        this.rejectAsks(conn);
+        conn.stop();
+        resolve();
+      };
+      const conn = new Connection({
+        Browser: this.Browser,
+        identity: this.identity,
+        save: () => this.save(),
+        onState: (state) => {
+          if (state === "revoked") {
+            const entry = this.identity?.boards?.find((b) => b.pin.board === key);
+            if (entry && !entry.revoked) {
+              entry.revoked = true;
+              this.persist();
+              const group = pairingsOf(this.identity.boards, entry, this.peersFor);
+              if (group.every((b) => b.revoked)) this.cleanupBoardPushOnExit(entry, group, false);
+            }
+            done();
+          } else if (state === "reconnecting" || state === "unpaired") {
+            done();
+          }
+        },
+        onReady: async () => {
+          try {
+            if (!conn.features?.includes("web_push_v1")) return done();
+            if (mode === "disable") {
+              await this.syncMacPushDisableIfNeeded(key, conn);
+            } else if (material) {
+              await this.configureMacConnection(key, conn, material, {
+                allowResubscribe: false,
+                epoch: this._pushEpoch,
+              });
+            }
+          } finally {
+            done();
+          }
+        },
+        onReply: (reply, original) => {
+          if (typeof original?.context === "function") original.context(reply);
+        },
+        onLost: () => {
+          if (settled || !conn.line) return;
+          done();
+        },
+      });
+      const timer = setTimeout(done, 8000);
+      this.pushBgConns.set(key, conn);
+      conn.connect({ pin: member.pin, title: title || "Paired board" });
+    });
+  }
+  async configureMacConnection(key, conn, material, { allowResubscribe = true, epoch = this._pushEpoch } = {}) {
+    if (!conn?.online || !conn.features?.includes("web_push_v1")) return "offline";
+    if (this._pushEpoch !== epoch || !this.push.enabled || !this.boardPushEnabled(key)) return "aborted";
+    const wantHide = this.push.hideDetails;
+    const wantFinished = this.push.finishedTurns;
+    const run = (async () => {
+      const reply = await this.macPushMutate(key, conn, (status) => {
+        if (this._pushEpoch !== epoch || !this.push.enabled || !this.boardPushEnabled(key)) return null;
+        if (
+          status.subscription_id === material.subscriptionId &&
+          (status.status === "needs_resubscribe" || status.status === "gone")
+        ) {
+          return null;
+        }
+        if (!status.available) return null;
+        return {
+          body: {
+            op: "push_configure",
+            expected_revision: status.revision,
+            subscription_id: material.subscriptionId,
+            p256dh: material.p256dh,
+            auth: material.auth,
+            hide_details: wantHide,
+            finished_turns: wantFinished,
+          },
+          operation: crypto.randomUUID(),
+        };
+      });
+      if (!reply || this._pushEpoch !== epoch) return "offline";
+      if (
+        reply.result === "push_status" &&
+        reply.subscription_id === material.subscriptionId &&
+        (reply.status === "needs_resubscribe" || reply.status === "gone")
+      ) {
+        return allowResubscribe ? "resubscribe" : "waiting";
+      }
+      if (
+        reply.result === "rejected" &&
+        reply.message === "replacement requires a new subscription id"
+      ) {
+        return allowResubscribe ? "resubscribe" : "waiting";
+      }
+      if (
+        reply.result === "push_status" &&
+        reply.available === true &&
+        reply.status === "on" &&
+        reply.subscription_id === material.subscriptionId
+      ) {
+        if (this.push.boards[key]) {
+          this.push.boards[key].acked = {
+            sub: reply.subscription_id,
+            hide: !!reply.hide_details,
+            finished: !!reply.finished_turns,
+          };
+          await this.persistPush();
+        }
+        this.emit();
+        return "on";
+      }
+      this.emit();
+      return "waiting";
+    })().finally(() => {
+      if (this.macPushSyncing.get(key) === run) this.macPushSyncing.delete(key);
+    });
+    this.macPushSyncing.set(key, run);
+    return run;
+  }
+  async registerBoardMemberAtRelay(member, group, material, { forceRefresh = false } = {}) {
+    const key = member.pin.board;
+    const stamp = `${key}:${member.pin.grant}:${group}:${material.subscriptionId}:${material.vapidKeyId}`;
+    if (!forceRefresh && this.relayPushOk.has(stamp)) return "ok";
+    const { state, result, skipped } = await this.pushControl.mutate(key, (pushState) => {
+      if (
+        pushState.subscription_id === material.subscriptionId &&
+        (pushState.status === "needs_resubscribe" || pushState.status === "gone")
+      ) {
+        return null;
+      }
+      return {
+        kind: "push_set",
+        board: member.pin.board,
+        grant: member.pin.grant,
+        endpoint: material.endpoint,
+        vapid_key_id: material.vapidKeyId,
+        subscription_id: material.subscriptionId,
+        group,
+      };
+    });
+    if (
+      skipped ||
+      result?.outcome === "needs_resubscribe" ||
+      result?.outcome === "gone" ||
+      (state &&
+        state.subscription_id === material.subscriptionId &&
+        (state.status === "needs_resubscribe" || state.status === "gone"))
+    ) {
+      return "resubscribe";
+    }
+    if (result?.outcome === "ok") {
+      this.relayPushOk.add(stamp);
+      return "ok";
+    }
+    return result?.outcome || "failed";
+  }
+  // Register with the relay (PushSet) FIRST, then configure each Mac over its
+  // sealed connection. Serialized so concurrent switch toggles never race or
+  // resurrect an opt-out, and active opens force PushSet to refresh the 60-day window.
+  syncPush({ activeOpen = false, _resubscribed = false } = {}) {
+    if (this.kept || !this.online || this.pushRelayState !== "available") return Promise.resolve();
+    if (this._pushSyncActive) {
+      this._pushSyncQueued = {
+        activeOpen: !!(this._pushSyncQueued?.activeOpen || activeOpen),
+        _resubscribed: !!(this._pushSyncQueued?._resubscribed && _resubscribed),
+      };
+      return this._pushSync || Promise.resolve();
+    }
+    this._pushSyncActive = true;
+    const currentSync = (async () => {
+      try {
+        let next = { activeOpen, _resubscribed };
+        while (next) {
+          try {
+            await this._runSyncPushPass(next);
+          } catch {}
+          next = this._pushSyncQueued;
+          this._pushSyncQueued = null;
+        }
+      } finally {
+        this._pushSyncActive = false;
+        if (this._pushSync === currentSync) this._pushSync = null;
+      }
+    })();
+    this._pushSync = currentSync;
+    return currentSync;
+  }
+  async _runSyncPushPass({ activeOpen = false, _resubscribed = false } = {}) {
+    await this.pushLoaded;
+    if (this.kept || !this.online || this.pushRelayState !== "available") return;
+    const epoch = this._pushEpoch;
+    const aborted = () => this._pushEpoch !== epoch || this.kept || !this.online;
+
+    await this.replayPendingClears();
+    if (aborted()) return;
+    if (!this.push.enabled) {
+      for (const c of this.connections) {
+        if (c?.online) await this.syncMacPushDisableIfNeeded(this.keyOf(c), c);
+      }
+      return;
+    }
+    if (typeof Notification === "undefined" || Notification.permission !== "granted") {
+      // Exit 6: permission revoked externally in OS/browser settings.
+      ++this._pushEpoch;
+      this.push.enabled = false;
+      this.push.clearBoard = this.defaultPushBoardId();
+      this.push.pendingClearAll = true;
+      for (const rec of Object.values(this.push.boards)) if (rec) delete rec.acked;
+      this.relayPushOk.clear();
+      this.pushNotice =
+        typeof Notification !== "undefined" && Notification.permission === "denied"
+          ? "Blocked in browser or phone settings"
+          : "";
+      await this.persistPush();
+      this.emit();
+      await Promise.all([this.disableAllMacs(), this.replayPendingClears()]);
+      return;
+    }
+    await this.loadStoredPeersForPush();
+    if (aborted() || !this.push.enabled) return;
+    let material;
+    try {
+      material = await this.ensureActiveSubscription();
+    } catch {
+      this.pushNotice = "Tap Notify this phone again to renew notifications";
+      this.emit();
+      return;
+    }
+    if (!material || aborted() || !this.push.enabled) return;
+
+    let needsResubscribe = false;
+    const rows = this.boardRows.filter((r) => !r.revoked);
+    for (const row of rows) {
+      if (aborted() || !this.push.enabled) return;
+      const info = this.ensureLogicalBoardPush(row);
+      if (!info) continue;
+      const active = this.showsBoard(row);
+      if (!info.enabled) {
+        if (active) {
+          for (const c of this.connections) {
+            if (c?.online) await this.syncMacPushDisableIfNeeded(this.keyOf(c), c);
+          }
+        }
+        continue;
+      }
+      const members = this.logicalBoardMembers(row);
+      for (const m of members) {
+        if (aborted() || !this.push.enabled || !this.boardPushEnabled(m.key)) break;
+        if (this.identity?.credential && this.pushControl) {
+          try {
+            const relayOut = await this.registerBoardMemberAtRelay(m, info.group, material, {
+              forceRefresh: activeOpen,
+            });
+            if (aborted() || !this.push.enabled || !this.boardPushEnabled(m.key)) break;
+            if (relayOut === "resubscribe") {
+              needsResubscribe = true;
+              break;
+            }
+            if (relayOut !== "ok") continue;
+          } catch {
+            continue;
+          }
+        } else {
+          continue;
+        }
+        if (active) {
+          const conn = m.key === this.active?.pin.board ? this.base : this.cluster.host(m.key)?.conn;
+          if (conn?.online && conn.features?.includes("web_push_v1")) {
+            const macOut = await this.configureMacConnection(m.key, conn, material, {
+              allowResubscribe: !_resubscribed,
+              epoch,
+            });
+            if (aborted()) return;
+            if (macOut === "resubscribe") {
+              needsResubscribe = true;
+              break;
+            }
+          }
+        } else if (!this.ackMatchesCurrent(this.push.boards[m.key]?.acked)) {
+          await this.runOneShotMacSync(m, row.title, "configure", material);
+          if (aborted()) return;
+        }
+      }
+      if (needsResubscribe) break;
+    }
+
+    if (needsResubscribe && !_resubscribed && !aborted() && this.push.enabled) {
+      const brokenSubId = material.subscriptionId;
+      try {
+        await this.probePushInfo({ activeOpen: false, skipSync: true });
+        if (aborted() || !this.push.enabled || this.pushRelayState !== "available") return;
+        await this.ensureActiveSubscription({ forceReplace: true, brokenSubId });
+        if (aborted() || !this.push.enabled) return;
+        await this._runSyncPushPass({ activeOpen: true, _resubscribed: true });
+      } catch {
+        this.pushNotice = "Subscription expired — toggle Notify this phone to reconnect";
+        this.emit();
+      }
+    }
+    this.emit();
+  }
+  testOutcomeMessage(outcome) {
+    return {
+      queued: "Sending test…",
+      accepted: "Handed to the push service — check your notifications.",
+      needs_resubscribe: "Push key changed — renewing subscription…",
+      gone: "Subscription expired — renewing subscription…",
+      denied: "Not sent: relay access refreshing. Try again.",
+      rate_limited: "Not sent yet: rate limited. Try again shortly.",
+      busy: "Not sent yet: busy. Try again shortly.",
+      lapsed: "Not sent: your computer’s relay access has lapsed.",
+      unavailable: "Not sent: push service unavailable right now.",
+      signing_error: "Not sent: push service unavailable right now.",
+      rejected: "Not sent: the push service rejected the test.",
+      invalid: "Not sent: the push service rejected the test.",
+    }[outcome] || "Not sent: the push service did not accept the test.";
+  }
+  observePushTestOutcome(hostKey, status) {
+    const test = this.pushTestState;
+    if (!test || test.host !== hostKey) return;
+    const last = status?.last_test;
+    if (!last || last.operation !== test.operation) return;
+    if (last.outcome === "queued") return;
+    test.pending = false;
+    test.note = this.testOutcomeMessage(last.outcome);
+    if (last.outcome === "needs_resubscribe" || last.outcome === "gone") {
+      const brokenSubId = this.push.subscriptionId;
+      this.probePushInfo({ activeOpen: false, skipSync: true })
+        .then(() => this.ensureActiveSubscription({ forceReplace: true, brokenSubId }))
+        .then(() => this.syncPush({ activeOpen: true, _resubscribed: true }))
+        .catch(() => {});
+    } else if (last.outcome === "denied") {
+      this.relayPushOk.clear();
+      this.syncPush({ activeOpen: true });
+    }
+    this.emit();
+  }
+  async sendPushTest() {
+    if (!this.canSendPushTest || !this.active) return;
+    const conn = this.connections.find(
+      (c) =>
+        c?.online &&
+        c.features?.includes("web_push_v1") &&
+        this.macPushAcknowledged(this.keyOf(c)),
+    );
+    if (!conn) return;
+    const host = this.keyOf(conn);
+    const board = this.active.pin.board;
+    const operation = crypto.randomUUID();
+    this.pushTestState = {
+      board,
+      host,
+      operation,
+      pending: true,
+      note: "Sending test…",
+      startedAt: Date.now(),
+    };
+    this.emit();
+    const reply = await this.macPushMutate(host, conn, (status) => ({
+      body: { op: "push_test", expected_revision: status.revision },
+      operation,
+    }));
+    if (this.pushTestState?.operation !== operation) return;
+    if (reply?.result === "delivery" && reply.status === "queued") {
+      this.emit();
+      // Poll promptly so a fast local/relay acceptance shows without waiting a full tick.
+      setTimeout(() => {
+        if (this.pushTestState?.operation === operation && this.pushTestState.pending)
+          this.readMacPushStatus(host, conn);
+      }, 250);
+      return;
+    }
+    this.pushTestState.pending = false;
+    this.pushTestState.note =
+      reply?.result === "rejected" && reply.message
+        ? `Not sent: ${reply.message}`
+        : "Not sent: your Mac did not take the test.";
+    this.emit();
+  }
+  pollPushTick() {
+    if (this.kept || document.hidden || !this.online) return;
+    if (this.pushRelayState === "unknown" && !this.pushInfoAsk && Date.now() - this._lastPushRetryAt >= 10000) {
+      this._lastPushRetryAt = Date.now();
+      this.probePushInfo({ activeOpen: false });
+      return;
+    }
+    if (!this.push.enabled) return;
+    const test = this.pushTestState;
+    if (test?.pending) {
+      if (Date.now() - (test.startedAt || 0) >= 60000) {
+        test.pending = false;
+        test.note = "No delivery report from your Mac yet.";
+        this.emit();
+      } else {
+        const conn =
+          test.host === this.active?.pin.board ? this.base : this.cluster.host(test.host)?.conn;
+        if (conn?.online) this.readMacPushStatus(test.host, conn);
+      }
+    }
+    if (
+      !this._pushSyncActive &&
+      Date.now() - this._lastPushRetryAt >= 10000 &&
+      this.active &&
+      this.boardPushEnabled(this.active.pin.board) &&
+      this.pushRelayState === "available"
+    ) {
+      for (const c of this.connections) {
+        if (!c?.online || !c.features?.includes("web_push_v1")) continue;
+        const key = this.keyOf(c);
+        if (!this.macPushAcknowledged(key)) {
+          this._lastPushRetryAt = Date.now();
+          this.syncPush({ activeOpen: false });
+          break;
+        }
+      }
+    }
+  }
+
   // ---- lifecycle -------------------------------------------------------------
   // The build this page runs (T-1866): the core commit the relay's
   // `/version` names as the page opens (`boot`), or for a page the worker's
@@ -6488,7 +7925,11 @@ export class Store {
   }
   // The newer build, loaded on the person's press in Settings.
   loadNewer() {
-    if (this.buildWaiting) this.reload();
+    if (this.buildWaiting) {
+      this.buildAsk?.abort();
+      this.pushInfoAsk?.abort();
+      this.reload();
+    }
   }
   reload() {
     location.reload();
@@ -6501,6 +7942,7 @@ export class Store {
     this.foreground();
     if (document.hidden) return;
     this.readBuild();
+    this.probePushInfo({ activeOpen: true });
     const away = this.away;
     this.away = undefined;
     this.recheck(!!away && Date.now() - away.at >= LONG_AWAY_MS, away?.calm);
@@ -6531,6 +7973,7 @@ export class Store {
     for (const c of this.connections) c.tick();
     this.mailbox?.tick?.();
     this.foreground();
+    this.pollPushTick();
     if (!document.hidden && this.connection.online) {
       this.refresh();
       this.preview();
@@ -6540,7 +7983,10 @@ export class Store {
   }
   setOnline(online) {
     this.online = online;
-    if (online && !this.kept) this.recheck(true);
+    if (online && !this.kept) {
+      this.recheck(true);
+      this.probePushInfo({ activeOpen: true });
+    }
     this.emit();
   }
   // A page from the kept copy asks the network (past the service worker)
@@ -6559,11 +8005,13 @@ export class Store {
     setInterval(probe, PROBE_MS);
     addEventListener("online", probe);
   }
-  async boot(storage, identity) {
+  boot(storage, identity) {
     this.storage = storage;
     this.identity = identity;
     // Keys for sealing tickets and opening receipts, and the mailbox socket.
     this.crypto = new this.Browser(identity.seed);
+    this.pushControl = new PushControl({ crypto: this.crypto, identity });
+    this.pushLoaded = Promise.resolve();
     this.mailbox = new Mailbox({
       crypto: this.crypto,
       identity,
@@ -6598,24 +8046,42 @@ export class Store {
     if (link.has("pair") && linkCode(link.get("pair"))) {
       const remembered = identity.boards.find((b) => b.pin.board === identity.lastBoard && !b.revoked);
       if (remembered) this.returnBoard = remembered;
-      return this.pairFromLink(link.get("pair"));
+      this.pushLoaded = this.restorePush();
+      this.pairFromLink(link.get("pair"));
+      return this.pushLoaded;
     }
-    if (link.has("pair")) history.replaceState(history.state, "", location.pathname + location.search);
-    const linked = identity.boards.find((b) => b.pin.board === link.get("board") && !b.revoked);
-    if (linked && link.get("ticket")) linked.selected = link.get("ticket");
-    const remembered =
-      linked || identity.boards.find((b) => b.pin.board === identity.lastBoard) || identity.boards[0];
-    if (remembered) {
-      this.openBoard(remembered);
-      if (linked) {
-        this.detail(true);
-        this.sync();
+    const linkBoard = link.get("board");
+    const linkTicket = link.get("ticket");
+    if (link.has("pair") || link.has("board") || link.has("ticket"))
+      history.replaceState(history.state, "", location.pathname + location.search);
+    const finishBoot = (linked) => {
+      if (linked && linkTicket) linked.selected = linkTicket;
+      const remembered =
+        linked || identity.boards.find((b) => b.pin.board === identity.lastBoard) || identity.boards[0];
+      if (remembered) {
+        this.openBoard(remembered);
+        this.pushLoaded = this.restorePush();
+        if (linked && linkTicket) {
+          this.detail(true);
+          this.sync();
+        }
+      } else {
+        this.screen = "pair";
+        this.status = "";
+        this.focus = "code";
+        this.pushLoaded = this.restorePush();
+        if (!this.kept) this.probePushInfo({ activeOpen: false });
+        this.emit();
       }
-    } else {
-      this.screen = "pair";
-      this.status = "";
-      this.focus = "code";
-      this.emit();
+    };
+    const linked = linkBoard && identity.boards.find((b) => b.pin.board === linkBoard && !b.revoked);
+    if (!linked && linkBoard && typeof storage?.readPeers === "function") {
+      return this.findStoredPeerBoard(linkBoard).then((found) => {
+        finishBoot(found);
+        return this.pushLoaded;
+      });
     }
+    finishBoot(linked);
+    return this.pushLoaded;
   }
 }

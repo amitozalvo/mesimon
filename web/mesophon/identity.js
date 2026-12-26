@@ -145,6 +145,9 @@ export async function openIdentity() {
         read.onsuccess = () => store.put(mergePeerRecords(read.result, value), key);
         return read;
       }).then(() => `peers:${board}`),
+    readPush: () => run("readonly", (s) => s.get("push")),
+    savePush: (value) => run("readwrite", (s) => s.put(value, "push")),
+    dropPush: () => run("readwrite", (s) => s.delete("push")),
     // One board's memory, or every board's when none is named.
     dropBoards: (board) =>
       run("readwrite", (s) => {

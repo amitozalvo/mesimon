@@ -72244,3 +72244,41 @@ advanced client_activity on both blur and refocus in a private PTY. Sample
 the attached client on the pane worker and ignore those transitions. Twenty
 seconds away gives the person time to return and lets open requests share
 one notification. Phone visibility covers only that phone’s matching ticket.
+
+## Phone Web Push enrollment, service worker and Settings › NOTIFICATIONS (T-2097, T-1829 slice 2, 2026-12-26)
+
+`sw.js` reads declarative Web Push JSON (`web_push: 8030`) on `push` with a
+zero-storage, zero-network fallback notification and a same-origin `navigate`
+guard. `notificationclick` focuses an open client and navigates (falling back
+to `openWindow`), and `app.js` clears `#board=...&ticket=...` with
+`replaceState` before routing so a second tap on the same ticket fires
+`hashchange` again and phone Back leaves no duplicate entry. Cold and live
+deep links resolve `peerPin` records under `peers:<board>`, not only direct
+pairings, and app foregrounding closes settled notifications best-effort.
+
+`Settings › NOTIFICATIONS` replaces `"Alerts on this device"` with `Notify this
+phone`, per-board switches (`Waiting for your Mac` until acknowledged),
+`Finished turns too` and `Hide details` (both off by default), `Send a test`
+(reporting service acceptance without claiming display), disclosure copy,
+iPhone Home Screen guidance, and `"Not available on this relay"` unless a
+no-store `GET /push-info` reports version 1 (`clear: true` stays clear-only).
+`PushControl` in `mailbox.js` runs `PushGet` and revision-checked
+`PushSet`/`PushClear`/`PushClearAll` on its own authenticated `/control`
+socket before sealed `push_configure`/`push_disable`/`push_test` (sent, like
+`foreground.visible`, only when `Ready` advertises `web_push_v1`). Active
+opens repeat `PushSet` to refresh the registration window; peer pins of one
+logical board share a random `group`; `needs_resubscribe` or `gone` re-probes
+`/push-info` and mints a fresh random `subscription_id`; acknowledged boards
+suppress duplicate foreground alerts; offline clears persist under `"push"` in
+IndexedDB across `dropBoards`, and `forget()` clears the relay under the old
+credential before erasing identity.
+
+**Refuted.** *A separate push module*: an older active `sw.js` renews its
+offline cache from its own `PAGE` list (`releaseGraphOn`), so a new module
+outside `main`'s list breaks offline loads across an upgrade. *Caching
+`push_status` on the phone*: the computer's status (`needs_resubscribe`,
+`available`) changes while the phone is away, so mutations read fresh
+`push_status`. *Awaiting `readPush` before `openBoard` or resetting `Peeks` on
+late `restoreNotes`/`restorePrompts`/single-host `restorePeers`*: delaying
+board startup let the mailbox socket open ahead of IndexedDB reads in WebKit
+and peek the offline shelf four times.

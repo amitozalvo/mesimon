@@ -256,6 +256,92 @@ function About({ store }) {
   </section>`;
 }
 
+function Notifications({ store }) {
+  const appleTab = store.install.apple && !store.install.standalone;
+  const relayState = store.pushRelayState;
+  const relayOff = relayState === "unsupported" || relayState === "clear_only";
+  const probing = relayState === "probing" || relayState === "unknown";
+  const browserOff = !appleTab && !relayOff && !probing && !store.browserSupportsPush;
+  const permDenied = typeof Notification !== "undefined" && Notification.permission === "denied";
+  const boards = store.boardRows.filter((b) => !b.revoked);
+  const masterNote = store.pushNotice
+    ? store.pushNotice
+    : permDenied && !store.pushEnabled
+      ? "Blocked in browser or phone settings"
+      : store.pushBusy
+        ? "Updating…"
+        : store.pushEnabled
+          ? "Quiet while you’re active on that board"
+          : "When an agent needs you and you’re away";
+  return html`<section id="notifications" class="settings-notifications" aria-labelledby="notifications-heading">
+    <h3 id="notifications-heading" class="set-head">Notifications</h3>
+    <div class="set-list">
+      ${appleTab
+        ? html`<div id="notify-home-screen" class="set-row">
+            <span class="set-icon"><${Icon} name="bell" size=${16} /></span>
+            <span class="set-label">Add mesimon to your Home Screen<small>Tap Share, then Add to Home Screen, to turn on phone notifications.</small></span>
+          </div>`
+        : relayOff
+          ? html`<div id="notify-unavailable" class="set-row">
+              <span class="set-icon"><${Icon} name="bell" size=${16} /></span>
+              <span class="set-label">Notify this phone<small>Not available on this relay</small></span>
+            </div>`
+          : browserOff
+            ? html`<div id="notify-unsupported" class="set-row">
+                <span class="set-icon"><${Icon} name="bell" size=${16} /></span>
+                <span class="set-label">Notify this phone<small>Not supported in this browser</small></span>
+              </div>`
+            : html`<label class="set-row" for="notify-phone">
+                <span class="set-icon"><${Icon} name="bell" size=${16} /></span>
+                <span class="set-label">Notify this phone<small id="notify-status">${probing ? "Checking relay…" : masterNote}</small></span>
+                <input id="notify-phone" type="checkbox" role="switch"
+                  checked=${store.pushEnabled}
+                  disabled=${probing || store.pushBusy || (permDenied && !store.pushEnabled)}
+                  onChange=${(e) => store.setNotifyPhone(e.currentTarget.checked)} />
+              </label>
+              ${store.pushEnabled && boards.map((b) => {
+                const name = (store.showsBoard(b) && store.board?.title) || b.title || "Paired board";
+                const on = store.boardPushEnabled(b.pin.board);
+                const words = store.boardPushStatusWords(b);
+                const stateId = `push-board-state-${b.pin.board}`;
+                return html`<label class="set-row" key=${b.pin.board} data-acts-on=${JSON.stringify(["push-board", b.pin.board])}>
+                  <span class="set-icon"><${Icon} name="terminal" size=${16} /></span>
+                  <span class="set-label"><span dir="auto">${name}</span><small id=${stateId} class="push-board-state">${words}</small></span>
+                  <input type="checkbox" role="switch" class="push-board-toggle" data-press="board-push"
+                    aria-label=${`Notify for ${name}`} aria-describedby=${stateId}
+                    checked=${on}
+                    disabled=${store.pushBusy}
+                    onChange=${(e) => store.setBoardPush(b.pin.board, e.currentTarget.checked)} />
+                </label>`;
+              })}
+              ${store.pushEnabled && html`<label class="set-row" for="notify-finished">
+                  <span class="set-icon"><${Icon} name="circleCheck" size=${16} /></span>
+                  <span class="set-label">Finished turns too<small>Also notify when an agent finishes a turn</small></span>
+                  <input id="notify-finished" type="checkbox" role="switch"
+                    checked=${store.pushFinishedTurns}
+                    disabled=${store.pushBusy}
+                    onChange=${(e) => store.setPushFinishedTurns(e.currentTarget.checked)} />
+                </label>
+                <label class="set-row" for="notify-hide-details">
+                  <span class="set-icon"><${Icon} name="lock" size=${16} /></span>
+                  <span class="set-label">Hide details<small>Hide ticket titles and hand reasons on the lock screen</small></span>
+                  <input id="notify-hide-details" type="checkbox" role="switch"
+                    checked=${store.pushHideDetails}
+                    disabled=${store.pushBusy}
+                    onChange=${(e) => store.setPushHideDetails(e.currentTarget.checked)} />
+                </label>
+                <button id="notify-test" type="button" class="set-row"
+                  disabled=${!store.canSendPushTest}
+                  onClick=${() => store.sendPushTest()}>
+                  <span class="set-icon"><${Icon} name="send" size=${16} /></span>
+                  <span class="set-label">Send a test${store.pushTestNote && html`<small id="notify-test-status">${store.pushTestNote}</small>`}</span>
+                  <${Icon} name="chevronRight" size=${16} cls="set-chev" />
+                </button>`}`}
+    </div>
+    ${!appleTab && !relayOff && !browserOff && html`<p id="notify-disclosure" class="side-note"><${Icon} name="lock" size=${13} /><span>Your computer encrypts alerts before sending. The relay holds the push address and sees timing and size, as does Apple, Google or Mozilla. Your phone’s OS may store delivered alerts in plaintext; Hide details applies to future alerts.</span></p>`}
+  </section>`;
+}
+
 // The build this page runs (T-1866), as the relay named it when the page
 // opened: its release and core commit. A newer one the relay serves since
 // is offered here, and loads only when pressed.
@@ -384,7 +470,6 @@ function Settings({ store, bp }) {
   const themed = store.settingsPage === "theme";
   const follows = store.theme === "terminal";
   const wornName = store.theme === "system" ? "System" : THEMES.find((t) => t.id === store.theme)?.name || "System";
-  const alerts = typeof Notification === "undefined" ? "Unavailable" : Notification.permission === "granted" ? "On" : Notification.permission === "denied" ? "Blocked" : "Off";
   return html`<dialog id="settings-sheet" class="compose settings-sheet" ref=${ref} aria-labelledby="settings-heading"
       onCancel=${(e) => {
         e.preventDefault();
@@ -426,12 +511,9 @@ function Settings({ store, bp }) {
               <span class="set-label">Haptics<small>A tap when an answer lands</small></span>
               <input id="haptics" type="checkbox" role="switch" checked=${store.haptics}
                 onChange=${(e) => store.setHaptics(e.currentTarget.checked)} /></label>`}
-            <button id="alerts" type="button" class="set-row" onClick=${() => store.enableAlerts()}>
-              <span class="set-icon"><${Icon} name="bell" size=${16} /></span>
-              <span class="set-label">Alerts on this device${store.alertStatus && html`<small id="alert-status">${store.alertStatus}</small>`}</span>
-              <span class="set-value">${alerts}</span></button>
             <${Install} store=${store} />
           </div>
+          <${Notifications} store=${store} />
           <${About} store=${store} />
           <div class="set-list">
             <button id="forget" type="button" class="set-row set-danger" onClick=${() => store.forget()}>

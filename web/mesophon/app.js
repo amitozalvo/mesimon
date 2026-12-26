@@ -58,7 +58,11 @@ render(html`<${App} store=${store} />`, document.getElementById("app"));
 addEventListener("hashchange", () => {
   const link = new URLSearchParams(location.hash.slice(1));
   if (link.has("pair")) store.pairFromLink(link.get("pair"));
-  else store.navigateTicket(link.get("board"), link.get("ticket"));
+  else if (link.has("board") || link.has("ticket")) {
+    const wasDetail = store.detailOpen;
+    history.replaceState(history.state, "", location.pathname + location.search);
+    store.navigateTicket(link.get("board"), link.get("ticket"), { fromLink: true, wasDetail });
+  }
 });
 addEventListener("popstate", (event) => store.popstate(event.state));
 addEventListener("keydown", (event) => {
@@ -471,7 +475,7 @@ try {
     crypto.free();
     await storage.save(identity);
   }
-  await store.boot(storage, identity);
+  store.boot(storage, identity);
 } catch {
   // The pairing page carries the status line the failure is read from.
   store.screen = "pair";

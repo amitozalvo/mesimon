@@ -6989,8 +6989,13 @@ input[type="checkbox"][role="switch"]:checked::before {
 .set-list > * + * {
   border-top: 1px solid var(--line);
 }
-button.set-row:hover {
+button.set-row:hover:not(:disabled) {
   background: var(--s2);
+}
+button.set-row:disabled,
+input[type="checkbox"][role="switch"]:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 .set-icon {
   flex: none;
@@ -7046,12 +7051,11 @@ button.set-row:hover {
 .set-row .segmented.density button {
   padding: 0 10px;
 }
-.settings-home .settings-about {
+.settings-home :is(.settings-about, .settings-notifications) {
   display: grid;
   gap: 8px;
 }
-.settings-home .settings-about .hops,
-.settings-home .settings-about .side-note {
+.settings-home :is(.settings-about, .settings-notifications) :is(.hops, .side-note) {
   margin-top: 0;
 }
 .settings-back {
@@ -7755,7 +7759,7 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
 .mode:not(.mode-new):active:not(:disabled), .key:active:not(:disabled), .choice:active:not(:has(:disabled)) span,
 .tag-chip:active:not(:disabled), .theme-tile:active, input[type="checkbox"][role="switch"]:active, .segmented button:active,
 .code-copy:active, .note-pic-drop:active { translate: none; transform: scale(0.95); }
-.btn-quiet:active:not(:disabled), button.set-row:active, a.set-row:active, label.set-row:active, label.setting-switch:active,
+.btn-quiet:active:not(:disabled), button.set-row:active:not(:disabled), a.set-row:active, label.set-row:not(:has(:disabled)):active, label.setting-switch:not(:has(:disabled)):active,
 .note-row:active, .summary-box:active:not(:disabled), .side-board:active, .side-pick:active, .chips-edit:active, .title-button:active,
 .pane-name:active, .pane-next:active:not(:disabled), .chat-run:active, .chat-hand-lower:active:not(:disabled),
 .chat-said-act:active, .code-more:active, .need-more:active, .link-press:active:not(:disabled), .decision-radio:active,

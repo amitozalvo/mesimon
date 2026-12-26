@@ -13428,3 +13428,784 @@ test("a Send cut off by the drop holds no other until its outcome is known (T-20
   back();
   assert.equal(prompts().length, 1, "asked after, never sent again by itself");
 });
+
+// ---- Web Push notifications (T-2097) ----------------------------------------
+
+const TEST_VAPID_KEY =
+  "BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8";
+const TEST_P256DH_1 =
+  "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4";
+const TEST_AUTH_1 = "BTBZMqHH6r4Tts7J_aSIgg";
+const TEST_P256DH_2 =
+  "BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8";
+const TEST_AUTH_2 = "DGv6ra1nlYgDCS1FRnbzlw";
+
+function loadServiceWorkerHarness({ clients = [], onOpenWindow = () => {}, origin = "https://example.test" } = {}) {
+  const listeners = {};
+  const shown = [];
+  const self = {
+    location: { origin },
+    registration: {
+      scope: `${origin}/`,
+      showNotification: async (title, options) => {
+        shown.push({ title, options });
+      },
+    },
+    clients: {
+      claim: async () => {},
+      get: async () => null,
+      matchAll: async (opts) => (opts?.includeUncontrolled ? clients : clients.filter((c) => c.controlled !== false)),
+      openWindow: async (url) => onOpenWindow(url),
+    },
+    skipWaiting: async () => {},
+    addEventListener(type, fn) {
+      listeners[type] = fn;
+    },
+  };
+  const code = readFileSync(new URL("./sw.js", import.meta.url), "utf8");
+  runInNewContext(code, { self, URL, Headers, Response, Promise, Map, Date, setTimeout });
+  return { listeners, shown, self };
+}
+
+test("sw.js push handles declarative JSON, malformed fallback, and same-origin navigate guard (T-2097)", async () => {
+  const { listeners, shown } = loadServiceWorkerHarness();
+  const wait = async (fn) => {
+    let task;
+    fn({ waitUntil: (p) => (task = p) });
+    await task;
+  };
+  await wait((ev) =>
+    listeners.push({
+      ...ev,
+      data: {
+        json: () => ({
+          web_push: 8030,
+          notification: {
+            title: "T-42 · Ship Web Push",
+            body: "Hand raised: Ready to merge?",
+            navigate: "https://example.test/#board=b1&ticket=01ABC",
+          },
+        }),
+      },
+    }),
+  );
+  assert.deepEqual(JSON.parse(JSON.stringify(shown[0])), {
+    title: "T-42 · Ship Web Push",
+    options: {
+      body: "Hand raised: Ready to merge?",
+      data: { navigate: "https://example.test/#board=b1&ticket=01ABC" },
+    },
+  });
+
+  // Malformed or empty push payloads still show a user-visible notification with no network/storage dependency.
+  await wait((ev) => listeners.push({ ...ev, data: { json: () => { throw new Error("bad json"); }, text: () => "{bad" } }));
+  assert.deepEqual(JSON.parse(JSON.stringify(shown[1])), {
+    title: "Mesimon",
+    options: {
+      body: "Your board needs you",
+      data: { navigate: "https://example.test/" },
+    },
+  });
+
+  // Cross-origin navigate URLs are clamped to same-origin scope.
+  await wait((ev) =>
+    listeners.push({
+      ...ev,
+      data: {
+        json: () => ({
+          web_push: 8030,
+          notification: { title: "Alert", body: "Body", navigate: "https://evil.example/#steal" },
+        }),
+      },
+    }),
+  );
+  assert.equal(shown[2].options.data.navigate, "https://example.test/");
+});
+
+test("sw.js notificationclick focuses and navigates existing window, or opens a new window (T-2097)", async () => {
+  const calls = [];
+  const win = {
+    url: "https://example.test/",
+    focused: false,
+    focus: async () => calls.push("focus"),
+    navigate: async (url) => calls.push(["navigate", url]),
+  };
+  const opened = [];
+  const h1 = loadServiceWorkerHarness({ clients: [win], onOpenWindow: (u) => opened.push(u) });
+  let closed = false;
+  let task;
+  h1.listeners.notificationclick({
+    notification: {
+      data: { navigate: "https://example.test/#board=b1&ticket=01ABC" },
+      close: () => (closed = true),
+    },
+    waitUntil: (p) => (task = p),
+  });
+  await task;
+  assert.equal(closed, true);
+  assert.deepEqual(calls, ["focus", ["navigate", "https://example.test/#board=b1&ticket=01ABC"]]);
+  assert.deepEqual(opened, []);
+
+  // With no open window, falls back to openWindow.
+  const h2 = loadServiceWorkerHarness({ clients: [], onOpenWindow: (u) => opened.push(u) });
+  h2.listeners.notificationclick({
+    notification: { data: { navigate: "https://example.test/#board=b1" }, close: () => {} },
+    waitUntil: (p) => (task = p),
+  });
+  await task;
+  assert.deepEqual(opened, ["https://example.test/#board=b1"]);
+
+  // When client.navigate resolves to null (failed navigation per W3C SW spec), falls back to openWindow.
+  const nullNavWin = {
+    url: "https://example.test/",
+    focused: true,
+    focus: async () => {},
+    navigate: async () => null,
+  };
+  const h3 = loadServiceWorkerHarness({ clients: [nullNavWin], onOpenWindow: (u) => opened.push(u) });
+  h3.listeners.notificationclick({
+    notification: { data: { navigate: "https://example.test/#board=b2" }, close: () => {} },
+    waitUntil: (p) => (task = p),
+  });
+  await task;
+  assert.deepEqual(opened, ["https://example.test/#board=b1", "https://example.test/#board=b2"]);
+});
+
+test("older computers without web_push_v1 never receive push_* ops or foreground.visible (T-2097)", (t) => {
+  mockSockets(t);
+  class PlainBrowser extends FrameBrowser {
+    auth() { return JSON.stringify({ kind: "auth" }); }
+    accept() {
+      return JSON.stringify({
+        reply: { result: "ready", incarnation: "inc-1", next: 1, features: ["awareness", "write_operations_v1"] },
+      });
+    }
+    packet(body) { return body; }
+  }
+  const sent = [];
+  const conn = new Connection({
+    Browser: PlainBrowser,
+    identity: { seed: "s", credential: "cred-1", boards: [] },
+    save: async () => {},
+    onState: () => {},
+    onReady: () => {},
+    onReply: () => {},
+    onLost: () => {},
+  });
+  conn.online = true;
+  conn.features = ["awareness", "write_operations_v1"];
+  conn.incarnation = "inc-1";
+  conn.next = 1;
+  conn.crypto = new PlainBrowser();
+  conn.socket = { readyState: 1, send: (raw) => sent.push(JSON.parse(raw)), close: () => {} };
+
+  for (const op of ["push_status", "push_configure", "push_disable", "push_test"]) {
+    assert.equal(conn.request({ op }), undefined, `${op} blocked without web_push_v1`);
+  }
+  assert.equal(conn.request({ op: "foreground", ticket: "01ABC", visible: true }), 1);
+  assert.deepEqual(sent[0].request, { op: "foreground", ticket: "01ABC" }, "visible stripped for legacy host");
+
+  conn.features = ["awareness", "write_operations_v1", "web_push_v1"];
+  assert.equal(conn.request({ op: "foreground", ticket: "01ABC", visible: true }), 2);
+  assert.deepEqual(sent[1].request, { op: "foreground", ticket: "01ABC", visible: true });
+});
+
+function setupPushEnv(t, { pushInfo = { version: 1, public_key: TEST_VAPID_KEY, vapid_key_id: "vapid-1" }, features = ["awareness", "write_operations_v1", "web_push_v1"] } = {}) {
+  let currentPushInfo = pushInfo;
+  let permission = "granted";
+  let subSeq = 0;
+  let activeSub = null;
+  const closedNotices = [];
+  let swNotifications = [];
+  const nativeNotices = [];
+
+  const makeSub = (p256dh = TEST_P256DH_1, auth = TEST_AUTH_1) => {
+    const id = ++subSeq;
+    return {
+      endpoint: `https://web.push.apple.com/sub-${id}`,
+      unsubscribed: false,
+      toJSON: () => ({ endpoint: `https://web.push.apple.com/sub-${id}`, keys: { p256dh, auth } }),
+      unsubscribe: async function () {
+        this.unsubscribed = true;
+        if (activeSub === this) activeSub = null;
+        return true;
+      },
+    };
+  };
+  let nextSubKeys = [TEST_P256DH_1, TEST_AUTH_1];
+
+  const prevDoc = globalThis.document;
+  const prevNav = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const prevNotif = globalThis.Notification;
+  const prevPM = globalThis.PushManager;
+  const prevFetch = globalThis.fetch;
+  const prevMatch = globalThis.matchMedia;
+  const prevHist = globalThis.history;
+  const prevLoc = Object.getOwnPropertyDescriptor(globalThis, "location");
+
+  globalThis.document = {
+    hidden: false,
+    hasFocus: () => true,
+    documentElement: { dataset: {} },
+  };
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      onLine: true,
+      userAgent: "Mozilla/5.0 (Linux; Android 14)",
+      platform: "Linux armv8l",
+      maxTouchPoints: 5,
+      serviceWorker: {
+        getRegistration: async () => ({
+          pushManager: {
+            getSubscription: async () => activeSub,
+            subscribe: async () => {
+              activeSub = makeSub(nextSubKeys[0], nextSubKeys[1]);
+              return activeSub;
+            },
+          },
+          getNotifications: async () => swNotifications,
+        }),
+      },
+    },
+  });
+  globalThis.Notification = class FakeNotification {
+    static get permission() { return permission; }
+    static async requestPermission() { return permission; }
+    constructor(title, options) {
+      this.title = title;
+      this.options = options;
+      nativeNotices.push(this);
+    }
+    close() {}
+  };
+  globalThis.PushManager = function PushManager() {};
+  globalThis.matchMedia = () => ({ matches: true });
+  globalThis.history = { state: null, pushState(s) { this.state = s; }, replaceState(s) { this.state = s; }, back() {} };
+  Object.defineProperty(globalThis, "location", {
+    configurable: true,
+    value: { origin: "https://example.test", pathname: "/", search: "", hash: "" },
+  });
+  globalThis.fetch = async (url) => {
+    if (String(url).includes("push-info")) {
+      if (!currentPushInfo) return { ok: false, status: 404, json: async () => null };
+      return { ok: true, status: 200, json: async () => currentPushInfo };
+    }
+    return { ok: false, status: 404, json: async () => null };
+  };
+
+  const relayFrames = [];
+  const relayState = {
+    revision: 0,
+    rows: new Map(), // board -> { group, subscription_id, status, endpoint, vapid_key_id, grant }
+    staleNext: false,
+    nextOutcome: "ok",
+  };
+  const macFrames = [];
+  const macStates = new Map(); // board -> { revision, subscription_id, hide_details, finished_turns, available, status, last_test }
+  const ensureMac = (b) => {
+    if (!macStates.has(b)) {
+      macStates.set(b, {
+        revision: 0,
+        subscription_id: null,
+        hide_details: false,
+        finished_turns: false,
+        available: true,
+        status: "off",
+        last_test: null,
+      });
+    }
+    return macStates.get(b);
+  };
+  let macStaleOnce = false;
+
+  const sockets = [];
+  t.mock.method(globalThis, "WebSocket", function () {
+    const ws = {
+      readyState: 1,
+      sent: [],
+      board: null,
+      send(raw) {
+        const wire = JSON.parse(raw);
+        this.sent.push(wire);
+        queueMicrotask(() => {
+          if (this.closed) return;
+          if (wire.kind === "auth") {
+            this.onmessage?.({ data: JSON.stringify({ kind: "authenticated", credential: wire.credential || "cred-1" }) });
+          } else if (wire.kind === "connect") {
+            this.board = wire.board;
+            this.onmessage?.({
+              data: JSON.stringify({ kind: "welcome", welcome: { board: wire.board, grant: `grant-${wire.board}` } }),
+            });
+          } else if (wire.kind === "push_get") {
+            relayFrames.push(wire);
+            const row = relayState.rows.get(wire.board);
+            this.onmessage?.({
+              data: JSON.stringify({
+                kind: "push_state",
+                id: wire.id,
+                revision: relayState.revision,
+                status: row?.status || "off",
+                group: row?.group || null,
+                subscription_id: row?.subscription_id || null,
+              }),
+            });
+          } else if (["push_set", "push_clear", "push_clear_all"].includes(wire.kind)) {
+            relayFrames.push(wire);
+            if (relayState.staleNext || wire.expected_revision !== relayState.revision) {
+              relayState.staleNext = false;
+              relayState.revision++;
+              this.onmessage?.({ data: JSON.stringify({ kind: "push_result", id: wire.id, outcome: "stale", retry_after: null }) });
+              return;
+            }
+            const outcome = relayState.nextOutcome;
+            relayState.nextOutcome = "ok";
+            if (outcome === "ok") {
+              relayState.revision++;
+              if (wire.kind === "push_set") {
+                relayState.rows.set(wire.board, {
+                  group: wire.group,
+                  subscription_id: wire.subscription_id,
+                  status: "on",
+                  endpoint: wire.endpoint,
+                  vapid_key_id: wire.vapid_key_id,
+                  grant: wire.grant,
+                });
+              } else if (wire.kind === "push_clear") {
+                for (const [b, r] of [...relayState.rows]) if (r.group === wire.group) relayState.rows.delete(b);
+              } else if (wire.kind === "push_clear_all") {
+                relayState.rows.clear();
+              }
+            }
+            this.onmessage?.({ data: JSON.stringify({ kind: "push_result", id: wire.id, outcome, retry_after: null }) });
+          } else if (wire.request) {
+            const b = this.board || "board-a";
+            macFrames.push({ board: b, ...wire });
+            const st = ensureMac(b);
+            const { id, request, operation } = wire;
+            const reply = (r) => this.onmessage?.({ data: JSON.stringify({ kind: "packet", id, reply: r }) });
+            if (request.op === "snapshot") {
+              reply({
+                result: "board",
+                title: b === "board-a" ? "Mesimon" : "Second",
+                columns: ["TODO", "IN PROGRESS"],
+                tickets: [{ id: "01TICKET1", key: "T-1", title: "First", column: "IN PROGRESS", agent: null }],
+              });
+            } else if (request.op === "foreground") {
+              reply({ result: "delivery", status: "observed" });
+            } else if (request.op === "push_status") {
+              reply({ result: "push_status", ...st });
+            } else if (request.op === "push_configure") {
+              if (!st.available) return reply({ result: "rejected", message: "push unavailable" });
+              if (macStaleOnce) {
+                macStaleOnce = false;
+                st.revision++;
+                return reply({ result: "rejected", message: "stale" });
+              }
+              const same = st.subscription_id === request.subscription_id;
+              const unchanged = same && st.hide_details === !!request.hide_details && st.finished_turns === !!request.finished_turns;
+              if (!unchanged && request.expected_revision !== st.revision) return reply({ result: "rejected", message: "stale" });
+              if (!unchanged) {
+                st.revision++;
+                st.subscription_id = request.subscription_id;
+                st.hide_details = !!request.hide_details;
+                st.finished_turns = !!request.finished_turns;
+                st.last_test = null;
+              }
+              st.status = "on";
+              reply({ result: "push_status", ...st });
+            } else if (request.op === "push_disable") {
+              if (request.expected_revision !== st.revision) return reply({ result: "rejected", message: "stale" });
+              st.revision++;
+              st.subscription_id = null;
+              st.hide_details = false;
+              st.finished_turns = false;
+              st.status = "off";
+              st.last_test = null;
+              reply({ result: "push_status", ...st });
+            } else if (request.op === "push_test") {
+              if (!operation) return reply({ result: "rejected", message: "operation required" });
+              if (request.expected_revision !== st.revision) return reply({ result: "rejected", message: "stale" });
+              st.last_test = { operation, outcome: "queued" };
+              reply({ result: "delivery", status: "queued" });
+            }
+          }
+        });
+      },
+      close() {
+        this.closed = true;
+        this.readyState = 3;
+      },
+    };
+    sockets.push(ws);
+    queueMicrotask(() => !ws.closed && ws.onopen?.());
+    return ws;
+  });
+
+  t.after(() => {
+    if (prevDoc) globalThis.document = prevDoc; else delete globalThis.document;
+    if (prevNav) Object.defineProperty(globalThis, "navigator", prevNav); else delete globalThis.navigator;
+    if (prevNotif) globalThis.Notification = prevNotif; else delete globalThis.Notification;
+    if (prevPM) globalThis.PushManager = prevPM; else delete globalThis.PushManager;
+    if (prevFetch) globalThis.fetch = prevFetch; else delete globalThis.fetch;
+    if (prevMatch) globalThis.matchMedia = prevMatch; else delete globalThis.matchMedia;
+    if (prevHist) globalThis.history = prevHist; else delete globalThis.history;
+    if (prevLoc) Object.defineProperty(globalThis, "location", prevLoc); else delete globalThis.location;
+  });
+
+  const db = { identity: null, push: null, peers: new Map() };
+  const storage = {
+    read: async () => db.identity,
+    save: async (v) => { db.identity = structuredClone(v); },
+    readBoard: async () => undefined,
+    saveBoard: async () => {},
+    readSent: async () => undefined,
+    saveSent: async () => {},
+    readNotes: async () => undefined,
+    saveNotes: async () => {},
+    readPrompts: async () => undefined,
+    savePrompts: async () => {},
+    readPeers: async (b) => db.peers.get(b),
+    savePeers: async (b, v) => { db.peers.set(b, structuredClone(v)); },
+    readPush: async () => structuredClone(db.push),
+    savePush: async (v) => { db.push = structuredClone(v); },
+    dropPush: async () => { db.push = null; },
+    dropBoards: async () => {},
+  };
+
+  class PushBrowser extends FrameBrowser {
+    seed() { return "seed-hex"; }
+    auth(credential) { return JSON.stringify({ kind: "auth", credential: credential ?? null }); }
+    connect(pin) { return JSON.stringify({ kind: "connect", board: JSON.parse(pin).board }); }
+    accept() {
+      return JSON.stringify({ reply: { result: "ready", incarnation: "inc-1", next: 1, features } });
+    }
+    packet(text) { return text; }
+  }
+
+  return {
+    PushBrowser,
+    storage,
+    db,
+    sockets,
+    relayFrames,
+    relayState,
+    macFrames,
+    macStates,
+    ensureMac,
+    nativeNotices,
+    closedNotices,
+    setPushInfo: (v) => { currentPushInfo = v; },
+    setPermission: (v) => { permission = v; },
+    setNextSubKeys: (k) => { nextSubKeys = k; },
+    setMacStaleOnce: (v) => { macStaleOnce = v; },
+    getActiveSub: () => activeSub,
+    setSwNotifications: (list) => { swNotifications = list; },
+  };
+}
+
+const flushPushTasks = async (rounds = 6) => {
+  for (let i = 0; i < rounds; i++) await new Promise((r) => setTimeout(r, 0));
+};
+
+test("missing or unsupported /push-info disables Web Push and never trusts PushState or requests permission (T-2097)", async (t) => {
+  const env = setupPushEnv(t, { pushInfo: null });
+  let askedPermission = false;
+  globalThis.Notification.requestPermission = async () => {
+    askedPermission = true;
+    return "granted";
+  };
+  env.setPermission("default");
+  const store = new Store(env.PushBrowser);
+  await store.boot(env.storage, {
+    seed: "s",
+    credential: "cred-1",
+    boards: [{ pin: { board: "board-a", grant: "grant-board-a" }, title: "Mesimon" }],
+  });
+  await flushPushTasks();
+  assert.equal(store.pushRelayState, "unsupported");
+  assert.equal(store.pushSupported, false);
+  await store.setNotifyPhone(true);
+  assert.equal(askedPermission, false, "never prompts for permission when /push-info is unsupported");
+  assert.equal(store.pushEnabled, false);
+  assert.equal(env.relayFrames.length, 0, "never sends push_* frames to an older relay");
+  store.pushControl.stop();
+  store.cluster.stop(store.base);
+  store.base.stop();
+  store.mailbox.stop();
+  clearTimeout(store.calmTimer);
+});
+
+test("PushSet registers at relay before push_configure, retries stale revisions, refreshes on active open, and suppresses duplicate alerts (T-2097)", async (t) => {
+  const env = setupPushEnv(t);
+  const store = new Store(env.PushBrowser);
+  await store.boot(env.storage, {
+    seed: "s",
+    credential: "cred-1",
+    boards: [{ pin: { board: "board-a", grant: "grant-board-a" }, title: "Mesimon" }],
+  });
+  await flushPushTasks();
+  assert.equal(store.pushRelayState, "available");
+  assert.equal(store.pushSupported, true);
+
+  // Before push is enabled, connected-browser awareness alerts still fire.
+  store.onReply({ result: "awareness", ticket: "01OTHER", alert: true, awareness: { phase: "waiting_for_input", headline: "Need input" } });
+  assert.equal(env.nativeNotices.length, 1);
+
+  // Inject one stale revision on both relay and Mac to prove automatic re-read + retry.
+  env.relayState.staleNext = true;
+  env.setMacStaleOnce(true);
+  await store.setNotifyPhone(true);
+  await flushPushTasks();
+
+  assert.equal(store.pushEnabled, true);
+  const pushSets = env.relayFrames.filter((f) => f.kind === "push_set");
+  assert.equal(pushSets.length, 2, "retried PushSet once after stale revision");
+  assert(!("p256dh" in pushSets[1]) && !("auth" in pushSets[1]), "encryption keys never travel on relay frames");
+  assert.match(pushSets[1].subscription_id, /^[0-9a-f]{32}$/);
+  assert.match(pushSets[1].group, /^[0-9a-f]{32}$/);
+
+  const macConfigures = env.macFrames.filter((f) => f.request.op === "push_configure");
+  assert.equal(macConfigures.length, 2, "retried push_configure once after stale revision");
+  assert.equal(macConfigures[1].request.p256dh, TEST_P256DH_1);
+  assert.equal(macConfigures[1].request.auth, TEST_AUTH_1);
+  assert(!("endpoint" in macConfigures[1].request), "endpoint never travels to Mac");
+  assert.equal(macConfigures[1].request.hide_details, false);
+  assert.equal(macConfigures[1].request.finished_turns, false);
+  assert.equal(store.boardPushStatusWords(store.boardRows[0]), "On");
+
+  // Once Mac acknowledges subscription, duplicate showAlert and showHandAlert are suppressed.
+  store.onReply({ result: "awareness", ticket: "01OTHER", alert: true, awareness: { phase: "waiting_for_input", headline: "Need input" } });
+  assert.equal(env.nativeNotices.length, 1, "awareness alert suppressed while Mac Web Push is on");
+
+  // Active open (visibility return) repeats PushSet to refresh the 60-day confirmation window.
+  const setsBeforeOpen = env.relayFrames.filter((f) => f.kind === "push_set").length;
+  globalThis.document.hidden = true;
+  store.visibility();
+  globalThis.document.hidden = false;
+  store.visibility();
+  await flushPushTasks(20);
+  assert(
+    env.relayFrames.filter((f) => f.kind === "push_set").length > setsBeforeOpen,
+    "active open repeats PushSet to keep 60-day relay window alive",
+  );
+
+  // Send a test -> queued -> accepted honest copy (never claims guaranteed display).
+  await store.sendPushTest();
+  assert.equal(store.pushTestPending, true);
+  const macSt = env.ensureMac("board-a");
+  assert(macSt.last_test?.operation, "push_test sent outer operation UUID");
+  macSt.last_test.outcome = "accepted";
+  await store.readMacPushStatus("board-a", store.base, true);
+  assert.equal(store.pushTestPending, false);
+  assert.match(store.pushTestNote, /Handed to the push service/);
+  assert.doesNotMatch(store.pushTestNote, /delivered/i);
+
+  store.pushControl.stop();
+  store.cluster.stop(store.base);
+  store.base.stop();
+  store.mailbox.stop();
+  clearTimeout(store.calmTimer);
+});
+
+test("multi-Mac peerPin shares one logical board group, resolves cold deep links, and replaces subscription on needs_resubscribe (T-2097)", async (t) => {
+  const env = setupPushEnv(t);
+  const peerBoard = "b".repeat(32);
+  const peerGrant = "c".repeat(32);
+  env.db.peers.set("board-a", {
+    peers: [
+      {
+        device: "d".repeat(32),
+        name: "Studio",
+        pin: { board: peerBoard, grant: peerGrant, host: { sign: "e".repeat(64), kex: "f".repeat(64) } },
+      },
+    ],
+  });
+  // Cold boot deep link targeting peerBoard (not in identity.boards, only in stored peers) + hash clearing!
+  globalThis.location.hash = `#board=${peerBoard}&ticket=01TICKET1`;
+  let clearedUrl = null;
+  globalThis.history.replaceState = (s, _t, url) => {
+    globalThis.history.state = s;
+    if (url !== undefined) {
+      clearedUrl = url;
+      globalThis.location.hash = "";
+    }
+  };
+
+  const store = new Store(env.PushBrowser);
+  await store.boot(env.storage, {
+    seed: "s",
+    credential: "cred-1",
+    boards: [{ pin: { board: "board-a", grant: "grant-board-a" }, title: "Mesimon" }],
+  });
+  await flushPushTasks(20);
+  assert.equal(clearedUrl, "/", "startup deep link clears #board & #ticket hash after reading");
+  assert.equal(store.active?.pin.board, "board-a", "resolved peerPin deep link to owning logical board");
+  assert.equal(store.detailOpen, true);
+  assert.equal(store.board?.selected, "01TICKET1");
+
+  await store.setNotifyPhone(true);
+  await flushPushTasks(25);
+
+  const rowA = env.relayState.rows.get("board-a");
+  const rowPeer = env.relayState.rows.get(peerBoard);
+  assert(rowA && rowPeer, "both paired and peerPin Macs registered at relay");
+  assert.equal(rowA.group, rowPeer.group, "both Macs of the logical board share one random group");
+  const firstSubId = rowA.subscription_id;
+
+  // Simulate needs_resubscribe reported by Mac -> replaces subscription with a fresh random subscription_id + new keys.
+  env.setNextSubKeys([TEST_P256DH_2, TEST_AUTH_2]);
+  const oldSub = env.getActiveSub();
+  env.ensureMac("board-a").status = "needs_resubscribe";
+  store.base._pushStatus = undefined;
+  await store.syncPush({ activeOpen: true });
+  await flushPushTasks(30);
+
+  assert.equal(oldSub.unsubscribed, true, "old PushSubscription unsubscribed cleanly");
+  const renewedSubId = env.relayState.rows.get("board-a").subscription_id;
+  assert.notEqual(renewedSubId, firstSubId, "minted a fresh random subscription_id on replacement");
+  const latestMacCfg = env.macFrames.filter((f) => f.board === "board-a" && f.request.op === "push_configure").at(-1);
+  assert.equal(latestMacCfg.request.subscription_id, renewedSubId);
+  assert.equal(latestMacCfg.request.p256dh, TEST_P256DH_2);
+
+  // Best-effort clearSettledNotifications closes settled/visible notifications and keeps open needs on other tickets.
+  const closedIds = [];
+  env.setSwNotifications([
+    { body: "Hand raised", data: { navigate: "https://example.test/#board=board-a&ticket=01TICKET1" }, close() { closedIds.push("01TICKET1"); } },
+    { body: "Phone notifications are on", data: { navigate: "https://example.test/#board=board-a" }, close() { closedIds.push("test"); } },
+  ]);
+  store.clearSettledNotifications();
+  await flushPushTasks();
+  assert.deepEqual(closedIds.sort(), ["01TICKET1", "test"]);
+
+  store.pushControl.stop();
+  store.cluster.stop(store.base);
+  store.base.stop();
+  store.mailbox.stop();
+  clearTimeout(store.calmTimer);
+});
+
+test("offline board-off and forget-board clears persist and replay on clear-only relay, and forget() clears relay before erasing identity (T-2097)", async (t) => {
+  const env = setupPushEnv(t);
+  const store = new Store(env.PushBrowser);
+  await store.boot(env.storage, {
+    seed: "s",
+    credential: "cred-old",
+    boards: [
+      { pin: { board: "board-a", grant: "grant-board-a" }, title: "Alpha" },
+      { pin: { board: "board-b", grant: "grant-board-b" }, title: "Beta" },
+    ],
+  });
+  await flushPushTasks(25);
+  await store.setNotifyPhone(true);
+  await flushPushTasks(30);
+  const groupB = env.relayState.rows.get("board-b")?.group;
+  assert(groupB, "board-b registered with its own group");
+
+  // Go offline and forget board-b: pending PushClear persists in "push" record and replays on next positive probe (even clear: true!).
+  Object.defineProperty(globalThis.navigator, "onLine", { configurable: true, value: false });
+  store.setOnline(false);
+  await store.forgetBoard("board-b");
+  assert(env.db.push.pendingClears.some((c) => c.group === groupB), "pending clear persisted offline");
+  assert(env.relayState.rows.has("board-b"), "relay row still present while offline");
+
+  // Relay restarts in clear-only mode ({ version: 1, clear: true }); coming back online replays PushClear until ok!
+  env.setPushInfo({ version: 1, clear: true });
+  Object.defineProperty(globalThis.navigator, "onLine", { configurable: true, value: true });
+  store.setOnline(true);
+  await flushPushTasks(30);
+  assert.equal(store.pushRelayState, "clear_only");
+  assert.equal(store.pushSupported, false);
+  assert(!env.relayState.rows.has("board-b"), "replayed pending PushClear on clear-only relay");
+  assert.equal(env.db.push.pendingClears.length, 0, "cleared pendingClears after ok");
+
+  // Re-enable full relay and verify forget() sends PushClearAll under cred-old BEFORE erasing identity!
+  env.setPushInfo({ version: 1, public_key: TEST_VAPID_KEY, vapid_key_id: "vapid-1" });
+  await store.probePushInfo({ activeOpen: true });
+  await flushPushTasks(25);
+  assert(env.relayState.rows.has("board-a"));
+
+  await store.forget();
+  await flushPushTasks(15);
+  const clearAllSocket = env.sockets.find((s) => s.sent.some((f) => f.kind === "push_clear_all"));
+  assert(clearAllSocket, "forget() sent push_clear_all");
+  assert.equal(
+    clearAllSocket.sent.find((f) => f.kind === "auth")?.credential,
+    "cred-old",
+    "push_clear_all authenticated with the old browser credential before erasing identity",
+  );
+  assert.equal(env.relayState.rows.size, 0, "all relay push rows cleared");
+  assert.equal(env.db.push, null, "IndexedDB push state erased");
+  assert.equal(store.identity.credential, undefined, "new identity has no old credential");
+  store.pushControl.stop();
+  store.cluster.stop(store.base);
+  store.base.stop();
+  store.mailbox.stop();
+  clearTimeout(store.calmTimer);
+});
+
+test("Mac available:false recovery, concurrent Hide details toggle serialization, VAPID rotation re-probe, socket drop safety, and reload forget push_disable revision (T-2097)", async (t) => {
+  const env = setupPushEnv(t);
+  // Start with Mac push temporarily unavailable (e.g. PushHost publish not finished yet).
+  env.ensureMac("board-a").available = false;
+
+  const store = new Store(env.PushBrowser);
+  await store.boot(env.storage, {
+    seed: "s",
+    credential: "cred-1",
+    boards: [{ pin: { board: "board-a", grant: "grant-board-a" }, title: "Alpha" }],
+  });
+  await flushPushTasks(15);
+
+  await store.setNotifyPhone(true);
+  await flushPushTasks(15);
+  assert.equal(store.boardPushStatusWords(store.boardRows[0]), "Waiting for your Mac");
+
+  // Mac becomes available -> pollPushTick re-reads push_status over the wire (never wedged on cached available:false) and configures!
+  env.ensureMac("board-a").available = true;
+  store._lastPushRetryAt = 0;
+  store.pollPushTick();
+  await flushPushTasks(20);
+  assert.equal(store.boardPushStatusWords(store.boardRows[0]), "On");
+
+  // Concurrent syncPush + setPushHideDetails(true) queues follow-up pass and never drops hide_details:true!
+  const p1 = store.syncPush({ activeOpen: false });
+  const p2 = store.setPushHideDetails(true);
+  await Promise.all([p1, p2]);
+  await flushPushTasks(20);
+  assert.equal(env.ensureMac("board-a").hide_details, true, "Mac received hide_details:true after queued sync");
+  assert.equal(store.push.boards["board-a"].acked.hide, true);
+
+  // Live VAPID rotation + needs_resubscribe re-probes /push-info before subscribing with rotated key!
+  const ROTATED_VAPID = TEST_P256DH_1;
+  env.setPushInfo({ version: 1, public_key: ROTATED_VAPID, vapid_key_id: "vapid-rotated-2" });
+  env.setNextSubKeys([TEST_P256DH_2, TEST_AUTH_2]);
+  env.ensureMac("board-a").status = "needs_resubscribe";
+  await store.syncPush({ activeOpen: true });
+  await flushPushTasks(30);
+  assert.equal(store.push.vapidKeyId, "vapid-rotated-2", "re-probed /push-info before resubscribing");
+  assert.equal(env.relayState.rows.get("board-a").vapid_key_id, "vapid-rotated-2");
+
+  // Socket drop during requestMacPush settles immediately via askings without deadlocking!
+  let droppedResolved = false;
+  const pendingAsk = store.requestMacPush(store.base, { op: "push_status" }).then((r) => {
+    droppedResolved = r === undefined;
+  });
+  store.rejectAsks(store.base);
+  await pendingAsk;
+  assert.equal(droppedResolved, true, "requestMacPush resolves cleanly when socket drops/swaps");
+
+  // Simulate post-reload uncached conn._pushStatus while Mac revision > 0: forget() reads real revision and disables Mac cleanly!
+  store.base._pushStatus = undefined;
+  store.macPushStates.clear();
+  assert(env.ensureMac("board-a").revision > 0);
+  await store.forget();
+  await flushPushTasks(15);
+  assert.equal(env.ensureMac("board-a").status, "off", "forget() read Mac revision and disabled Mac push");
+
+  store.pushControl.stop();
+  store.cluster.stop(store.base);
+  store.base.stop();
+  store.mailbox.stop();
+  clearTimeout(store.calmTimer);
+});

@@ -32,6 +32,8 @@ const readServed = (name, encoding) => {
 // from. A release (`served`) names its own.
 let relayBuild = { sha: "f1e2d3c4b5a6978877665544332211aabbccddee", version: "0.1.0-fixture" };
 let versionAsks = 0;
+let relayPushInfo = null;
+let swPushBridge = false;
 const types = {
   html: "text/html",
   css: "text/css",
@@ -53,6 +55,15 @@ const server = http.createServer(async (req, res) => {
       const build = served?.sha ? served : relayBuild;
       res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
       res.end(JSON.stringify({ core: { sha: build.sha, version: build.version || "0.1.0-fixture", dirty: build.dirty === true } }));
+      return;
+    }
+    if (name === "push-info") {
+      if (!relayPushInfo) {
+        res.writeHead(404).end();
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+      res.end(JSON.stringify(relayPushInfo));
       return;
     }
     const match = /^(?:vendor\/|fonts\/|icons\/|pkg\/)?[a-z0-9._-]+\.(html|css|js|woff2|webmanifest|png|wasm)$/.exec(name);
@@ -98,6 +109,36 @@ addEventListener("DOMContentLoaded", () => {
     // the relay would serve the real one, so a service worker can keep it.
     if (name === "pkg/mesimon_web.js") res.end(fakeCrypto);
     else if (name === "pkg/mesimon_web_bg.wasm") res.end("wasm fixture");
+    else if (name === "sw.js" && swPushBridge) {
+      const bridge = `
+const __testShown = [];
+self.registration.showNotification = async (title, options) => { __testShown.push({ title, options }); };
+self.addEventListener("message", (e) => {
+  if (e.data?.testPush) {
+    const ev = new Event("push");
+    let task;
+    ev.data = { json: () => e.data.payload, text: () => JSON.stringify(e.data.payload) };
+    ev.waitUntil = (p) => { task = p; };
+    self.dispatchEvent(ev);
+    Promise.resolve(task).then(
+      () => e.ports[0]?.postMessage({ shown: __testShown.at(-1) }),
+      (err) => e.ports[0]?.postMessage({ error: String(err) }),
+    );
+  } else if (e.data?.testClick) {
+    const ev = new Event("notificationclick");
+    let task;
+    ev.notification = { data: e.data.data, close() {} };
+    ev.waitUntil = (p) => { task = p; };
+    self.dispatchEvent(ev);
+    Promise.resolve(task).then(
+      () => e.ports[0]?.postMessage({ ok: true }),
+      (err) => e.ports[0]?.postMessage({ error: String(err) }),
+    );
+  }
+});
+`;
+      res.end((await readServed(name, "utf8")) + bridge);
+    }
     else res.end(await readServed(name));
   } catch {
     res.writeHead(404).end();
@@ -403,6 +444,27 @@ function fixture() {
     update() {
       this.reply(this.snapshot());
     },
+    // Web Push relay & Mac fixture state (T-2097).
+    relayPush: {
+      revision: 0,
+      rows: {},
+      frames: [],
+    },
+    macPush: {
+      revision: 0,
+      subscription_id: null,
+      hide_details: false,
+      finished_turns: false,
+      available: true,
+      status: "off",
+      last_test: null,
+      holdConfigure: false,
+      heldConfigures: [],
+    },
+    releasePushConfigure() {
+      this.macPush.holdConfigure = false;
+      for (const fn of this.macPush.heldConfigures.splice(0)) fn();
+    },
     // The tickets the host archived (T-737), each with where it stood.
     inArchive: [],
     // The host's rename, move, tag, workspace or archive, as the daemon
@@ -480,8 +542,11 @@ function fixture() {
           if (wire.credential && state.forgotten.includes(wire.credential)) {
             this.message({ kind: "error", code: "denied" });
             this.close();
-          } else
-            this.message({ kind: "authenticated", credential: wire.credential || state.register() });
+          } else {
+            const assigned = wire.credential || state.register();
+            this._authedCred = assigned;
+            this.message({ kind: "authenticated", credential: wire.credential ? null : assigned });
+          }
         }
         // The seat's other computer (T-1618): its own channel, its own board.
         else if (wire.kind === "connect" && state.peer && wire.board === state.peer.board) {
@@ -537,6 +602,40 @@ function fixture() {
             });
             this.message({ kind: "mailbox", board: wire.board, items });
           }
+        } else if (["push_get", "push_set", "push_clear", "push_clear_all"].includes(wire.kind)) {
+          this.pushControl = true;
+          state.relayPush.frames.push({ ...wire, credential: this._authedCred });
+          if (wire.kind === "push_get") {
+            const row = state.relayPush.rows[wire.board];
+            this.message({
+              kind: "push_state",
+              id: wire.id,
+              revision: state.relayPush.revision,
+              status: row?.status || "off",
+              group: row?.group || null,
+              subscription_id: row?.subscription_id || null,
+            });
+          } else if (wire.expected_revision !== state.relayPush.revision) {
+            this.message({ kind: "push_result", id: wire.id, outcome: "stale", retry_after: null });
+          } else {
+            state.relayPush.revision++;
+            if (wire.kind === "push_set") {
+              state.relayPush.rows[wire.board] = {
+                group: wire.group,
+                subscription_id: wire.subscription_id,
+                endpoint: wire.endpoint,
+                vapid_key_id: wire.vapid_key_id,
+                grant: wire.grant,
+                status: "on",
+              };
+            } else if (wire.kind === "push_clear") {
+              for (const b of Object.keys(state.relayPush.rows))
+                if (state.relayPush.rows[b]?.group === wire.group) delete state.relayPush.rows[b];
+            } else if (wire.kind === "push_clear_all") {
+              state.relayPush.rows = {};
+            }
+            this.message({ kind: "push_result", id: wire.id, outcome: "ok", retry_after: null });
+          }
         } else if (this.peerChannel) {
           const { id, request } = wire;
           const p = state.peer;
@@ -566,6 +665,55 @@ function fixture() {
           };
           if (state.holdAll) return;
           if (request.op === "foreground") answer({ result: "delivery", status: "observed" });
+          if (request.op === "push_status") {
+            const { holdConfigure: _h, heldConfigures: _hc, ...st } = state.macPush;
+            answer({ result: "push_status", ...st });
+          }
+          if (request.op === "push_configure") {
+            const apply = () => {
+              const mp = state.macPush;
+              if (!mp.available) return answer({ result: "rejected", message: "push unavailable" });
+              const same = mp.subscription_id === request.subscription_id;
+              const unchanged = same && mp.hide_details === !!request.hide_details && mp.finished_turns === !!request.finished_turns;
+              if (!unchanged && request.expected_revision !== mp.revision)
+                return answer({ result: "rejected", message: "stale" });
+              if (!unchanged) {
+                mp.revision++;
+                mp.subscription_id = request.subscription_id;
+                mp.hide_details = !!request.hide_details;
+                mp.finished_turns = !!request.finished_turns;
+                mp.last_test = null;
+              }
+              mp.status = "on";
+              const { holdConfigure: _h, heldConfigures: _hc, ...st } = mp;
+              answer({ result: "push_status", ...st });
+            };
+            if (state.macPush.holdConfigure) state.macPush.heldConfigures.push(apply);
+            else apply();
+          }
+          if (request.op === "push_disable") {
+            const mp = state.macPush;
+            if (request.expected_revision !== mp.revision) answer({ result: "rejected", message: "stale" });
+            else {
+              mp.revision++;
+              mp.subscription_id = null;
+              mp.hide_details = false;
+              mp.finished_turns = false;
+              mp.status = "off";
+              mp.last_test = null;
+              const { holdConfigure: _h, heldConfigures: _hc, ...st } = mp;
+              answer({ result: "push_status", ...st });
+            }
+          }
+          if (request.op === "push_test") {
+            const mp = state.macPush;
+            if (!wire.operation) answer({ result: "rejected", message: "operation required" });
+            else if (request.expected_revision !== mp.revision) answer({ result: "rejected", message: "stale" });
+            else {
+              mp.last_test = { operation: wire.operation, outcome: "queued" };
+              answer({ result: "delivery", status: "queued" });
+            }
+          }
           if (request.op === "permission") answer({ result: "delivery", status: "decision_sent" });
           if (request.op === "dialog") answer(state.dialogReply || { result: "delivery", status: "input_sent" });
           if (request.op === "snapshot")
@@ -9738,8 +9886,8 @@ async function resumedOn(browser, engineName) {
   const errors = [];
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
-  // WebKit reports the build ask a reload cuts short as a page error.
-  page.on("pageerror", (error) => /\/version due to access control checks/.test(String(error)) || errors.push(String(error)));
+  // WebKit reports an in-flight build or push-info ask a reload cuts short as a page error.
+  page.on("pageerror", (error) => /\/(?:version|push-info) due to access control checks/.test(String(error)) || errors.push(String(error)));
   let loads = 0;
   page.on("load", () => loads++);
   const build = () => page.evaluate(() => globalThis.transcriptBuild);
@@ -14152,8 +14300,9 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
     assert.equal(await settings.locator("#about .hop").count(), 3);
     // Settings is rows (T-1208); the Theme row opens the picker's own
     // page, and its Back is the rows again.
-    for (const id of ["settings-theme", ...(size === "phone" ? [] : ["density-compact"]), "alerts", "forget"])
+    for (const id of ["settings-theme", ...(size === "phone" ? [] : ["density-compact"]), "notifications", "forget"])
       assert(await settings.locator(`#${id}`).isVisible(), id);
+    assert.match(await settings.locator("#notifications").textContent(), /Not available on this relay/);
     if (size === "phone")
       assert(!(await settings.locator("#density-compact").isVisible()), "density row is off on phones");
     assert(!(await settings.locator("#theme-follow").isVisible()), "the picker is its own page");
@@ -21224,9 +21373,305 @@ async function decisionFlow(browser, engine, size, viewport) {
   } finally { await context.close(); }
 }
 
+// Web Push Settings › NOTIFICATIONS, sw.js push/notificationclick, 2nd-tap hash
+// clear, cold peerPin deep link, and clean exits (T-2097).
+async function pushFlow(browser, engineName, size, viewport) {
+  const VAPID_PUBLIC =
+    "BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8";
+  const P256DH =
+    "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4";
+  const AUTH = "BTBZMqHH6r4Tts7J_aSIgg";
+
+  const openSettings = async (page) => {
+    if (size === "phone") {
+      await page.locator("#settings-mode").click();
+    } else if (size === "desktop") {
+      await page.locator("#settings").click();
+    } else {
+      await page.locator("#board-menu").click();
+      await page.locator("#settings").click();
+    }
+    await page.locator("#settings-sheet[open]").waitFor({ state: "visible" });
+  };
+
+  // 1. iPhone Safari non-standalone fallback ("Add mesimon to your Home Screen").
+  if (size === "phone") {
+    const iosCtx = await browser.newContext({
+      viewport,
+      hasTouch: true,
+      userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Mobile/15E148 Safari/604.1",
+      colorScheme: "dark",
+      reducedMotion: "reduce",
+      serviceWorkers: "block",
+    });
+    await iosCtx.addInitScript(fixture);
+    const { page: iosPage, errors: iosErrors } = await fixturePage(iosCtx);
+    try {
+      await iosPage.goto(origin);
+      await pairPage(iosPage);
+      await iosPage.locator('.ticket[data-id="ticket-0"]').waitFor();
+      await openSettings(iosPage);
+      assert(await iosPage.locator("#notify-home-screen").isVisible(), "iPhone tab shows Home Screen prompt");
+      assert.match(await iosPage.locator("#notify-home-screen").textContent(), /Add mesimon to your Home Screen/);
+      await iosPage.screenshot({ path: path.join(output, `${engineName}-${size}-push-ios-tab.png`) });
+      assert.deepEqual(iosErrors, []);
+    } finally {
+      await iosCtx.close();
+    }
+  }
+
+  // 2. Full Web Push flow with real service worker, Settings › NOTIFICATIONS, and exits.
+  relayPushInfo = { version: 1, public_key: VAPID_PUBLIC, vapid_key_id: "vapid-ux-1" };
+  swPushBridge = true;
+  const context = await browser.newContext({
+    viewport,
+    hasTouch: size === "phone",
+    colorScheme: "dark",
+    reducedMotion: "reduce",
+  });
+  await context.addInitScript(fixture);
+  await context.addInitScript(({ p256dh, auth }) => {
+    window.fixture.features.push("web_push_v1");
+    window.pushMock = { permission: "default", subscribed: 0, unsubscribed: 0, notices: [] };
+    class FakeNotification {
+      static get permission() { return window.pushMock.permission; }
+      static async requestPermission() {
+        window.pushMock.permission = "granted";
+        return "granted";
+      }
+      constructor(title, options) {
+        window.pushMock.notices.push({ title, options });
+      }
+      close() {}
+    }
+    window.Notification = FakeNotification;
+    window.PushManager = function PushManager() {};
+    const fakePushManager = {
+      _sub: null,
+      async getSubscription() { return this._sub; },
+      async subscribe() {
+        const n = ++window.pushMock.subscribed;
+        this._sub = {
+          endpoint: `https://web.push.apple.com/ux-sub-${n}`,
+          toJSON: () => ({
+            endpoint: `https://web.push.apple.com/ux-sub-${n}`,
+            keys: { p256dh, auth },
+          }),
+          async unsubscribe() {
+            window.pushMock.unsubscribed++;
+            fakePushManager._sub = null;
+            return true;
+          },
+        };
+        return this._sub;
+      },
+    };
+    if (typeof ServiceWorkerRegistration !== "undefined") {
+      Object.defineProperty(ServiceWorkerRegistration.prototype, "pushManager", {
+        configurable: true,
+        get() { return fakePushManager; },
+      });
+      ServiceWorkerRegistration.prototype.getNotifications = async () => [];
+    }
+  }, { p256dh: P256DH, auth: AUTH });
+
+  const { page, errors } = await fixturePage(context);
+  try {
+    await page.goto(origin);
+    await pairPage(page);
+    await page.locator('.ticket[data-id="ticket-0"]').waitFor();
+    await until(page, async () => !!navigator.serviceWorker?.controller);
+
+    // Hold Mac push_configure initially so "Waiting for your Mac" renders before acknowledgement.
+    await page.evaluate(() => { fixture.macPush.holdConfigure = true; });
+    await openSettings(page);
+    const settings = page.locator("#settings-sheet");
+    assert(await settings.locator("#notify-phone").isVisible());
+    assert(await settings.locator("#notify-disclosure").isVisible());
+    assert.match(await settings.locator("#notify-disclosure").textContent(), /encrypts alerts before sending/);
+
+    await settings.locator("#notify-phone").click();
+    await until(page, () => document.querySelector(".push-board-state")?.textContent === "Waiting for your Mac");
+    assert.equal(await settings.locator("#notify-finished").isChecked(), false, "Finished turns too defaults OFF");
+    assert.equal(await settings.locator("#notify-hide-details").isChecked(), false, "Hide details defaults OFF");
+    assert.equal(await settings.locator("#notify-test").isDisabled(), true, "Send a test disabled while waiting for Mac");
+    await page.screenshot({ path: path.join(output, `${engineName}-${size}-push-waiting.png`) });
+
+    // Mac acknowledges push_configure -> board flips to "On" and Send a test enables.
+    await page.evaluate(() => fixture.releasePushConfigure());
+    await until(page, () => document.querySelector(".push-board-state")?.textContent === "On");
+    assert.equal(await settings.locator("#notify-test").isDisabled(), false);
+
+    // Touch target >= 44x44 and 320px fit on phone with all controls expanded.
+    if (size === "phone") {
+      assert.deepEqual(
+        await settings.locator("button, a[href], input").evaluateAll((all) =>
+          all
+            .filter((n) => {
+              if (!n.getClientRects().length) return false;
+              const r = n.getBoundingClientRect();
+              return r.height < 44 || r.width < 44;
+            })
+            .map((n) => n.id || n.className || n.textContent),
+        ),
+        [],
+        "every expanded notification control meets 44x44 touch target",
+      );
+      await page.setViewportSize({ width: 320, height: 568 });
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "Notifications fits at 320x568");
+      await page.setViewportSize(viewport);
+    }
+
+    // Toggle Finished turns too & Hide details -> Mac receives updated switches.
+    await settings.locator("#notify-finished").click();
+    await settings.locator("#notify-hide-details").click();
+    await until(page, () => fixture.macPush.finished_turns === true && fixture.macPush.hide_details === true);
+
+    // Send a test -> queued -> accepted honest status copy.
+    await settings.locator("#notify-test").click();
+    await until(page, () => document.querySelector("#notify-test-status")?.textContent.includes("Sending test"));
+    await page.evaluate(() => {
+      fixture.macPush.last_test.outcome = "accepted";
+    });
+    await until(page, () =>
+      document.querySelector("#notify-test-status")?.textContent.includes("Handed to the push service"),
+    );
+    await page.screenshot({ path: path.join(output, `${engineName}-${size}-push-on.png`) });
+    await settings.locator("#settings-done").click();
+    await settings.waitFor({ state: "hidden" });
+
+    // foreground carries visible: true on screen and visible: false when backgrounded, and duplicate awareness alerts stay quiet.
+    await page.evaluate(() => {
+      fixture.reply({
+        result: "awareness",
+        ticket: "ticket-2",
+        alert: true,
+        awareness: { phase: "waiting_for_input", headline: "Duplicate check" },
+      });
+    });
+    assert.equal(await page.evaluate(() => window.pushMock.notices.length), 0, "duplicate showAlert suppressed");
+    await putAway(page, true);
+    await until(page, () => fixture.requests.some((r) => r.op === "foreground" && r.visible === false));
+    await putAway(page, false);
+    await until(page, () => fixture.requests.filter((r) => r.op === "foreground").at(-1)?.visible === true);
+
+    // Service worker push + notificationclick navigates existing window and clears hash so 2nd tap on same ticket works!
+    const swCall = (msg) =>
+      page.evaluate(
+        (msg) =>
+          new Promise((resolve) => {
+            const ch = new MessageChannel();
+            ch.port1.onmessage = (e) => resolve(e.data);
+            navigator.serviceWorker.controller.postMessage(msg, [ch.port2]);
+          }),
+        msg,
+      );
+    const navUrl = `${origin}/#board=board-a&ticket=ticket-1`;
+    const pushed = await swCall({
+      testPush: true,
+      payload: {
+        web_push: 8030,
+        notification: { title: "T-1 · Agent task 1", body: "Hand raised: Check diff", navigate: navUrl },
+      },
+    });
+    assert.equal(pushed.shown.title, "T-1 · Agent task 1");
+    assert.equal(pushed.shown.options.data.navigate, navUrl);
+
+    await swCall({ testClick: true, data: { navigate: navUrl } });
+    await until(page, () => document.querySelector("#detail")?.getClientRects().length > 0 &&
+      document.querySelector("#detail .selection-key")?.textContent === "T-1");
+    assert.equal(await page.evaluate(() => location.hash), "", "hash cleared after reading deep link");
+
+    // Leave T-1 and tap a 2nd notification for the SAME ticket -> opens T-1 again!
+    if (size === "phone") {
+      await page.locator("#back").click();
+      await until(page, () => document.querySelector("#shell")?.dataset.detail === "false");
+    } else {
+      await page.locator('.ticket[data-id="ticket-0"]').first().click();
+      await until(page, () => document.querySelector("#detail .selection-key")?.textContent === "T-0");
+    }
+    await swCall({ testClick: true, data: { navigate: navUrl } });
+    await until(page, () => document.querySelector("#detail")?.getClientRects().length > 0 &&
+      document.querySelector("#detail .selection-key")?.textContent === "T-1");
+    assert.equal(await page.evaluate(() => location.hash), "", "hash cleared after 2nd tap too");
+
+    // Cold deep link through a stored peerPin not in identity.boards!
+    const peerBoard = "9".repeat(32);
+    await page.evaluate(
+      (peerBoard) =>
+        new Promise((resolve) => {
+          const req = indexedDB.open("mesophon", 1);
+          req.onsuccess = () => {
+            const tx = req.result.transaction("device", "readwrite");
+            tx.objectStore("device").put(
+              {
+                peers: [
+                  {
+                    device: "8".repeat(32),
+                    name: "Studio",
+                    pin: { board: peerBoard, grant: "7".repeat(32), host: { sign: "a".repeat(64), kex: "b".repeat(64) } },
+                  },
+                ],
+              },
+              "peers:board-a",
+            );
+            tx.oncomplete = () => resolve();
+          };
+        }),
+      peerBoard,
+    );
+    const coldPage = await context.newPage();
+    coldPage.on("pageerror", (e) => errors.push(String(e)));
+    await coldPage.goto(`${origin}/#board=${peerBoard}&ticket=ticket-4`);
+    await until(coldPage, () => document.querySelector("#detail")?.textContent.includes("T-4"));
+    assert.equal(await coldPage.evaluate(() => location.hash), "", "cold peerPin deep link clears hash");
+    await coldPage.close();
+
+    // Clean exits: per-board off -> on -> Notify this phone off -> on -> Forget this browser clears relay under old credential.
+    if (size === "phone" && (await page.locator("#back").isVisible())) await page.locator("#back").click();
+    await openSettings(page);
+    await settings.locator(".push-board-toggle").first().click();
+    await until(page, () => document.querySelector(".push-board-state")?.textContent === "Off");
+    assert.equal(await page.evaluate(() => Object.keys(fixture.relayPush.rows).length), 0, "board-off sent PushClear");
+    assert.equal(await page.evaluate(() => fixture.macPush.status), "off", "board-off sent push_disable");
+
+    await settings.locator(".push-board-toggle").first().click();
+    await until(page, () => document.querySelector(".push-board-state")?.textContent === "On");
+
+    const oldCred = await page.evaluate(
+      () =>
+        new Promise((resolve) => {
+          const req = indexedDB.open("mesophon", 1);
+          req.onsuccess = () => {
+            const g = req.result.transaction("device").objectStore("device").get("identity");
+            g.onsuccess = () => resolve(g.result?.credential);
+          };
+        }),
+    );
+    await settings.locator("#forget").click();
+    await until(page, () => document.querySelector("#onboarding") && !document.querySelector("#onboarding").hidden);
+    const clearAllFrame = await page.evaluate(() =>
+      fixture.relayPush.frames.find((f) => f.kind === "push_clear_all"),
+    );
+    assert(clearAllFrame, "Forget this browser sent PushClearAll");
+    assert.equal(clearAllFrame.credential, oldCred, "PushClearAll authenticated with old credential before erasing identity");
+
+    assert.deepEqual(errors, []);
+    console.log(`${engineName} ${size}: Web Push Settings › NOTIFICATIONS, sw.js push/click, peerPin deep link, and clean exits passed`);
+  } catch (error) {
+    await page.screenshot({ path: path.join(output, `${engineName}-${size}-push-failure.png`) }).catch(() => {});
+    throw error;
+  } finally {
+    relayPushInfo = null;
+    swPushBridge = false;
+    await context.close();
+  }
+}
+
 const flows = {
   "chat-edge": chatEdgeFlow,
   decision: decisionFlow,
+  push: pushFlow,
   "empty-boot": emptyBootFlow, navigation: navigationFlow, "tag-ink": tagInkFlow, ticket: ticketFlow, start: startFlow, tier: tierFlow,
   edit: editFlow, details: detailsFlow, workspace: workspaceFlow, archive: archiveFlow, crown: crownFlow, restart: restartFlow,
   batch: batchFlow, notes: notesFlow, subtasks: subtasksFlow, chat: chatFlow, "sent-bubbles": sentBubblesFlow, "send-once": sendOnceFlow, terminal: terminalFlow,

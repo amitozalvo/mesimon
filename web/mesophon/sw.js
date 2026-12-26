@@ -190,3 +190,80 @@ async function file(event) {
     throw error;
   }
 }
+
+// Same-origin deep link from a declarative Web Push payload (T-2097).
+function safeNavigate(raw) {
+  const fallback = self.registration?.scope || self.location.origin + "/";
+  if (typeof raw !== "string" || !raw) return fallback;
+  try {
+    const url = new URL(raw, self.location.origin);
+    return url.origin === self.location.origin ? url.href : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function pushPayload(data) {
+  let parsed;
+  try {
+    parsed = data?.json?.();
+  } catch {
+    try {
+      const text = data?.text?.();
+      parsed = text ? JSON.parse(text) : undefined;
+    } catch {
+      parsed = undefined;
+    }
+  }
+  const n = parsed && typeof parsed === "object" && parsed.notification && typeof parsed.notification === "object"
+    ? parsed.notification
+    : {};
+  const hasTitle = typeof n.title === "string" && n.title.trim().length > 0;
+  const title = hasTitle ? n.title : "Mesimon";
+  const body = typeof n.body === "string" ? n.body : hasTitle ? "" : "Your board needs you";
+  return { title, body, navigate: safeNavigate(n.navigate) };
+}
+
+// Android Chrome and iOS 16.4–18.3 deliver declarative JSON here; iOS 18.4+
+// displays `web_push: 8030` directly. Always show a notification with no
+// storage or network dependency.
+self.addEventListener("push", (event) => {
+  const { title, body, navigate } = pushPayload(event.data);
+  event.waitUntil(
+    self.registration
+      .showNotification(title, { body, data: { navigate } })
+      .catch(() => self.registration.showNotification("Mesimon")),
+  );
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification?.close?.();
+  const target = safeNavigate(event.notification?.data?.navigate || event.notification?.navigate);
+  event.waitUntil(
+    (async () => {
+      const controlled = await self.clients.matchAll({ type: "window" });
+      const all = controlled.length
+        ? controlled
+        : await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+      const sameOrigin = all.filter((c) => {
+        try {
+          return new URL(c.url).origin === self.location.origin;
+        } catch {
+          return false;
+        }
+      });
+      const client = sameOrigin.find((c) => c.focused) || sameOrigin[0];
+      if (client) {
+        await client.focus().catch(() => {});
+        if (typeof client.navigate === "function") {
+          try {
+            if ((await client.navigate(target)) !== null) return;
+          } catch {
+            /* Fall through to openWindow when the existing window cannot be navigated. */
+          }
+        }
+      }
+      await self.clients.openWindow?.(target)?.catch?.(() => {});
+    })(),
+  );
+});
