@@ -14,7 +14,7 @@ import { extract, toggle as toggleBox } from "./summary.js";
 import { showAlert, showHandAlert, clearAlerts } from "./awareness.js";
 import { fileLabel, promptFile, promptMarkers, insertToken, linked, nextNumber, picture, pieceOf, relinkable, thumbOf, unlinked, withoutPicture } from "./pictures.js";
 import { handDone, handDraftContent, handSource, land, landTail, mergePage, newestOpen, nextVisit, tailAsk, walkFrom } from "./transcript.js";
-import { ANSWER_MAX_BYTES, answerLines, byteCount, noteLimit, oneLine } from "./fields.js";
+import { ANSWER_MAX_BYTES, answerLines, byteCount, linkCode, noteLimit, oneLine } from "./fields.js";
 import { Peeks, shelfItem } from "./shelf.js";
 import { onPhone } from "./viewport.js";
 import { Cluster, TIES, claimsOf, groupBoards, isMoment, joinRosters, ledgerOf, membersOf, mergeBoards, mergePeers, mergeShelves, ownSeats, pairingsOf, peerSeenAt, peersOf, reroutes, withClaims } from "./cluster.js";
@@ -223,8 +223,6 @@ const standalone = () =>
 const appleTouch = () =>
   /iP(hone|ad|od)/.test(navigator.userAgent) ||
   (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-// A pairing code from a link: the characters a code is spelled with, bounded.
-const linkCode = (text) => (text || "").trim().slice(0, 80).replace(/[^0-9A-Za-z -]/g, "");
 const emptyDraft = (board) => ({
   open: false,
   board,
@@ -8690,7 +8688,7 @@ export class Store {
     setInterval(probe, PROBE_MS);
     addEventListener("online", probe);
   }
-  boot(storage, identity) {
+  boot(storage, identity, link = new URLSearchParams(location.hash.slice(1))) {
     this.storage = storage;
     this.identity = identity;
     // Keys for sealing tickets and opening receipts, and the mailbox socket.
@@ -8726,7 +8724,6 @@ export class Store {
       this.status = this.linkStatus = "Opened without the relay: the board as this browser remembers it. It reconnects by itself.";
       this.watchForRelay();
     }
-    const link = new URLSearchParams(location.hash.slice(1));
     // A pairing link with no code in it boots as the page would without it.
     if (link.has("pair") && linkCode(link.get("pair"))) {
       const remembered = identity.boards.find((b) => b.pin.board === identity.lastBoard && !b.revoked);

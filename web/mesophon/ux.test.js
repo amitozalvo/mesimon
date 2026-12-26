@@ -93,13 +93,15 @@ const server = http.createServer(async (req, res) => {
       if (name === "transcript.js") {
         // Shown on the page, so the frame says which module is running.
         const mark = `globalThis.transcriptBuild = ${JSON.stringify(served.build)};
-addEventListener("DOMContentLoaded", () => {
+const markFixtureBuild = () => {
   const mark = document.createElement("div");
   mark.id = "fixture-build";
   mark.textContent = "transcript.js: build " + globalThis.transcriptBuild;
   Object.assign(mark.style, { position: "fixed", left: "8px", bottom: "8px", zIndex: 99, padding: "4px 8px", background: "#fff", color: "#000", font: "14px monospace" });
   document.body.append(mark);
-});
+};
+if (document.readyState === "loading") addEventListener("DOMContentLoaded", markFixtureBuild);
+else markFixtureBuild();
 `;
         res.end((await readServed(name, "utf8")) + "\n" + mark);
         return;
@@ -9185,7 +9187,40 @@ async function pendingPairFlow(browser, engineName, size, viewport) {
   } finally { await context.close(); }
 }
 
+async function firstOpenPairFlow(browser, viewport) {
+  const context = await browser.newContext({ viewport, serviceWorkers: "block" });
+  try {
+    await context.addInitScript(fixture);
+    await context.addInitScript(() => {
+      window.walkBootGate = new Promise(resolve => { window.resumeBoot = resolve; });
+    });
+    const page = await context.newPage();
+    await page.goto(`${origin}/#pair=fixture-pair-code`);
+    const entry = page.locator("#first-open");
+    const connect = entry.getByRole("button", { name: "Connect", exact: true });
+    await connect.waitFor();
+    assert.equal(await page.evaluate(() => location.hash), "");
+    assert.equal(await entry.locator("textarea").inputValue(), "fixture-pair-code");
+    await entry.getByLabel("Device name (optional)", { exact: true }).fill("First open phone");
+    await connect.click();
+    assert(await connect.isDisabled());
+    assert.match(await entry.getByRole("status").textContent(), /keys ready/);
+    assert.equal(await page.evaluate(() => fixture.sockets.length), 0, "pairing waits for the browser module");
+    await page.evaluate(() => window.resumeBoot());
+    await page.locator('.ticket[data-id="ticket-0"]').first().waitFor();
+    assert(await entry.isHidden());
+    await until(page, async () => {
+      const { openIdentity } = await import("/identity.js");
+      return (await (await openIdentity()).read())?.name === "First open phone";
+    });
+    assert.equal(await page.evaluate(() => fixture.sockets.filter(socket => socket.channel).length), 1);
+  } finally {
+    await context.close();
+  }
+}
+
 async function pairLinkFlow(browser, engineName, size, viewport) {
+  if (size === "phone") await firstOpenPairFlow(browser, viewport);
   const context = await browser.newContext({ viewport, colorScheme: "dark", serviceWorkers: "block" });
   await context.addInitScript(fixture);
   const page = await context.newPage();

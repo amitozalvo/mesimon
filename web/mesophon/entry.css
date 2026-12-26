@@ -1,0 +1,69 @@
+/* First open uses system fonts so it can take a code while the board loads. */
+body:has(#first-open:not([hidden])) {
+  color-scheme: light dark;
+  background: light-dark(#faf8f4, #131417);
+  color: light-dark(#1d1e21, #e9e7e1);
+  font: 1rem/1.5 system-ui, sans-serif;
+  margin: 0;
+}
+#first-open {
+  box-sizing: border-box;
+  inline-size: min(100%, 460px);
+  margin-inline: auto;
+  padding: max(22px, env(safe-area-inset-top)) 22px 20px;
+}
+#first-open-title {
+  margin: 0;
+  font: 500 .75rem/16px ui-monospace, monospace;
+  letter-spacing: .07em;
+  text-transform: uppercase;
+}
+#first-open > p {
+  margin: 6px 0 14px;
+  font-size: 1.75rem;
+  font-weight: 600;
+  line-height: 33px;
+  letter-spacing: -.02em;
+}
+#first-open form, #first-open label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+#first-open label { font-size: .875rem; }
+#first-open :is(input, textarea, button) {
+  min-block-size: 44px;
+  padding: 8px 12px;
+  border: 1px solid light-dark(#c7c4bf, #53565c);
+  border-radius: 12px;
+  font: inherit;
+}
+#first-open :is(input, textarea) {
+  background: light-dark(#fff, #1b1d21);
+  color: inherit;
+}
+#first-open ::placeholder {
+  color: light-dark(#625e57, #aba8a2);
+  opacity: 1;
+}
+#first-open textarea {
+  resize: none;
+  font: 1rem/24px ui-monospace, monospace;
+  text-transform: uppercase;
+}
+#first-open button {
+  min-block-size: 52px;
+  border-radius: 26px;
+  color: light-dark(#fff, #131417);
+  background: light-dark(#27282c, #e9e7e1);
+  font-weight: 600;
+}
+#first-open button:disabled { opacity: .65; }
+#first-open [role="status"] { margin: 0; }
+#first-open [role="status"]:empty { display: none; }
+#first-open details { margin-block-start: 12px; }
+#first-open summary {
+  cursor: pointer;
+  min-block-size: 44px;
+  align-content: center;
+}

@@ -793,6 +793,7 @@ export function App({ store }) {
               {
                 prompt: "prompt",
                 pair: "pair",
+                "device-name": "device-name",
                 rename: "rename-title",
                 "card-line": "card-line",
               }[want] || "code",

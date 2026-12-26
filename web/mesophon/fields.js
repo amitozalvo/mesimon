@@ -90,3 +90,6 @@ export function LineField({ value, onInput, invalid = false, room, ...rest }) {
     onKeyDown=${(e) => { if (e.key === "Enter" && !e.isComposing) e.preventDefault(); }}
     onInput=${(e) => onInput(e.currentTarget.value)}></textarea>`;
 }
+
+// A code from a link is bounded to the characters a pairing code uses.
+export const linkCode = (text) => (text || "").trim().slice(0, 80).replace(/[^0-9A-Za-z -]/g, "");

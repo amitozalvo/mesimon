@@ -21,6 +21,7 @@ const PAGE = [
   "./detail.js",
   "./dialogs.js",
   "./edits.js",
+  "./entry.css",
   "./fields.js",
   "./html.js",
   "./icons.js",
@@ -169,6 +170,7 @@ async function open(event) {
   served.set(event.resultingClientId, "kept");
   const headers = new Headers(kept.headers);
   headers.delete("content-length");
+  headers.delete("content-encoding");
   const page = (await kept.text()).replace("<html", '<html data-page="kept"');
   return new Response(page, { status: 200, statusText: "OK", headers });
 }

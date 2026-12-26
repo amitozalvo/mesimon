@@ -72532,3 +72532,22 @@ The approved slice 7 of the T-1890 redesign, built as the gap from the live page
 **Refuted.** (1) *Hide the notices with CSS alone*: a card drew its note in place of its buttons,
 so it takes the script to know the width. (2) *Mark the board not live on the browser's `offline`
 event*: the chip still changes when the socket drops, as before; T-2087's transport is untouched.
+
+## The phone accepts Connect while the board loads (T-2121, T-1890 slice 21)
+
+A first-time phone reads whether it already has a board from device storage. The
+entry form can accept a QR or typed code and one Connect press while the app and
+browser module load. The app carries the draft forward and pairs through the
+usual store and control connection. A returning phone opens its remembered
+board when ready. The kept page uses the regular form and keeps the same offline
+wording and behavior.
+
+A font-display change alone leaves Connect behind module and Wasm startup.
+The first timing run also put the tap guard and peer merge on the entry
+path. The guard now loads with the full view and the merge with peer writes.
+Loading the entry stylesheet only when the online path can use it also lets a
+page kept by an older worker open before that worker knows about the new file.
+The cold QR-link regression holds browser-module initialization, presses Connect
+and checks for one paired connection, with the entered device name. The public
+page check requests identity encoding and accepts only Vary: Accept-Encoding
+as an additional header. Relay half: see mesimon-relay (T-2121).

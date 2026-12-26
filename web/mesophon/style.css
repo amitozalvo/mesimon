@@ -8473,6 +8473,12 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
 
 /* ==== T-1890 slice 21: Phone: faster first open ============================ */
 
+/* The entry form stays scrollable if the app stylesheet arrives while the
+   phone is still preparing its keys. */
+body:has(#first-open:not([hidden])) {
+  overflow-y: auto;
+}
+
 /* ---- end slice 21 --------------------------------------------------------- */
 
 /* A resume reports in the space of the stopped reason, without moving

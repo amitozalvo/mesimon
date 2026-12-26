@@ -8874,7 +8874,7 @@ test("claim folding keeps the winning seat's hand actions and the card's remembe
 
 // ---- T-1682 Slice B: Saved-peer roster semilattice & causal live timestamps ----
 import { afterRosterCut, joinRosters, mergePeers } from "./cluster.js";
-import { mergePeerRecords } from "./identity.js";
+import { mergePeerRecords } from "./cluster.js";
 
 function attachMergedPeerStorage(ctx, initialPeers = undefined, initialBoard = undefined) {
   let diskPeers = initialPeers ? structuredClone(initialPeers) : undefined;
@@ -10428,9 +10428,10 @@ function makeGuardHarness() {
     constructor(cb) { observerCb = cb; }
     observe() {}
   }
-  const app = readFileSync(new URL("./app.js", import.meta.url), "utf8");
+  const viewport = readFileSync(new URL("./viewport.js", import.meta.url), "utf8");
+  const guard = viewport.slice(viewport.indexOf("const CONTROLS =")).replace("export function guardPresses", "function guardPresses");
   const firstDraw = runInNewContext(
-    app.slice(app.indexOf("const CONTROLS ="), app.indexOf("\ntry {\n  await init();")) + "\n(() => guardPresses(window))",
+    guard + "\n(() => guardPresses(window, store))",
     { window: win, document: doc, store: { active: { pin: { board: "b1" } } }, MutationObserver: FakeMO, pressAllowed, sameSeat, TAP_WAIT_MS },
   )();
   const advance = (to) => {

@@ -12,14 +12,34 @@
     <meta name="theme-color" content="#faf8f4" media="(prefers-color-scheme: light)" />
     <meta name="apple-mobile-web-app-title" content="mesimon" />
     <title>Remote Control</title>
+    <link rel="modulepreload" href="./app.js" fetchpriority="high" />
+    <link rel="modulepreload" href="./fields.js" />
+    <link rel="modulepreload" href="./identity.js" />
     <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="icon" type="image/png" href="./icons/icon-192.png" />
     <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
-    <link rel="preload" href="./fonts/plex-sans-latin.woff2" as="font" type="font/woff2" crossorigin />
-    <link rel="stylesheet" href="./style.css" />
-    <script type="module" src="./app.js"></script>
+    <script type="module" src="./app.js" fetchpriority="high"></script>
   </head>
   <body>
+    <section id="first-open" hidden aria-labelledby="first-open-title">
+      <h1 id="first-open-title">Remote Control</h1>
+      <p>Your board,<br />in your pocket.</p>
+      <form id="first-open-form">
+        <label>Pairing code
+          <textarea name="pairingCode" rows="2" maxlength="80" required autocomplete="off"
+            autocapitalize="characters" spellcheck="false"
+            placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX"></textarea>
+        </label>
+        <input name="deviceName" aria-label="Device name (optional)" maxlength="64"
+          placeholder="Device name (optional)" dir="auto" autocomplete="off" />
+        <button type="submit" disabled>Connect</button>
+        <p role="status"></p>
+      </form>
+      <details>
+        <summary>Where do I get a code?</summary>
+        <p>In mesimon on your computer, press Esc, then Remote Control › Set up your phone › Show the QR code.</p>
+      </details>
+    </section>
     <div id="app"></div>
   </body>
 </html>

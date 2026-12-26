@@ -295,6 +295,15 @@ class Checker(Fixture):
             with self.subTest(name):
                 self.refused(1, "/app.js: " + said, change=self.on("app.js", lambda h, b: put(h, name, value)))
 
+    def test_static_content_negotiation_keeps_the_identity_bytes_verifiable(self):
+        def identity(path, headers, body, request):
+            self.assertIn(b"\r\nAccept-Encoding: identity\r\n", request)
+            put(headers, b"vary", b"Accept-Encoding")
+        ran = self.check(change=identity)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.refused(1, "vary is", change=self.on("app.js", lambda h, b:
+            put(h, b"vary", b"Accept-Encoding, User-Agent")))
+
     def test_a_missing_header(self):
         for name in (b"content-security-policy", b"cache-control", b"content-type"):
             def edit(headers, body):

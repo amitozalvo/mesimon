@@ -7,6 +7,7 @@ connection.js
 detail.js
 dialogs.js
 edits.js
+entry.css
 fields.js
 fonts/OFL.txt
 fonts/plex-mono-400-latin-ext.woff2

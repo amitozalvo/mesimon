@@ -83,6 +83,7 @@ HEADERS = {
     "content-type": None,
     "date": None,
     "last-modified": None,
+    "vary": "accept-encoding",
 }
 REQUIRED = ("cache-control", "content-length", "content-security-policy", "content-type")
 
@@ -360,7 +361,7 @@ def wrong_headers(name, headers):
     for header, value in headers.items():
         if header not in HEADERS:
             wrong.append("unexpected header %s: %s" % (header, value[:80]))
-        elif HEADERS[header] is not None and value != HEADERS[header]:
+        elif HEADERS[header] is not None and (value.lower() if header == "vary" else value) != HEADERS[header]:
             wrong.append("%s is %r, not %r" % (header, value, HEADERS[header]))
     want = TYPES.get(Path(name).suffix)
     if headers.get("content-type", want) != want:

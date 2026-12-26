@@ -56,7 +56,7 @@ test("the deployable browser package contains every referenced file and no test 
         : name.endsWith(".css")
           ? [...content.matchAll(/url\((?!data:)([^)"']+)\)/g)]
           : name.endsWith(".js")
-            ? [...content.matchAll(/(?:from\s*|import\s*|register\()["']\.\/([^"']+)["']/g)]
+            ? [...content.matchAll(/(?:from\s*|import\s*\(?|register\(|stylesheet\()["']\.\/([^"']+)["']/g)]
             : name.endsWith(".webmanifest")
               ? JSON.parse(content).icons.map((icon) => [icon.src, icon.src])
               : [];
@@ -77,6 +77,7 @@ test("the deployable browser package contains every referenced file and no test 
     const reached = [...visited, "pkg/mesimon_web_bg.wasm"].filter((name) => name !== "sw.js").sort();
     assert.deepEqual(kept, reached, "sw.js's PAGE is the page's files, no more and no fewer");
     for (const name of [
+      "entry.css",
       "connection.js",
       "store.js",
       "shell.js",
