@@ -72177,3 +72177,19 @@ inserted detail rows read their own link table. Giving every inserted row that t
 misdirect a scrolled hand's `why`, which still carries marks from the original message.
 On Tab the hand lays out both together and gives the body and its table to `TipArea`.
 The spaces before keys stay clear. Drag-copy text and resting frames are unchanged.
+
+## Optional Web Push control frames (T-2099, T-1829 slice 1a, 2026-12-26)
+
+This slice defines the public wire only. The host (T-2096) probes `ControlPush` on **every
+connection**, never caching or persisting the answer. Only version 1 enables `PushHost`
+(phone grants alongside the existing list, same `Published` reply) and `PushSend` (a sealed
+record, opaque topic, urgency and host-chosen TTL). An unanswered probe uses ordinary
+`Host` and pauses push. Listed phones keep consent, removed phones lose it. Extending the
+old authentication reply would break strict readers.
+
+The page (T-2097) checks same-origin `/push-info` without caching before opting in.
+Unsupported means “Not available on this relay”. `PushGet` reads `PushState`.
+`PushSet`, `PushClear` and `PushClearAll` use the phone's revision. The random subscription
+id goes with the keys to each Mac inside the sealed channel. State and result words are
+open strings so a future answer cannot disconnect an older reader. Only `accepted` means
+service acceptance, with delivery still unknown. Relay half in mesimon-relay (T-2099).

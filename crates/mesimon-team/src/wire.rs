@@ -270,6 +270,8 @@ pub enum Request {
     /// from before, or one that serves no assistant, answers
     /// `InvalidRequest`, and the host sends neither frame.
     ControlAttach,
+    /// Probe afresh per connection. Only version 1 enables Web Push frames.
+    ControlPush,
     Whoami,
     Boards,
     CreateBoard,
@@ -385,6 +387,7 @@ impl Request {
             | Request::ControlMail
             | Request::ControlShelf
             | Request::ControlAttach
+            | Request::ControlPush
             | Request::Whoami
             | Request::Boards
             | Request::CreateBoard
@@ -417,6 +420,7 @@ impl Request {
             Request::ControlMail => "control_mail",
             Request::ControlShelf => "control_shelf",
             Request::ControlAttach => "control_attach",
+            Request::ControlPush => "control_push",
             Request::Whoami => "whoami",
             Request::Boards => "boards",
             Request::CreateBoard => "create_board",
@@ -464,6 +468,9 @@ pub enum Response {
         version: u32,
     },
     ControlShelf {
+        version: u32,
+    },
+    ControlPush {
         version: u32,
     },
     ControlAttach {
@@ -548,6 +555,7 @@ impl Response {
             Response::ControlMail { .. } => "control_mail",
             Response::ControlShelf { .. } => "control_shelf",
             Response::ControlAttach { .. } => "control_attach",
+            Response::ControlPush { .. } => "control_push",
             Response::Grant { .. } => "grant",
             Response::Registered { .. } => "registered",
             Response::Device { .. } => "device",

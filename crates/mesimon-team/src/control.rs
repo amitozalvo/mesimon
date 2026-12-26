@@ -229,6 +229,81 @@ pub enum Wire {
     Forgotten {
         devices: Vec<DeviceId>,
     },
+    /// Host → relay in place of Host after ControlPush v1 on this connection.
+    /// Same Published answer. Only phone grants are named in grants.
+    PushHost {
+        board: BoardId,
+        invites: Vec<String>,
+        devices: Vec<DeviceId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        team_board: Option<BoardId>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        hold: bool,
+        #[serde(default, skip_serializing_if = "is_zero_u32")]
+        reader: u32,
+        grants: Vec<PushGrant>,
+    },
+    /// Browser → relay, on its own authenticated connection. Reads its
+    /// revision even before a board has a subscription.
+    PushGet {
+        id: ObjectId,
+        board: BoardId,
+    },
+    /// Browser → relay. Random subscription id shared with the host inside
+    /// the sealed channel. One opaque group per logical board across Macs.
+    PushSet {
+        id: ObjectId,
+        board: BoardId,
+        grant: BoardId,
+        expected_revision: u64,
+        endpoint: String,
+        vapid_key_id: String,
+        subscription_id: ObjectId,
+        group: ObjectId,
+    },
+    PushClear {
+        id: ObjectId,
+        expected_revision: u64,
+        group: ObjectId,
+    },
+    PushClearAll {
+        id: ObjectId,
+        expected_revision: u64,
+    },
+    /// Relay → browser after PushGet. Unknown status words do not enable push.
+    PushState {
+        id: ObjectId,
+        revision: u64,
+        status: String,
+        group: Option<ObjectId>,
+        subscription_id: Option<ObjectId>,
+    },
+    /// Host → relay. Body is the base64url (unpadded) aes128gcm record.
+    /// Topic is an opaque keyed digest. TTL is in seconds.
+    PushSend {
+        id: ObjectId,
+        device: DeviceId,
+        grant: BoardId,
+        subscription_id: ObjectId,
+        body: String,
+        topic: String,
+        urgency: String,
+        ttl: u32,
+    },
+    /// Answers a change or send. Only "accepted" means a push service
+    /// accepted the request. Unknown outcomes are failures.
+    PushResult {
+        id: ObjectId,
+        outcome: String,
+        retry_after: Option<u32>,
+    },
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PushGrant {
+    pub device: DeviceId,
+    pub grant: BoardId,
 }
 
 /// Why an `Attach` was not taken (T-2072).
@@ -700,6 +775,75 @@ mod tests {
         }
         assert!(matches!(serde_json::from_str(&text), Ok(Before::Published)));
     }
+    #[test]
+    fn web_push_is_opt_in_and_result_words_are_extensible() {
+        use crate::wire::{Request, Response};
+        let probe = Request::ControlPush;
+        assert_eq!(probe.board(), None);
+        assert_eq!(probe.word(), "control_push");
+        assert_eq!(serde_json::to_string(&probe).unwrap(), r#"{"kind":"control_push"}"#);
+        let answer = Response::ControlPush { version: 1 };
+        assert_eq!(answer.word(), probe.word());
+        assert_eq!(
+            serde_json::to_string(&answer).unwrap(),
+            r#"{"kind":"control_push","version":1}"#
+        );
+        let id = ObjectId::random();
+        let board = BoardId::random();
+        let device = DeviceKeys::from_seed([4; 32]).id();
+        for wire in [
+            Wire::PushGet { id, board },
+            Wire::PushSet {
+                id,
+                board,
+                grant: board,
+                expected_revision: 1,
+                endpoint: "opaque".into(),
+                vapid_key_id: "key".into(),
+                subscription_id: id,
+                group: id,
+            },
+            Wire::PushHost {
+                board,
+                invites: vec![],
+                devices: vec![device],
+                team_board: None,
+                hold: false,
+                reader: 0,
+                grants: vec![PushGrant { device, grant: board }],
+            },
+            Wire::PushClear { id, expected_revision: 1, group: id },
+            Wire::PushClearAll { id, expected_revision: 2 },
+            Wire::PushState {
+                id,
+                revision: 3,
+                status: "future".into(),
+                group: None,
+                subscription_id: None,
+            },
+            Wire::PushResult { id, outcome: "future".into(), retry_after: Some(1) },
+            Wire::PushSend {
+                id,
+                device,
+                grant: board,
+                subscription_id: id,
+                body: "body".into(),
+                topic: "digest".into(),
+                urgency: "high".into(),
+                ttl: 300,
+            },
+        ] {
+            let value = serde_json::to_value(&wire).unwrap();
+            let back: Wire = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(serde_json::to_value(back).unwrap(), value);
+            for key in ["auth", "p256dh", "extra"] {
+                let mut bad = value.clone();
+                bad[key] = "secret".into();
+                assert!(serde_json::from_value::<Wire>(bad).is_err());
+            }
+        }
+    }
+
     /// A solo board's publish is the frame it was (T-1669): `hold` and
     /// `reader` are written only when they say something, and a held,
     /// team-read publish reads back whole.
