@@ -77,6 +77,8 @@ Approve a permission, answer a raised hand or send a prompt from a paired phone,
 encrypted. [Remote Control](https://mesimon.dev/relay/) is optional. While your Mac is away, the
 phone reads a copy that the relay keeps for up to 7 days and cannot open.
 
+Prefer your own server? [Host it yourself](docs/SELF-HOSTING.md), free and with no license key.
+
 <p align="center">
 <img src="assets/demo/remote.png" width="300" alt="Remote Control on a phone: the Inbox, a permission request on a card with Deny and Approve once under it, and two working agents below">
 &nbsp;&nbsp;&nbsp;

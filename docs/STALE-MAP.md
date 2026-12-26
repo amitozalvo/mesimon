@@ -73364,3 +73364,19 @@ stable release was beta.34, so its first unstable build takes the
 `beta.34.unstable.1` suffix. The temporary beta.35 workspace version would
 select the stable channel. Pre-bump Clippy required an octal mode and a
 borrowed path in two cleanup tests. Both check the same behaviour as before.
+## A page on hosting your own relay (T-2101, 2026-12-26, "Prepare self-hosted relay container image & tutorial")
+
+`docs/SELF-HOSTING.md` takes a person from an empty folder to a paired phone, on the image
+`ghcr.io/amitozalvo/mesimon-relay`. README carries one line that links to it and no steps.
+
+The page asks for a trusted certificate for phones and leaves getting one to the reader, by the
+author's decision. A pin holds for the relay's sign-in port and its browser port alike
+(`RelayClient` has one TLS config), so both must present the same certificate: refuted, a page
+that puts a proxy with its own certificate in front of one of them. A trusted certificate is
+entered without its pin, which every renewal changes.
+
+Step 4 says `ctrl-u` because the Relay field opens holding the hosted address and a paste lands
+behind it (T-514). Drop that step when the field changes.
+
+**Order: the image is public before this page is.** Until then its first command fails. The
+image, its licence and its publishing steps: see mesimon-relay (T-2101).
