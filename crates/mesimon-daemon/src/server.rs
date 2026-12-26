@@ -4353,6 +4353,16 @@ impl QueuedAsk {
     }
 }
 
+/// Is `seat` a helper of the ticket `past` names?
+fn helper_of(seat: SeatKey, past: Option<ulid::Ulid>) -> bool {
+    !seat.is_primary() && past == Some(seat.ticket)
+}
+
+/// An agent with a pane nobody can say the state of (`checkout_unresolved`).
+fn unresolved(s: &SessionRecord) -> bool {
+    s.kind.is_agent() && s.state.has_pane() && matches!(s.state, SessionState::Unknown { .. })
+}
+
 /// Where a prompt's claude is (`Daemon::seat_of`), and therefore how it is
 /// delivered. A queued ask remembers the seat it was aimed at: the words go
 /// to that claude or nowhere, never to whoever is sitting there later.
@@ -21843,16 +21853,67 @@ impl Daemon {
     /// Claude Code takes a prompt there, and whether the wait is the work or
     /// a loop that never ends is the agent's to say. Another agent in the
     /// same checkout still holds it, tasks and all: another ticket's, or
-    /// this ticket's own helper or primary beside the one asked (T-2032).
+    /// this ticket's primary beside the helper asked (T-2032). This ticket's
+    /// helpers do too, but for plain words to its primary (T-2114,
+    /// `ask_passes_helpers`).
     fn ask_holders(&self, q: &QueuedAsk) -> Vec<ulid::Ulid> {
         let own = q.key();
-        self.working_by(Some(&q.cwd), &|s| {
+        let past = self.ask_passes_helpers(q);
+        let working = |s: &SessionRecord| {
             if s.seat_key() == own {
                 mesimon_core::quiet::holds_against_words(s)
             } else {
-                mesimon_core::quiet::is_working(s)
+                !helper_of(s.seat_key(), past) && mesimon_core::quiet::is_working(s)
             }
-        })
+        };
+        self.working_with(Some(&q.cwd), &working, self.owed_past(past))
+    }
+
+    /// The ticket whose helpers do not hold this ask (T-2114): plain words
+    /// for the ticket's primary agent, in a pane it already has. A helper at
+    /// work held them for as long as it worked, and with them the crown's
+    /// wakes and the answers behind them. Everything that is more than words
+    /// waits for the helpers too: a plan, a plan's accept, a tier switch, a
+    /// launch's staged words, a start, a wake, and a `!` or `/` line, which
+    /// runs with no judgement of the agent's (`!git commit` would take a
+    /// helper's staged files).
+    fn ask_passes_helpers(&self, q: &QueuedAsk) -> Option<ulid::Ulid> {
+        let QueuedSeat::Pane(id) = q.seat else { return None };
+        let more_than_words = q.plan
+            || q.accept_plan
+            || q.send_on_accept
+            || q.staged_at.is_some()
+            || q.board_relaunch;
+        (!more_than_words && self.words_pass_helpers(id, &q.text)).then_some(q.ticket)
+    }
+
+    /// The half of `ask_passes_helpers` that is about the pane and the
+    /// text: also read for a Codex retry whose entry has left the queue.
+    fn words_pass_helpers(&self, id: uuid::Uuid, text: &str) -> bool {
+        !mesimon_core::road::is_command(text.trim_start())
+            && !self.tier_owed(id)
+            && self.board.session(id).is_some_and(|s| s.is_primary_agent() && s.state.has_pane())
+    }
+
+    /// Does one of the ticket's helpers hold this ask's checkout while the
+    /// ask passes it? Then nobody else queued there can go, so the ask waits
+    /// behind none of them (`drain_queue`, `ask_waits_on_ids`).
+    fn passing_helpers(&self, q: &QueuedAsk) -> bool {
+        let past = self.ask_passes_helpers(q);
+        past.is_some()
+            && self.board.sessions.iter().any(|s| {
+                s.cwd == q.cwd
+                    && helper_of(s.seat_key(), past)
+                    && (mesimon_core::quiet::is_working(s)
+                        || self.owed.contains_key(&s.id)
+                        || unresolved(s))
+            })
+    }
+
+    /// The tickets owed words of ours, but for those on their way to a
+    /// helper of `past`.
+    fn owed_past(&self, past: Option<ulid::Ulid>) -> std::collections::HashSet<ulid::Ulid> {
+        self.owed.values().filter(|o| !helper_of(o.seat, past)).map(|o| o.ticket).collect()
     }
 
     /// The merge train's gate (T-351). It was `working(None)` — every working
@@ -21915,8 +21976,20 @@ impl Daemon {
     /// words of ours on the way there. Another agent of the same ticket is
     /// another writer (T-2032).
     fn others_work_on(&self, cwd: &str, own: uuid::Uuid) -> bool {
-        let working = |s: &SessionRecord| s.id != own && mesimon_core::quiet::is_working(s);
-        let owed = self.owed.iter().filter(|(id, _)| **id != own).map(|(_, o)| o.ticket).collect();
+        self.others_work_past(cwd, own, None)
+    }
+
+    /// `others_work_on`, but for the helpers of `past` (T-2114).
+    fn others_work_past(&self, cwd: &str, own: uuid::Uuid, past: Option<ulid::Ulid>) -> bool {
+        let working = |s: &SessionRecord| {
+            s.id != own && !helper_of(s.seat_key(), past) && mesimon_core::quiet::is_working(s)
+        };
+        let owed = self
+            .owed
+            .iter()
+            .filter(|(id, o)| **id != own && !helper_of(o.seat, past))
+            .map(|(_, o)| o.ticket)
+            .collect();
         !self.working_with(Some(cwd), &working, owed).is_empty()
     }
 
@@ -22486,6 +22559,11 @@ impl Daemon {
         if !self.queued_target_ready(q) && !ids.contains(&ticket) {
             ids.push(ticket);
         }
+        // Past its own helpers it is behind nobody in the queue: they hold
+        // everyone else there (T-2114).
+        if self.passing_helpers(q) {
+            return ids;
+        }
         for &i in order {
             let ahead = &self.queued[i];
             if ahead.key() == key {
@@ -22502,22 +22580,22 @@ impl Daemon {
     /// (T-565) — a turn that ends only when a person answers, so the card
     /// says `after T-3's answer` rather than `after T-3`. A held ask waits
     /// on nobody's turn; its own key is listed while its own agent asks,
-    /// so the card can say the answer comes before the send.
+    /// so the card can say the answer comes before the send. Its own key is
+    /// that agent's alone (T-2114): a helper's question is not the one the
+    /// words wait on, and naming it hid the phone's Send now.
     fn ask_asking(&self, key: impl Into<SeatKey>, order: &[usize]) -> Vec<String> {
         let key = key.into();
         let ticket = key.ticket;
         let Some(q) = self.queued.iter().find(|q| q.key() == key) else {
             return Vec::new();
         };
+        let own = matches!(q.seat, QueuedSeat::Pane(id) if self.session_asking(id));
         let ids: Vec<ulid::Ulid> = if q.held_for_person() {
-            match q.seat {
-                QueuedSeat::Pane(id) if self.session_asking(id) => vec![ticket],
-                _ => Vec::new(),
-            }
+            own.then_some(ticket).into_iter().collect()
         } else {
             self.ask_waits_on_ids(key, order)
                 .into_iter()
-                .filter(|t| self.ticket_asking(*t))
+                .filter(|t| if *t == ticket { own } else { self.ticket_asking(*t) })
                 .collect()
         };
         self.keys_of(&ids)
@@ -22782,7 +22860,11 @@ impl Daemon {
         for sid in held {
             self.want_person(&sid);
         }
+        // The checkouts whose turn is spent this pass: on any entry, and on
+        // one that goes. An ask past its own helpers (T-2114) meets only the
+        // second, since those helpers block every other entry there.
         let mut seen: Vec<String> = Vec::new();
+        let mut won: Vec<String> = Vec::new();
         let mut held_seats: std::collections::HashSet<SeatKey> = std::collections::HashSet::new();
         let mut take: Vec<usize> = Vec::new();
         let reaping = self.crown_checkout_reaping();
@@ -22813,15 +22895,21 @@ impl Daemon {
             let retry_ready = self
                 .waiting_codex_retry(key)
                 .is_none_or(|a| self.codex_retry_hold(key, a).is_none());
+            let spent = if self.passing_helpers(&self.queued[i]) { &won } else { &seen };
             let quiet = retry_ready
-                && !seen.contains(&cwd)
+                && !spent.contains(&cwd)
                 && self.ask_holders(&self.queued[i]).is_empty()
-                && !self.checkout_unresolved(&cwd)
+                && !self.ask_unresolved(&self.queued[i])
                 && self.queued_target_ready_in(&self.queued[i], &reaping)
                 && !self.assistant_ask_waits(&self.queued[i]);
-            seen.push(cwd);
+            seen.push(cwd.clone());
             if quiet {
+                won.push(cwd);
                 take.push(i);
+            } else {
+                // Nothing passes a blocked entry on its own seat: words
+                // after a queued plan stay after it.
+                held_seats.insert(key);
             }
         }
         // Highest index first, so the lower indexes stay valid as entries
@@ -22973,12 +23061,20 @@ impl Daemon {
     /// checkout that cannot be proved quiet is not quiet — the whole point
     /// of the queue is never to be a second writer in one index.
     fn checkout_unresolved(&self, cwd: &str) -> bool {
-        self.board.sessions.iter().any(|s| {
-            s.cwd == cwd
-                && s.kind.is_agent()
-                && s.state.has_pane()
-                && matches!(s.state, SessionState::Unknown { .. })
-        })
+        self.unresolved_past(cwd, None)
+    }
+
+    /// `checkout_unresolved`, but for the helpers of `past` (T-2114).
+    fn unresolved_past(&self, cwd: &str, past: Option<ulid::Ulid>) -> bool {
+        self.board
+            .sessions
+            .iter()
+            .any(|s| s.cwd == cwd && !helper_of(s.seat_key(), past) && unresolved(s))
+    }
+
+    /// `checkout_unresolved` as a queued ask reads it.
+    fn ask_unresolved(&self, q: &QueuedAsk) -> bool {
+        self.unresolved_past(&q.cwd, self.ask_passes_helpers(q))
     }
 
     /// Is the seat an entry was queued at still the seat it named? A pane

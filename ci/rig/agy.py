@@ -17,6 +17,11 @@ It checks the same ask id at receipt, at turn end and in the crown wake.
 Case `background-ask` reads the live agy task count across a daemon restart,
 queues a prompt, and checks that the task's automatic invocation leaves it queued.
 
+Case `helper-words` (T-2114) queues words for an idle live agy crown while a
+live agy helper of its ticket runs a command in the same checkout. It checks
+that the crown answers them before the helper's command ends, and that the
+helper's own file is whole afterwards.
+
 Cases `crown-clear` and `crown-compact` ask an idle and a sleeping live agy
 worker to run the named command and check its receipt and crown wake.
 `crown-compact-running` keeps the preceding turn open past the paste window.
@@ -112,7 +117,7 @@ COMMAND_CASES = {
     "crown-clear-review": ("/clear", ("review",)),
 }
 CASES = ("brief", "worktree-trust", "worktree-git", "worktree-link", "session-git", "sign-in", "file", *PLAN_CASES, *HAND_CASES, "ask-receipt",
-         "background-ask", "crown-wake", "crown-wake-clarify", "crown-quota", "crown-unconfirmed", "crown-deny", "crown-tools", "crown-proposal", *COMMAND_CASES, "october", "november")
+         "background-ask", "helper-words", "crown-wake", "crown-wake-clarify", "crown-quota", "crown-unconfirmed", "crown-deny", "crown-tools", "crown-proposal", *COMMAND_CASES, "october", "november")
 # The guard's deadline, in seconds, for cases of many live turns.
 LONG_CASES = {"worktree-link": 900, "session-git": 900, "crown-deny": 600}
 CROWN_MODEL = "claude-opus-5-6"
@@ -688,6 +693,9 @@ os.execv({binary!r}, [{binary!r}, "--sandbox", *args])
         if background:
             self.check_background_ask(ticket)
             return
+        if self.result["case"] == "helper-words":
+            self.check_helper_words(ticket)
+            return
         if not self.args.live:
             self.check_server_list()
             return
@@ -804,6 +812,52 @@ os.execv({binary!r}, [{binary!r}, "--sandbox", *args])
         rows = read_transcript(transcript_path(self.session()["agy_conversation_id"]))
         self.mark("agy replied to the queued ask", any(self.nonce in r.get("content", "") for r in rows
                                                       if r.get("type") == "PLANNER_RESPONSE"))
+        self.result["model"] = ", ".join(sorted({r["model"] for r in rows if r.get("model")}))
+
+    def check_helper_words(self, ticket):
+        def rec(sid):
+            return next(s for s in self.client.board()["sessions"] if s["id"] == sid)
+
+        def rests(sid):
+            state = rec(sid)["state"]
+            if state["state"] == "requires_action":
+                raise AssertionError(f"agy asked the person: {state}")
+            return state["state"] == "idle" and state.get("stop_reason") == "end_turn"
+
+        self.wait("the crown's first turn", lambda: self.session()["state"]["state"] == "running", 60)
+        self.wait("the crown at rest", lambda: rests(self.sid), self.args.timeout)
+        self.request("crown_ticket", id=ticket)
+        started, release, kept = (self.repo / n for n in ("helper-started", "release-helper", "helper-kept"))
+        look = (
+            "Use run_command once, with WaitMsBeforeAsync: 120000 and CommandLine: "
+            f"`touch {shlex.quote(str(started))}; for i in $(seq 1 110); do "
+            f"test ! -f {shlex.quote(str(release))} || break; sleep 1; done; "
+            f"printf {self.nonce} > {shlex.quote(str(kept))}`. Wait for it to finish, "
+            "then reply DONE and end the turn. Change nothing else.")
+        self.request("save_helper", was=None, helper=dict(id="01RIGHELPER", name="Verifier", text=look))
+        self.request("start_helper", ticket=ticket, helper="Verifier",
+                     tier="rig-agy" if self.args.model else None, text="")
+        helper = self.wait("the helper's seat", lambda: next(
+            (s["id"] for s in self.client.board()["sessions"]
+             if s["ticket"] == ticket and s.get("role")), None), 60)
+        self.wait("the helper's command", started.exists, self.args.timeout)
+        self.mark("the helper works in the crown's folder", rec(helper)["cwd"] == self.session()["cwd"])
+
+        words = "Reply with the word HEARD and nothing else. Run no command."
+        self.request("prompt_session", ticket=ticket, queued=True, text=words)
+
+        def answered():
+            path = transcript_path(self.session()["agy_conversation_id"])
+            return any("HEARD" in r.get("content", "") for r in read_transcript(path)
+                       if r.get("type") == "PLANNER_RESPONSE")
+        self.wait("the crown's answer", answered, 90)
+        self.mark("the crown answered while its helper worked",
+                  not kept.exists() and rec(helper)["state"]["state"] == "running",
+                  json.dumps(rec(helper)["state"]))
+        release.touch()
+        self.wait("the helper at rest", lambda: kept.exists() and rests(helper), self.args.timeout)
+        self.mark("the helper's file is whole", kept.read_text() == self.nonce)
+        rows = read_transcript(transcript_path(self.session()["agy_conversation_id"]))
         self.result["model"] = ", ".join(sorted({r["model"] for r in rows if r.get("model")}))
 
     def check_upload(self, month):
@@ -2060,7 +2114,7 @@ def run(repo, args, parser):
         return 0
     if {"crown-tools", "crown-proposal", "crown-wake-clarify"}.intersection(cases) and (not args.live or not args.model):
         parser.error("the crown case requires --live and --model to verify the first turn")
-    live_cases = {"file", *PLAN_CASES, *HAND_CASES, *COMMAND_CASES, "ask-receipt", "background-ask",
+    live_cases = {"file", *PLAN_CASES, *HAND_CASES, *COMMAND_CASES, "ask-receipt", "background-ask", "helper-words",
                   "crown-wake", "crown-wake-clarify", "crown-quota", "crown-unconfirmed", "crown-deny",
                   "october", "november", "worktree-git", "worktree-link", "session-git"}.intersection(cases)
     if live_cases and not args.live:

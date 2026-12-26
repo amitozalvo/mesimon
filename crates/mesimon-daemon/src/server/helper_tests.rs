@@ -14,6 +14,7 @@ mod crown;
 mod outside;
 mod settings;
 mod starts;
+mod words;
 
 const REVIEW: uuid::Uuid = uuid::Uuid::from_u128(0x2032);
 const AUDIT: uuid::Uuid = uuid::Uuid::from_u128(0x2033);
@@ -497,7 +498,8 @@ fn a_deleted_tickets_queued_words_are_gone_after_an_undo() {
 }
 
 /// Row 6 (D2). Its own background task holds no agent's words; another
-/// agent's in the checkout does, on the same ticket too.
+/// agent's in the checkout does, the primary's a helper's on the same ticket
+/// too. A helper's holds the primary's shell line, not its words (T-2114).
 #[test]
 fn an_agents_tasks_hold_the_other_agents_words() {
     let mut b = helper_bed("holders");
@@ -511,7 +513,9 @@ fn an_agents_tasks_hold_the_other_agents_words() {
     let to_helper = queued(&b, REVIEW, QueuedSeat::Pane(REVIEW));
     let to_primary = queued(&b, b.seat, QueuedSeat::Pane(b.seat));
     assert!(b.d.ask_holders(&to_helper).is_empty(), "its own task");
-    assert_eq!(b.d.ask_holders(&to_primary), [b.worker], "the helper's task");
+    assert!(b.d.ask_holders(&to_primary).is_empty(), "the helper's task");
+    let shell = QueuedAsk { text: "!git commit".into(), ..to_primary.clone() };
+    assert_eq!(b.d.ask_holders(&shell), [b.worker], "the helper's task");
     b.d.board.sessions[0].set_state(end_turn());
     b.d.board.sessions[1].set_state(tasks);
     assert_eq!(b.d.ask_holders(&to_helper), [b.worker]);

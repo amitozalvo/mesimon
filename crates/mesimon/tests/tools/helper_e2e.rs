@@ -6,7 +6,7 @@
 
 use crate::common;
 use common::*;
-use mesimon_core::board::{AgentProvider, SessionKind, SessionState};
+use mesimon_core::board::{AgentProvider, SessionKind, SessionState, WorkspaceStrategy};
 use mesimon_core::command::{Command, Response};
 use mesimon_core::helper::HelperDef;
 use serde_json::json;
@@ -426,4 +426,93 @@ fn the_crown_runs_a_helper_beside_a_primary() {
     session_start(&h, helper, "resume");
     hears(&h, "mesimon-again-5");
     assert_eq!(c.sessions_of(ticket).iter().filter(|s| s.role.is_some()).count(), 1);
+}
+
+/// T-2114, as on T-2025: a message queued for a ticket's idle agent goes in
+/// while its helper works in the same folder, on a crown's shared checkout and
+/// on another ticket's worktree. A shell line waits for the helper, and
+/// another ticket's agent in the folder holds the words.
+#[test]
+fn queued_words_reach_an_idle_agent_beside_its_working_helper() {
+    let Some(h) = Harness::boot("helper-beside", Some(STUB)) else { return };
+    define_helper(&h);
+    init_repo(&h.repo, "seed", "seed\n");
+    let mut c = h.client("helper-beside");
+    let crown = c.create_ticket("the crown");
+    let tree = c.request(Command::CreateTicket {
+        column: "TODO".into(),
+        title: "in a worktree".into(),
+        workspace: Some(WorkspaceStrategy::Worktree),
+        tier: None,
+    });
+    let Response::Created { id: tree, .. } = tree else { panic!("{tree:?}") };
+    let queue = |c: &mut TestClient, ticket, text: &str| {
+        c.request(Command::PromptSession {
+            ticket,
+            text: text.into(),
+            queued: true,
+            immediately: false,
+            accept_plan: false,
+            plan: false,
+            tier: None,
+            recipient: None,
+            resend: false,
+            uploads: Vec::new(),
+        })
+    };
+    for (ticket, crowned) in [(crown, true), (tree, false)] {
+        let spawn = Command::SpawnSession {
+            ticket,
+            kind: SessionKind::Claude,
+            submit_prompt: false,
+            plan: false,
+        };
+        let answer = c.request(spawn);
+        assert!(!matches!(answer, Response::Err { .. }), "{answer:?}");
+        wait_until(Duration::from_secs(20), "the ticket's agent", || {
+            c.board().live_agent(ticket).is_some()
+        });
+        let main = c.board().live_agent(ticket).unwrap().id;
+        if crowned {
+            assert!(matches!(c.request(Command::CrownTicket { id: ticket }), Response::Ok));
+        }
+        h.one_turn(&mut c, main);
+        h.submit_stub_line(main);
+        let helper = start(&mut c, ticket, "");
+        session_start(&h, helper, "startup");
+        h.prompt_turn(&mut c, helper);
+        assert_eq!(c.record(main).cwd, c.record(helper).cwd, "one folder");
+
+        let words = format!("mesimon-beside-{crowned}");
+        let answer = queue(&mut c, ticket, &words);
+        assert!(!matches!(answer, Response::Err { .. }), "{answer:?}");
+        hears(&h, &words);
+        assert_eq!(c.record(helper).state, SessionState::Running, "it works on");
+        h.prompt_turn_with(&mut c, main, &words);
+        h.end_turn(&mut c, main);
+
+        // A shell line is not words: it goes once the helper rests.
+        let shell = format!("!echo mesimon-shell-{crowned}");
+        let answer = queue(&mut c, ticket, &shell);
+        assert!(matches!(answer, Response::Queued { .. }), "{answer:?}");
+        std::thread::sleep(Duration::from_millis(2500));
+        assert!(!h.got().contains(&shell), "the helper holds it");
+        assert!(pending_of(&mut c, Some(ticket)).iter().any(|p| !p.in_flight));
+        h.end_turn(&mut c, helper);
+        hears(&h, &shell);
+        h.prompt_turn_with(&mut c, main, &shell);
+        h.end_turn(&mut c, main);
+    }
+
+    // Another ticket's agent in the shared checkout is another writer.
+    let other = c.create_ticket("beside the crown");
+    let busy = c.spawn_claude(other);
+    h.prompt_turn(&mut c, busy);
+    let answer = queue(&mut c, crown, "mesimon-behind-another");
+    let Response::Queued { behind, .. } = answer else { panic!("{answer:?}") };
+    assert_eq!(behind, [c.key_of(other)]);
+    std::thread::sleep(Duration::from_millis(2500));
+    assert!(!h.got().contains("mesimon-behind-another"));
+    h.end_turn(&mut c, busy);
+    hears(&h, "mesimon-behind-another");
 }

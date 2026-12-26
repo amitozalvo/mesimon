@@ -624,8 +624,12 @@ when you answer from Remote Control or the crown does. A session without the mod
 typed and its dialogs keyed, as on an older Claude Code. A plan is still accepted by a press on
 its dialog either way.
 
-Follow-ups default to **Queue**: they wait for the current turn to end, including
-approval stops. A question holds them instead: words queued before or while the agent asks one
+Follow-ups are sent `now` by default. A `queued` one waits for the current turn to end, including
+approval stops, and for any other ticket's agent at work in the same checkout. It does not wait for
+the ticket's own [helpers](#helpers): the agent may answer you, and edit or commit, while one works
+beside it. What is more than a message still waits for them: a prompt in plan mode, a plan's
+accept, a start or a wake, and a line that begins with `!` or `/`. A question holds a queued prompt
+instead: words queued before or while the agent asks one
 wait for your answer and then your Ctrl+Y (`agent asked ∙ you send`), and an ask behind another
 ticket's question says so (`queued ∙ after T-3's answer`). Cycle a composer with
 Shift+Tab to send otherwise: `now`, `queued`, and on a Claude agent `immediately`. Sent `now`, your words go at
@@ -635,7 +639,7 @@ working agent reads them before its running command ends. That command keeps run
 background, and the turn goes on. On the mod road a draft you are typing in the agent's own
 prompt box is never replaced: the words are then sent `now` instead. A queued prompt appears on
 the ticket page; Ctrl+Y sends it now and Ctrl+U takes it back for editing. Remote Control
-defaults to Queue and offers the same two actions.
+sends `now` by default too, and offers the same two actions on a queued prompt.
 The queue holds one prompt per agent. A daemon restart drops a follow-up waiting for an agent that is
 already running; words that start or wake an agent are kept.
 Words that begin with `!` are a shell command for Claude Code's prompt box, as when you type

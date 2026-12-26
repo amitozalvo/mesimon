@@ -72395,3 +72395,33 @@ The moved id wins over an older page's stale copy. Reading identity before
 opening the transaction left a gap for forget or re-pair to race a late
 reply. Check it inside every prompt transaction and sweep orphaned records
 on open and return, including boards an older page already forgot.
+## Plain words for an idle agent no longer wait for its ticket's helpers (T-2114, 2026-12-26, owner decision)
+
+On T-2025 three messages for the idle crown waited 5½ minutes for its verifier's turn: the ask
+queue counted a helper of the ticket asked as another writer in the folder. Words for a ticket's
+own agent, in a pane it already has, now pass that ticket's helpers, on a crown's ticket or any
+other, in the shared checkout or a worktree (`ask_passes_helpers`). Four gates each held them:
+`ask_holders`, `owed` counted by ticket, `checkout_unresolved` after a restart, and the turn a
+blocked entry spends in `drain_queue` (`seen`; the entry that passes meets `won` alone).
+`ask_waits_on_ids` makes the same choice, so no screen names a wait that is not real.
+`hold_unpublished_start` reads it again for a Codex retry, whose entry has left the queue.
+
+Still behind every agent in the folder: plan mode, a plan's accept and the words on it, a tier
+switch, a start, a wake, a launch's staged words, a `!` or `/` line (`!git commit` takes a
+helper's staged files with nobody's judgement), the merge train, and words for a helper. Another
+ticket's agent holds plain words as before. A blocked entry now holds its own seat for the pass:
+later words never go past a queued plan.
+
+**Accepted with it.** The agent may edit or commit beside its working helper, whatever the
+helper's name says of it, and three Codex signs (`observation_hold`, side work, stopping) no
+longer hold it. Crown wakes already did this. T-2032's test that pinned the hold changed with
+the decision, and so did the Codex retry's.
+
+**Refuted.** *Exempting only the crown, or only read-only helpers*: the wait is the same on every
+ticket, and a helper is a name and a prompt, so a read-only mark is a promise the board cannot
+check. *Relaxing `others_work_on`*: a helper's own wait for the main checkout (`waits_for_root`)
+reads it.
+
+`ask_asking` judged a row's own key by any agent of the ticket, so a helper's question read
+`after your answer` on its agent's words and hid the phone's Send now. The own key is now the
+asked session's alone. The top bar's reason for a wait is a separate step, behind its frames.

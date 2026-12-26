@@ -27368,6 +27368,33 @@ exit 1
         (id, ticket)
     }
 
+    /// T-2114: a phone's Queue goes in at the agent's idle, its helper at work
+    /// in the same checkout; and while the agent works, the helper's question
+    /// is not named as the agent's, which hid the phone's Send now.
+    #[test]
+    fn a_phones_queue_does_not_wait_for_the_agents_helper() {
+        let desk = DeviceKeys::generate();
+        let mut b = bed(&[&desk]);
+        assert!(take(&mut b.d, &current(&desk, BoardId::random())));
+        answer_until_live(&mut b);
+        let (id, _) = queued_phone_words(&mut b, 41);
+        let _rx = parked_bridge(&mut b, id);
+        let mut helper = b.d.board.sessions[0].clone();
+        (helper.id, helper.role) = (uuid::Uuid::from_u128(0x2114), Some("Review".into()));
+        helper.state = SessionState::RequiresAction { reason: Reason::Question };
+        b.d.board.sessions.push(helper);
+        let order = b.d.queue_order();
+        let row = b.d.control_queue(&b.d.queued[0], &order);
+        assert!(row.asking.is_empty() && row.waits.len() == 1, "{row:?}");
+        assert!(!b.d.drain_queue(), "its own turn holds the words");
+        let rec = &mut b.d.board.sessions[0];
+        rec.state = SessionState::Idle { stop_reason: StopReason::EndTurn };
+        assert!(b.d.control_queue(&b.d.queued[0], &order).waits.is_empty());
+        assert!(b.d.drain_queue());
+        assert!(b.d.queued.is_empty());
+        assert_eq!(b.d.owed[&id].sent.as_ref().map(|p| p.text.as_str()), Some("phone words"));
+    }
+
     /// Carbon B1-R2a: a phone's queued words riding a tier switch are
     /// carried by the entry the relaunch makes: a Claude seat's at once, a
     /// Codex seat's once its wake goes, never `submitted` before; held, the

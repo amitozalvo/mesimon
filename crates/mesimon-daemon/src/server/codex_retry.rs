@@ -183,7 +183,7 @@ impl Daemon {
         }) {
             return Some("The Codex composer is not ready for the words.");
         }
-        if q.is_some_and(|q| !self.ask_holders(q).is_empty() || self.checkout_unresolved(&q.cwd)) {
+        if q.is_some_and(|q| !self.ask_holders(q).is_empty() || self.ask_unresolved(q)) {
             return Some("The checkout is busy.");
         }
         None
@@ -302,10 +302,15 @@ impl Daemon {
         }
         let cwd = &self.board.session(id).expect("validated retry has a session").cwd;
         let runtime_hold = self.codex_input_seat(id).is_none_or(|s| s.runtime_hold);
+        // Its entry has left the queue, so what the queue read off it is read
+        // again off the words on their way (T-2114).
+        let words = self.owed.get(&id).and_then(|o| o.sent.as_ref());
+        let past =
+            words.is_some_and(|w| self.words_pass_helpers(id, &w.text)).then_some(ticket.ticket);
         let held = runtime_hold
             || self.codex_retry_hold(ticket, &a).is_some()
-            || self.checkout_unresolved(cwd)
-            || self.others_work_on(cwd, id);
+            || self.unresolved_past(cwd, past)
+            || self.others_work_past(cwd, id, past);
         if !held {
             return false;
         }
@@ -739,60 +744,65 @@ mod tests {
         }
     }
 
-    /// A helper of the same ticket starts a turn, or is sent words, while the
-    /// retry's save is out. It is another writer in the checkout: nothing
-    /// reaches the mailbox until it is done, and then one send does.
+    /// Another agent in the checkout starts a turn, or is sent words, before
+    /// the retry goes or while its save is out. Another ticket's is another
+    /// writer: nothing reaches the mailbox until it is done. The ticket's own
+    /// helper holds nothing (T-2114). Either way one send goes.
     #[test]
-    fn a_retry_waits_for_a_helper_on_its_own_ticket() {
-        const HELPER: uuid::Uuid = uuid::Uuid::from_u128(0x2032);
-        for runs in [true, false] {
-            for during_save in [false, true] {
-                let case = format!("runs {runs}, during save {during_save}");
-                let name = format!("helper{}{}", runs as u8, during_save as u8);
-                let (mut b, ask, steer) = sent(&name);
-                let mut helper = b.d.board.sessions[0].clone();
-                (helper.id, helper.kind) = (HELPER, SessionKind::Claude);
-                helper.role = Some("Review".into());
-                helper.pane_key = Some("100:%9".into());
-                helper.codex_dispatch = None;
-                helper.pending_submit = false;
-                helper.state = SessionState::Idle { stop_reason: StopReason::EndTurn };
-                let key = helper.seat_key();
-                b.d.board.sessions.push(helper);
-                frame(&mut b);
-                refused(&mut b, steer, Some(RefusalCause::TurnEndedBeforeWrite), false);
-                idle(&mut b);
-                sample(&mut b, "› ");
-                if during_save {
-                    assert!(b.d.drain_queue(), "the helper is quiet: {case}");
-                }
-                if runs {
-                    b.d.board.sessions[1].state = SessionState::Running;
-                } else {
-                    b.d.owed.insert(HELPER, Owed::pasted(key, Ack::PROMPT, now_ms()));
-                }
-                while !b.d.session_saves.idle() {
-                    b.d.sessions_saved(Ok(()));
-                }
-                // Words put back wait for a reading of their own; with it, only
-                // the checkout holds them.
-                sample(&mut b, "› ");
+    fn a_retry_waits_for_another_tickets_agent_and_not_its_own_helper() {
+        const OTHER: uuid::Uuid = uuid::Uuid::from_u128(0x2032);
+        for (own, runs, during_save) in (0..8).map(|n| (n & 4 == 0, n & 2 == 0, n & 1 == 1)) {
+            let case = format!("own helper {own}, runs {runs}, during save {during_save}");
+            let name = format!("other{}{}{}", own as u8, runs as u8, during_save as u8);
+            let (mut b, ask, steer) = sent(&name);
+            let mut other = b.d.board.sessions[0].clone();
+            (other.id, other.kind) = (OTHER, SessionKind::Claude);
+            if own {
+                other.role = Some("Review".into());
+            } else {
+                other.ticket = ulid::Ulid(3);
+            }
+            other.pane_key = Some("100:%9".into());
+            other.codex_dispatch = None;
+            other.pending_submit = false;
+            other.state = SessionState::Idle { stop_reason: StopReason::EndTurn };
+            let key = other.seat_key();
+            b.d.board.sessions.push(other);
+            frame(&mut b);
+            refused(&mut b, steer, Some(RefusalCause::TurnEndedBeforeWrite), false);
+            idle(&mut b);
+            sample(&mut b, "› ");
+            if during_save {
+                assert!(b.d.drain_queue(), "the other is quiet: {case}");
+            }
+            if runs {
+                b.d.board.sessions[1].state = SessionState::Running;
+            } else {
+                b.d.owed.insert(OTHER, Owed::pasted(key, Ack::PROMPT, now_ms()));
+            }
+            while !b.d.session_saves.idle() {
+                b.d.sessions_saved(Ok(()));
+            }
+            // Words put back wait for a reading of their own; with it, only
+            // the checkout holds them.
+            sample(&mut b, "› ");
+            if !own {
                 b.d.drain_queue();
                 assert!(!mailbox(&b).exists(), "{case}");
                 let v = b.d.crown_asked_view(SeatKey::primary(b.worker)).unwrap();
                 assert_eq!(v.status, "queued", "{case} {v:?}");
                 assert!(v.why.contains("checkout is busy"), "{case} {v:?}");
 
-                b.d.owed.remove(&HELPER);
+                b.d.owed.remove(&OTHER);
                 b.d.board.sessions[1].state =
                     SessionState::Idle { stop_reason: StopReason::EndTurn };
                 sample(&mut b, "› ");
-                assert!(b.d.drain_queue(), "{case}");
-                assert!(matches!(frame(&mut b).action, Input::Start { text, .. } if text == WORDS));
-                assert_eq!(b.d.owed[&b.seat].ask, Some(ask), "{case}");
-                assert_eq!(b.d.board.ticket(b.worker).unwrap().asks_sent, 1, "{case}");
-                assert!(!b.d.drain_queue() && !mailbox(&b).exists(), "sent once: {case}");
             }
+            assert_eq!(b.d.drain_queue(), !(own && during_save), "{case}");
+            assert!(matches!(frame(&mut b).action, Input::Start { text, .. } if text == WORDS));
+            assert_eq!(b.d.owed[&b.seat].ask, Some(ask), "{case}");
+            assert_eq!(b.d.board.ticket(b.worker).unwrap().asks_sent, 1, "{case}");
+            assert!(!b.d.drain_queue() && !mailbox(&b).exists(), "sent once: {case}");
         }
     }
 

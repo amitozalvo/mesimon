@@ -261,6 +261,8 @@ non-exhaustively in places: use `state.is_live()` for working-set membership and
 `state.has_pane()` for pane existence. `Sleeping` is live-but-parked. **`Idle{Background}` is
 working, except to words** (T-599): a queued ask, the crown's ask and the crown's wake land on it
 (`quiet::holds_against_words`); the train, the parks and the working set never decide it by time.
+A queued ask of plain words for a ticket's primary also passes that ticket's helpers
+(`ask_passes_helpers`, T-2114); plans, wakes, starts, `!` and `/` lines do not.
 
 **Worktrees and merge (M4a).** Workspace is a per-ticket field (`Ticket.workspace`); worktrees
 live under the state dir at `worktrees/<KEY>-<slug>/` on branch `msmn/<KEY>-<slug>` (slugger in

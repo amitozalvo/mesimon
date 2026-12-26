@@ -660,6 +660,32 @@ fn the_person_goes_first_and_a_crown_at_a_dialog_takes_nothing() {
     }
 }
 
+/// T-2114, the case of T-2025: the crown idle, its own helper mid-turn, an
+/// assistant's words. They go in at once; another ticket's agent there holds
+/// them.
+#[test]
+fn an_idle_crowns_helper_holds_no_assistants_words() {
+    for own in [true, false] {
+        let mut b = bed();
+        let mut seat = b.connect_assistant("Claude", crown_on());
+        let (crown, sid) = b.crowned();
+        let mut rec = b.d.board.session(sid).unwrap().clone();
+        (rec.id, rec.pane_key) = (uuid::Uuid::new_v4(), Some("1:%8".into()));
+        rec.set_state(SessionState::Running);
+        if own {
+            rec.role = Some("Verifier".into());
+        } else {
+            rec.ticket = b.ticket("Another", "");
+        }
+        assert_eq!(b.d.board.session(sid).unwrap().ticket, crown);
+        b.d.board.sessions.push(rec);
+        b.asked(&mut seat, uuid::Uuid::new_v4(), "how is it going?");
+        b.d.drain_queue();
+        assert_eq!(b.sent_to(sid).contains("how is it going?"), own);
+        assert_eq!(b.d.queued.len(), usize::from(!own));
+    }
+}
+
 /// Three unanswered asks for each assistant: its fourth is refused, another
 /// assistant's is still taken, and an answer makes room.
 #[test]
