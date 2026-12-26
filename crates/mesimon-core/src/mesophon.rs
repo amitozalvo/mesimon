@@ -264,6 +264,9 @@ pub enum Request {
         /// Whether this page reads `shown` on a waiting card (T-2106).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         answer_shown_v1: bool,
+        /// Whether this page reads `Ticket.helpers` and scoped `TicketDetail` (T-2108).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        helper_agents_v1: bool,
     },
     /// Read the details of an open ticket whose board card was compacted.
     TicketDetail {
@@ -272,6 +275,10 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         proposal_decisions_v1: bool,
         ticket: String,
+        /// One agent's session UUID (`helper_agents_v1`, T-2108), scoping the
+        /// reply to that agent's dialog, permission, hands and queue.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<String>,
     },
     /// Read a crown's proposed setup change on a ticket (T-1573 S4, T-1755).
     Proposal {
@@ -1022,6 +1029,7 @@ impl Request {
         hand_answers_v2: false,
         proposal_decisions_v1: false,
         answer_shown_v1: false,
+        helper_agents_v1: false,
     };
 }
 
@@ -1077,6 +1085,13 @@ pub struct Ticket {
     /// offer no start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped: Option<Agent>,
+    /// Standing helpers on the ticket (`helper_agents_v1`, T-2108): seated
+    /// helpers first, then ended corpses in slot order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub helpers: Vec<HelperAgent>,
+    /// How many standing helpers were dropped to keep the reply within 68 KiB.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub helpers_omitted: u32,
     /// The tags the ticket wears, each with the TUI's tint (T-497).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<TagOption>,
@@ -1667,6 +1682,30 @@ pub struct Agent {
     /// `hand` stays for a page from before it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hands: Vec<HandRow>,
+}
+
+/// One helper on a ticket (`helper_agents_v1`, T-2108): its role name, crown
+/// ownership, write block reason, own queue and detail stamp, plus all `Agent`
+/// fields (`agent.tier` carries the human-readable tier name).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct HelperAgent {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub crown_started: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queued: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue: Option<Queue>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waiting: Vec<Waiting>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub detail_omitted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail_stamp: Option<String>,
+    #[serde(flatten)]
+    pub agent: Agent,
 }
 
 /// A raised hand as a phone reads it (T-1304): its words, the board's own
@@ -2919,6 +2958,8 @@ mod tests {
             title: "t".into(),
             column: "TODO".into(),
             stopped: None,
+            helpers: Vec::new(),
+            helpers_omitted: 0,
             agent: Some(Agent {
                 permission: None,
                 permission_omitted: false,
@@ -3274,6 +3315,8 @@ mod tests {
             title: "t".into(),
             column: "TODO".into(),
             agent: None,
+            helpers: Vec::new(),
+            helpers_omitted: 0,
             stopped: None,
             tags: vec![],
             picked: None,

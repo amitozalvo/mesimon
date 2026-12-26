@@ -2856,7 +2856,8 @@ test("the shin's animation follows the agent's state, a tool in flight apart fro
   assert.equal(animOf({ state: "starting" }), "starting");
   assert.equal(animOf({ state: "sleeping" }), "sleeping");
   assert.equal(animOf({ state: "failed" }), "failed");
-  assert.equal(animOf({ state: "exited" }), "failed");
+  assert.equal(animOf({ state: "exited", exit: { reason: "crashed" } }), "failed");
+  assert.equal(animOf({ state: "exited" }), "ended");
   assert.equal(animOf({ state: "rate limited" }), "throttled");
   assert.equal(animOf({ state: "idle" }), "idle");
   assert.equal(animOf({ state: "unknown" }), "idle");
@@ -14993,4 +14994,350 @@ test("mail for two helpers on one ticket stays separate from its main agent acro
   restored.restore("board", mail.stored("board"));
   for (const session of ["a", "b", "c"]) assert.equal(restored.of("board", "t", session).text, "for " + session);
   assert.equal(restored.of("board", "t", "replacement"), undefined);
+});
+
+// ---- T-2108: helper_agents_v1 read-only helpers, offline allowlist, cluster & UI states ----
+
+test("animOf distinguishes crashed agents (failed X-eyes) from person-closed ended agents (normal face)", () => {
+  assert.equal(animOf({ state: "failed" }), "failed");
+  assert.equal(animOf({ state: "exited", exit: { reason: "crashed" } }), "failed");
+  assert.equal(animOf({ state: "exited", exit: { reason: "killed" } }), "ended");
+  assert.equal(animOf({ state: "exited", exit: { reason: "closed" } }), "ended");
+  assert.equal(animOf({ state: "exited" }), "ended");
+  assert.equal(animOf({ state: "gone" }), "ended");
+  assert.equal(animOf({ state: "working" }), "thinking");
+  assert.equal(animOf({ state: "working", doing: "Bash" }), "working");
+  assert.equal(animOf({ state: "sleeping" }), "sleeping");
+});
+
+test("Connection negotiates helper_agents_v1 on snapshot and scopes ticket_detail only when supported", (t) => {
+  mockSockets(t);
+  const packets = [];
+  const makeConn = (features) => {
+    const conn = new Connection({
+      Browser: FrameBrowser,
+      identity: { seed: "s" },
+      save() {},
+      onState() {},
+      onReady() {},
+      onReply() {},
+      onLost() {},
+    });
+    conn.online = true;
+    conn.features = features;
+    conn.incarnation = "i1";
+    conn.next = 1;
+    conn.crypto = { packet: (b) => b };
+    conn.socket = {
+      readyState: WebSocket.OPEN,
+      send(p) {
+        packets.push(JSON.parse(p).request);
+      },
+      close() {},
+    };
+    return conn;
+  };
+
+  // Legacy connection without helper_agents_v1: omits helper_agents_v1 and strips session from ticket_detail.
+  const legacy = makeConn(["dialog", "permission"]);
+  legacy.request({ op: "snapshot" });
+  assert.equal(packets.at(-1).helper_agents_v1, undefined);
+  legacy.request({ op: "ticket_detail", ticket: "t1", session: "helper-1" });
+  assert.equal(packets.at(-1).session, undefined);
+
+  // Negotiated connection with helper_agents_v1: sends helper_agents_v1:true and scoped session.
+  packets.length = 0;
+  const modern = makeConn(["dialog", "permission", "helper_agents_v1"]);
+  modern.request({ op: "snapshot" });
+  assert.equal(packets.at(-1).helper_agents_v1, true);
+  modern.request({ op: "ticket_detail", ticket: "t1", session: "helper-1" });
+  assert.equal(packets.at(-1).session, "helper-1");
+  modern.request({ op: "ticket_detail", ticket: "t1" });
+  assert.equal(packets.at(-1).session, undefined);
+});
+
+test("BoardState.snapshot enforces the offline helper allowlist and supports helper-only cards", () => {
+  const now = Date.now();
+  const helper = {
+    name: "reviewer",
+    tier: "Astra",
+    crown_started: true,
+    session: "h-1",
+    provider: "claude",
+    state: "needs attention",
+    since: now - 1000,
+    exit: { reason: "crashed", at: now - 500 },
+    promptable: false,
+    doing: "Reading diff",
+    said: "Found an issue",
+    live: "streaming tokens",
+    blocked: "read-only",
+    queued: "secret queued words",
+    queue: { entry: 7 },
+    waiting: [{ from: "T-1" }],
+    detail_omitted: true,
+    detail_stamp: "abc123",
+    dialog: { request: "r1", kind: "plan", markdown: "# Big plan" },
+    permission: { request: "p1", tool: "Bash", input: { command: "ls" } },
+    hands: [{ id: "hand-1", reason: "Check", ms: 1 }],
+  };
+  const board = new BoardState();
+  board.update({
+    title: "Repo",
+    columns: ["TODO", "IN PROGRESS"],
+    tickets: [
+      {
+        id: "helper-only",
+        key: "T-10",
+        title: "Helper review card",
+        column: "IN PROGRESS",
+        agent: null,
+        helpers: [helper],
+        helpers_omitted: 1,
+      },
+    ],
+  });
+
+  // Helper-only card participates in phaseOf, sections().needs, visible(attention), and search by helper name/tier/provider.
+  const liveCard = board.tickets[0];
+  assert.equal(board.phaseOf(liveCard), "needs");
+  board.mode = "agents";
+  assert.equal(board.sections().needs.length, 1);
+  board.filter = "attention";
+  assert.equal(board.visible().length, 1);
+  board.filter = "all";
+  board.mode = "find";
+  board.search = "reviewer";
+  assert.equal(board.found().length, 1);
+  board.search = "astra";
+  assert.equal(board.found().length, 1);
+
+  // Offline snapshot keeps ONLY the allowlisted helper metadata fields.
+  const snap = board.snapshot();
+  const kept = snap.tickets[0].helpers[0];
+  assert.deepEqual(Object.keys(kept).sort(), [
+    "crown_started",
+    "exit",
+    "name",
+    "promptable",
+    "provider",
+    "session",
+    "since",
+    "state",
+    "tier",
+  ]);
+  assert.equal(kept.promptable, false);
+  assert.equal(snap.tickets[0].helpers_omitted, 1);
+  for (const forbidden of [
+    "doing",
+    "said",
+    "live",
+    "blocked",
+    "queued",
+    "queue",
+    "waiting",
+    "detail_omitted",
+    "detail_stamp",
+    "dialog",
+    "permission",
+    "hands",
+  ]) {
+    assert.equal(kept[forbidden], undefined, `${forbidden} must not persist in offline snapshot`);
+  }
+});
+
+test("withTicketDetail merges scoped helper detail only when session, state and since match", () => {
+  const baseCard = {
+    id: "t1",
+    key: "T-1",
+    title: "Multi",
+    column: "IN PROGRESS",
+    detail_omitted: true,
+    detail_stamp: "stamp-card",
+    agent: { session: "main-1", provider: "claude", state: "working", since: 100, dialog_omitted: true },
+    helpers: [
+      { name: "reviewer", tier: "Astra", session: "h-1", provider: "claude", state: "needs attention", since: 200, queue: { entry: 1 }, detail_omitted: true, detail_stamp: "h1-stamp", dialog_omitted: true },
+      { name: "reviewer", tier: "Fable", session: "h-2", provider: "codex", state: "working", since: 300 },
+    ],
+  };
+
+  // Scoped detail for h-1 leaves main-1 and h-2 untouched while hydrating h-1's dialog and queued words.
+  const h1Detail = {
+    id: "t1",
+    column: "IN PROGRESS",
+    detail_stamp: "stamp-card",
+    agent: null,
+    helpers: [
+      {
+        name: "reviewer",
+        tier: "Astra",
+        session: "h-1",
+        provider: "claude",
+        state: "needs attention",
+        since: 200,
+        queue: { entry: 1 },
+        detail_stamp: "h1-stamp",
+        queued: "helper words",
+        dialog: { request: "plan-h1", kind: "plan", markdown: "# Full helper plan" },
+        hands: [{ id: "hh", reason: "Question", ms: 1 }],
+      },
+    ],
+  };
+  const merged = withTicketDetail(baseCard, h1Detail);
+  assert.equal(merged.agent.session, "main-1", "primary agent preserved on scoped helper merge");
+  assert.equal(merged.detail_omitted, true, "primary omission stays pending until primary detail loads");
+  assert.equal(merged.helpers.length, 2, "sibling helper preserved");
+  assert.equal(merged.helpers[0].dialog.request, "plan-h1");
+  assert.equal(merged.helpers[0].detail_omitted, false);
+  assert.equal(merged.helpers[0].queued, "helper words");
+  assert.equal(merged.helpers[1].session, "h-2");
+
+  // Stale state or since on scoped helper detail does not overwrite the live helper row.
+  const staleDetail = {
+    ...h1Detail,
+    helpers: [{ ...h1Detail.helpers[0], since: 199 }],
+  };
+  const unmerged = withTicketDetail(baseCard, staleDetail);
+  assert.equal(unmerged.helpers[0].dialog, undefined);
+  assert.equal(unmerged.helpers[0].detail_omitted, true);
+});
+
+test("multi-computer cluster merges, strips, routes and persists helper seats including helper-only tickets", () => {
+  const hA = { name: "reviewer", tier: "Astra", crown_started: true, session: "helper-a", provider: "claude", state: "working", since: 50, doing: "Checking" };
+  const hostA = {
+    key: "A",
+    device: HEX("a"),
+    name: "Desk",
+    live: true,
+    at: 100,
+    reply: {
+      title: "Repo",
+      columns: ["TODO"],
+      host_device: HEX("a"),
+      tickets: [
+        card("u-helper-only", null, { holder_device: HEX("a"), holder_since_ms: 40, helpers: [hA], helpers_omitted: 1 }),
+        card("u-other", working("stale-main"), { holder_device: HEX("b"), holder_since_ms: 80, helpers: [{ ...hA, session: "stale-h" }], helpers_omitted: 2 }),
+      ],
+    },
+  };
+  // ownSeats strips helpers and helpers_omitted on cards held by another computer!
+  const cleanedA = ownSeats(hostA.reply, HEX("a"));
+  assert.equal(cleanedA.tickets[0].helpers.length, 1);
+  assert.equal(cleanedA.tickets[1].helpers, undefined);
+  assert.equal(cleanedA.tickets[1].helpers_omitted, undefined);
+
+  // claimOrder ties before and after BoardState.snapshot() for identical helper claims!
+  const liveClaim = { ticket: cleanedA.tickets[0], live: false, at: 100 };
+  const bs = new BoardState();
+  bs.update({ title: "Repo", columns: ["TODO"], tickets: [cleanedA.tickets[0]] });
+  const snappedClaim = { ticket: bs.snapshot().tickets[0], live: false, at: 100 };
+  assert.equal(claimOrder10(liveClaim, snappedClaim), 0, "claimOrder ties before and after snapshot() on helper seats");
+
+  // Cluster tracks helper sessions in seen/shows/seatedElsewhere/sessionOn and counts working helpers in chips & pickStartHost.
+  const c = new Cluster(() => ({ stop() {}, online: true }));
+  c.open([{ key: "A", pin: { board: "A" }, device: HEX("a"), name: "Desk" }, { key: "B", pin: { board: "B" }, device: HEX("b"), name: "Laptop" }], { stop() {}, online: true });
+  c.took("A", cleanedA, 100);
+  c.took("B", { title: "Repo", columns: ["TODO"], host_device: HEX("b"), tickets: [card("u-helper-only", null, { holder_device: HEX("a"), holder_since_ms: 40 }), card("u-other", null)] }, 100);
+  assert.equal(c.shows("A", "u-helper-only", "helper-a"), true);
+  assert.equal(c.shows("B", "u-helper-only", "helper-a"), false);
+  assert.equal(c.seatedElsewhere("u-helper-only", "B", "helper-a"), true);
+  assert.equal(c.sessionOn("u-helper-only", "A", "helper-a"), true);
+  assert.equal(c.sessionOn("u-helper-only", "B", "helper-a"), false);
+  const m = c.merged();
+  assert.equal(m.owners.get("u-helper-only"), "A", "helper-only ticket owned by host A");
+  assert.equal(c.chips().find((ch) => ch.name === "Desk").state, "Running", "working helper reflected in host chip");
+  assert.equal(c.startHost(), "B", "pickStartHost picks idle Laptop over Desk running a helper");
+});
+
+test("helper selection, Sessions isolation, sleep/wake survival, vanished helper gone state, and onRerouted helper letter safety", t => {
+  globalThis.history = { replaceState() {}, back() {} };
+  t.after(() => { delete globalThis.history; });
+  const { store, base } = phoneWrites(t);
+  base.features.push("helper_agents_v1");
+
+  // Primary draft target never leaks into a helper's Sessions entry or triggers review.
+  const primaryCard = card("x", working("main-1"), {
+    helpers: [
+      { name: "reviewer", tier: "Astra", crown_started: true, session: "h-astra", provider: "claude", state: "working", since: 10 },
+      { name: "reviewer", tier: "Fable", crown_started: false, session: "h-fable", provider: "codex", state: "idle", since: 20 },
+      { name: "verifier", tier: "Opus", crown_started: false, session: "h-ended", provider: "claude", state: "exited", since: 5, exit: { reason: "killed" } },
+    ],
+  });
+  store.onReply(boardOf([primaryCard]));
+  store.select("x");
+  store.setDraft("for main agent");
+  assert.equal(store.viewingHelper(), false);
+  assert.equal(store.visibleTicket(), "x");
+
+  // Switcher orders main first, then seated helpers, then ended helpers.
+  assert.deepEqual(
+    store.switcherAgents().map((i) => [i.main ? "main" : "helper", i.session, i.main ? "" : (i.agent.tier || ""), i.agent.state === "exited" || !!i.agent.gone]),
+    [
+      ["main", "main-1", "", false],
+      ["helper", "h-astra", "Astra", false],
+      ["helper", "h-fable", "Fable", false],
+      ["helper", "h-ended", "Opus", true],
+    ],
+  );
+
+  // Switch to helper h-astra: draft is empty (no primary leak), visibleTicket() is null until Slice 7.
+  store.selectAgent("x", "h-astra");
+  assert.equal(store.viewingHelper(), true);
+  assert.equal(store.activeAgent().session, "h-astra");
+  assert.equal(store.entry.draft, "");
+  assert.equal(store.entry.review, false);
+  assert.equal(store.visibleTicket(), null, "foreground stays null while watching a helper until helper_alerts_v1");
+
+  // Selection survives helper sleeping -> waking -> board refresh.
+  const sleepingCard = {
+    ...primaryCard,
+    helpers: primaryCard.helpers.map((h) => (h.session === "h-astra" ? { ...h, state: "sleeping" } : h)),
+  };
+  store.onReply(boardOf([sleepingCard]));
+  assert.equal(store.activeAgent().session, "h-astra");
+  assert.equal(store.activeAgent().state, "sleeping");
+  store.onReply(boardOf([primaryCard]));
+  assert.equal(store.activeAgent().session, "h-astra");
+  assert.equal(store.activeAgent().state, "working");
+
+  // If the viewed helper vanishes from Ticket.helpers while viewing it, it stays selectable as gone until leaving.
+  const vanishedCard = {
+    ...primaryCard,
+    helpers: primaryCard.helpers.filter((h) => h.session !== "h-astra"),
+  };
+  store.onReply(boardOf([vanishedCard]));
+  assert.equal(!!store.viewingGoneHelper(), true);
+  assert.equal(store.activeAgent().session, "h-astra");
+  assert.equal(store.activeAgent().state, "gone");
+  assert.equal(store.switcherAgents().some((i) => i.session === "h-astra" && i.agent.gone), true);
+  store.back();
+  store.select("x");
+  assert.equal(store.viewingHelper(), false);
+  assert.equal(store.switcherAgents().some((i) => i.session === "h-astra"), false, "gone pill cleared after leaving");
+
+  // Helper-only ticket opens directly on its first standing helper.
+  const helperOnly = card("h-only", null, {
+    helpers: [{ name: "auditor", tier: "Sonnet", session: "h-solo", provider: "claude", state: "working", since: 30 }],
+  });
+  store.onReply(boardOf([primaryCard, helperOnly]));
+  store.select("h-only");
+  assert.equal(store.viewingHelper(), true);
+  assert.equal(store.activeAgent().session, "h-solo");
+
+  // onRerouted returns a helper letter to the helper's own draft/kept words if target host lacks helper_writes_v1.
+  const boardId = store.active.pin.board;
+  const hEntry = store.sessions.get(boardId, helperOnly, "h-solo", { helper: true });
+  hEntry.draft = "newer helper draft";
+  const letter = store.promptMail.add(boardId, {
+    ticket: "h-only",
+    session: "h-solo",
+    helper: "auditor",
+    text: "held helper letter",
+  }, { id: "mail-h1", host: boardId });
+  store.cluster.open([{ key: boardId, pin: { board: boardId }, device: HEX("a"), name: "Desk" }, { key: "board-b", pin: { board: "board-b" }, device: HEX("b"), name: "Laptop" }], base);
+  store.cluster.took("board-b", boardOf([helperOnly]), 100);
+  (store.rerouting ||= new Map()).set("mail-h1", { kind: "prompt", item: letter, to: "board-b" });
+  store.onRerouted({ id: "mail-h1", removed: true });
+  assert.equal(hEntry.draft, "newer helper draft");
+  assert.equal(hEntry.returned?.text, "held helper letter");
 });

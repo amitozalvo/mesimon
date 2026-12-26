@@ -4,7 +4,7 @@
 // rather than removing it.
 import { html, useLayoutEffect, useRef, useState } from "./html.js";
 import { Icon, Tick } from "./icons.js";
-import { Shin, animOf } from "./shin.js";
+import { Shin, animOf, isCrashed } from "./shin.js";
 import { Attention, cardAnswers } from "./dialogs.js";
 import { CrownMark, StartButton, StartReceipt, Tags, WorktreeMark, agoWords, crownTouch, exitWords, loggedOut, stateAge, stoppedWhen } from "./lists.js";
 import { NotePane, NotesList, PictureList, PicturePick, pastePictures } from "./notepad.js";
@@ -14,7 +14,7 @@ import { modeHelp, queueWords, sendRefused, shellLine, waitingWords, waitsOnYou 
 import { TicketHands, Chat, turnWords } from "./transcript.js";
 import { DetailsPane, ShellNote, editScope, useTapPause } from "./compose.js";
 import { letterWords, waitingLetter, trackingLetter } from "./letters.js";
-import { KEYS_TEXT_MAX_BYTES, hostState } from "./store.js";
+import { KEYS_TEXT_MAX_BYTES, helperRecipient, hostState } from "./store.js";
 import { swipeAway, swipePanes } from "./swipe.js";
 import { enterSends, keepAtEnd, onPhone } from "./viewport.js";
 import { Pill } from "./pill.js";
@@ -62,14 +62,75 @@ function TicketTabs({ store, ticket, panes, at }) {
   // Hands waiting in the conversation while it is not what you see (T-1598).
   const onChat = !view && at === 0 && chat;
   const waiting = onChat ? 0 : store.handStops.filter((h) => !h.closed_by).length;
+  const helperChosen = store.viewingHelper(ticket);
   return html`<nav id="ticket-tabs" class="ticket-tabs" role="tablist" aria-label="Ticket">
     ${store.chatCapable && html`<button id="tab-chat" type="button" role="tab" aria-selected=${String(onChat)} class=${onChat ? "on" : ""}
       onClick=${() => show("chat")}>Chat${waiting > 0 && html`<span class="tab-count tab-count-hand" aria-label=${`${waiting} ${waiting === 1 ? "hand" : "hands"} waiting`}><${Icon} name="hand" size=${12} width=${2.4} />${waiting}</span>`}</button>`}
-    ${tab("tab-terminal", !view && at === 0 && !chat, "Terminal", () => show("raw"), !screen && store.chatCapable)}
+    ${!helperChosen && tab("tab-terminal", !view && at === 0 && !chat, "Terminal", () => show("raw"), !screen && store.chatCapable)}
     ${tab("tab-notes", listed || (!view && at > 0), "Notes", () => (paneCount > 1 ? store.showView(ticket.id, "notes") : paneCount ? store.showPane(ticket.id, 1) : store.editNote(ticket.id)),
       !notes && !store.canWriteNotes, notes || "")}
     ${tab("tab-details", details, "Details", () => store.showView(ticket.id, "details"))}
   </nav>`;
+}
+
+// Scrollable row of agent names under the tabs on multi-agent tickets (T-2108):
+// main agent first, then seated helpers (with tier and crown badge), then ended
+// or gone helpers marked with `x` (never `||`). Single-agent tickets draw none.
+function switcherMark(agent, live) {
+  if (agent.gone || agent.state === "exited" || agent.state === "failed")
+    return html`<span class="agent-pill-mark agent-mark-ended" aria-hidden="true">x</span>`;
+  if (agent.state === "needs attention")
+    return html`<span class="agent-pill-mark agent-mark-attn" aria-hidden="true">!</span>`;
+  if (["starting", "working", "stopping"].includes(agent.state))
+    return html`<span class="agent-pill-mark agent-mark-work" aria-hidden="true">${live ? html`<${Icon} name="spinner" size=${12} width=${2.3} cls="spin" />` : "*"}</span>`;
+  if (agent.state === "sleeping")
+    return html`<span class="agent-pill-mark agent-mark-asleep" aria-hidden="true">z</span>`;
+  return html`<span class="agent-pill-mark agent-mark-idle" aria-hidden="true">✓</span>`;
+}
+
+function AgentSwitcher({ store, ticket }) {
+  const items = store.switcherAgents(ticket);
+  const strip = useRef();
+  const active = store.activeAgent(ticket);
+  const viewingHelper = store.viewingHelper(ticket);
+  const live = (store.hostLive(ticket) || (store.calm && store.hostSteady(ticket))) && !store.board.cached;
+  useLayoutEffect(() => {
+    const node = strip.current;
+    const pill = node?.querySelector('[aria-selected="true"]');
+    if (!node || !pill) return;
+    const left = pill.getBoundingClientRect().left - node.getBoundingClientRect().left + node.scrollLeft;
+    const pad = 12;
+    if (left - pad < node.scrollLeft) node.scrollLeft = Math.max(0, left - pad);
+    else if (left + pill.offsetWidth + pad > node.scrollLeft + node.clientWidth)
+      node.scrollLeft = left + pill.offsetWidth + pad - node.clientWidth;
+  }, [ticket?.id, active?.session, viewingHelper, items.length]);
+  if (!items.length) return null;
+  return html`<div id="agent-switcher" class="agent-switcher" role="tablist" aria-label="Agents" ref=${strip}>
+    ${items.map(({ main, session, agent }) => {
+      const on = main ? !viewingHelper : viewingHelper && active?.session === session;
+      const ended = agent.gone || agent.state === "exited" || agent.state === "failed";
+      const name = main ? agent.provider : agent.name;
+      const tier = !main && agent.tier ? agent.tier : "";
+      const crown = !main && !!agent.crown_started;
+      const label = [
+        name,
+        tier,
+        crown && "started by the crown",
+        agent.gone ? "gone" : isCrashed(agent) ? "crashed" : agent.state === "exited" ? "ended" : agent.state,
+      ].filter(Boolean).join(" · ");
+      return html`<button type="button" role="tab" key=${main ? `main:${session || "seat"}` : session}
+        data-session=${session} data-agent-role=${main ? "main" : agent.name}
+        aria-selected=${String(on)} aria-label=${label}
+        class=${`agent-pill${on ? " on" : ""}${ended ? " agent-pill-ended" : ""}`}
+        onClick=${() => store.selectAgent(ticket.id, session, main)}>
+        ${switcherMark(agent, live)}
+        <span class="agent-pill-name" dir="auto">${name}</span>
+        ${tier && html`<span class="agent-pill-tier" dir="auto">${tier}</span>`}
+        ${crown && html`<span class="agent-pill-crown" title="Started by the crown" aria-hidden="true"><${Icon} name="crown" size=${12} width=${2.2} /></span>`}
+      </button>`;
+    })}
+    ${ticket.helpers_omitted > 0 && html`<span class="agent-switcher-omitted" role="note">+${ticket.helpers_omitted} on terminal</span>`}
+  </div>`;
 }
 
 // The keys a phone has no key for (T-1208), sent straight into the
@@ -178,11 +239,12 @@ function Output({ store, ticket, entry, live, agentRow }) {
     } else if (entry?.following) node.scrollTop = node.scrollHeight;
   });
   useLayoutEffect(() => keepAtEnd(ref.current, () => !!entry?.following));
+  const active = ticket ? store.activeAgent(ticket) : undefined;
   const text =
     entry?.displayed ||
     (entry?.receivedAt
       ? "No output in the latest preview."
-      : ticket?.agent
+      : active
         ? "Waiting for the first preview…"
         : ticket
           ? "No agent output."
@@ -192,17 +254,17 @@ function Output({ store, ticket, entry, live, agentRow }) {
   // The dialog waiting on you is the conversation's last row (T-701): the
   // permission, the question or the plan sits where the agent stopped. On
   // the screen it sits above the lines.
-  const attention = html`<${Attention} store=${store} ticket=${ticket} entry=${entry} live=${live} />`;
+  const attention = html`<${Attention} store=${store} ticket=${ticket} agent=${active} helper=${store.viewingHelper(ticket)} entry=${entry} live=${live} />`;
   // The screen (T-506): the lines at the pane's own width, the type sized by
   // CSS so that width fills the panel, and a line the capture joined wrapped
   // back where the pane had it. Where the pane is wider than the panel can
   // show legibly, the lines reflow at the panel's width and the rules stay
   // one row each (`.screen-lines`).
-  return html`<section class="output" aria-label="Output" hidden=${!ticket?.agent || (ticket.agent.state === "sleeping" && !chat)}>
+  return html`<section class="output" aria-label="Output" hidden=${!active || (active.state === "sleeping" && !chat)}>
     ${!chat && attention}
     <div class="output-body">
       ${chat
-        ? html`<${Chat} store=${store} entry=${entry} agent=${ticket?.agent} tail=${attention} agentRow=${agentRow} />`
+        ? html`<${Chat} store=${store} entry=${entry} agent=${active} tail=${attention} agentRow=${agentRow} />`
         : html`<pre id="preview" ref=${ref} class="screen" style=${{ "--cols": screenCols(entry) }} aria-label="Agent output" tabindex="0"
         onKeyDown=${(e) => {
           if (e.key !== "Enter" || e.repeat || e.isComposing || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) return;
@@ -340,29 +402,51 @@ function NeedsSheet({ store }) {
   </div>`;
 }
 
-// Chat's one thin line above the field (T-1996): the mascot and
-// what the turn is on, the words it is writing, the call running, the words
-// it wrote last, else Thinking…, a slow crest crossing them while the host
-// is live. One height in every state; Stop is the field's (`Composer`).
+function lastSeenState(agent, waiting) {
+  if (waiting) return "waiting for you";
+  if (isCrashed(agent)) return "crashed";
+  if (agent?.state === "exited") return "ended";
+  if (agent?.state === "stopping") return "stopping";
+  return (agent?.state || "idle").toLowerCase();
+}
+
+// Chat's one thin line above the field (T-1996, T-2108): the mascot and its
+// label, with no bar between this line and the input. Away draws a translucent
+// mascot with `Last seen <state>`; crashed draws `X` eyes with `Crashed`;
+// closed by a person draws the normal face with `Ended`.
 function AgentRow({ store, ticket, entry, running }) {
-  const agent = ticket.agent;
+  const agent = store.activeAgent(ticket);
+  if (!agent) return null;
   const { state, doing } = agent;
+  const isHelper = store.viewingHelper(ticket);
   const live = (store.hostLive(ticket) || (store.calm && store.hostSteady(ticket))) && !store.board.cached;
   // A hand can stay open while the agent carries on. The running turn
   // keeps its words, and the hand bar still takes you to the question.
   const waiting = !running && (waitsOnYou(agent) ||
-    (state === "idle" && store.handStops.some(h => !h.closed_by)));
+    (!isHelper && state === "idle" && store.handStops.some(h => !h.closed_by)));
   const anim = waiting ? "needs" : state === "working" && doing === "thinking" ? "thinking" : animOf(agent);
   const turn = live && !waiting && state === "working";
   // The same reading as the live line's (T-1996), made on every draw so the
   // turn's start is marked even while the bar says something else.
   const said = turnWords(store, entry, agent);
   const now = turn ? said : null;
-  const words = waiting ? "Waiting for you"
-    : state === "working" ? (now?.words ?? (anim === "thinking" ? "Thinking…" : doing))
-    : state === "exited" ? "Stopped"
-    : state === "stopping" ? "Stopping…"
-    : state ? state.charAt(0).toUpperCase() + state.slice(1) : "";
+  const words = !live
+    ? `Last seen ${lastSeenState(agent, waiting)}`
+    : agent.gone
+      ? "Gone"
+      : waiting
+        ? "Waiting for you"
+        : state === "working"
+          ? (now?.words ?? (anim === "thinking" ? "Thinking…" : doing))
+          : isCrashed(agent)
+            ? "Crashed"
+            : state === "exited"
+              ? "Ended"
+              : state === "stopping"
+                ? "Stopping…"
+                : state
+                  ? state.charAt(0).toUpperCase() + state.slice(1)
+                  : "";
   return html`<div class="agent-row">
     <${Shin} scale=${2} anim=${live ? anim : "stale"} />
     <span key=${words} class=${turn ? "agent-activity agent-activity-live" : "agent-activity"} dir="auto">${words}</span>
@@ -370,11 +454,14 @@ function AgentRow({ store, ticket, entry, running }) {
 }
 
 function Composer({ store, ticket, entry, live, agentRow }) {
+  const isHelper = store.viewingHelper(ticket);
+  const active = ticket ? store.activeAgent(ticket) : undefined;
+  const hasSwitcher = ticket ? store.switcherAgents(ticket).length > 0 : false;
   // A parked agent has no pane to type at: the field is its wake (T-709).
-  const asleep = ticket?.agent?.state === "sleeping";
+  const asleep = !isHelper && active?.state === "sleeping";
   // A stopped agent (T-1208) has no pane either: the field resumes it.
   const stopped = store.stopped(ticket);
-  const agent = asleep || stopped ? undefined : ticket?.agent;
+  const agent = isHelper || asleep || stopped ? undefined : active;
   // The desk's Shift+Enter on an empty or a parked seat (T-709): the same
   // field, and the press starts or wakes the agent on the words. A host
   // that starts no agents from here keeps the field off, as before.
@@ -383,21 +470,22 @@ function Composer({ store, ticket, entry, live, agentRow }) {
   // The terminal is away (T-881): the words are sealed for the relay and
   // queue when it is back. One waits per ticket.
   // Pressed while the connection is remade, Send waits for it (T-2087).
-  const holds = !starts && !entry?.pictures.length && store.holdsSend(ticket);
-  const mails = !starts && !holds && store.mailsPrompt(ticket);
+  const holds = !isHelper && !starts && !entry?.pictures.length && store.holdsSend(ticket);
+  const mails = !isHelper && !starts && !holds && store.mailsPrompt(ticket);
   // On a phone the chip says the outage and the bubble says it waits, so the
   // box says nothing of its own (T-2122). One computer asleep under a live
   // board is not the chip's to say.
   const phoneWaits = mails && !store.live && onPhone();
   const kept = store.letterOf(ticket);
-  const letter = kept?.status === "queued" && !kept.unconfirmed && ticket?.queued === kept.text ? undefined : kept;
+  const queueSeat = isHelper ? active : ticket;
+  const letter = kept?.status === "queued" && !kept.unconfirmed && queueSeat?.queued === kept.text ? undefined : kept;
   const acting = entry?.receipt?.waiting && entry.receipt.status !== "queued";
   // The queued row is the person's own words, or words held for their
   // send that someone else wrote: those say who, never the words (T-1872).
-  const queuedRow = ticket?.queued != null || ticket?.queue != null;
-  const othersHeld = ticket?.queued == null && ticket?.queue != null;
-  const waiting = ticket?.waiting || [];
-  const queueOff = !live || !agent?.promptable || !queuedRow || !!acting;
+  const queuedRow = queueSeat?.queued != null || queueSeat?.queue != null;
+  const othersHeld = queueSeat?.queued == null && queueSeat?.queue != null;
+  const waiting = queueSeat?.waiting || [];
+  const queueOff = isHelper || !live || !agent?.promptable || !queuedRow || !!acting;
   // At a dialog a steer would be its answer (T-568): Steer is off, and the
   // words queue, until the agent no longer waits on you. A tier switch
   // (T-643) restarts the agent at its turn's end, so its words queue too.
@@ -434,8 +522,8 @@ function Composer({ store, ticket, entry, live, agentRow }) {
   // shown in Send's place waits until it has sat still. The field as shown
   // decides: words in flight leave it empty while their backing draft is
   // kept for a refusal to restore, and Stop is there meanwhile.
-  const running = ["working", "starting"].includes(agent?.state);
-  const stops = running && !draft.trim() && store.keysReach(ticket);
+  const running = ["working", "starting"].includes((isHelper ? active : agent)?.state);
+  const stops = !isHelper && running && !draft.trim() && store.keysReach(ticket);
   // A picture with the words (T-853): offered wherever the words can go,
   // to a host that keeps it with the ticket.
   const pictures = !!entry && !fieldOff && store.offersAskPictures;
@@ -486,7 +574,7 @@ function Composer({ store, ticket, entry, live, agentRow }) {
   // Words that begin with `!` run as a shell command (T-1284).
   const shell = shellLine(draft);
   // Output renders Chat even on a sleeping seat without a cached page.
-  const drawsChat = ticket?.agent && store.chatShown && store.paneOnScreen(entry?.board, ticket.id);
+  const drawsChat = active && store.chatShown && store.paneOnScreen(entry?.board, ticket.id);
   const passive = entry?.held || (mask && (entry.uploadingPrompt || entry.inheritedFrom || !drawsChat));
   // The field grows to its words (`field-sizing: content`); an engine
   // without it is measured by hand.
@@ -498,7 +586,10 @@ function Composer({ store, ticket, entry, live, agentRow }) {
     node.style.height = `${node.scrollHeight}px`;
   }, [draft]);
   const hands = store.handBarShown(ticket);
-  return html`<footer class="composer-area" data-session=${ticket?.agent?.session} data-acts-on=${ticket ? JSON.stringify(["composer", ticket.id]) : undefined}>
+  const recipient = isHelper ? helperRecipient(active) : "";
+  const messagePlaceholder = hasSwitcher && agent ? `To ${agent.provider}…` : agent ? `Message ${agent.provider}…` : "";
+  const queueView = isHelper ? { key: ticket?.key, agent: active, queue: active?.queue } : ticket;
+  return html`<footer class="composer-area" data-session=${active?.session} data-acts-on=${ticket ? JSON.stringify(["composer", ticket.id, isHelper ? active?.session : undefined]) : undefined}>
     <p id="hand-said" class="sr-only" aria-live="polite">${hands ? store.handSaid || "" : ""}</p>
     ${passive && html`<section id="sending-row" class="bubble-row" aria-label="Sending prompt">
       <div class="bubble">
@@ -519,14 +610,14 @@ function Composer({ store, ticket, entry, live, agentRow }) {
     <section id="waiting-row" class="bubble-row" aria-label="Queued by others" hidden=${!waiting.length}>
       ${waiting.map((w) => html`<p class="bubble-meta waiting-line"><${Icon} name="hourglass" size=${13} /><span>${waitingWords(w)}</span></p>`)}
     </section>
-    <section id="queued-row" data-acts-on=${JSON.stringify(["queue", ticket?.id, ticket?.queue?.entry])} class="bubble-row" aria-label="Queued prompt" hidden=${!queuedRow}>
+    <section id="queued-row" data-acts-on=${JSON.stringify(["queue", ticket?.id, queueSeat?.queue?.entry])} class="bubble-row" aria-label="Queued prompt" hidden=${!queuedRow}>
       <div class=${othersHeld ? "bubble plain" : "bubble"}>
-        <pre id="queued-text" dir="auto" hidden=${othersHeld}>${ticket?.queued || ""}</pre>
-        <p class="bubble-meta"><${Icon} name="hourglass" size=${13} /><span id="queued-meta">${queueWords(ticket)}</span><${Tick} state="one" /></p>
+        <pre id="queued-text" dir="auto" hidden=${othersHeld}>${queueSeat?.queued || ""}</pre>
+        <p class="bubble-meta"><${Icon} name="hourglass" size=${13} /><span id="queued-meta">${queueWords(queueView)}</span><${Tick} state="one" /></p>
       </div>
-      <div class="bubble-actions">
+      <div class="bubble-actions" hidden=${isHelper}>
         <button id="take-back" data-press="take-back" type="button" class="btn btn-quiet" disabled=${queueOff} onClick=${() => store.queueAction("take_back")}>Take back</button>
-        <button id="send-now" data-press="send-now" type="button" class="btn" disabled=${queueOff} hidden=${sendRefused(ticket)}
+        <button id="send-now" data-press="send-now" type="button" class="btn" disabled=${queueOff} hidden=${sendRefused(queueView)}
           onClick=${() => store.queueAction("send_now")}>Send now</button>
       </div>
     </section>
@@ -542,11 +633,13 @@ function Composer({ store, ticket, entry, live, agentRow }) {
       store.sendPress = undefined;
       store.submitPrompt(began);
     }}>
-      <p id="target" class="sr-only">${agent
-        ? `Message ${agent.provider} on ${ticket.key} · session ${agent.session.slice(0, 8)}`
-        : starts
-          ? `${asleep ? `Wake ${ticket.agent.provider}` : "Start an agent"} on ${ticket.key} with the first prompt`
-          : "No agent selected"}</p>
+      <p id="target" class="sr-only">${isHelper
+        ? `Viewing helper ${recipient} on ${ticket.key} · session ${(active?.session || "").slice(0, 8)}`
+        : agent
+          ? `Message ${agent.provider} on ${ticket.key} · session ${agent.session.slice(0, 8)}`
+          : starts
+            ? `${asleep ? `Wake ${ticket.agent.provider}` : "Start an agent"} on ${ticket.key} with the first prompt`
+            : "No agent selected"}</p>
       <div class="composer" data-starts=${String(starts)} data-shell=${String(shell)}>
         ${hands && html`<${HandBar} store=${store} />`}
         <p id="session-warning" hidden=${!!mask || !entry?.review}>
@@ -555,7 +648,7 @@ function Composer({ store, ticket, entry, live, agentRow }) {
         </p>
         <${ShellNote} id="shell-note" text=${draft} />
         <textarea id="prompt" ref=${field} aria-label=${starts ? "First prompt" : "Prompt"} aria-describedby="target" rows="1" dir="auto"
-          placeholder=${entry?.why && agent ? "Say what to do differently…" : mails ? `Message ${agent.provider}…` : stopping ? `${agent.provider} is stopping · words wait here…` : agent ? `Message ${agent.provider}…` : starts ? (stopped && store.resumes ? `Resume ${ticket.agent.provider} with these words…` : startPlaceholder(store, ticket, asleep)) : "No agent to message"}
+          placeholder=${isHelper ? `To ${recipient}…` : entry?.why && agent ? "Say what to do differently…" : mails ? messagePlaceholder : stopping ? `${agent.provider} is stopping · words wait here…` : agent ? messagePlaceholder : starts ? (stopped && store.resumes ? `Resume ${ticket.agent.provider} with these words…` : startPlaceholder(store, ticket, asleep)) : "No agent to message"}
           required=${!starts} disabled=${fieldOff}
           value=${draft} onInput=${(e) => {
             mark(e);
@@ -591,7 +684,9 @@ function Composer({ store, ticket, entry, live, agentRow }) {
         <div class="composer-bar">
           ${attaches && html`<button id="attach" type="button" class="attach-press" aria-label="Attach" aria-expanded=${String(!!attach)}
             aria-controls="attach-menu" onClick=${() => setAttach(attach ? "" : "menu")}><${Icon} name=${attach ? "x" : "plus"} size=${17} /></button>`}
-          ${phoneWaits && !waitStatus && (!kept || waitingLetter(kept))
+          ${isHelper
+            ? html`<p id="helper-what" class="start-what"><span dir="auto">${`To ${recipient} · ${active?.gone ? "gone" : active?.blocked || "prompt at your terminal"}`}</span></p>`
+            : phoneWaits && !waitStatus && (!kept || waitingLetter(kept))
             ? null
             : mails || waitStatus
             ? html`<p id="away-what" class="start-what"><${Icon} name="moon" size=${13} /><span>${mails && kept && !waitingLetter(kept) ? letterWords(kept) : mails && letter
@@ -604,12 +699,12 @@ function Composer({ store, ticket, entry, live, agentRow }) {
                 <option value="queue">Queue</option>
                 <option value="steer" disabled=${steerOff}>${steerOff ? `Steer · ${switching ? "after the restart" : "answer first"}` : "Steer"}</option>
               </select></label>`}
-          ${tiers.length > 0 && !mails && !waitStatus && html`<label class="chip-pick tier-pick"><span class="sr-only">Agent tier</span>
+          ${!isHelper && tiers.length > 0 && !mails && !waitStatus && html`<label class="chip-pick tier-pick"><span class="sr-only">Agent tier</span>
             <select id="prompt-tier" value=${pick} onChange=${(e) => store.setPromptTier(e.currentTarget.value)}>
               ${!pick && html`<option value="">Default</option>`}
               ${tiers.map((t) => html`<option key=${t.id} value=${t.id}>${switching && t.id === pick ? `${t.name} · at the turn’s end` : t.name}</option>`)}
             </select></label>`}
-          ${!starts && !mails && !waitStatus && html`<p class="mode-help">${modeHelp(mode, agent)}</p>`}
+          ${!isHelper && !starts && !mails && !waitStatus && html`<p class="mode-help">${modeHelp(mode, agent)}</p>`}
           ${hands && html`<${HandChip} store=${store} />`}
           <button key=${agent?.session} id="stop" type="button" class="send send-stop" hidden=${!stops} aria-label="Stop the turn"
             onClick=${() => store.stopTurn()}><${Icon} name="stop" size=${16} /></button>
@@ -881,15 +976,17 @@ export function Detail({ store, bp }) {
   const ticket = store.currentTicket;
   const entry = store.entry;
   const live = store.live;
+  const isHelper = store.viewingHelper(ticket);
+  const active = ticket ? store.activeAgent(ticket) : undefined;
   const agent = ticket?.agent;
-  const asleep = agent?.state === "sleeping";
-  const since = store.board && stateAge(store.board, agent);
+  const asleep = !isHelper && agent?.state === "sleeping";
+  const since = store.board && stateAge(store.board, active);
   const start = store.startOf(ticket);
   // The seat a start reaches (T-510): empty, or a parked agent it wakes.
   // A session on an asleep computer (T-1618) is its: no start, wake or
   // resume from here, which would put a second agent on another computer.
   const hostAsleep = !!store.ownerAsleep(ticket);
-  const seatOpen = !!ticket && (!agent || asleep) && !hostAsleep;
+  const seatOpen = !!ticket && !isHelper && (!agent || asleep) && !hostAsleep;
   // The panes (T-701): the transcript, then the notes in their order, the
   // description first, and a note on its way last. Which one is shown is
   // the store's, so a swipe, the bar and Back agree.
@@ -901,17 +998,30 @@ export function Detail({ store, bp }) {
     if (!node || !ticket) return;
     return swipePanes(node, (step) => store.showPane(ticket.id, at + step));
   }, [ticket?.id, at]);
-  const anim = animOf(agent);
+  const anim = animOf(active);
   const view = store.viewOf(ticket);
   const phone = bp === "phone";
-  const agentRow = !!agent && !view && at === 0 && store.chatShown;
+  const agentRow = !!active && !view && at === 0 && store.chatShown;
   const details = view === "details";
   // What Details says before its choices: who holds the seat and since
   // when, its tier, and how the ticket came to be.
-  const tier = store.board?.tierNamed(agent?.tier || ticket?.tier)?.name;
+  const tier = isHelper
+    ? active?.tier || store.board?.tierNamed(active?.tier)?.name
+    : store.board?.tierNamed(agent?.tier || ticket?.tier)?.name;
   const made = ticket ? agoWords(store.board, ticket.created) : "";
+  const activeState = !active
+    ? ""
+    : active.gone
+      ? "gone"
+      : isCrashed(active)
+        ? "crashed"
+        : active.state === "exited"
+          ? "ended"
+          : store.stopped(ticket)
+            ? exitWords(active).toLowerCase()
+            : active.state;
   const facts = !ticket ? [] : [
-    ["Agent", agent ? `${agent.provider} · ${store.stopped(ticket) ? exitWords(agent).toLowerCase() : agent.state}${since ? ` · ${since}` : ""}` : "none yet"],
+    ["Agent", active ? `${isHelper ? `${active.name} (${active.provider})` : active.provider} · ${activeState}${since ? ` · ${since}` : ""}` : "none yet"],
     tier && ["Tier", tier],
     made && ["Filed", made],
     ticket.notes > 0 && ["Notes", String(ticket.notes)],
@@ -921,14 +1031,14 @@ export function Detail({ store, bp }) {
   const [saved, pauseRename] = useTapPause();
   const open = !!ticket && opened === ticket.id;
   const setOpen = (on) => setOpened(on ? ticket.id : undefined);
-  const shin = agent && html`<span class="detail-shin"><${Shin} scale=${2} anim=${anim} /></span>`;
+  const shin = active && html`<span class="detail-shin"><${Shin} scale=${2} anim=${anim} /></span>`;
   return html`<article id="detail" aria-labelledby="selection" data-head=${open ? "open" : undefined}>
     <header class="detail-head">
       <button id="back" type="button" class="icon-btn" aria-label="Back" onClick=${() => store.back()}><${Icon} name=${phone ? "chevronLeft" : "back"} size=${22} /></button>
       <button id="close-detail" type="button" class="icon-btn" aria-label="Close" onClick=${() => store.back()}><${Icon} name="x" size=${20} /></button>
       <div class="detail-title">
         <${Title} store=${store} ticket=${ticket} phone=${phone} open=${open} setOpen=${setOpen} pauseRename=${pauseRename} />
-        ${agent && html`<span id="agent-word" class="sr-only">${agent.provider} · ${agent.state}${since ? ` · ${since}` : ""}</span>`}
+        ${active && html`<span id="agent-word" class="sr-only">${isHelper ? helperRecipient(active) : active.provider} · ${active.state}${since ? ` · ${since}` : ""}</span>`}
         ${ticket && !phone && html`<div class="ticket-line">
           ${!agentRow && shin}
           <${TicketLine} store=${store} ticket=${ticket} open=${open} setOpen=${setOpen} />
@@ -944,6 +1054,7 @@ export function Detail({ store, bp }) {
     </header>
     ${ticket && html`<${NeedsSheet} store=${store} />`}
     ${ticket && html`<${TicketTabs} store=${store} ticket=${ticket} panes=${panes} at=${at} />`}
+    ${ticket && (!view || details) && html`<${AgentSwitcher} store=${store} ticket=${ticket} />`}
     ${ticket && at > 0 && !view && html`<${PaneBar} store=${store} ticket=${ticket} panes=${panes} at=${at} />`}
     ${details && html`<section id="details" class="details-scroll" aria-label="Details">
       <${DetailsPane} key=${ticket.id} store=${store} ticket=${ticket} facts=${facts} phone=${phone} shin=${shin} saved=${saved} />
@@ -958,8 +1069,8 @@ export function Detail({ store, bp }) {
             <${CrownLine} store=${store} ticket=${ticket} />
             ${ticket && html`<${HostAsleep} store=${store} ticket=${ticket} />`}
             ${store.stopped(ticket) && !hostAsleep && html`<${StoppedLine} store=${store} ticket=${ticket} />`}
-            ${agent?.startup_notice && html`<p class="agent-line" role="status">${agent.startup_notice}</p>`}
-            ${agent?.state === "stopping" && html`<div id="stopping-line" class="agent-line stopping-line" role="status">
+            ${active?.startup_notice && html`<p class="agent-line" role="status">${active.startup_notice}</p>`}
+            ${!isHelper && agent?.state === "stopping" && html`<div id="stopping-line" class="agent-line stopping-line" role="status">
               <p><${Icon} name="spinner" size=${15} width=${2.4} cls="spin" /><b>Stopping…</b></p>
               <p class="stopped-why">${agent.provider} is stopping. Words typed below wait here until it has stopped; then Resume or Start fresh takes them.</p>
             </div>`}
@@ -968,8 +1079,8 @@ export function Detail({ store, bp }) {
               ${store.startsAgents && store.steady && html`<${StartButton} store=${store} ticket=${ticket} />`}
               ${store.startsAgents && store.steady && html`<${HostPick} store=${store} ticket=${ticket} />`}
             </div>`}
-            ${ticket && !(agent && store.chatShown) && html`<${StartReceipt} item=${start} agent=${agent} />`}
-            ${ticket && !agent && html`<${TicketHands} store=${store} ticket=${ticket} />`}
+            ${ticket && !isHelper && !(agent && store.chatShown) && html`<${StartReceipt} item=${start} agent=${agent} />`}
+            ${ticket && !active && html`<${TicketHands} store=${store} ticket=${ticket} />`}
             <${Output} store=${store} ticket=${ticket} entry=${entry} live=${live} agentRow=${agentRow} />
             ${!ticket && html`<div class="detail-empty"><${Shin} size="medium" scale=${4} /><p>Pick a ticket to read its agent’s output and send it a prompt.</p></div>`}
           </div>

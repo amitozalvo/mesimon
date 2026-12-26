@@ -211,9 +211,16 @@ export function membersOf(boards = [], entry, peersFor = named) {
   return members;
 }
 
-// What a ticket's session reads as on one computer's board: its agent or
-// the agent that stopped there.
-const seated = (t) => !!(t?.agent || t?.stopped);
+// What a ticket's session reads as on one computer's board: its agent, the
+// agent that stopped there, or any standing helpers (T-2108).
+export const hasHelpers = (t) =>
+  (Array.isArray(t?.helpers) && t.helpers.length > 0) ||
+  (Number.isInteger(t?.helpers_omitted) && t.helpers_omitted > 0);
+export const seated = (t) => !!(t?.agent || t?.stopped || hasHelpers(t));
+export const cardSessions = (t) =>
+  [t?.agent, t?.stopped, ...(Array.isArray(t?.helpers) ? t.helpers : [])].filter(
+    (a) => typeof a?.session === "string" && a.session,
+  );
 
 // Awake first, then the newest board.
 const fresher = (a, b) => Number(b.live) - Number(a.live) || (b.at || 0) - (a.at || 0);
@@ -260,15 +267,21 @@ export const sameHolder = (a, b) => claimsHolder(a) && claimsHolder(b) &&
   a.holder_device.toLowerCase() === b.holder_device.toLowerCase();
 export const sameClaim = (a, b) => sameHolder(a, b) && holderSince(a) === holderSince(b);
 
-// A card's seat (T-1663): its agent, the stopped one, and its worktree, as
-// the computer that wrote it holds them. It moves with a holder only, and
-// with each part's own moment where it has one (T-1678, T-1682).
-export const SEAT = ["agent", "stopped", "workspace"];
+// A card's seat (T-1663, T-2108): its agent, the stopped one, any helpers,
+// and its worktree, as the computer that wrote it holds them. It moves with
+// a holder only, and with each part's own moment where it has one (T-1678, T-1682).
+export const SEAT = ["agent", "stopped", "helpers", "helpers_omitted", "workspace"];
 export const TIES = "holder_ties";
+const hasSeatField = (obj, k) =>
+  k === "helpers"
+    ? Array.isArray(obj?.helpers) && obj.helpers.length > 0
+    : k === "helpers_omitted"
+      ? Number.isInteger(obj?.helpers_omitted) && obj.helpers_omitted > 0
+      : !!obj?.[k];
 export function seatFrom(card, from) {
   const bare = { ...card };
   for (const k of [...SEAT, "seat_at", "workspace_at"]) delete bare[k];
-  for (const k of SEAT) if (from?.[k]) bare[k] = from[k];
+  for (const k of SEAT) if (hasSeatField(from, k)) bare[k] = from[k];
   // Hand actions and revisions belong to the same holder as its session.
   if (from?.person_hands) {
     bare.person_hands = from.person_hands;
@@ -285,9 +298,16 @@ export function seatFrom(card, from) {
 // over their kept fields: presence first, then the later moment, then the
 // spelling. Joining either component in any order lands on the same state,
 // kept or not.
+const oneAgentSpelling = (a) =>
+  a ? [a.session ?? null, a.provider ?? null, a.state ?? null, a.since ?? null, a.exit?.reason ?? null, a.exit?.at ?? null] : null;
+const helperSpelling = (h) =>
+  [h?.name ?? null, h?.tier ?? null, !!h?.crown_started, ...(oneAgentSpelling(h) || [])];
 const agentSpelling = (t) => {
   const a = t?.agent || t?.stopped;
-  return a ? JSON.stringify([a.session ?? null, a.provider ?? null, a.state ?? null, a.since ?? null, a.exit?.reason ?? null, a.exit?.at ?? null]) : "";
+  const hs = Array.isArray(t?.helpers) && t.helpers.length ? t.helpers.map(helperSpelling) : null;
+  const om = Number.isInteger(t?.helpers_omitted) && t.helpers_omitted > 0 ? t.helpers_omitted : 0;
+  if (!a && !hs && !om) return "";
+  return !hs && !om ? JSON.stringify(oneAgentSpelling(a)) : JSON.stringify([oneAgentSpelling(a), hs, om]);
 };
 const workspaceSpelling = (t) => {
   const w = t?.workspace;
@@ -365,7 +385,7 @@ export function claimRecord(t, at = 0, ties = undefined) {
   const when = claimAt(t, at);
   const [sAt, wAt] = [seatAt(t, at), workspaceAt(t, at)];
   const rec = { holder_device: t.holder_device, ...(holderSince(t) && { holder_since_ms: t.holder_since_ms }), ...(when > 0 && { holder_at: when }) };
-  for (const k of SEAT) if (t[k]) rec[k] = t[k];
+  for (const k of SEAT) if (hasSeatField(t, k)) rec[k] = t[k];
   if (t.person_hands) {
     rec.person_hands = t.person_hands;
     rec.hand_board = t.hand_board;
@@ -382,6 +402,8 @@ const claimView = (c) => JSON.stringify([
   c?.workspace_at ?? null,
   c?.agent ?? null,
   c?.stopped ?? null,
+  hasSeatField(c, "helpers") ? c.helpers : null,
+  hasSeatField(c, "helpers_omitted") ? c.helpers_omitted : null,
   c?.workspace ?? null,
   c?.person_hands ?? null,
   c?.hand_board ?? null,
@@ -514,7 +536,7 @@ export function ownSeat(card, device) {
   if (!hex(device) || !card || typeof card !== "object") return card;
   const ties = Array.isArray(card[TIES]) ? card[TIES].map((r) => ownSeat(r, device)) : undefined;
   const cutTies = ties && ties.some((r, i) => r !== card[TIES][i]);
-  const strip = claimsHolder(card) && card.holder_device.toLowerCase() !== device.toLowerCase() && SEAT.some((k) => card[k]);
+  const strip = claimsHolder(card) && card.holder_device.toLowerCase() !== device.toLowerCase() && SEAT.some((k) => hasSeatField(card, k));
   if (!strip && !cutTies) return card;
   const next = strip ? seatFrom(card) : { ...card };
   if (cutTies) next[TIES] = ties;
@@ -762,7 +784,8 @@ export function pickStartHost(hosts, preferred) {
   const awake = hosts.filter((h) => h.live);
   if (!awake.length) return undefined;
   if (preferred && awake.some((h) => h.key === preferred)) return preferred;
-  const running = (h) => (h.reply?.tickets || []).filter((t) => t.agent && !["sleeping", "exited"].includes(t.agent.state)).length;
+  const active = (t) => [t?.agent, ...(Array.isArray(t?.helpers) ? t.helpers : [])].filter(Boolean);
+  const running = (h) => (h.reply?.tickets || []).flatMap(active).filter((a) => !["sleeping", "exited"].includes(a.state)).length;
   return [...awake].sort((a, b) => running(a) - running(b))[0].key;
 }
 
@@ -771,12 +794,13 @@ export function pickStartHost(hosts, preferred) {
 export function hostChips(hosts) {
   if (hosts.length <= 1) return [];
   return hosts.map((h) => {
-    const mine = (h.reply?.tickets || []).filter((t) => t.agent);
+    const mine = (h.reply?.tickets || []).filter((t) => t.agent || hasHelpers(t));
+    const agents = (t) => [t.agent, ...(Array.isArray(t.helpers) ? t.helpers : [])].filter(Boolean);
     const state = !h.live
       ? "Asleep"
-      : mine.some((t) => t.agent.state === "needs attention" || t.hand)
+      : mine.some((t) => t.hand || agents(t).some((a) => a.state === "needs attention"))
         ? "Needs you"
-        : mine.some((t) => !["sleeping", "exited", "idle"].includes(t.agent.state))
+        : mine.some((t) => agents(t).some((a) => !["sleeping", "exited", "idle"].includes(a.state)))
           ? "Running"
           : "Idle";
     return { key: h.key, name: h.name || "Computer", state };
@@ -928,8 +952,8 @@ export class Cluster {
   // The sessions computer `key`'s own board `reply` shows are its own.
   seen(key, reply) {
     for (const t of Array.isArray(reply?.tickets) ? reply.tickets : [])
-      for (const a of [t?.agent, t?.stopped])
-        if (typeof a?.session === "string" && a.session) this.seats.set(a.session, key);
+      for (const a of cardSessions(t))
+        this.seats.set(a.session, key);
   }
   // A computer the seat removed (T-1628): its socket closes, what it said is
   // dropped, and nothing is merged from or routed to it again. Any other
@@ -1025,7 +1049,7 @@ export class Cluster {
   // `session` on ticket `id`.
   shows(key, id, session) {
     const t = this.list().find((h) => h.key === key)?.reply?.tickets?.find((x) => x?.id === id);
-    return !!session && [t?.agent?.session, t?.stopped?.session].includes(session);
+    return !!session && cardSessions(t).some((a) => a.session === session);
   }
   // Whether `session` on ticket `id` is another computer's than `key`'s
   // (T-1667): `key`'s own board does not show it and another computer's

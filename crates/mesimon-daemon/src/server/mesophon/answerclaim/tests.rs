@@ -419,7 +419,7 @@ fn words_left_in_the_field_hold_every_road() {
     let agent = |b: &Bed, shown| {
         let by = Principal::Local;
         let (Reply::Board { tickets, .. }, _) =
-            b.d.control_browser_board(&by, true, false, false, shown)
+            b.d.control_browser_board(&by, true, false, false, shown, false)
         else {
             panic!("the board");
         };
@@ -491,9 +491,10 @@ fn only_a_page_that_asked_reads_shown() {
     let mut b = bed(Claude, questions("Which color?"));
     let read = |b: &Bed, shown: bool| {
         let by = Principal::Local;
-        let board = b.d.control_browser_board(&by, true, false, false, shown).0;
+        let board = b.d.control_browser_board(&by, true, false, false, shown, false).0;
         let ticket = b.ticket.to_string();
-        let detail = b.d.control_ticket_detail(&by, &ticket, false, false, None, shown).0;
+        let detail =
+            b.d.control_ticket_detail(&by, &ticket, None, false, false, None, shown, false).0;
         [board, detail].map(|reply| serde_json::to_value(reply).unwrap())
     };
     let plain = read(&b, false);

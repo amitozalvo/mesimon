@@ -125,3 +125,16 @@ test("the deployable browser package contains every referenced file and no test 
     await fs.rm(scratch, { recursive: true, force: true });
   }
 });
+
+test("no deployable page script or HTML hard-codes Mac in user-facing strings", async () => {
+  for (const name of await fs.readdir(source)) {
+    if (!/\.(html|js)$/.test(name) || name.endsWith(".test.js") || name.endsWith(".mjs")) continue;
+    const raw = await fs.readFile(path.join(source, name), "utf8");
+    const strings = name.endsWith(".html")
+      ? [raw.replace(/<!--[\s\S]*?-->/g, "")]
+      : [...raw.replace(/^\s*\/\/.*$/gm, "").matchAll(/(["'`])(?:\\.|(?!\1)[^\\])*\1/g)].map((m) => m[0]);
+    for (const s of strings) {
+      assert(!/\bMac\b/.test(s), `${name} contains hard-coded "Mac" in ${s}`);
+    }
+  }
+});

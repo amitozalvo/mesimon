@@ -17,7 +17,7 @@ import { handDone, handDraftContent, handSource, land, landTail, mergePage, newe
 import { ANSWER_MAX_BYTES, answerLines, byteCount, linkCode, noteLimit, oneLine } from "./fields.js";
 import { Peeks, shelfItem } from "./shelf.js";
 import { onPhone } from "./viewport.js";
-import { Cluster, TIES, claimsOf, groupBoards, isMoment, joinRosters, ledgerOf, membersOf, mergeBoards, mergePeers, mergeShelves, ownSeats, pairingsOf, peerSeenAt, peersOf, reroutes, withClaims } from "./cluster.js";
+import { Cluster, TIES, cardSessions, claimsOf, groupBoards, isMoment, joinRosters, ledgerOf, membersOf, mergeBoards, mergePeers, mergeShelves, ownSeats, pairingsOf, peerSeenAt, peersOf, reroutes, withClaims } from "./cluster.js";
 import { PromptMail, waitingLetter, trackingLetter } from "./letters.js";
 import { paintBar, wornTheme } from "./themes.js";
 
@@ -59,19 +59,53 @@ function missingPreview(agent) {
 }
 // Older hosts that offer detail without a stamp can still use the facts
 // carried by the card. Live preview updates never invalidate a detail read.
-function ticketDetailKey(ticket) {
+function ticketDetailKey(ticket, session = undefined) {
+  const helper = session && ticket.agent?.session !== session
+    ? ticket.helpers?.find((h) => h.session === session)
+    : undefined;
+  if (helper) {
+    return JSON.stringify([ticket.id, session, helper.detail_stamp ?? [
+      ticket.column, ticket.workspace, helper.queued, helper.queue,
+      helper.session, helper.state, helper.since, cardKey(helper.dialog),
+      helper.dialog_omitted, cardKey(helper.permission), helper.permission_omitted, helper.hands,
+    ]]);
+  }
   const agent = ticket.agent;
-  return JSON.stringify([ticket.id, ticket.detail_stamp ?? [
+  return JSON.stringify([ticket.id, session || null, ticket.detail_stamp ?? [
     ticket.column, ticket.workspace, ticket.queued, ticket.queue,
     agent?.session, agent?.state, agent?.since, cardKey(agent?.dialog),
     agent?.dialog_omitted, cardKey(agent?.permission), agent?.permission_omitted, agent?.hands,
   ]]);
+}
+export function helperRecipient(helper) {
+  if (!helper) return "helper";
+  return helper.tier ? `${helper.name} · ${helper.tier}` : helper.name || helper.provider || "helper";
+}
+export function sessionAgent(ticket, session) {
+  if (!ticket || !session) return undefined;
+  if (ticket.agent?.session === session) return ticket.agent;
+  return ticket.helpers?.find((h) => h?.session === session);
+}
+export function orderedHelpers(helpers = []) {
+  const seated = [];
+  const ended = [];
+  for (const h of helpers) {
+    if (!h) continue;
+    if (h.state === "exited" || h.gone) ended.push(h);
+    else seated.push(h);
+  }
+  return [...seated, ...ended];
 }
 // Why a ticket appears in Needs You.
 function needWhy(t) {
   const agent = t.agent;
   if (agent?.state === "needs attention")
     return agent.permission || agent.trust || agent.dialog?.kind === "plan" ? "Approval needed" : "Your input is needed";
+  const helper = t.helpers?.find((h) => h.state === "needs attention");
+  if (helper) {
+    const who = helperRecipient(helper);
+    return helper.permission ? `${who} · approval needed` : `${who} · input needed`;
+  }
   if (t.hand) return `✋ ${t.hand.reason}${t.hand.more > 0 ? ` +${t.hand.more}` : ""}`;
   return t.crown_wake_notice;
 }
@@ -525,19 +559,133 @@ export class Store {
   }
   sync() {
     this.settleStops();
+    const board = this.active?.pin.board;
+    const current = this.board?.current;
+    this.reconcileSelectedAgent(board, current);
+    const helper = current && this.viewingHelper(current) ? this.activeAgent(current) : undefined;
     this.entry =
-      this.board && this.active
-        ? this.sessions.get(this.active.pin.board, this.board.current)
+      this.board && this.active && current
+        ? helper
+          ? this.sessions.get(board, current, helper.session, { helper: true })
+          : this.sessions.get(board, current)
         : undefined;
     // Back to live, there is nothing left to queue for later (T-1906).
     if (this.awayAsk && (this.live || this.awayAsk.entry !== this.entry)) this.awayAsk = undefined;
     this.visitHands();
     this.emit();
   }
-  entryFor(ticket) {
-    return this.active && ticket
-      ? this.sessions.get(this.active.pin.board, ticket)
-      : undefined;
+  entryFor(ticket, session = undefined) {
+    if (!this.active || !ticket) return undefined;
+    if (session && ticket.agent?.session !== session)
+      return this.sessions.get(this.active.pin.board, ticket, session, { helper: true });
+    if (!session && this.viewingHelper(ticket)) {
+      const h = this.activeAgent(ticket);
+      return h ? this.sessions.get(this.active.pin.board, ticket, h.session, { helper: true }) : undefined;
+    }
+    return this.sessions.get(this.active.pin.board, ticket);
+  }
+  reconcileSelectedAgent(board = this.active?.pin.board, ticket = this.board?.current) {
+    if (!board || !ticket) return;
+    const sel = this.selectedAgent;
+    if (sel && sel.board === board && sel.ticket === ticket.id) {
+      if (!sel.main && sel.session) {
+        const live = ticket.helpers?.find((h) => h.session === sel.session);
+        if (live) {
+          sel.snapshot = {
+            name: live.name,
+            tier: live.tier,
+            crown_started: !!live.crown_started,
+            provider: live.provider,
+            session: live.session,
+          };
+        }
+        return;
+      }
+      if (sel.main && !ticket.agent && ticket.helpers?.length) {
+        const first = orderedHelpers(ticket.helpers)[0];
+        this.selectedAgent = {
+          board,
+          ticket: ticket.id,
+          main: false,
+          session: first.session,
+          snapshot: { name: first.name, tier: first.tier, crown_started: !!first.crown_started, provider: first.provider, session: first.session },
+        };
+      }
+      return;
+    }
+    if (ticket.agent || !ticket.helpers?.length) {
+      this.selectedAgent = { board, ticket: ticket.id, main: true, session: ticket.agent?.session };
+    } else {
+      const first = orderedHelpers(ticket.helpers)[0];
+      this.selectedAgent = {
+        board,
+        ticket: ticket.id,
+        main: false,
+        session: first.session,
+        snapshot: { name: first.name, tier: first.tier, crown_started: !!first.crown_started, provider: first.provider, session: first.session },
+      };
+    }
+  }
+  viewingHelper(ticket = this.currentTicket) {
+    if (!ticket || !this.active) return false;
+    const sel = this.selectedAgent;
+    if (sel && sel.board === this.active.pin.board && sel.ticket === ticket.id) return !sel.main;
+    return !ticket.agent && !!ticket.helpers?.length;
+  }
+  viewingGoneHelper(ticket = this.currentTicket) {
+    if (!this.viewingHelper(ticket)) return undefined;
+    const sel = this.selectedAgent;
+    if (!sel?.session || ticket.helpers?.some((h) => h.session === sel.session)) return undefined;
+    return sel.snapshot ? { ...sel.snapshot, state: "gone", gone: true, promptable: false } : undefined;
+  }
+  activeAgent(ticket = this.currentTicket) {
+    if (!ticket) return undefined;
+    if (!this.viewingHelper(ticket)) return ticket.agent;
+    const sel = this.selectedAgent;
+    if (sel?.board === this.active?.pin.board && sel.ticket === ticket.id && sel.session) {
+      return ticket.helpers?.find((h) => h.session === sel.session) || this.viewingGoneHelper(ticket);
+    }
+    return orderedHelpers(ticket.helpers || [])[0];
+  }
+  switcherAgents(ticket = this.currentTicket) {
+    if (!ticket) return [];
+    const helpers = orderedHelpers(ticket.helpers || []);
+    const gone = this.viewingGoneHelper(ticket);
+    if (!helpers.length && !(ticket.helpers_omitted > 0) && !gone) return [];
+    const items = [];
+    if (ticket.agent) items.push({ main: true, session: ticket.agent.session, agent: ticket.agent });
+    for (const h of helpers) items.push({ main: false, session: h.session, agent: h });
+    if (gone) items.push({ main: false, session: gone.session, agent: gone });
+    return items;
+  }
+  selectAgent(ticketId, session, main = false) {
+    const board = this.active?.pin.board;
+    const ticket = this.board?.tickets.find((t) => t.id === ticketId);
+    if (!board || !ticket) return;
+    if (main || (ticket.agent && ticket.agent.session === session && !ticket.helpers?.some((h) => h.session === session))) {
+      this.selectedAgent = { board, ticket: ticket.id, main: true, session: ticket.agent?.session };
+    } else {
+      const h = ticket.helpers?.find((x) => x.session === session) ||
+        (this.selectedAgent?.session === session ? this.selectedAgent.snapshot : undefined);
+      if (!h) return;
+      this.selectedAgent = {
+        board,
+        ticket: ticket.id,
+        main: false,
+        session: h.session,
+        snapshot: { name: h.name, tier: h.tier, crown_started: !!h.crown_started, provider: h.provider, session: h.session },
+      };
+    }
+    if (this.viewingHelper(ticket) && this.outputView === "raw") {
+      this.outputView = "chat";
+      remember("mesophon-view", "chat");
+    }
+    this.ticketDetail = this.detailAsked = undefined;
+    this.outputKey = undefined;
+    this.sync();
+    this.loadTicketDetail();
+    this.preview();
+    this.foreground();
   }
   // What the header's status pill says.
   // A retry whose last attempt got past the relay and was still closed: the
@@ -800,6 +948,7 @@ export class Store {
       this.focus = "row";
       this.ticketDetail = this.detailAsked = undefined;
       this.proposalOpen = undefined;
+      if (this.selectedAgent && this.viewingGoneHelper(this.board?.current)) this.selectedAgent = undefined;
     }
     if (skipHistory) return;
     if (open && narrow() && !history.state?.detail) {
@@ -810,10 +959,25 @@ export class Store {
   }
   select(id, detailOpts) {
     if (!this.board) return;
-    if (this.board.selected !== id) {
+    const board = this.active?.pin.board;
+    const ticket = this.board.tickets.find((t) => t.id === id);
+    if (this.board.selected !== id || detailOpts?.session) {
       this.renaming = undefined;
       this.ticketDetail = this.detailAsked = undefined;
       this.proposalOpen = undefined;
+      this.selectedAgent = undefined;
+    }
+    if (ticket && board && detailOpts?.session) {
+      const h = ticket.helpers?.find((x) => x.session === detailOpts.session);
+      if (h) {
+        this.selectedAgent = {
+          board,
+          ticket: id,
+          main: false,
+          session: h.session,
+          snapshot: { name: h.name, tier: h.tier, crown_started: !!h.crown_started, provider: h.provider, session: h.session },
+        };
+      }
     }
     this.reading = undefined;
     this.pane = undefined;
@@ -835,6 +999,7 @@ export class Store {
     this.proposalOpen = undefined;
     this.pane = undefined;
     this.view = undefined;
+    this.selectedAgent = undefined;
     if (history.state?.detail) history.back();
     else this.detail(false);
     this.focus = "row";
@@ -1100,6 +1265,9 @@ export class Store {
     return !document.hidden && (typeof document.hasFocus !== "function" || document.hasFocus());
   }
   visibleTicket() {
+    // Until Slice 7 adds per-session awareness (`helper_alerts_v1`), watching a
+    // helper sends `Foreground` with no ticket so nothing on the primary is silenced.
+    if (this.viewingHelper(this.board?.current)) return null;
     return this.pageVisible() &&
       this.board?.current &&
       (!narrow() || this.detailOpen)
@@ -1114,18 +1282,36 @@ export class Store {
     if (!this.steady || !card || !detail || detail.board !== this.active?.pin.board) return card;
     if (detail.card !== card) {
       detail.card = card;
-      detail.merged = card.detail_omitted && detail.key === ticketDetailKey(card)
+      const session = detail.session;
+      const helper = session && card.agent?.session !== session
+        ? card.helpers?.find((h) => h.session === session)
+        : undefined;
+      const omitted = helper ? (helper.detail_omitted || card.detail_omitted) : card.detail_omitted;
+      detail.merged = omitted && detail.key === ticketDetailKey(card, session)
         ? withTicketDetail(card, detail.ticket) : card;
       // The detail stamp deliberately excludes activity. Match the ticket,
       // computer, session and turn independently. Never replace a board step
       // or carry the fallback across a snapshot that supplied its own.
-      const a = card.agent, full = detail.ticket.agent;
-      if (detail.preview && missingPreview(a) && card.id === detail.ticket.id &&
-          card.holder_device === detail.ticket.holder_device && a.session === full?.session &&
-          a.since === full.since && full.state === "working") {
-        const { doing, doing_row, live } = full;
-        detail.merged = { ...detail.merged, agent: { ...detail.merged.agent, doing, doing_row, live } };
-      } else detail.preview = false;
+      if (helper) {
+        const fullH = detail.ticket.helpers?.find((h) => h.session === session);
+        if (detail.preview && missingPreview(helper) && card.id === detail.ticket.id &&
+            card.holder_device === detail.ticket.holder_device &&
+            helper.since === fullH?.since && fullH?.state === "working") {
+          const { doing, doing_row, live } = fullH;
+          detail.merged = {
+            ...detail.merged,
+            helpers: detail.merged.helpers.map((h) => (h.session === session ? { ...h, doing, doing_row, live } : h)),
+          };
+        } else detail.preview = false;
+      } else {
+        const a = card.agent, full = detail.ticket.agent;
+        if (detail.preview && missingPreview(a) && card.id === detail.ticket.id &&
+            card.holder_device === detail.ticket.holder_device && a.session === full?.session &&
+            a.since === full.since && full.state === "working") {
+          const { doing, doing_row, live } = full;
+          detail.merged = { ...detail.merged, agent: { ...detail.merged.agent, doing, doing_row, live } };
+        } else detail.preview = false;
+      }
     }
     return detail.merged;
   }
@@ -1151,40 +1337,45 @@ export class Store {
     const card = this.board?.current;
     const c = card ? this.via(card.id) : this.connection;
     const open = board && this.canLoadTicketDetail && card && !document.hidden && (!narrow() || this.detailOpen);
-    const chat = open && card.agent?.state === "working" && c.features?.includes("ticket_detail") &&
+    const active = card ? this.activeAgent(card) : undefined;
+    if (active?.gone) return;
+    const scoped = c?.features?.includes("helper_agents_v1") && active?.session ? active.session : undefined;
+    const chat = open && active?.state === "working" && c.features?.includes("ticket_detail") &&
       this.chatOnScreen(board, card.id);
-    const activity = chat && missingPreview(card.agent);
+    const activity = chat && missingPreview(active);
     if (!activity) this.clearPreview(chat);
     if (!open || c.has("ticket_detail")) return;
     // Read immediately on entry, then at most once per interval. A new
     // detail stamp can still require a read for the card's own fields.
     const preview = activity && refreshPreview && Date.now() >= (this.detailAsked?.nextPreview ?? 0);
-    if (!preview && !card.detail_omitted) return;
-    const key = ticketDetailKey(card);
+    const omitted = this.viewingHelper(card) ? (!!active?.detail_omitted || !!card.detail_omitted) : !!card.detail_omitted;
+    if (!preview && !omitted) return;
+    const key = ticketDetailKey(card, scoped);
     if (!preview) {
       if (this.detailAsked?.board === board && this.detailAsked.key === key) return;
       if (this.ticketDetail?.board === board && this.ticketDetail.key === key) return;
     }
-    const context = { board, key, preview: activity };
+    const context = { board, key, session: scoped, preview: activity };
     if (activity) context.nextPreview = Date.now() + PREVIEW_INTERVAL_MS;
-    if (c.request({ op: "ticket_detail", ticket: card.id }, context) !== undefined)
+    if (c.request({ op: "ticket_detail", ticket: card.id, ...(scoped && { session: scoped }) }, context) !== undefined)
       this.detailAsked = context;
   }
   // The output's next ask: what the conversation gained since the last one,
   // or the pane's screen in the raw view and from a host with no transcript.
   preview() {
     const current = this.board?.current;
-    if (document.hidden || !current?.agent || !this.entry) return;
+    const active = current ? this.activeAgent(current) : undefined;
+    if (document.hidden || !active || active.gone || !this.entry) return;
     const c = this.via(current.id);
     if (this.chatShown) {
       if (!c.has("transcript"))
         c.request(
-          { op: "transcript", ticket: current.id, session: current.agent.session, ...tailAsk(this.entry.chatPendingTail || this.entry.chat) },
+          { op: "transcript", ticket: current.id, session: active.session, ...tailAsk(this.entry.chatPendingTail || this.entry.chat) },
           this.entry.key,
         );
-    } else if (current.agent.state !== "sleeping" && !c.has("preview"))
+    } else if (!this.viewingHelper(current) && active.state !== "sleeping" && !c.has("preview"))
       c.request(
-        { op: "preview", ticket: current.id, session: current.agent.session },
+        { op: "preview", ticket: current.id, session: active.session },
         this.entry.key,
       );
   }
@@ -1196,13 +1387,15 @@ export class Store {
   }
   // Away, the screen is the terminal's to show: the conversation held reads.
   get chatShown() {
-    // No agent, a parked or a stopped one, or a terminal away has no screen
-    // to show: the conversation does, so a tab that cannot be used is never
-    // the selected one (T-1219).
+    // No agent, a parked or a stopped one, a helper, or a terminal away has
+    // no screen to show: the conversation does, so a tab that cannot be used
+    // is never the selected one (T-1219, T-2108).
     return this.chatCapable && (this.outputView !== "raw" || !this.screenShown(this.board?.current));
   }
   // Whether a ticket's agent has a screen this page can show (T-1208).
+  // Helpers never have a Terminal tab on the phone (T-2108).
   screenShown(ticket) {
+    if (this.viewingHelper(ticket)) return false;
     return !!ticket?.agent && this.hostSteady(ticket) && !["sleeping", "exited", "stopping"].includes(ticket.agent.state);
   }
   // The page before the held part of the conversation, one ask at a time;
@@ -1210,7 +1403,8 @@ export class Store {
   older() {
     const entry = this.entry;
     const current = this.board?.current;
-    if (!entry?.chat || entry.chat.floor == null || entry.chatOlder || !current?.agent || !this.hostLive(current)) return;
+    const active = current ? this.activeAgent(current) : undefined;
+    if (!entry?.chat || entry.chat.floor == null || entry.chatOlder || !active || active.gone || !this.hostLive(current)) return;
     const c = this.via(current.id);
     if (c.has("transcript")) {
       entry.chatWantsOlder = true;
@@ -1218,7 +1412,7 @@ export class Store {
     }
     entry.chatWantsOlder = false;
     const id = c.request(
-      { op: "transcript", ticket: current.id, session: current.agent.session, before: entry.chat.floor },
+      { op: "transcript", ticket: current.id, session: active.session, before: entry.chat.floor },
       entry.key,
     );
     if (id === undefined) return;
@@ -1670,7 +1864,7 @@ export class Store {
   // Over a stopped agent (T-1208) the press resumes its conversation with
   // the words, on a host that resumes.
   composerStarts(ticket) {
-    if (this.ownerAsleep(ticket)) return false;
+    if (this.viewingHelper(ticket) || this.ownerAsleep(ticket)) return false;
     return (this.startsAgents && this.startable(ticket)) || (this.stopped(ticket) && this.resumes);
   }
   // A start asked from the field shows where its agent will speak (T-1208):
@@ -1693,12 +1887,14 @@ export class Store {
     return this.live && !!this.connection?.features?.includes("keys") && this.boardAllows("keys");
   }
   keysReach(ticket) {
+    if (this.viewingHelper(ticket)) return false;
     const state = ticket?.agent?.state;
     return this.takesKeys && !!state && !["sleeping", "exited", "stopping"].includes(state) && !this.ownerAsleep(ticket);
   }
   // Whether the Terminal tab draws its keys: they stay, off, while the
   // connection is remade (T-2087).
   keysDrawn(ticket) {
+    if (this.viewingHelper(ticket)) return false;
     return this.keysReach(ticket) || (!this.live && this.hostSaid("keys") && this.boardAllows("keys") && this.screenShown(ticket));
   }
   // `press` is { key } (a named key) or { text } (typed words).
@@ -1811,9 +2007,10 @@ export class Store {
     this.emit();
   }
   // An agent whose process ended (T-1208): its conversation is kept, and a
-  // resume takes it up again, with words when there are any.
+  // resume takes it up again, with words when there are any. Helpers are
+  // resumed at the terminal alone (T-2108).
   stopped(ticket) {
-    return ticket?.agent?.state === "exited";
+    return !this.viewingHelper(ticket) && ticket?.agent?.state === "exited";
   }
   get canResume() {
     return this.live && !!this.connection?.features?.includes("resume") && this.boardAllows("resume");
@@ -3873,7 +4070,8 @@ export class Store {
   }
   // And whether that pane draws the conversation, where its lines read.
   chatOnScreen(board, id) {
-    const agent = this.board?.current?.agent;
+    const current = this.board?.current;
+    const agent = current ? this.activeAgent(current) : undefined;
     return this.paneOnScreen(board, id) && !!agent && this.chatShown &&
       (agent.state !== "sleeping" || !!this.entry?.chat);
   }
@@ -5168,7 +5366,7 @@ export class Store {
     for (const reply of [this.board, ...[...this.cluster.hosts.values()].map((h) => h.reply)])
       for (const entry of [...(reply?.tickets || []), ...Object.values(reply === this.board ? reply?.claims || {} : ledgerOf(reply))])
         for (const t of [entry, ...(Array.isArray(entry?.[TIES]) ? entry[TIES] : [])])
-          for (const a of [t?.agent, t?.stopped]) if (a?.session) shown.add(a.session);
+          for (const a of cardSessions(t)) shown.add(a.session);
     const seats = Object.fromEntries([...this.cluster.seats].filter(([session]) => shown.has(session)).sort(([a], [b]) => (a > b) - (a < b)));
     const owners = Object.fromEntries([...this.cluster.owners].sort(([a], [b]) => (a > b) - (a < b)));
     const rosterAt = this.peerRosterAt?.get(id) || 0;
@@ -5304,7 +5502,14 @@ export class Store {
   }
   // A card whose session's computer is asleep takes no words live.
   asleepCard(ticket) {
-    return ticket.agent && this.ownerAsleep(ticket) ? { ...ticket, agent: { ...ticket.agent, promptable: false } } : ticket;
+    if (!this.ownerAsleep(ticket)) return ticket;
+    const agent = ticket.agent ? { ...ticket.agent, promptable: false } : ticket.agent;
+    const helpers = Array.isArray(ticket.helpers) && ticket.helpers.length
+      ? ticket.helpers.map((h) => ({ ...h, promptable: false }))
+      : ticket.helpers;
+    return agent !== ticket.agent || helpers !== ticket.helpers
+      ? { ...ticket, ...(agent !== ticket.agent && { agent }), ...(helpers !== ticket.helpers && { helpers }) }
+      : ticket;
   }
   // Strip `peer_hosts` from shelved boards at or before an authoritative live
   // roster cut `cutAt` (T-1682), so an omitted sibling on a stale shelf never
@@ -5620,9 +5825,14 @@ export class Store {
     } else {
       if (this.promptMail.get(item.id) !== item || !waitingLetter(item)) return;
       const ticket = this.board?.tickets.find((t) => t.id === item.ticket);
+      const seat = sessionAgent(ticket, item.session);
+      const isHelper = !!seat && seat !== ticket?.agent;
       const entry = this.letterEntry(item);
-      // Only to the computer this page saw the session on (T-1670).
-      const id = entry && ticket.agent?.session === item.session && this.cluster.sessionOn(item.ticket, to, item.session)
+      // Only to the computer this page saw the session on (T-1670, T-2108).
+      const canSendThere = !!entry && !!seat &&
+        (!isHelper || !!c?.features?.includes("helper_writes_v1")) &&
+        this.cluster.sessionOn(item.ticket, to, item.session);
+      const id = canSendThere
         ? this.write(c, { op: "prompt", ticket: item.ticket, session: item.session, text: item.text, queued: true }, entry.key)
         : undefined;
       if (id === undefined) {
@@ -5810,10 +6020,15 @@ export class Store {
       const ticket = reply.ticket;
       if (card && board && original.context?.board === board &&
           reply.result === "ticket_detail" && ticket?.id === card.id) {
-        const key = card.detail_stamp && ticket.detail_stamp
-          ? ticketDetailKey(ticket) : original.context.key;
+        const session = original.context.session;
+        const helper = session && card.agent?.session !== session
+          ? card.helpers?.find((h) => h.session === session)
+          : undefined;
+        const replyHelper = helper ? ticket.helpers?.find((h) => h.session === session) : undefined;
+        const stamped = helper ? (helper.detail_stamp && replyHelper?.detail_stamp) : (card.detail_stamp && ticket.detail_stamp);
+        const key = stamped ? ticketDetailKey(ticket, session) : original.context.key;
         const preview = original.context.preview && this.detailAsked === original.context;
-        this.ticketDetail = { board, key, ticket, preview };
+        this.ticketDetail = { board, key, session, ticket, preview };
         this.sessions.observe(board, this.currentTicket);
         this.visitHands();
         this.emit();
@@ -6062,7 +6277,8 @@ export class Store {
   // Whether the bar is on the page: the conversation on screen, live, with
   // a stop to show.
   handBarShown(ticket) {
-    return !!ticket && this.handStops.length > 0 && (this.currentHands(ticket) ? this.paneOnScreen(this.active?.pin.board, ticket.id) && (this.chatShown || !ticket.agent) : this.chatOnScreen(this.active?.pin.board, ticket.id));
+    const active = ticket ? this.activeAgent(ticket) : undefined;
+    return !!ticket && this.handStops.length > 0 && (this.currentHands(ticket) ? this.paneOnScreen(this.active?.pin.board, ticket.id) && (this.chatShown || !active) : this.chatOnScreen(this.active?.pin.board, ticket.id));
   }
   // A press on the bar, a step or the chip: the stop becomes the selection,
   // and the conversation shows it in the same commit (`Chat`).
@@ -6501,6 +6717,7 @@ export class Store {
   // while an earlier Send's outcome is unknown: the board going live would
   // send again before it had said whether those words arrived.
   holdsSend(ticket) {
+    if (this.viewingHelper(ticket)) return false;
     if (this.entry?.receipt?.unresolved && this.entry.ticket === ticket?.id) return false;
     return !this.live && this.steady && !!ticket?.agent && !["sleeping", "exited"].includes(ticket.agent.state) &&
       !this.ownerAsleep(ticket) && !this.letterOf(ticket);
@@ -6567,6 +6784,7 @@ export class Store {
   // and the ticket's agent was awake then. A parked agent wakes from a live
   // page only: a wake hours later, with nobody watching, is not asked for.
   mailsPrompt(ticket) {
+    if (this.viewingHelper(ticket)) return false;
     const agent = ticket?.agent;
     // On a board on several computers, the ticket's own computer asleep is
     // away too (T-1618): its words wait for it, never another's agent.
@@ -6577,11 +6795,13 @@ export class Store {
   }
   // One letter per recipient. A replacement never takes the old one's.
   letterOf(ticket) {
-    return ticket && this.active ? this.promptMail.of(this.active.pin.board, ticket.id, ticket.agent?.session) : undefined;
+    const active = ticket ? this.activeAgent(ticket) : undefined;
+    return ticket && this.active ? this.promptMail.of(this.active.pin.board, ticket.id, active?.session) : undefined;
   }
   pinned(entry, ticket) {
+    const active = ticket ? this.activeAgent(ticket) : undefined;
     return !!entry && !!ticket && !entry.review && entry.board === this.active?.pin.board &&
-      entry.ticket === ticket.id && entry.session === ticket.agent?.session &&
+      entry.ticket === ticket.id && entry.session === active?.session &&
       this.sessions.entries.get(entry.key) === entry;
   }
   mailPrompt(entry) {
@@ -6711,8 +6931,10 @@ export class Store {
   // Never resolve the recipient through the current selection.
   letterEntry(item) {
     const ticket = this.boards.get(item.board)?.tickets.find(t => t.id === item.ticket);
-    if (!ticket?.agent || ticket.agent.session !== item.session) return;
-    const entry = item.entry || this.sessions.get(item.board, ticket);
+    const seat = sessionAgent(ticket, item.session);
+    if (!seat) return;
+    const isHelper = seat !== ticket.agent;
+    const entry = item.entry || this.sessions.get(item.board, ticket, item.session, { helper: isHelper });
     if (this.sessions.entries.get(entry.key) === entry) return item.entry = entry;
   }
   restoreReturned() {

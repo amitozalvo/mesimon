@@ -2478,6 +2478,7 @@ fn an_agy_phone_approves_denies_and_answers_every_captured_dialog_shape() {
     assert_eq!(p.input["CommandLine"], "cargo test -p mesimon-core");
     let (_, Reply::TicketDetail { ticket: detail }) = phone.call(api::Request::TicketDetail {
         ticket: t.to_string(),
+        session: None,
         hand_answers_v2: false,
         proposal_decisions_v1: false,
     }) else {

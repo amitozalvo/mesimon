@@ -1,6 +1,6 @@
 // The bounded host projection and local list preferences, one instance per board.
 import { cardKey } from "./sessions.js";
-import { LEDGER, TIES, claimsHolder, claimsOf, isMoment, ledgerOf, withClaims } from "./cluster.js";
+import { LEDGER, TIES, claimsHolder, claimsOf, hasHelpers, isMoment, ledgerOf, seated, withClaims } from "./cluster.js";
 // A remembered crown carries only this board-owned vocabulary. No pane or
 // ticket text and no clock enter saved storage with the reason.
 const wakeReasons = new Set([
@@ -16,23 +16,38 @@ const wakeReasons = new Set([
 // idle too. An age it cannot tell keeps it.
 const UNASKED = ["crashed", "logged_out"];
 export const STOPPED_MS = 86400000;
-export function stoppedUnasked(ticket, columns = [], now = Date.now()) {
-  const agent = ticket?.agent;
+export function agentStoppedUnasked(agent, ticket, columns = [], now = Date.now()) {
   if (agent?.state !== "exited" || !UNASKED.includes(agent.exit?.reason)) return false;
-  if (columns.length > 1 && ticket.column === columns.at(-1)) return false;
+  if (columns.length > 1 && ticket?.column === columns.at(-1)) return false;
   const at = Number.isFinite(agent.exit.at) ? agent.exit.at : agent.since;
   return !(now - at >= STOPPED_MS);
 }
-// A ticket needs you while its agent waits on a dialog, or while any hand
-// is up on it (T-1598), as the terminal lights it: a hand stops no turn, so
-// its agent may well be idle, or have none at all.
-export const needsYou = (ticket) => ticket?.agent?.state === "needs attention" || !!ticket?.hand || !!ticket?.crown_wake_notice;
+export function stoppedUnasked(ticket, columns = [], now = Date.now()) {
+  return agentStoppedUnasked(ticket?.agent, ticket, columns, now);
+}
+// Quiet card helper status: only working, failed/crashed, or waiting helpers
+// appear on cards; idle, sleeping and person-ended helpers add nothing (T-2108).
+export function helperCardState(helper, ticket, columns = [], now = Date.now()) {
+  if (!helper) return "";
+  if (helper.state === "needs attention") return "waiting";
+  if (["starting", "working", "stopping"].includes(helper.state)) return "working";
+  if (helper.state === "failed" || agentStoppedUnasked(helper, ticket, columns, now)) return "failed";
+  return "";
+}
+// A ticket needs you while any of its agents waits on a dialog, or while any
+// hand is up on it (T-1598, T-2108).
+export const needsYou = (ticket) =>
+  ticket?.agent?.state === "needs attention" ||
+  !!ticket?.helpers?.some((h) => h.state === "needs attention") ||
+  !!ticket?.hand ||
+  !!ticket?.crown_wake_notice;
+const helperWorking = (ticket) => !!ticket?.helpers?.some((h) => ["starting", "working", "stopping"].includes(h.state));
 const phase = (ticket, columns, now) =>
   needsYou(ticket)
     ? "needs"
     : stoppedUnasked(ticket, columns, now)
       ? "stopped"
-      : ["starting", "working", "stopping"].includes(ticket.agent?.state)
+      : ["starting", "working", "stopping"].includes(ticket.agent?.state) || helperWorking(ticket)
         ? "working"
         : "idle";
 // How long a stopped agent stays on Now (T-560): about an hour.
@@ -45,10 +60,11 @@ export const RECENT_MS = 3600000;
 // past the hour (T-2042).
 const nowGroup = (ticket, columns, now) => {
   if (needsYou(ticket)) return "needs";
-  if (ticket.agent) {
-    const age = now - ticket.agent.since;
+  const all = [ticket.agent, ...(ticket.helpers || [])].filter(Boolean);
+  if (all.length) {
     const group = phase(ticket, columns, now);
-    return group !== "idle" || ticket.crown || !(age >= RECENT_MS) ? group : undefined;
+    const recent = all.some((a) => !(now - a.since >= RECENT_MS));
+    return group !== "idle" || ticket.crown || recent ? group : undefined;
   }
   return Number.isFinite(ticket.created) && now - ticket.created < RECENT_MS
     ? "created"
@@ -179,7 +195,7 @@ export class BoardState {
     }
     if (!this.tickets.some((t) => t.id === this.selected))
       this.selected = (
-        this.tickets.find((t) => t.agent) || this.tickets[0]
+        this.tickets.find((t) => t.agent || hasHelpers(t)) || this.tickets[0]
       )?.id;
     // Whether a ticket kept the holder the board held before (T-1663).
     return kept;
@@ -239,14 +255,16 @@ export class BoardState {
     const now = this.now;
     const visible = this.tickets.filter(
       (t) =>
-        (this.mode === "board" || this.mode === "find" || (this.mode === "agents" ? nowGroup(t, this.columns, now) : t.agent)) &&
+        (this.mode === "board" || this.mode === "find" || (this.mode === "agents" ? nowGroup(t, this.columns, now) : (t.agent || hasHelpers(t)))) &&
         (this.mode !== "agents" ||
           this.filter === "all" ||
           (this.filter === "running"
-            ? ["starting", "working"].includes(t.agent?.state)
+            ? ["starting", "working"].includes(t.agent?.state) || !!t.helpers?.some((h) => ["starting", "working"].includes(h.state))
             : needsYou(t))) &&
         (!query ||
-          [t.key, t.title, t.column, t.agent?.provider, t.agent?.state, t.workspace?.branch, ...(t.tags || []).map((g) => g.name)]
+          [t.key, t.title, t.column, t.agent?.provider, t.agent?.state, t.workspace?.branch,
+            ...(t.helpers || []).flatMap((h) => [h.name, h.tier, h.provider, h.state]),
+            ...(t.tags || []).map((g) => g.name)]
             .join(" ")
             .toLocaleLowerCase()
             .includes(query)),
@@ -265,7 +283,7 @@ export class BoardState {
   // the ticket was filed.
   found() {
     if (this.search.trim()) return this.visible();
-    const at = (t) => t.agent?.since ?? t.created ?? 0;
+    const at = (t) => Math.max(t.agent?.since ?? 0, ...(t.helpers || []).map((h) => h.since ?? 0)) || (t.created ?? 0);
     return [...this.tickets].sort((a, b) => at(b) - at(a)).slice(0, 8);
   }
   // Now's groups: the agents by the host's own state word and nothing else,
@@ -333,7 +351,7 @@ export class BoardState {
       column_descriptions: this.columnDescriptions,
       ...(this.closedColumns.length && { closed_columns: this.closedColumns }),
       allowed_tags: this.allowedTags.map(({ group, name, tint }) => ({ group, name, tint })),
-      tickets: this.tickets.map(({ id, key, title, column, agent, tags, notes, noted, crown, workspace, created,
+      tickets: this.tickets.map(({ id, key, title, column, agent, helpers, helpers_omitted, tags, notes, noted, crown, workspace, created,
         holder_device, holder_since_ms, holder_at, seat_at, workspace_at, [TIES]: holder_ties, crown_wake_notice }) => ({
         id,
         key,
@@ -347,7 +365,7 @@ export class BoardState {
         ...(isMoment(holder_at) && { holder_at }),
         // When its seat or worktree was observed (T-1678, T-1682), where not
         // when its claim was.
-        ...(agent && isMoment(seat_at) && { seat_at }),
+        ...(seated({ agent, helpers, helpers_omitted }) && isMoment(seat_at) && { seat_at }),
         ...keptWorkspaceTime(workspace, workspace_at, seat_at),
         ...keptTies(holder_ties),
         // Who wears the crown is a fact of the board (T-623); what it last
@@ -363,6 +381,8 @@ export class BoardState {
         // Where its code lives (T-642), as the card marks it.
         ...(workspace && { workspace: keptWorkspace(workspace) }),
         ...(agent && { agent: keptAgent(agent) }),
+        ...(Array.isArray(helpers) && helpers.length && { helpers: helpers.map(keptHelper) }),
+        ...(Number.isInteger(helpers_omitted) && helpers_omitted > 0 && { helpers_omitted }),
       })),
       // The winning holder claim of each ticket the board leaves out
       // (T-1673, T-1682), each kept as a card's is.
@@ -381,10 +401,12 @@ const keptClaim = (c) => ({
   holder_device: c.holder_device,
   ...(isMoment(c.holder_since_ms) && { holder_since_ms: c.holder_since_ms }),
   ...(isMoment(c.holder_at) && { holder_at: c.holder_at }),
-  ...((c.agent || c.stopped) && isMoment(c.seat_at) && { seat_at: c.seat_at }),
+  ...(seated(c) && isMoment(c.seat_at) && { seat_at: c.seat_at }),
   ...keptWorkspaceTime(c.workspace, c.workspace_at, c.seat_at),
   // In the seat's order (`SEAT`), as a claim is recorded.
   ...((c.agent || c.stopped) && { agent: keptAgent(c.agent || c.stopped) }),
+  ...(Array.isArray(c.helpers) && c.helpers.length && { helpers: c.helpers.map(keptHelper) }),
+  ...(Number.isInteger(c.helpers_omitted) && c.helpers_omitted > 0 && { helpers_omitted: c.helpers_omitted }),
   ...(c.workspace && { workspace: keptWorkspace(c.workspace) }),
 });
 
@@ -408,10 +430,35 @@ const keptAgent = (agent) => ({
   promptable: false,
 });
 
+// Offline allowlist per helper (T-2108, Rev 3 §4.6): name, tier, crown-started,
+// session, provider, state, since and exit reason. No words, dialogs,
+// permissions or queue.
+const keptHelper = (helper) => ({
+  name: helper.name,
+  ...(typeof helper.tier === "string" && helper.tier && { tier: helper.tier }),
+  ...(helper.crown_started === true && { crown_started: true }),
+  ...keptAgent(helper),
+});
+
+function mergeAgentDetail(base, seat) {
+  if (!base || !seat || base.session !== seat.session || base.state !== seat.state || base.since !== seat.since)
+    return base;
+  const dialog = seat.dialog && (base.dialog_omitted || cardKey(seat.dialog) === cardKey(base.dialog));
+  const permission = seat.permission && base.permission_omitted;
+  if (!dialog && !permission && !seat.hands?.length) return base;
+  return {
+    ...base,
+    ...(dialog && { dialog: seat.dialog, dialog_omitted: false, card_answers: seat.card_answers, text_left: seat.text_left }),
+    ...(permission && { permission: seat.permission, permission_omitted: false, permission_refusal: seat.permission_refusal }),
+    ...(seat.hands?.length && { hands: seat.hands, hand: seat.hand }),
+  };
+}
+
 // The live ticket page can fill in details its board card left out. Keep
 // the current card's state and edits, and never borrow another seat's dialog.
 export function withTicketDetail(card, detail) {
-  if (!card?.detail_omitted || card.id !== detail?.id || card.column !== detail.column) return card;
+  const helperOmitted = Array.isArray(card?.helpers) && card.helpers.some((h) => h?.detail_omitted);
+  if ((!card?.detail_omitted && !helperOmitted) || card.id !== detail?.id || card.column !== detail.column) return card;
   if (detail.person_hands && card.hand_board === detail.hand_board &&
       (!card.holder_device || card.holder_device === detail.holder_device)) {
     card = { ...card, person_hands: detail.person_hands };
@@ -422,18 +469,30 @@ export function withTicketDetail(card, detail) {
     ws.open === full.open && !ws.branch ? full : ws;
   const base = card.agent;
   const seat = detail.agent || detail.stopped;
-  const sameSeat = base?.session === seat?.session;
+  const sameSeat = base?.session === seat?.session && base?.state === seat?.state && base?.since === seat?.since;
   const queued = card.queued ?? (card.queue && sameSeat ? detail.queued : undefined);
-  if (!base || !seat || !sameSeat || base.state !== seat.state || base.since !== seat.since)
-    return { ...card, workspace, queued };
-  const dialog = seat.dialog && (base.dialog_omitted || cardKey(seat.dialog) === cardKey(base.dialog));
-  const permission = seat.permission && base.permission_omitted;
-  return { ...card, workspace, queued, agent: {
-    ...base,
-    ...(dialog && { dialog: seat.dialog, dialog_omitted: false, card_answers: seat.card_answers, text_left: seat.text_left }),
-    ...(permission && { permission: seat.permission, permission_omitted: false, permission_refusal: seat.permission_refusal }),
-    ...(seat.hands?.length && { hands: seat.hands, hand: seat.hand }),
-  } };
+  const agent = mergeAgentDetail(base, seat);
+  const helpers = Array.isArray(card.helpers) && Array.isArray(detail.helpers) && detail.helpers.length
+    ? card.helpers.map((h) => {
+        const fullH = detail.helpers.find((x) => x?.session === h?.session);
+        if (!fullH || h.state !== fullH.state || h.since !== fullH.since) return h;
+        const merged = mergeAgentDetail(h, fullH);
+        const hQueued = h.queued ?? (h.queue ? fullH.queued : undefined);
+        if (merged === h && hQueued === h.queued && !h.detail_omitted) return h;
+        return {
+          ...merged,
+          ...(hQueued !== undefined && { queued: hQueued }),
+          detail_omitted: false,
+        };
+      })
+    : card.helpers;
+  return {
+    ...card,
+    workspace,
+    queued,
+    ...(agent !== base && { agent }),
+    ...(helpers !== card.helpers && { helpers }),
+  };
 }
 
 // A ticket's open hands, as its card counts them (T-1598).

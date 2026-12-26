@@ -369,13 +369,15 @@ function fixture() {
     transcriptHold: false,
     heldTranscript: [],
     transcriptPage(r) {
-      const end = this.transcript.length ? this.transcript.at(-1).at + 10 : 0;
+      const source = this.transcripts?.[r.session] ?? this.transcript;
+      const conv = this.conversations?.[r.session] ?? this.conversation;
+      const end = source.length ? source.at(-1).at + 10 : 0;
       const top = r.before ?? end;
-      const floor = r.conversation === this.conversation && r.after != null && r.after <= top ? r.after : 0;
-      const within = this.transcript.filter((row) => row.at < top && row.at >= floor);
+      const floor = r.conversation === conv && r.after != null && r.after <= top ? r.after : 0;
+      const within = source.filter((row) => row.at < top && row.at >= floor);
       const rows = within.slice(-8);
       const from = within.length > 8 ? rows[0].at : floor;
-      return { result: "transcript", conversation: this.conversation, rows, from, end: top,
+      return { result: "transcript", conversation: conv, rows, from, end: top,
         ...(from > 0 ? { next_before: from } : {}), ...(this.acts ? { acts: this.acts } : {}),
         ...(this.handAnswers ? { answers: this.handAnswers } : {}) };
     },
@@ -723,8 +725,10 @@ function fixture() {
           if (request.op === "snapshot")
             answer(state.refuseBoard ? { result: "rejected", message: state.refuseBoard } : state.snapshot());
           if (request.op === "ticket_detail") {
+            const detailTicket = (request.session && state.ticketDetails?.[`${request.ticket}:${request.session}`])
+              ?? state.ticketDetails?.[request.ticket];
             const reply = () => answer(state.refuseDetail ? { result: "rejected", message: "detail too large" }
-              : { result: "ticket_detail", ticket: state.ticketDetails?.[request.ticket] });
+              : { result: "ticket_detail", ticket: detailTicket });
             if (state.holdTicketDetail) state.releaseTicketDetail = reply;
             else reply();
           }
@@ -8584,8 +8588,9 @@ async function terminalFlow(browser, engineName, size, viewport) {
     assert.match(await page.locator("#stopped-line").textContent(), /Killed just now/);
     if (size === "phone") {
       assert.equal(await page.locator(".agent-row .shin").count(), 1);
-      assert.equal(await page.locator(".agent-row .shin").getAttribute("data-anim"), "failed");
-      assert.equal(await page.locator(".agent-activity").textContent(), "Stopped");
+      assert.equal(await page.locator(".agent-row .shin").getAttribute("data-anim"), "ended");
+      assert.equal(await page.locator(".agent-row .sh-eye-x").count(), 0, "person-closed agent wears normal mascot face");
+      assert.equal(await page.locator(".agent-activity").textContent(), "Ended");
       assert(await page.locator("#stop").isHidden());
     }
     // The first resume has run: the field is free for the next.
@@ -8644,6 +8649,11 @@ async function terminalFlow(browser, engineName, size, viewport) {
       fixture.update();
     });
     await page.locator("#stopped-line").waitFor();
+    if (size === "phone") {
+      assert.equal(await page.locator(".agent-row .shin").getAttribute("data-anim"), "failed");
+      assert.equal(await page.locator(".agent-row .sh-eye-x").count(), 1, "crashed agent wears X eyes");
+      assert.equal(await page.locator(".agent-activity").textContent(), "Crashed");
+    }
     await until(page, () => !document.querySelector("#resume-agent").disabled && !document.querySelector("#prompt").disabled);
     await page.locator("#prompt").fill("Again, with the shot");
     await page.locator("#prompt-picture").setInputFiles({ name: "again.png", mimeType: "image/png", buffer: noisePng(50, 30) });
@@ -17257,8 +17267,12 @@ async function layoutBatch1Flow(browser, engineName) {
     await page.locator('.ticket[data-id="t-sleep"]').click();
     await page.locator("#selection").waitFor({ state: "visible" });
     assert.equal(await page.locator(".agent-row .shin").getAttribute("data-anim"), "stale");
+    assert(
+      await page.locator(".agent-row .shin").evaluate((el) => parseFloat(getComputedStyle(el).opacity) < 0.5),
+      "away mascot is translucent",
+    );
     assert.equal(await page.locator(".agent-row time, .detail-head .shin").count(), 0);
-    assert.equal(await page.locator(".agent-activity").textContent(), "Sleeping");
+    assert.equal(await page.locator(".agent-activity").textContent(), "Last seen sleeping");
     assert.equal(await page.locator(".agent-row .shin-z").count(), 0, "the stale face has no z");
     assert.equal(await page.locator("#tab-terminal").isDisabled(), true, "tab-terminal disabled away");
     assert.equal(await page.locator("#tab-terminal").evaluate((el) => el.classList.contains("on")), false);
@@ -22164,7 +22178,482 @@ async function offlineFlow(browser, engineName, size, viewport) {
   }
 }
 
+async function helpersFlow(browser, engineName, size, viewport) {
+  const effectiveViewport = size === "phone" ? { width: 375, height: 812 } : viewport;
+  const context = await browser.newContext({
+    viewport: effectiveViewport,
+    hasTouch: size !== "desktop",
+    colorScheme: "dark",
+    reducedMotion: "reduce",
+  });
+  await context.addInitScript(fixture);
+  await context.addInitScript(() => {
+    window.fixture.features.push("helper_agents_v1", "transcript", "ticket_detail", "resume", "keys", "notes");
+    const now = Date.now();
+    // Single-agent ticket (ticket-4: idle): unchanged, no switcher.
+    // Quiet-helper ticket (ticket-5): idle + sleeping + person-closed helpers add NO .card-helpers line!
+    const quiet = window.fixture.tickets[5];
+    quiet.title = "Quiet helpers stay out of card lines";
+    quiet.agent = { session: "session-5", provider: "claude", state: "idle", since: now - 5000, promptable: true };
+    quiet.helpers = [
+      { name: "reviewer", tier: "Astra", crown_started: false, session: "h-quiet-idle", provider: "claude", state: "idle", since: now - 4000, promptable: false },
+      { name: "auditor", tier: "Fable", crown_started: true, session: "h-quiet-sleep", provider: "codex", state: "sleeping", since: now - 3000, promptable: false },
+      { name: "tester", tier: "Sonnet", crown_started: false, session: "h-quiet-closed", provider: "claude", state: "exited", since: now - 2000, exit: { reason: "killed", at: now - 2000 }, promptable: false },
+    ];
+
+    // Multi-agent ticket (ticket-0): main + two same-role tiers + crown badge + long name + ended helper.
+    const multi = window.fixture.tickets[0];
+    multi.title = "Export the stats table as CSV";
+    multi.agent = { session: "session-0", provider: "claude", state: "working", doing: "Edit csv.rs", since: now - 10000, promptable: true };
+    multi.helpers = [
+      {
+        name: "reviewer",
+        tier: "Astra",
+        crown_started: true,
+        session: "h-astra",
+        provider: "claude",
+        state: "needs attention",
+        since: now - 8000,
+        promptable: false,
+        detail_omitted: true,
+        detail_stamp: "stamp-h-astra",
+        dialog_omitted: true,
+      },
+      {
+        name: "reviewer",
+        tier: "Fable",
+        crown_started: false,
+        session: "h-fable",
+        provider: "codex",
+        state: "working",
+        doing: "Bash cargo test",
+        since: now - 6000,
+        promptable: false,
+      },
+      {
+        name: "accessibility-architecture-auditor",
+        tier: "Opus",
+        crown_started: false,
+        session: "h-long",
+        provider: "claude",
+        state: "sleeping",
+        since: now - 5000,
+        promptable: false,
+      },
+      {
+        name: "verifier",
+        tier: "Sonnet",
+        crown_started: false,
+        session: "h-crashed",
+        provider: "claude",
+        state: "exited",
+        since: now - 1000,
+        exit: { reason: "crashed", at: now - 1000 },
+        promptable: false,
+      },
+    ];
+
+    // Helper-only ticket (ticket-3 has agent: null): waiting helper plan + working helper.
+    const solo = window.fixture.tickets[3];
+    solo.title = "Tidy the release notes";
+    solo.column = "IN PROGRESS";
+    solo.agent = null;
+    solo.helpers = [
+      {
+        name: "reviewer",
+        tier: "Fable",
+        crown_started: false,
+        session: "h-solo-plan",
+        provider: "codex",
+        state: "needs attention",
+        since: now - 7000,
+        promptable: false,
+        dialog: {
+          request: "plan-solo",
+          kind: "plan",
+          markdown: "# Release notes plan\n\n- Verify helper-only cards",
+        },
+      },
+    ];
+
+    window.fixture.conversations = {
+      "session-0": "conv-main",
+      "h-astra": "conv-astra",
+      "h-fable": "conv-fable",
+      "h-long": "conv-long",
+      "h-crashed": "conv-crashed",
+      "h-solo-plan": "conv-solo",
+    };
+    window.fixture.transcripts = {
+      "session-0": [
+        { at: 10, kind: "prompt", text: "Export stats as CSV." },
+        { at: 20, kind: "reply", text: "Main agent is quoting CSV cells." },
+      ],
+      "h-astra": [
+        { at: 10, kind: "reply", text: "Astra reviewer found unquoted commas in link names." },
+      ],
+      "h-fable": [
+        { at: 10, kind: "reply", text: "Fable reviewer is running the unit suite." },
+      ],
+      "h-crashed": [
+        { at: 10, kind: "reply", text: "Verifier hit an unexpected panic before exit." },
+      ],
+      "h-solo-plan": [
+        { at: 10, kind: "reply", text: "Prepared the release notes cleanup plan." },
+      ],
+    };
+    window.fixture.ticketDetails = {
+      "ticket-0:h-astra": {
+        ...multi,
+        agent: null,
+        helpers: [
+          {
+            ...multi.helpers[0],
+            detail_omitted: false,
+            dialog_omitted: false,
+            dialog: {
+              request: "plan-astra",
+              kind: "plan",
+              markdown: "# Astra review plan\n\n- Escape embedded commas",
+            },
+          },
+        ],
+      },
+    };
+  });
+
+  const { page, errors } = await fixturePage(context);
+  const assertNoBarBetweenMascotAndComposer = async (label) => {
+    const check = await page.evaluate(() => {
+      const area = document.querySelector(".composer-area");
+      const row = area?.querySelector(".agent-row");
+      const form = area?.querySelector("#prompt-form");
+      const comp = form?.querySelector(".composer");
+      if (!row || !comp) return { ok: true };
+      const children = [...area.children];
+      const betweenArea = children
+        .slice(children.indexOf(row) + 1, children.indexOf(form))
+        .filter((el) => !el.hidden && getComputedStyle(el).display !== "none" && el.getBoundingClientRect().height > 0);
+      const formChildren = [...form.children];
+      const betweenForm = formChildren
+        .slice(0, formChildren.indexOf(comp))
+        .filter((el) => !el.hidden && !el.classList.contains("sr-only") && getComputedStyle(el).display !== "none" && el.getBoundingClientRect().height > 0);
+      return {
+        ok: betweenArea.length === 0 && betweenForm.length === 0,
+        betweenArea: betweenArea.map((e) => e.id || e.className),
+        betweenForm: betweenForm.map((e) => e.id || e.className),
+      };
+    });
+    assert(check.ok, `${label}: bar found between .agent-row and .composer: ${JSON.stringify(check)}`);
+  };
+
+  try {
+    await page.goto(origin);
+    await pairPage(page);
+    await page.locator('.ticket[data-id="ticket-0"]').first().waitFor();
+
+    // Verify snapshot negotiated helper_agents_v1: true.
+    assert(
+      await page.evaluate(() => fixture.requests.some((r) => r.op === "snapshot" && r.helper_agents_v1 === true)),
+      "snapshot negotiated helper_agents_v1",
+    );
+
+    // Inbox / Board cards:
+    // 1. Helper-only card (ticket-3) renders in Needs You with "No main agent" and .need-helper Open button.
+    const soloNeed = page.locator('.need:has(.ticket[data-id="ticket-3"])');
+    await soloNeed.waitFor();
+    assert.match(await soloNeed.textContent(), /No main agent/);
+    assert.match(await soloNeed.locator(".need-helper").textContent(), /reviewer · Fable/);
+    // Clicking Open on the helper-only NeedCard opens ticket-3 directly on h-solo-plan!
+    await soloNeed.locator(".need-helper button").click();
+    await page.locator("#agent-switcher").waitFor();
+    assert.equal(await page.locator('#agent-switcher [data-agent-role="main"]').count(), 0, "helper-only ticket has no main pill");
+    assert(await page.locator("#tab-terminal").isHidden(), "Terminal tab hidden on helper-only ticket");
+    await until(page, () => document.querySelector("#chat")?.textContent.includes("Prepared the release notes cleanup plan."));
+    assert.match(await page.locator(".attention").textContent(), /Answer this helper at your terminal/);
+    assert.equal(await page.locator("#helper-what").textContent(), "To reviewer · Fable · prompt at your terminal");
+    await assertNoBarBetweenMascotAndComposer("helper-only view");
+    if (size === "phone") {
+      await page.locator("#back").click();
+      await until(page, () => document.querySelector("#shell")?.dataset.detail === "false");
+    }
+
+    // Switch to Board mode to inspect quiet vs active .card-helpers lines.
+    await pressMode(page, "board");
+    await page.locator('#tickets .ticket[data-id="ticket-5"]').waitFor();
+    assert.equal(
+      await page.locator('#tickets .ticket[data-id="ticket-5"] .card-helpers').count(),
+      0,
+      "idle, sleeping and person-closed helpers add no .card-helpers line",
+    );
+    if (size === "phone") {
+      await page.locator('.column-tab[data-column="IN PROGRESS"]').click();
+    }
+    const multiCardHelpers = page.locator('#tickets .ticket[data-id="ticket-0"] .card-helpers');
+    await multiCardHelpers.waitFor();
+    const helperBadges = await multiCardHelpers.textContent();
+    assert(helperBadges.includes("! reviewer Astra") && helperBadges.includes("* reviewer Fable") && helperBadges.includes("x verifier"),
+      `expected waiting, working and crashed helpers in .card-helpers, got ${helperBadges}`);
+    assert(!helperBadges.includes("accessibility-architecture-auditor"), "sleeping helper stays out of .card-helpers");
+
+    // 2. Single-agent ticket (ticket-4): unchanged, no #agent-switcher, #tab-terminal visible, "Message claude…".
+    await page.locator('#tickets .ticket[data-id="ticket-4"]').click();
+    await page.locator("#chat").waitFor();
+    assert.equal(await page.locator("#agent-switcher").count(), 0, "single-agent ticket renders no #agent-switcher");
+    assert(await page.locator("#tab-terminal").isVisible(), "single-agent ticket keeps Terminal tab");
+    assert.equal(await page.locator("#prompt").getAttribute("placeholder"), "Message claude…");
+    await assertNoBarBetweenMascotAndComposer("single-agent view");
+    if (size === "phone") {
+      await page.locator("#back").click();
+      await until(page, () => document.querySelector("#shell")?.dataset.detail === "false");
+    } else if (size === "desktop") {
+      await page.locator("#close-detail").click();
+      await until(page, () => document.querySelector("#shell")?.dataset.detail === "false");
+    }
+
+    // 3. Multi-agent ticket (ticket-0): main first, seated helpers with tiers + crown badge, ended with 'x' (never '||').
+    await page.locator('#tickets .ticket[data-id="ticket-0"]').click();
+    await page.locator("#agent-switcher").waitFor();
+    const pills = await page.locator("#agent-switcher .agent-pill").evaluateAll((nodes) =>
+      nodes.map((n) => ({
+        session: n.dataset.session,
+        selected: n.getAttribute("aria-selected"),
+        mark: n.querySelector(".agent-pill-mark")?.textContent.trim() || "",
+        name: n.querySelector(".agent-pill-name")?.textContent.trim() || "",
+        tier: n.querySelector(".agent-pill-tier")?.textContent.trim() || "",
+        crown: !!n.querySelector(".agent-pill-crown"),
+        nameTruncated: (() => {
+          const el = n.querySelector(".agent-pill-name");
+          return el ? getComputedStyle(el).textOverflow === "ellipsis" && el.scrollWidth >= el.clientWidth : false;
+        })(),
+      })),
+    );
+    assert.deepEqual(
+      pills.map((p) => [p.session, p.name, p.tier, p.crown, p.selected]),
+      [
+        ["session-0", "claude", "", false, "true"],
+        ["h-astra", "reviewer", "Astra", true, "false"],
+        ["h-fable", "reviewer", "Fable", false, "false"],
+        ["h-long", "accessibility-architecture-auditor", "Opus", false, "false"],
+        ["h-crashed", "verifier", "Sonnet", false, "false"],
+      ],
+    );
+    // Ended helper mark is 'x', NEVER '||'.
+    assert.equal(pills[4].mark, "x");
+    assert(!pills.some((p) => p.mark.includes("||")), "switcher never uses || for ended/sleeping");
+    // Long helper name truncates before tier while tier stays rendered.
+    const longBox = await page.locator('#agent-switcher .agent-pill[data-session="h-long"]').evaluate((n) => {
+      const nameEl = n.querySelector(".agent-pill-name");
+      const tierEl = n.querySelector(".agent-pill-tier");
+      return {
+        ellipsis: getComputedStyle(nameEl).textOverflow,
+        nameW: nameEl.getBoundingClientRect().width,
+        tierW: tierEl.getBoundingClientRect().width,
+      };
+    });
+    assert.equal(longBox.ellipsis, "ellipsis");
+    assert(longBox.tierW > 18 && longBox.nameW < 180, `long helper name shortens before tier: ${JSON.stringify(longBox)}`);
+
+    // Recipient visible on main when switcher is present ("To claude…"), and draft isolation holds.
+    assert.equal(await page.locator("#prompt").getAttribute("placeholder"), "To claude…");
+    await page.locator("#prompt").fill("Keep my words across crash");
+    await until(page, () => document.querySelector("#chat")?.textContent.includes("Main agent is quoting CSV cells."));
+
+    // Open Terminal tab on main, then tap helper h-astra -> Terminal tab hides and view returns to Chat!
+    await page.locator("#tab-terminal").click();
+    await page.locator("#preview").waitFor({ state: "visible" });
+    await page.locator('#agent-switcher .agent-pill[data-session="h-astra"]').click();
+    assert(await page.locator("#tab-terminal").isHidden(), "Terminal tab hidden while helper chosen");
+    await page.locator("#chat").waitFor({ state: "visible" });
+    await until(page, () => document.querySelector("#chat")?.textContent.includes("Astra reviewer found unquoted commas"));
+    // Scoped TicketDetail { ticket: "ticket-0", session: "h-astra" } loaded Astra's plan!
+    await until(page, () => document.querySelector(".attention")?.textContent.includes("Escape embedded commas"));
+    assert(
+      await page.evaluate(() => fixture.requests.some((r) => r.op === "ticket_detail" && r.ticket === "ticket-0" && r.session === "h-astra")),
+      "scoped ticket_detail requested for h-astra",
+    );
+    assert.equal(await page.locator("#prompt").getAttribute("placeholder"), "To reviewer · Astra…");
+    assert.equal(await page.locator("#prompt").inputValue(), "", "main draft never leaks into helper");
+    assert(await page.locator("#prompt").isDisabled(), "Slice 4 helper composer is read-only");
+    assert.equal(
+      await page.evaluate(() => fixture.requests.filter((r) => r.op === "foreground").at(-1)?.ticket),
+      null,
+      "watching a helper sends Foreground { ticket: null } until Slice 7",
+    );
+    await assertNoBarBetweenMascotAndComposer("helper h-astra view");
+
+    // Tap ended/crashed helper at the far right of the strip -> scrolled into full horizontal view + Crashed X-eyes mascot!
+    await page.locator('#agent-switcher .agent-pill[data-session="h-crashed"]').click();
+    await until(page, () => document.querySelector("#chat")?.textContent.includes("Verifier hit an unexpected panic"));
+    const inView = await page.locator("#agent-switcher").evaluate((strip) => {
+      const pill = strip.querySelector('[data-session="h-crashed"]');
+      const s = strip.getBoundingClientRect();
+      const p = pill.getBoundingClientRect();
+      return p.left >= s.left - 1 && p.right <= s.right + 1;
+    });
+    assert(inView, "selected tail helper pill scrolled into full horizontal view");
+    if (size === "phone") {
+      assert.equal(await page.locator(".agent-row .shin").getAttribute("data-anim"), "failed");
+      assert.equal(await page.locator(".agent-row .sh-eye-x").count(), 1, "crashed helper shows X eyes");
+      assert.equal(await page.locator(".agent-activity").textContent(), "Crashed");
+    }
+
+    // Select h-fable, put it to sleep and wake it -> selection survives; then remove it -> stays "Gone" with 'x' until leaving!
+    await page.locator('#agent-switcher .agent-pill[data-session="h-fable"]').click();
+    await until(page, () => document.querySelector("#chat")?.textContent.includes("Fable reviewer is running the unit suite."));
+    await page.evaluate(() => {
+      const h = fixture.tickets[0].helpers.find((x) => x.session === "h-fable");
+      h.state = "sleeping";
+      delete h.doing;
+      fixture.update();
+    });
+    if (size === "phone") {
+      await until(page, () => document.querySelector(".agent-activity")?.textContent === "Sleeping");
+    }
+    assert.equal(
+      await page.locator('#agent-switcher .agent-pill[data-session="h-fable"]').getAttribute("aria-selected"),
+      "true",
+      "helper stays selected across sleep",
+    );
+    await page.evaluate(() => {
+      const h = fixture.tickets[0].helpers.find((x) => x.session === "h-fable");
+      h.state = "working";
+      h.doing = "Bash cargo test";
+      fixture.update();
+    });
+    assert.equal(
+      await page.locator('#agent-switcher .agent-pill[data-session="h-fable"]').getAttribute("aria-selected"),
+      "true",
+      "helper stays selected across wake",
+    );
+    // Vanish h-fable while viewing it -> pill remains with 'x' mark and mascot label says "Gone".
+    await page.evaluate(() => {
+      fixture.tickets[0].helpers = fixture.tickets[0].helpers.filter((x) => x.session !== "h-fable");
+      fixture.update();
+    });
+    await until(page, () => document.querySelector('#agent-switcher .agent-pill[data-session="h-fable"] .agent-mark-ended')?.textContent === "x");
+    if (size === "phone") {
+      assert.equal(await page.locator(".agent-activity").textContent(), "Gone");
+    }
+
+    // Switch back to main agent: main draft is STILL "Keep my words across crash"!
+    await page.locator('#agent-switcher .agent-pill[data-session="session-0"]').click();
+    assert(await page.locator("#tab-terminal").isVisible(), "Terminal tab restored on main agent");
+    assert.equal(await page.locator("#prompt").inputValue(), "Keep my words across crash");
+
+    // 4. Crash main agent while words are typed -> X eyes + "Crashed", NO bar between mascot and input, words stay in #prompt!
+    await page.evaluate(() => {
+      const t = fixture.tickets[0];
+      t.agent = null;
+      t.stopped = { session: "session-0", provider: "claude", state: "exited", promptable: false, since: Date.now(), exit: { reason: "crashed", at: Date.now() } };
+      fixture.update();
+    });
+    await page.locator("#stopped-line").waitFor();
+    assert.equal(await page.locator("#prompt").inputValue(), "Keep my words across crash", "typed words stay in input on crash");
+    await assertNoBarBetweenMascotAndComposer("crashed main view");
+    if (size === "phone") {
+      assert.equal(await page.locator(".agent-row .shin").getAttribute("data-anim"), "failed");
+      assert.equal(await page.locator(".agent-row .sh-eye-x").count(), 1);
+      assert.equal(await page.locator(".agent-activity").textContent(), "Crashed");
+    }
+
+    // Person-closed main agent -> normal mascot face (no X eyes) + "Ended", NO bar!
+    await page.evaluate(() => {
+      const t = fixture.tickets[0];
+      t.stopped = { session: "session-0", provider: "claude", state: "exited", promptable: false, since: Date.now(), exit: { reason: "killed", at: Date.now() } };
+      fixture.update();
+    });
+    if (size === "phone") {
+      await until(page, () => document.querySelector(".agent-activity")?.textContent === "Ended");
+      assert.equal(await page.locator(".agent-row .shin").getAttribute("data-anim"), "ended");
+      assert.equal(await page.locator(".agent-row .sh-eye-x").count(), 0);
+      assert.equal(await page.locator(".agent-row .sh-eyes").count(), 1);
+    }
+    await assertNoBarBetweenMascotAndComposer("ended main view");
+
+    // 5. Computer away -> translucent mascot ("Last seen idle") with NO bar!
+    await page.evaluate(() => {
+      const t = fixture.tickets[0];
+      t.stopped = null;
+      t.agent = { session: "session-0", provider: "claude", state: "idle", since: Date.now() - 2000, promptable: true };
+      fixture.update();
+    });
+    if (size === "phone") {
+      await until(page, () => document.querySelector(".agent-activity")?.textContent === "Idle");
+    }
+    await context.setOffline(true);
+    await page.evaluate(() => {
+      fixture.relayDown = true;
+      fixture.channel()?.close();
+    });
+    await until(page, () => document.querySelector("#shell")?.dataset.link !== "live");
+    if (size === "phone") {
+      await until(page, () => document.querySelector(".agent-activity")?.textContent === "Last seen idle");
+      assert.equal(await page.locator(".agent-row .shin").getAttribute("data-anim"), "stale");
+      const opacity = await page.locator(".agent-row .shin").evaluate((el) => parseFloat(getComputedStyle(el).opacity));
+      assert(opacity > 0.2 && opacity < 0.5, `expected translucent mascot opacity, got ${opacity}`);
+    }
+    await assertNoBarBetweenMascotAndComposer("away main view");
+    await context.setOffline(false);
+    await page.evaluate(() => {
+      fixture.relayDown = false;
+      dispatchEvent(new Event("online"));
+    });
+    await until(page, () => document.querySelector("#shell")?.dataset.link === "live");
+
+    // 375 px horizontal overflow guard & 15-theme contrast sweep on phone.
+    if (size === "phone") {
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "no horizontal overflow at 375 px");
+      const badContrast = await page.evaluate(async () => {
+        const { THEMES, paintBar } = await import("./themes.js");
+        const parseRgb = (s) => {
+          const m = s.match(/rgba?\(([^)]+)\)/);
+          return m ? m[1].split(/[,\s/]+/).filter(Boolean).slice(0, 3).map(Number) : [0, 0, 0];
+        };
+        const lum = ([r, g, b]) => {
+          const c = (v) => {
+            v /= 255;
+            return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+          };
+          return 0.2126 * c(r) + 0.7152 * c(g) + 0.0722 * c(b);
+        };
+        const ratio = (a, b) => {
+          const [l1, l2] = [lum(a), lum(b)];
+          return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+        };
+        const failures = [];
+        const prev = document.documentElement.dataset.theme;
+        for (const t of THEMES) {
+          document.documentElement.dataset.theme = t.id;
+          paintBar(t.id);
+          const bg = parseRgb(getComputedStyle(document.querySelector("#detail")).backgroundColor);
+          for (const pill of document.querySelectorAll("#agent-switcher .agent-pill")) {
+            const pBg = getComputedStyle(pill).backgroundColor;
+            const surface = pBg && !pBg.endsWith(", 0)") && pBg !== "transparent" ? parseRgb(pBg) : bg;
+            const fg = parseRgb(getComputedStyle(pill.querySelector(".agent-pill-name")).color);
+            const r = ratio(fg, surface);
+            if (r < 3.0) failures.push(`${t.id} pill ${pill.dataset.session}: ${r.toFixed(2)}`);
+          }
+        }
+        if (prev) document.documentElement.dataset.theme = prev;
+        else delete document.documentElement.dataset.theme;
+        return failures;
+      });
+      assert.deepEqual(badContrast, [], `15-theme switcher pill contrast: ${badContrast.join(", ")}`);
+    }
+
+    assert.deepEqual(errors, []);
+    console.log(`${engineName} ${size}: helper_agents_v1 switcher, scoped detail, helper-only card, and 5 UI refinements passed`);
+  } catch (error) {
+    await page.screenshot({ path: path.join(output, `${engineName}-${size}-helpers-failure.png`) }).catch(() => {});
+    throw error;
+  } finally {
+    await context.close();
+  }
+}
+
 const flows = {
+  helpers: helpersFlow,
   "chat-edge": chatEdgeFlow,
   decision: decisionFlow,
   push: pushFlow,

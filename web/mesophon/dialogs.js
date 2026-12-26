@@ -15,8 +15,8 @@ export const TEXT_LEFT = "Finish this one at your computer.";
 
 // What a card's answer buttons act on, for the press guard: this session at
 // this card. A card replaced under a finger drops the press.
-export const actsOn = (kind, ticket, card) =>
-  JSON.stringify([kind, ticket?.id, ticket?.agent?.session, cardKey(card)]);
+export const actsOn = (kind, ticket, card, agent = ticket?.agent) =>
+  JSON.stringify([kind, ticket?.id, agent?.session, cardKey(card)]);
 
 // The single-choice question a card answers in place, one tap an answer.
 export const answerable = (dialog) =>
@@ -158,32 +158,44 @@ function TimeLeft({ at }) {
 export const drawsAttention = (agent) => !!(agent?.pane_review || agent?.permission || agent?.dialog ||
   agent?.trust || agent?.dialog_omitted || agent?.permission_refusal);
 
-export function Attention({ store, ticket, entry, live }) {
-  const permission = ticket?.agent?.permission;
-  const dialog = ticket?.agent?.dialog;
-  const trust = ticket?.agent?.trust;
-  const omitted = ticket?.agent?.dialog_omitted;
-  const refusal = ticket?.agent?.permission_refusal;
-  if (ticket?.agent?.pane_review) return html`<section id="attention" class="attention" aria-label="Plan review"><p class="attention-note">Review in agy's pane.</p></section>`;
-  if (!drawsAttention(ticket?.agent)) return html`<section id="attention" hidden></section>`;
+export function Attention({ store, ticket, agent = ticket?.agent, helper = false, entry, live }) {
+  const permission = agent?.permission;
+  const dialog = agent?.dialog;
+  const trust = agent?.trust;
+  const omitted = agent?.dialog_omitted;
+  const refusal = agent?.permission_refusal;
+  const who = helper && agent ? (agent.tier ? `${agent.name} · ${agent.tier}` : agent.name) : "";
+  const canAnswer = !helper || !!store.connection?.features?.includes("helper_answers_v1");
+  if (agent?.pane_review) return html`<section id="attention" class="attention" aria-label="Plan review"><p class="attention-note">Review in agy's pane.</p></section>`;
+  if (!drawsAttention(agent)) return html`<section id="attention" hidden></section>`;
   // An answer on its way, never a prompt queued for the turn (T-568).
   const busy = answerBusy(entry);
-  const off = !live || busy;
+  const off = !live || busy || !canAnswer;
   const send = (body) =>
-    store.sendInteraction({ ...body, ticket: ticket.id, session: ticket.agent.session }, entry);
-  if (trust) return html`<${TrustCard} ticket=${ticket} trust=${trust} off=${off} send=${send} />`;
+    canAnswer && store.sendInteraction({ ...body, ticket: ticket.id, session: agent.session }, entry);
+  if (trust) {
+    if (helper)
+      return html`<section id="attention" class="attention" aria-label="Agent needs your answer">
+        <h3 class="attention-head"><${Icon} name="shield" size=${18} cls="attn-ink" /><span>Trust this folder · ${who}</span></h3>
+        ${trust.folder && html`<${CodeBox} key=${cardKey(trust)} cls="attention-code" text=${trust.folder} what="folder" />`}
+        <p class="attention-note">Answer folder trust at your terminal.</p>
+      </section>`;
+    return html`<${TrustCard} ticket=${ticket} trust=${trust} off=${off} send=${send} />`;
+  }
   if (permission) {
     const expired = Date.now() >= permission.expires_at;
     const closed = off || expired || permissionClosed(entry, cardKey(permission));
-    return html`<section id="attention" class="attention" aria-label="Agent needs your answer" data-acts-on=${actsOn("permission", ticket, permission)}>
-      <h3 class="attention-head"><${Icon} name="shield" size=${18} cls="attn-ink" /><span>Permission · ${permission.tool}</span>
+    return html`<section id="attention" class="attention" aria-label="Agent needs your answer" data-acts-on=${actsOn("permission", ticket, permission, agent)}>
+      <h3 class="attention-head"><${Icon} name="shield" size=${18} cls="attn-ink" /><span>${who ? `Permission for ${who}` : "Permission"} · ${permission.tool}</span>
         <${TimeLeft} at=${permission.expires_at} /></h3>
       <${RequestFields} permission=${permission} cls="attention-code" />
       <${SandboxNote} permission=${permission} cls="attention-note" />
-      <p class="attention-note">${expired
-        ? "This request expired here: answer it at your terminal."
-        : "Here or at the terminal, whichever answers first wins."}</p>
-      <div class="attention-actions">
+      <p class="attention-note">${!canAnswer
+        ? "Answer this helper at your terminal."
+        : expired
+          ? "This request expired here: answer it at your terminal."
+          : "Here or at the terminal, whichever answers first wins."}</p>
+      ${canAnswer && html`<div class="attention-actions">
         <button data-press="deny" type="button" class="btn" disabled=${closed}
           onClick=${() => send({ op: "permission", ...forCard(permission), decision: "deny" })}>Deny</button>
         <button id="deny-why" type="button" class="link-press" disabled=${closed}
@@ -192,27 +204,31 @@ export function Attention({ store, ticket, entry, live }) {
           }}>Deny and say why</button>
         <button data-press="allow" type="button" class="btn btn-attn" disabled=${closed}
           onClick=${() => send({ op: "permission", ...forCard(permission), decision: "allow" })}>Approve once</button>
-      </div>
+      </div>`}
     </section>`;
   }
   if (refusal || (omitted && !dialog))
     return html`<section id="attention" class="attention" aria-label="Agent needs your answer">
-      <p class="attention-note">${refusal || DIALOG_OMITTED}</p>
+      <p class="attention-note">${refusal || (helper ? "This dialog is too large to show here. Answer it at your terminal." : DIALOG_OMITTED)}</p>
     </section>`;
   const answer = (response, enabled = true) => ({
     disabled: off || !enabled,
     onClick: () => send({ op: "dialog", ...forCard(dialog), response }),
   });
-  const held = !!ticket.agent.text_left;
+  const held = !!agent.text_left;
   if (dialog.kind === "plan") {
-    const artifact = ticket.agent.provider === "agy";
+    const artifact = agent.provider === "agy";
     const feedback = () => entry?.dialogDraft?.card === cardKey(dialog) ? entry.dialogDraft.text : "";
-    return html`<section id="attention" class="attention" aria-label="Agent needs your answer" data-acts-on=${actsOn("dialog", ticket, dialog)}>
-      <h3 class="attention-head"><${Icon} name="file" size=${18} cls="attn-ink" /><span>Review plan</span></h3>
+    return html`<section id="attention" class="attention" aria-label="Agent needs your answer" data-acts-on=${actsOn("dialog", ticket, dialog, agent)}>
+      <h3 class="attention-head"><${Icon} name="file" size=${18} cls="attn-ink" /><span>${who ? `Review plan · ${who}` : "Review plan"}</span></h3>
       <div class="attention-plan"><${Markdown} text=${dialog.markdown} /></div>
-      ${artifact && !held && html`<label class="field">Feedback if rejecting<input type="text" maxlength="1000" autocomplete="off"
+      ${canAnswer && artifact && !held && html`<label class="field">Feedback if rejecting<input type="text" maxlength="1000" autocomplete="off"
         value=${feedback()} onInput=${(e) => { entry.dialogDraft = { card: cardKey(dialog), text: e.currentTarget.value }; }} /></label>`}
-      ${held ? html`<p class="attention-note">${TEXT_LEFT}</p>` : html`<div class="attention-actions">
+      ${!canAnswer
+        ? html`<p class="attention-note">Answer this helper at your terminal.</p>`
+        : held
+          ? html`<p class="attention-note">${TEXT_LEFT}</p>`
+          : html`<div class="attention-actions">
         <button data-press="reject" type="button" class="btn" disabled=${off} onClick=${() => {
           const text = artifact && feedback().trim();
           send({ op: "dialog", ...forCard(dialog), response: text ? { answer: "text", text } : { answer: "reject" } });
@@ -223,16 +239,16 @@ export function Attention({ store, ticket, entry, live }) {
   }
   // A host that says its card cannot answer this dialog (T-1218) leaves it
   // to the pane: no form, no option that sends.
-  const pane = held || ticket.agent.card_answers === false;
+  const pane = !canAnswer || held || agent.card_answers === false;
   const supported = !pane && answerable(dialog);
   // Offline it is drawn disabled; a live host too old for `answers` leaves
   // the dialog to the pane.
   if (!pane && !supported && measured(dialog) && (!live || store.answersWhole))
     return html`<${QuestionsForm} store=${store} ticket=${ticket} dialog=${dialog} entry=${entry} off=${off} send=${send} />`;
   const draft = entry?.dialogDraft?.card === cardKey(dialog) ? entry.dialogDraft.text : "";
-  return html`<section id="attention" class="attention" aria-label="Agent needs your answer" data-acts-on=${actsOn("dialog", ticket, dialog)}>
-    ${dialog.questions.map((question) => html`<div class="attention-question">
-      <h3 class="attention-head"><${Icon} name="bell" size=${18} cls="attn-ink" /><span>${question.question}</span></h3>
+  return html`<section id="attention" class="attention" aria-label="Agent needs your answer" data-acts-on=${actsOn("dialog", ticket, dialog, agent)}>
+    ${(dialog.questions || []).map((question) => html`<div class="attention-question">
+      <h3 class="attention-head"><${Icon} name="bell" size=${18} cls="attn-ink" /><span>${who ? `${who} · ${question.question}` : question.question}</span></h3>
       <div class="options">
         ${question.options.map((option, index) => {
           const press = answer({ answer: "choice", index }, supported);
@@ -253,9 +269,13 @@ export function Attention({ store, ticket, entry, live }) {
               if (text.trim()) send({ op: "dialog", ...forCard(dialog), response: { answer: "text", text } });
             }}>Send answer</button>
         </div>`
-      : html`<p class="attention-note">${held ? TEXT_LEFT : store.takesKeys
-          ? "This card cannot answer it: the Terminal tab’s keys can, or your terminal."
-          : "This card cannot answer it: answer it at your terminal."}</p>`}
+      : html`<p class="attention-note">${!canAnswer
+          ? "Answer this helper at your terminal."
+          : held
+            ? TEXT_LEFT
+            : store.takesKeys && !helper
+              ? "This card cannot answer it: the Terminal tab’s keys can, or your terminal."
+              : "This card cannot answer it: answer it at your terminal."}</p>`}
   </section>`;
 }
 

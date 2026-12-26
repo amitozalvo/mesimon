@@ -211,6 +211,8 @@ struct Peer {
     hand_decision_v1: Option<bool>,
     /// Its last snapshot reads `shown` on a waiting card (T-2106).
     answer_shown_v1: bool,
+    /// Its last snapshot reads `Ticket.helpers` and scoped `TicketDetail` (T-2108).
+    helper_agents_v1: bool,
     push_visible: bool,
     foreground: Option<(String, Instant)>,
     /// Last `Foreground` ticket observed from this peer: `None` before its
@@ -2161,6 +2163,7 @@ impl Daemon {
                     // (T-2106), for a page whose snapshot asks.
                     "answer_shown_v1",
                     "delivery_outcome_v1",
+                    "helper_agents_v1",
                     // An idle agent parked, the desk's `x` (T-1090).
                     "park",
                     // The crown put on a ticket or taken off, the desk's
@@ -2221,6 +2224,7 @@ impl Daemon {
                 channel,
                 hand_decision_v1: None,
                 answer_shown_v1: false,
+                helper_agents_v1: false,
                 push_visible: false,
                 foreground: None,
                 foreground_seen: None,
@@ -2325,6 +2329,7 @@ impl Daemon {
         let (grant, device) = (p.grant, p.device);
         let snapshot_hands = p.hand_decision_v1;
         let answer_shown = p.answer_shown_v1;
+        let helper_agents = p.helper_agents_v1;
         let board_request = matches!(command.request, api::Request::BoardSnapshot { .. });
         // Admitted by the relay's answer too (T-1672, Carbon R3).
         let refusal = if !self.control_admits(grant, device) {
@@ -2435,8 +2440,8 @@ impl Daemon {
                     | api::Request::DismissProposal { .. }
             );
 
-        let helper = request_session(&command.request)
-            .and_then(|session| self.control_helper_refusal(&by, session));
+        let helper = request_helper_op(&command.request, &self.board)
+            .and_then(|(ticket, session, op)| self.helper_target(&by, ticket, session, op).err());
         let mut measured: Option<Option<usize>> = None;
         let reply = match command.request {
             _ if helper.is_some() => helper.expect("the guard read it"),
@@ -2480,6 +2485,7 @@ impl Daemon {
                 hand_answers_v2,
                 proposal_decisions_v1,
                 answer_shown_v1,
+                helper_agents_v1,
             } => {
                 let hand_answers_v2 = hand_answers_v2 || proposal_decisions_v1;
                 let hand_decision_v1 = hand_decision_v1 || hand_answers_v2;
@@ -2489,6 +2495,7 @@ impl Daemon {
                     if let Some(p) = self.control.peers.get_mut(peer) {
                         p.hand_decision_v1 = Some(hand_decision_v1);
                         p.answer_shown_v1 = answer_shown_v1;
+                        p.helper_agents_v1 = helper_agents_v1;
                     }
                     let (reply, bytes) = self.control_browser_board(
                         &by,
@@ -2496,6 +2503,7 @@ impl Daemon {
                         hand_answers_v2,
                         proposal_decisions_v1,
                         answer_shown_v1,
+                        helper_agents_v1,
                     );
                     if !hand_decision_v1 {
                         self.remember_legacy_hands(grant, &reply);
@@ -2504,17 +2512,24 @@ impl Daemon {
                     reply
                 }
             }
-            api::Request::TicketDetail { ticket, hand_answers_v2, proposal_decisions_v1 } => {
+            api::Request::TicketDetail {
+                ticket,
+                session,
+                hand_answers_v2,
+                proposal_decisions_v1,
+            } => {
                 let hand_answers_v2 = hand_answers_v2 || proposal_decisions_v1;
                 let legacy_page = snapshot_hands == Some(false) && !hand_answers_v2;
                 let legacy = legacy_page.then(|| self.control_grant(grant)).flatten();
                 let (reply, bytes) = self.control_ticket_detail(
                     &by,
                     &ticket,
+                    session.as_deref(),
                     hand_answers_v2,
                     proposal_decisions_v1,
                     legacy,
                     answer_shown,
+                    helper_agents || session.is_some(),
                 );
                 if legacy_page {
                     self.remember_legacy_hands(grant, &reply);
@@ -7300,11 +7315,14 @@ impl Daemon {
         text: String,
     ) -> Reply {
         let reject = |message: &str| Reply::Rejected { message: message.into() };
+        let ticket_str = ticket;
         let Some(ticket) = self.control_ticket(ticket) else {
             return reject("ticket unavailable");
         };
-        if let Some(refusal) = session.and_then(|s| self.control_helper_refusal(by, s)) {
-            return refusal;
+        if let Some(s) = session {
+            if let Err(refusal) = self.helper_target(by, ticket_str, s, HelperOp::MailPrompt) {
+                return refusal;
+            }
         }
         let id = match mail_prompt_seat(&self.board, ticket, session) {
             Ok(id) => id,
@@ -7791,12 +7809,23 @@ impl Daemon {
     }
 
     pub(super) fn control_board(&self) -> (Reply, Option<usize>) {
-        self.board_snapshot_for(true, true, SeatView::None, true, false, false, None, false)
+        self.board_snapshot_for(
+            None,
+            true,
+            true,
+            SeatView::None,
+            true,
+            false,
+            false,
+            None,
+            false,
+            false,
+        )
     }
 
     #[cfg(test)]
     pub(super) fn control_board_for(&self, by: &Principal) -> (Reply, Option<usize>) {
-        self.control_browser_board(by, true, false, false, false)
+        self.control_browser_board(by, true, false, false, false, false)
     }
 
     fn control_browser_board(
@@ -7806,6 +7835,7 @@ impl Daemon {
         hand_answers_v2: bool,
         proposal_decisions_v1: bool,
         answer_shown: bool,
+        helper_agents: bool,
     ) -> (Reply, Option<usize>) {
         let paired_or_local = matches!(by, Principal::Paired { .. } | Principal::Local);
         let seat = match by {
@@ -7819,6 +7849,7 @@ impl Daemon {
             _ => None,
         };
         self.board_snapshot_for(
+            Some(by),
             true,
             paired_or_local,
             seat,
@@ -7827,18 +7858,33 @@ impl Daemon {
             proposal_decisions_v1,
             legacy,
             answer_shown,
+            helper_agents,
         )
     }
 
     /// The board the shelf holds for paired browsers: the seat's facts on
-    /// it, each grant's own pins filled in as it is sealed (T-1620).
+    /// it, each grant's own pins filled in as it is sealed (T-1620). The
+    /// shelf is not negotiated, so it carries the offline helper allowlist
+    /// and nothing more (T-2108).
     pub(super) fn shelf_board_snapshot(&self) -> (Reply, Option<usize>) {
-        self.board_snapshot_for(false, true, SeatView::Shelf, false, false, false, None, false)
+        self.board_snapshot_for(
+            None,
+            false,
+            true,
+            SeatView::Shelf,
+            false,
+            false,
+            false,
+            None,
+            false,
+            true,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
     fn board_snapshot_for(
         &self,
+        by: Option<&Principal>,
         live: bool,
         person: bool,
         seat: SeatView,
@@ -7847,6 +7893,7 @@ impl Daemon {
         proposal_decisions_v1: bool,
         legacy: Option<&Grant>,
         answer_shown: bool,
+        helper_agents: bool,
     ) -> (Reply, Option<usize>) {
         let stamps = self.subtask_stamps(!matches!(seat, SeatView::None));
         let columns = self.board.sorted_columns();
@@ -7886,12 +7933,15 @@ impl Daemon {
                 .iter()
                 .flat_map(|c| self.board.column_tickets(&c.name))
                 .map(|t| {
-                    let mut row = self.control_ticket_row(
+                    let mut row = self.control_ticket_row_with(
+                        by,
                         t,
                         &book,
                         &order,
                         hand_answers_v2,
                         proposal_decisions_v1,
+                        live,
+                        helper_agents,
                     );
                     if let Some(stamp) = stamps.get(&t.id) {
                         row.noted.push_str(&format!("-{stamp:016x}"));
@@ -7947,6 +7997,11 @@ impl Daemon {
                     if live && answer_shown {
                         card_agents(&mut row).for_each(|agent| self.put_shown(agent));
                     }
+                    if live {
+                        for h in &mut row.helpers {
+                            h.detail_stamp = helper_detail_stamp(h);
+                        }
+                    }
                     row
                 })
                 .collect(),
@@ -7980,11 +8035,27 @@ impl Daemon {
     fn fit_board(&self, reply: &mut Reply, compact_workspaces: &HashSet<&str>) -> Option<usize> {
         let mut bytes = measure(reply)?;
         let Reply::Board { tickets, .. } = reply else { return Some(bytes) };
-        // The steps' row names first (T-1904): optional, and a page without
+        // Helpers' last words and step go first (T-2108, Rev 3 §4.7).
+        if bytes > BOARD_WORDS_BUDGET {
+            let mut trimmed = false;
+            for h in tickets.iter_mut().flat_map(|t| t.helpers.iter_mut()) {
+                let a = &mut h.agent;
+                if a.doing_row.is_some() || a.doing.is_some() || a.said.is_some() || a.live.is_some()
+                {
+                    (a.doing_row, a.doing, a.said, a.live) = (None, None, None, None);
+                    trimmed = true;
+                }
+            }
+            if trimmed {
+                bytes = measure(reply)?;
+            }
+        }
+        let Reply::Board { tickets, .. } = reply else { unreachable!() };
+        // The steps' row names next (T-1904): optional, and a page without
         // one draws what it drew before them; never the words main kept.
         if bytes > BOARD_WORDS_BUDGET {
             let mut named = false;
-            for agent in tickets.iter_mut().flat_map(card_agents) {
+            for agent in tickets.iter_mut().flat_map(|t| t.agent.iter_mut().chain(&mut t.stopped)) {
                 named |= agent.doing_row.take().is_some();
             }
             if named {
@@ -7994,7 +8065,7 @@ impl Daemon {
         let Reply::Board { tickets, .. } = reply else { unreachable!() };
         if bytes > BOARD_WORDS_BUDGET {
             let mut trimmed = false;
-            for agent in tickets.iter_mut().flat_map(card_agents) {
+            for agent in tickets.iter_mut().flat_map(|t| t.agent.iter_mut().chain(&mut t.stopped)) {
                 if agent.doing.is_some() || agent.said.is_some() || agent.live.is_some() {
                     (agent.doing, agent.said, agent.live) = (None, None, None);
                     trimmed = true;
@@ -8011,6 +8082,31 @@ impl Daemon {
                 bytes = measure(reply)?;
             }
         }
+        // Ended helpers go next, counted in `helpers_omitted` (T-2108).
+        if bytes > BOARD_MAX_BYTES {
+            let Reply::Board { tickets, .. } = reply else { unreachable!() };
+            let mut cut_ended = false;
+            for t in tickets.iter_mut().rev() {
+                if bytes <= BOARD_MAX_BYTES {
+                    break;
+                }
+                while bytes > BOARD_MAX_BYTES {
+                    let Some(pos) = t.helpers.iter().rposition(|h| h.agent.state == "exited")
+                    else {
+                        break;
+                    };
+                    let before = measure(t)?;
+                    mark_detail_omitted(t);
+                    t.helpers.remove(pos);
+                    t.helpers_omitted += 1;
+                    bytes = bytes + measure(t)? - before;
+                    cut_ended = true;
+                }
+            }
+            if cut_ended {
+                bytes = measure(reply)?;
+            }
+        }
         if bytes > BOARD_MAX_BYTES {
             bytes = trim_cards(reply, bytes, compact_hands)?;
         }
@@ -8024,9 +8120,18 @@ impl Daemon {
         }
         if bytes > BOARD_MAX_BYTES {
             bytes = trim_cards(reply, bytes, |t| {
+                let mut shortened = false;
+                for idx in 0..t.helpers.len() {
+                    if let Some(dialog) = self.short_board_plan(&t.helpers[idx].agent) {
+                        mark_helper_detail_omitted(&mut t.helpers[idx]);
+                        mark_detail_omitted(t);
+                        t.helpers[idx].agent.dialog = Some(dialog);
+                        shortened = true;
+                    }
+                }
                 let plan = t.agent.as_ref().and_then(|a| self.short_board_plan(a));
                 let stopped_plan = t.stopped.as_ref().and_then(|a| self.short_board_plan(a));
-                if plan.is_none() && stopped_plan.is_none() {
+                if !shortened && plan.is_none() && stopped_plan.is_none() {
                     return false;
                 }
                 mark_detail_omitted(t);
@@ -8049,22 +8154,64 @@ impl Daemon {
             }
             trim_permissions(t, &mut bytes)?;
         }
+        // Helper dialogs go before primary dialogs so seated helper rows keep
+        // their name, tier and state (T-2108).
         for t in tickets.iter_mut().rev() {
             if bytes <= BOARD_MAX_BYTES {
                 break;
             }
-            if !card_agents(t).any(|a| a.dialog.is_some()) {
+            if !t.helpers.iter().any(|h| h.agent.dialog.is_some()) {
                 continue;
             }
             let before = measure(t)?;
             mark_detail_omitted(t);
-            for a in card_agents(t) {
+            for h in t.helpers.iter_mut().rev() {
+                if h.agent.dialog.take().is_some() {
+                    mark_helper_detail_omitted(h);
+                    h.agent.dialog_omitted = true;
+                    h.agent.card_answers = Some(false);
+                }
+            }
+            bytes = bytes + measure(t)? - before;
+        }
+        for t in tickets.iter_mut().rev() {
+            if bytes <= BOARD_MAX_BYTES {
+                break;
+            }
+            if !t.agent.iter().chain(&t.stopped).any(|a| a.dialog.is_some()) {
+                continue;
+            }
+            let before = measure(t)?;
+            mark_detail_omitted(t);
+            for a in t.agent.iter_mut().chain(&mut t.stopped) {
                 if a.dialog.take().is_some() {
                     a.dialog_omitted = true;
                     a.card_answers = Some(false);
                 }
             }
             bytes = bytes - before + measure(t)?;
+        }
+        if bytes <= BOARD_MAX_BYTES {
+            return Some(bytes);
+        }
+        // Seated helper rows stay until every preview, ended helper, queue,
+        // permission and dialog is gone; if rows still must go, count them in
+        // `helpers_omitted` before dropping whole ticket cards (T-2108).
+        for t in tickets.iter_mut().rev() {
+            if bytes <= BOARD_MAX_BYTES {
+                break;
+            }
+            while bytes > BOARD_MAX_BYTES && !t.helpers.is_empty() {
+                let before = measure(t)?;
+                mark_detail_omitted(t);
+                t.helpers.pop();
+                t.helpers_omitted += 1;
+                let after = measure(t)?;
+                if after >= before {
+                    break;
+                }
+                bytes -= before - after;
+            }
         }
         if bytes <= BOARD_MAX_BYTES {
             return Some(bytes);
@@ -8142,14 +8289,17 @@ impl Daemon {
         (reply, bytes)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn control_ticket_detail(
         &self,
         by: &Principal,
         ticket: &str,
+        session: Option<&str>,
         hand_answers_v2: bool,
         proposal_decisions_v1: bool,
         legacy: Option<&Grant>,
         answer_shown: bool,
+        helper_agents: bool,
     ) -> (Reply, Option<usize>) {
         let rejected = |message: &str| (Reply::Rejected { message: message.into() }, None);
         let Some(t) = self.control_ticket(ticket).and_then(|id| self.board.ticket(id)) else {
@@ -8158,12 +8308,15 @@ impl Daemon {
         if authorize(by, &Action::Read, &Resource::Ticket { id: t.id }).denied() {
             return (Reply::Revoked, None);
         };
-        let mut row = self.control_ticket_row(
+        let mut row = self.control_ticket_row_with(
+            Some(by),
             t,
             &self.tier_book(),
             &self.queue_order(),
             hand_answers_v2,
             proposal_decisions_v1,
+            true,
+            helper_agents || session.is_some(),
         );
         let paired = matches!(by, Principal::Paired { .. });
         if let Some(stamp) = self.subtask_stamps(paired).get(&t.id) {
@@ -8178,8 +8331,29 @@ impl Daemon {
         if answer_shown {
             card_agents(&mut row).for_each(|agent| self.put_shown(agent));
         }
+        for h in &mut row.helpers {
+            h.detail_stamp = helper_detail_stamp(h);
+        }
         // Of what the browser receives (T-1669, Carbon R4), as the board's.
         row.detail_stamp = ticket_detail_stamp(&row);
+        if let Some(target) = session {
+            let matches_primary = row.agent.as_ref().is_some_and(|a| a.session == target)
+                || row.stopped.as_ref().is_some_and(|a| a.session == target);
+            let matches_helper = row.helpers.iter().any(|h| h.agent.session == target);
+            if !matches_primary && !matches_helper {
+                return rejected("session is no longer available");
+            }
+            // Scope the reply to `target` alone so multiple large plans on one
+            // ticket return as separate bounded replies instead of one refusal.
+            if !matches_primary {
+                row.agent = None;
+                row.stopped = None;
+                row.queued = None;
+                row.queue = None;
+                row.waiting.clear();
+            }
+            row.helpers.retain(|h| h.agent.session == target);
+        }
         for agent in card_agents(&mut row) {
             if agent
                 .permission
@@ -8210,9 +8384,38 @@ impl Daemon {
                 bytes = measure(&reply);
             }
         }
+        // Unscoped detail on a crowded multi-agent ticket sheds helper dialogs
+        // rather than exceeding 68 KiB; scoped `TicketDetail { session }` reads
+        // each helper's whole dialog individually.
+        if session.is_none() && bytes.is_some_and(|n| n > BOARD_MAX_BYTES) {
+            let count = match &reply {
+                Reply::TicketDetail { ticket } => ticket.helpers.len(),
+                _ => 0,
+            };
+            for idx in (0..count).rev() {
+                if bytes.is_some_and(|n| n <= BOARD_MAX_BYTES) {
+                    break;
+                }
+                let had_dialog = {
+                    let Reply::TicketDetail { ticket } = &mut reply else { unreachable!() };
+                    let h = &mut ticket.helpers[idx];
+                    let took = h.agent.dialog.take().is_some();
+                    if took {
+                        mark_helper_detail_omitted(h);
+                        h.agent.dialog_omitted = true;
+                        h.agent.card_answers = Some(false);
+                    }
+                    took
+                };
+                if had_dialog {
+                    bytes = measure(&reply);
+                }
+            }
+        }
         (reply, bytes)
     }
 
+    #[allow(dead_code)]
     fn control_ticket_row(
         &self,
         t: &Ticket,
@@ -8221,25 +8424,72 @@ impl Daemon {
         hand_answers_v2: bool,
         proposal_decisions_v1: bool,
     ) -> api::Ticket {
+        self.control_ticket_row_with(
+            None,
+            t,
+            book,
+            order,
+            hand_answers_v2,
+            proposal_decisions_v1,
+            true,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn control_ticket_row_with(
+        &self,
+        by: Option<&Principal>,
+        t: &Ticket,
+        book: &mesimon_core::tier::Book<'_>,
+        order: &[usize],
+        hand_answers_v2: bool,
+        proposal_decisions_v1: bool,
+        live: bool,
+        helper_agents: bool,
+    ) -> api::Ticket {
         let mut row = self.control_card(t, book);
         row.person_hands =
             self.control_hand_summaries_with(t, hand_answers_v2, proposal_decisions_v1);
         if !row.person_hands.is_empty() {
             row.hand_board = self.control.stored.as_ref().map(|s| s.board.to_hex());
         }
-        // The queued row is the person's own words, or words held for their
-        // send (T-1872): what a Send now or Take back acts on. Anyone else's
-        // that go by themselves are named in `waiting`, never drawn as the
-        // person's, so an older page sees no words of theirs at all.
-        let head = self.actionable_head(SeatKey::primary(t.id)).map(|i| &self.queued[i]);
-        // Only the person's own words are drawn: an older page then shows
-        // theirs, or nothing when only someone else's wait.
-        row.queued = head.filter(|q| q.persons()).map(|q| q.text.clone());
-        row.queue = head.map(|q| self.control_queue(q, order));
-        row.waiting = self
+        (row.queued, row.queue, row.waiting) =
+            self.control_seat_queue(SeatKey::primary(t.id), order);
+        let agent = |s| self.control_agent(t, s, self.control_words(s));
+        row.agent = self.board.live_agent(t.id).map(agent);
+        // An older page sees an empty seat while a newer one offers Resume.
+        row.stopped = self.board.dead_agent(t.id).map(agent);
+        if helper_agents {
+            row.helpers = self
+                .helpers_standing(t.id)
+                .map(|s| {
+                    if live {
+                        self.control_helper(by, t, s, book, order)
+                    } else {
+                        self.shelf_helper(s, book)
+                    }
+                })
+                .collect();
+        }
+        row.shell = projected_shell(&self.board, &self.terminals, &self.foregrounds, t.id);
+        row
+    }
+
+    /// The queued row for one seat (T-1872, T-2108): the person's own words, or
+    /// words held for their send, and anyone else's that go by themselves.
+    fn control_seat_queue(
+        &self,
+        seat: SeatKey,
+        order: &[usize],
+    ) -> (Option<String>, Option<api::Queue>, Vec<api::Waiting>) {
+        let head = self.actionable_head(seat).map(|i| &self.queued[i]);
+        let queued = head.filter(|q| q.persons()).map(|q| q.text.clone());
+        let queue = head.map(|q| self.control_queue(q, order));
+        let waiting = self
             .queued
             .iter()
-            .filter(|q| q.key() == SeatKey::primary(t.id) && !q.persons())
+            .filter(|q| q.key() == seat && !q.persons())
             .filter(|q| head.is_none_or(|h| h.queued_order != q.queued_order))
             .filter_map(|q| match (&q.from_board, q.by) {
                 (Some(fb), _) => Some(api::Waiting {
@@ -8254,12 +8504,131 @@ impl Daemon {
                 (None, None) => None,
             })
             .collect();
-        let agent = |s| self.control_agent(t, s, self.control_words(s));
-        row.agent = self.board.live_agent(t.id).map(agent);
-        // An older page sees an empty seat while a newer one offers Resume.
-        row.stopped = self.board.dead_agent(t.id).map(agent);
-        row.shell = projected_shell(&self.board, &self.terminals, &self.foregrounds, t.id);
-        row
+        (queued, queue, waiting)
+    }
+
+    fn helper_tier_name(s: &SessionRecord, book: &mesimon_core::tier::Book<'_>) -> String {
+        let id = s.tier_id();
+        let name = book.get(id).map_or_else(|| id.to_string(), |t| t.name);
+        mesimon_core::text::scrub_text(&name)
+    }
+
+    fn helper_blocked(
+        &self,
+        by: Option<&Principal>,
+        t: &Ticket,
+        s: &SessionRecord,
+    ) -> Option<String> {
+        if let Some(reason) = self.team_viewer_refusal() {
+            return Some(mesimon_core::text::scrub_text(&reason));
+        }
+        if self.team_content_only() {
+            return Some("this joined board has no repository on this computer".into());
+        }
+        if let Some(by) = by {
+            if let Decision::Deny { reason } =
+                mesimon_core::authorize::authorize_execution(by, t.effective_execution_policy())
+            {
+                return Some(mesimon_core::text::scrub_text(&reason));
+            }
+        }
+        if s.observe_only() {
+            return Some("this helper is not one mesimon started".into());
+        }
+        None
+    }
+
+    /// One standing helper on a live `helper_agents_v1` connection (T-2108).
+    fn control_helper(
+        &self,
+        by: Option<&Principal>,
+        t: &Ticket,
+        s: &SessionRecord,
+        book: &mesimon_core::tier::Book<'_>,
+        order: &[usize],
+    ) -> api::HelperAgent {
+        let mut agent = self.control_agent(t, s, self.control_words(s));
+        agent.tier = Some(Self::helper_tier_name(s, book));
+        // Slice 4 is read-only for helpers: writes open under `helper_writes_v1`
+        // and card answers under `helper_answers_v1`.
+        agent.promptable = false;
+        if agent.dialog.is_some() {
+            agent.card_answers = Some(false);
+        }
+        let (queued, queue, waiting) = self.control_seat_queue(s.seat_key(), order);
+        api::HelperAgent {
+            name: mesimon_core::text::scrub_text(s.role.as_deref().unwrap_or_default()),
+            crown_started: self.board.crown_owns_session(s),
+            blocked: self.helper_blocked(by, t, s),
+            queued,
+            queue,
+            waiting,
+            detail_omitted: false,
+            detail_stamp: None,
+            agent,
+        }
+    }
+
+    /// Offline shelf helper projection (T-2108, Rev 3 §4.6): allowlist only
+    /// (`name`, `tier`, `crown_started`, `session`, `provider`, `state`,
+    /// `since`, `exit`). No words, dialogs, permissions, hands or queue.
+    fn shelf_helper(
+        &self,
+        s: &SessionRecord,
+        book: &mesimon_core::tier::Book<'_>,
+    ) -> api::HelperAgent {
+        api::HelperAgent {
+            name: mesimon_core::text::scrub_text(s.role.as_deref().unwrap_or_default()),
+            crown_started: self.board.crown_owns_session(s),
+            blocked: None,
+            queued: None,
+            queue: None,
+            waiting: Vec::new(),
+            detail_omitted: false,
+            detail_stamp: None,
+            agent: api::Agent {
+                permission: None,
+                permission_omitted: false,
+                permission_refusal: None,
+                dialog: None,
+                dialog_omitted: false,
+                pane_review: false,
+                trust: None,
+                startup_notice: None,
+                session: s.id.to_string(),
+                provider: match s.kind {
+                    SessionKind::Codex => "codex",
+                    SessionKind::Agy => "agy",
+                    SessionKind::Claude | SessionKind::Bash => "claude",
+                }
+                .into(),
+                state: match s.state {
+                    _ if s.codex_stopping => "stopping",
+                    SessionState::Spawning => "starting",
+                    SessionState::Running => "working",
+                    SessionState::RequiresAction { .. } => "needs attention",
+                    SessionState::Idle { .. } => "idle",
+                    SessionState::Sleeping => "sleeping",
+                    SessionState::Exited { .. } => "exited",
+                    SessionState::Failed { .. } => "failed",
+                    SessionState::Throttled => "rate limited",
+                    SessionState::Unknown { .. } => "unknown",
+                }
+                .into(),
+                promptable: false,
+                since: s.state_changed_at,
+                doing: None,
+                doing_row: None,
+                said: None,
+                live: None,
+                tier: Some(Self::helper_tier_name(s, book)),
+                exit: agent_exit(s).filter(|_| !s.codex_stopping),
+                card_answers: None,
+                text_left: false,
+                hand: None,
+                hands: Vec::new(),
+            },
+        }
     }
 
     /// A ticket as a phone's card reads it, without its agent or its queued
@@ -8304,6 +8673,8 @@ impl Daemon {
             workspace: self.control_workspace_of(t),
             agent: None,
             stopped: None,
+            helpers: Vec::new(),
+            helpers_omitted: 0,
             shell: None,
             hand: t.hand_reason().map(|reason| api::CardHand {
                 reason: mesimon_core::text::scrub_text(reason),
@@ -8741,8 +9112,8 @@ impl Daemon {
             by: q.by.and_then(|c| self.board.ticket(c)).map(|c| c.short_key.clone()),
             sends: q.sends,
             held: q.held.map(str::to_string),
-            waits: self.ask_waits_on(SeatKey::primary(q.ticket), order),
-            asking: self.ask_asking(SeatKey::primary(q.ticket), order),
+            waits: self.ask_waits_on(q.key(), order),
+            asking: self.ask_asking(q.key(), order),
             board: q.from_board.as_ref().map(|f| f.name.clone()),
             assistant: q.from_board.as_ref().is_some_and(|f| f.assistant.is_some()),
             entry: Some(q.queued_order),
@@ -8827,23 +9198,70 @@ impl Daemon {
         let reply = preview.reply_with_said(s.said.as_ref())?;
         api::reply_line(&mesimon_core::attachment::strip(&reply))
     }
-    /// A phone reads and speaks to a ticket's primary agent alone (T-2033): a
-    /// request naming a helper's session is refused in the helper's name, and
-    /// never answered with the primary in its place. A helper's raised hand is
-    /// the Inbox's, answered there as any other.
-    fn control_helper_refusal(&self, by: &Principal, session: &str) -> Option<Reply> {
-        let id = uuid::Uuid::parse_str(session).ok()?;
-        let role = self.board.session(id)?.role.as_deref()?;
+    /// Exhaustive gate for every Remote Control operation naming a helper's
+    /// session (`helper_agents_v1`, T-2108, Rev 3 §4.5): `control_target` stays
+    /// primary-only, and any road not explicitly opened here stays closed.
+    /// Returns `Ok(None)` when `session` is not a helper on this board,
+    /// `Ok(Some(id))` when the helper operation is admitted, and `Err(reply)`
+    /// when refused or unauthorized.
+    fn helper_target(
+        &self,
+        by: &Principal,
+        ticket: &str,
+        session: &str,
+        op: HelperOp,
+    ) -> Result<Option<uuid::Uuid>, Reply> {
+        let Ok(id) = uuid::Uuid::parse_str(session) else {
+            return Ok(None);
+        };
+        let Some(rec) = self.board.session(id) else {
+            return Ok(None);
+        };
+        let Some(role) = rec.role.as_deref() else {
+            return Ok(None);
+        };
         if authorize(by, &Action::Read, &Resource::Session { id }).denied() {
-            return Some(Reply::Revoked);
+            return Err(Reply::Revoked);
         }
-        Some(Reply::Rejected {
-            message: format!(
-                "{} is a helper on this ticket: it is read and prompted at your terminal, and \
-                 its raised hands are in the Inbox",
-                mesimon_core::text::scrub_text(role)
+        let Ok(tid) = ulid::Ulid::from_string(ticket) else {
+            return Err(Reply::Rejected { message: "ticket unavailable".into() });
+        };
+        if rec.ticket != tid || !rec.kind.is_agent() {
+            return Err(Reply::Rejected { message: "session is no longer available".into() });
+        }
+        let name = mesimon_core::text::scrub_text(role);
+        let refuse = |why: &str| {
+            Err(Reply::Rejected {
+                message: format!("{name} is a helper on this ticket: {why}"),
+            })
+        };
+        match op {
+            HelperOp::Transcript => Ok(Some(id)),
+            HelperOp::TicketDetail => {
+                if self.helpers_standing(tid).any(|s| s.id == id) {
+                    Ok(Some(id))
+                } else {
+                    Err(Reply::Rejected { message: "session is no longer available".into() })
+                }
+            }
+            HelperOp::Preview => refuse("its terminal screen is only on your terminal"),
+            HelperOp::Keys => refuse("terminal keys and Stop are only on your terminal"),
+            HelperOp::Park => refuse("park or end it at your terminal"),
+            HelperOp::Prompt { has_tier: true } => refuse("change its tier at your terminal"),
+            HelperOp::Trust => refuse("answer folder trust at your terminal"),
+            HelperOp::SignIn => refuse("sign in at your terminal"),
+            HelperOp::Prompt { has_tier: false }
+            | HelperOp::SendNow
+            | HelperOp::TakeBack
+            | HelperOp::MailPrompt
+            | HelperOp::Wake
+            | HelperOp::Dialog
+            | HelperOp::Permission
+            | HelperOp::Foreground => refuse(
+                "it is prompted and answered at your terminal, and its raised hands are in the \
+                 Inbox",
             ),
-        })
+        }
     }
     fn control_target(&self, ticket: &str, session: &str) -> Option<uuid::Uuid> {
         let ticket = ulid::Ulid::from_string(ticket).ok()?;
@@ -11097,10 +11515,13 @@ impl Daemon {
             }
             t.agent = None;
             t.stopped = None;
+            t.helpers.clear();
+            t.helpers_omitted = 0;
             t.workspace = None;
             t.shell = None;
             t.queued = None;
             t.queue = None;
+            t.waiting.clear();
         }
         t.holder_device = Some(device);
         t.holder_since_ms = Some(since);
@@ -11524,19 +11945,68 @@ fn seat_refusal(board: &Board, ticket: ulid::Ulid) -> Option<&'static str> {
     }
 }
 
-/// The session a request reads or acts on, where it names one.
-fn request_session(request: &api::Request) -> Option<&str> {
+/// Every Remote Control operation that can target a session, matched
+/// exhaustively by `Daemon::helper_target` (T-2108, Rev 3 §4.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HelperOp {
+    Transcript,
+    TicketDetail,
+    #[allow(dead_code)]
+    Foreground,
+    Prompt { has_tier: bool },
+    SendNow,
+    TakeBack,
+    MailPrompt,
+    Wake,
+    Dialog,
+    Permission,
+    Preview,
+    Keys,
+    Park,
+    Trust,
+    SignIn,
+}
+
+fn request_helper_op<'a>(
+    request: &'a api::Request,
+    board: &Board,
+) -> Option<(&'a str, &'a str, HelperOp)> {
     match request {
-        api::Request::Dialog { session, .. }
-        | api::Request::Permission { session, .. }
-        | api::Request::Preview { session, .. }
-        | api::Request::Transcript { session, .. }
-        | api::Request::Prompt { session, .. }
-        | api::Request::SendNow { session, .. }
-        | api::Request::TakeBack { session, .. }
-        | api::Request::Park { session, .. }
-        | api::Request::Keys { session, .. }
-        | api::Request::Resume { session, .. } => Some(session),
+        api::Request::Transcript { ticket, session, .. } => {
+            Some((ticket, session, HelperOp::Transcript))
+        }
+        api::Request::TicketDetail { ticket, session: Some(session), .. } => {
+            Some((ticket, session, HelperOp::TicketDetail))
+        }
+        api::Request::Preview { ticket, session } => Some((ticket, session, HelperOp::Preview)),
+        api::Request::Keys { ticket, session, .. } => Some((ticket, session, HelperOp::Keys)),
+        api::Request::Park { ticket, session } => Some((ticket, session, HelperOp::Park)),
+        api::Request::Prompt { ticket, session, tier, .. } => {
+            Some((ticket, session, HelperOp::Prompt { has_tier: tier.is_some() }))
+        }
+        api::Request::SendNow { ticket, session, .. } => Some((ticket, session, HelperOp::SendNow)),
+        api::Request::TakeBack { ticket, session, .. } => {
+            Some((ticket, session, HelperOp::TakeBack))
+        }
+        api::Request::Resume { ticket, session, tier, .. } => Some((
+            ticket,
+            session,
+            if tier.is_some() { HelperOp::Prompt { has_tier: true } } else { HelperOp::Wake },
+        )),
+        api::Request::Dialog { ticket, session, .. } => {
+            let rec = uuid::Uuid::parse_str(session).ok().and_then(|id| board.session(id));
+            let op = if rec.is_some_and(SessionRecord::on_trust_dialog) {
+                HelperOp::Trust
+            } else if rec.is_some_and(SessionRecord::on_agy_sign_in) {
+                HelperOp::SignIn
+            } else {
+                HelperOp::Dialog
+            };
+            Some((ticket, session, op))
+        }
+        api::Request::Permission { ticket, session, .. } => {
+            Some((ticket, session, HelperOp::Permission))
+        }
         _ => None,
     }
 }
@@ -13984,7 +14454,11 @@ const PHONE_PLAN_CROWDED_BYTES: usize = 2 * 1024;
 const OMITTED_ROOM: usize = r#","omitted":4294967295"#.len();
 
 fn card_agents(ticket: &mut api::Ticket) -> impl Iterator<Item = &mut api::Agent> {
-    ticket.agent.iter_mut().chain(&mut ticket.stopped)
+    ticket
+        .agent
+        .iter_mut()
+        .chain(&mut ticket.stopped)
+        .chain(ticket.helpers.iter_mut().map(|h| &mut h.agent))
 }
 
 fn trim_cards(
@@ -14005,19 +14479,48 @@ fn trim_cards(
     }
 }
 
+struct FnvHash(u64);
+impl std::io::Write for FnvHash {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 = mesimon_core::text::fnv1a_step(self.0, buf.iter().copied());
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn helper_detail_stamp(h: &api::HelperAgent) -> Option<String> {
+    let a = &h.agent;
+    let mut hash = FnvHash(mesimon_core::text::FNV1A_INIT);
+    serde_json::to_writer(
+        &mut hash,
+        &(
+            &a.session,
+            &a.state,
+            a.since,
+            &h.queued,
+            &a.dialog,
+            a.card_answers,
+            &a.permission,
+            &a.permission_refusal,
+            &a.hands,
+        ),
+    )
+    .ok()?;
+    Some(format!("{:016x}", hash.0))
+}
+
+fn mark_helper_detail_omitted(h: &mut api::HelperAgent) {
+    if h.detail_stamp.is_none() {
+        h.detail_stamp = helper_detail_stamp(h);
+    }
+    h.detail_omitted = true;
+}
+
 /// Hash the details that can be loaded separately, without live words or
 /// metadata that stays on the card. The detail reply carries the same stamp.
 fn ticket_detail_stamp(ticket: &api::Ticket) -> Option<String> {
-    struct Hash(u64);
-    impl std::io::Write for Hash {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0 = mesimon_core::text::fnv1a_step(self.0, buf.iter().copied());
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
     let agents: Vec<_> = ticket
         .agent
         .iter()
@@ -14035,12 +14538,45 @@ fn ticket_detail_stamp(ticket: &api::Ticket) -> Option<String> {
             )
         })
         .collect();
-    let mut hash = Hash(mesimon_core::text::FNV1A_INIT);
-    serde_json::to_writer(
-        &mut hash,
-        &(&ticket.column, &ticket.workspace, &ticket.queued, &ticket.person_hands, agents),
-    )
-    .ok()?;
+    let mut hash = FnvHash(mesimon_core::text::FNV1A_INIT);
+    if ticket.helpers.is_empty() && ticket.helpers_omitted == 0 {
+        serde_json::to_writer(
+            &mut hash,
+            &(&ticket.column, &ticket.workspace, &ticket.queued, &ticket.person_hands, agents),
+        )
+        .ok()?;
+    } else {
+        let helpers: Vec<_> = ticket
+            .helpers
+            .iter()
+            .map(|h| {
+                (
+                    &h.agent.session,
+                    &h.agent.state,
+                    h.agent.since,
+                    &h.queued,
+                    &h.agent.dialog,
+                    h.agent.card_answers,
+                    &h.agent.permission,
+                    &h.agent.permission_refusal,
+                    &h.agent.hands,
+                )
+            })
+            .collect();
+        serde_json::to_writer(
+            &mut hash,
+            &(
+                &ticket.column,
+                &ticket.workspace,
+                &ticket.queued,
+                &ticket.person_hands,
+                agents,
+                helpers,
+                ticket.helpers_omitted,
+            ),
+        )
+        .ok()?;
+    }
     Some(format!("{:016x}", hash.0))
 }
 
@@ -14071,6 +14607,11 @@ fn compact_hands(ticket: &mut api::Ticket) -> bool {
             }
         }
         changed = true;
+    }
+    for h in &mut ticket.helpers {
+        if h.agent.hands.iter().any(|r| r.closed_by.is_some()) {
+            mark_helper_detail_omitted(h);
+        }
     }
     if card_agents(ticket).any(|a| a.hands.iter().any(|h| h.closed_by.is_some())) {
         mark_detail_omitted(ticket);
@@ -14113,14 +14654,23 @@ fn compact_workspace(ticket: &mut api::Ticket) -> bool {
 }
 
 fn compact_queue(ticket: &mut api::Ticket) -> bool {
+    let mut changed = false;
+    for i in 0..ticket.helpers.len() {
+        if ticket.helpers[i].queued.is_some() {
+            mark_helper_detail_omitted(&mut ticket.helpers[i]);
+            mark_detail_omitted(ticket);
+            ticket.helpers[i].queued = None;
+            changed = true;
+        }
+    }
     if ticket.queued.as_ref().is_some_and(|text| text.len() > BOARD_QUEUED_BYTES) {
         // An older page uses these words to recover an uncertain send.
         // An incomplete copy would become a different prompt on retry.
         mark_detail_omitted(ticket);
         ticket.queued = None;
-        return true;
+        changed = true;
     }
-    false
+    changed
 }
 
 fn omit_permission(agent: &mut api::Agent) {
@@ -14134,6 +14684,24 @@ fn omit_permission(agent: &mut api::Agent) {
 /// Approval requires the whole input. Drop it only when the replacement
 /// markers cost less than the original on the wire.
 fn trim_permissions(ticket: &mut api::Ticket, bytes: &mut usize) -> Option<()> {
+    for idx in (0..ticket.helpers.len()).rev() {
+        if *bytes <= BOARD_MAX_BYTES {
+            break;
+        }
+        if ticket.helpers[idx].agent.permission.is_none() {
+            continue;
+        }
+        let before = measure(ticket)?;
+        let mut compacted = ticket.clone();
+        mark_helper_detail_omitted(&mut compacted.helpers[idx]);
+        mark_detail_omitted(&mut compacted);
+        omit_permission(&mut compacted.helpers[idx].agent);
+        let after = measure(&compacted)?;
+        if after < before {
+            *ticket = compacted;
+            *bytes -= before - after;
+        }
+    }
     for stopped in [false, true] {
         if *bytes <= BOARD_MAX_BYTES {
             break;
@@ -15224,6 +15792,8 @@ mod tests {
                 title: "a long plan".into(),
                 column: "IN PROGRESS".into(),
                 stopped: None,
+                helpers: Vec::new(),
+                helpers_omitted: 0,
                 agent: Some(api::Agent {
                     permission: None,
                     permission_omitted: false,
@@ -18314,7 +18884,7 @@ mod board_fit_tests {
         assert!(agent.hand.is_none());
         assert_eq!(agent.hands.iter().map(|h| h.id.as_str()).collect::<Vec<_>>(), ["open"]);
         let (Reply::TicketDetail { ticket }, _) =
-            d.control_ticket_detail(&Principal::Local, &t.id, false, false, None, false)
+            d.control_ticket_detail(&Principal::Local, &t.id, None, false, false, None, false, false)
         else {
             panic!("the open ticket's details")
         };
@@ -18441,7 +19011,7 @@ mod board_fit_tests {
         );
         offer_permission(&mut d, serde_json::json!({"command": "a".repeat(BOARD_MAX_BYTES)}));
         let (reply, bytes) =
-            d.control_ticket_detail(&Principal::Local, &id.to_string(), false, false, None, false);
+            d.control_ticket_detail(&Principal::Local, &id.to_string(), None, false, false, None, false, false);
         assert_eq!(bytes, measure(&reply));
         assert!(bytes.unwrap() <= BOARD_MAX_BYTES);
         let Reply::TicketDetail { ticket } = reply else { panic!("detail should fit") };
@@ -18535,7 +19105,7 @@ mod board_fit_tests {
         assert!(cut > 0);
         let dropped = tickets.iter().find(|t| t.agent.as_ref().unwrap().dialog_omitted).unwrap();
         let (Reply::TicketDetail { ticket }, bytes) =
-            d.control_ticket_detail(&Principal::Local, &dropped.id, false, false, None, false)
+            d.control_ticket_detail(&Principal::Local, &dropped.id, None, false, false, None, false, false)
         else {
             panic!("the open ticket's details");
         };
@@ -18576,9 +19146,11 @@ mod board_fit_tests {
         let (Reply::TicketDetail { ticket }, _) = d.control_ticket_detail(
             &Principal::Local,
             &board_of(&reply).0[0].id,
+            None,
             false,
             false,
             None,
+            false,
             false,
         ) else {
             panic!("the open ticket's details");
@@ -18699,7 +19271,7 @@ mod board_fit_tests {
         assert!(finished.detail_omitted);
         assert!(finished.workspace.as_ref().unwrap().branch.is_empty());
         let (Reply::TicketDetail { ticket }, _) =
-            d.control_ticket_detail(&Principal::Local, &finished.id, false, false, None, false)
+            d.control_ticket_detail(&Principal::Local, &finished.id, None, false, false, None, false, false)
         else {
             panic!("the open ticket's details")
         };
@@ -21830,6 +22402,7 @@ mod t1527_remote_awake_tests {
                 channel,
                 hand_decision_v1: Some(true),
                 answer_shown_v1: false,
+                helper_agents_v1: false,
                 push_visible: false,
                 foreground: None,
                 foreground_seen: None,
@@ -21947,6 +22520,7 @@ mod t1527_remote_awake_tests {
                 channel: ch2,
                 hand_decision_v1: Some(true),
                 answer_shown_v1: false,
+                helper_agents_v1: false,
                 push_visible: false,
                 foreground: None,
                 foreground_seen: None,
@@ -22191,6 +22765,7 @@ mod seat_control_tests {
                 channel,
                 hand_decision_v1: Some(true),
                 answer_shown_v1: false,
+                helper_agents_v1: false,
                 push_visible: false,
                 foreground: None,
                 foreground_seen: None,
@@ -25646,7 +26221,7 @@ exit 1
         ));
         assert!(b.d.board.ticket(ticket).unwrap().open_hands[0].responses.is_empty());
         let (Reply::TicketDetail { ticket: detail }, _) =
-            b.d.control_ticket_detail(&paired, &ticket.to_string(), false, false, None, false)
+            b.d.control_ticket_detail(&paired, &ticket.to_string(), None, false, false, None, false, false)
         else {
             panic!("detail")
         };

@@ -182,6 +182,12 @@ export class Connection {
       const { shown: _shown, ...legacy } = body;
       body = legacy;
     }
+    const helpers = this.features?.includes("helper_agents_v1");
+    if (helpers && body.op === "snapshot") body = { ...body, helper_agents_v1: true };
+    if (!helpers && body.op === "ticket_detail" && "session" in body) {
+      const { session: _session, ...legacy } = body;
+      body = legacy;
+    }
     if (p1 && ["snapshot", "ticket_detail", "hand_detail"].includes(body.op))
       body = { ...body, proposal_decisions_v1: true };
     const id = this.next++;

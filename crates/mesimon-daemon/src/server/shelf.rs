@@ -856,4 +856,114 @@ mod tests {
         let c4 = choose(d.control.shelf.held.get(&grant_id), &build4.items, now);
         assert!(c4.emptied, "uncrowning note-less ticket empties its shelf notes slot");
     }
+
+    #[test]
+    fn shelf_projects_helper_metadata_allowlist_and_keeps_10_transcript_slots_for_primaries() {
+        use mesimon_core::board::ExitReason;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _, _rx) = super::super::queued_person_push_tests::daemon(dir.path());
+        let grant_id = BoardId::random();
+        let host = mesimon_team::crypto::DeviceKeys::generate();
+        let phone = mesimon_team::crypto::DeviceKeys::generate();
+        d.control.stored = Some(
+            serde_json::from_value(serde_json::json!({
+                "schema": 1,
+                "board": BoardId::random(),
+                "host": host.id(),
+                "grants": [{
+                    "id": grant_id,
+                    "device": phone.id(),
+                    "public": phone.public(),
+                    "name": "Phone",
+                }],
+            }))
+            .unwrap(),
+        );
+
+        let now = mesimon_core::clock::now_ms();
+        let template = d.board.sessions[0].clone();
+        d.board.sessions.clear();
+        d.board.tickets.clear();
+
+        // Create 11 primary working tickets with transcripts + 3 busy helpers on ticket 1.
+        for i in 1..=11u128 {
+            let tid = ulid::Ulid(i);
+            d.board.tickets.push(super::super::queued_person_push_tests::worker_ticket(
+                tid,
+                "IN PROGRESS",
+                &format!("a{i:02}"),
+            ));
+            let tpath = dir.path().join(format!("primary-{i}.jsonl"));
+            std::fs::write(&tpath, "{\"type\":\"user\",\"message\":{\"content\":\"hi\"}}\n")
+                .unwrap();
+            let mut primary = template.clone();
+            primary.id = uuid::Uuid::from_u128(0x1000 + i);
+            primary.ticket = tid;
+            primary.role = None;
+            primary.state = SessionState::Running;
+            primary.state_changed_at = Some(now - i as u64 * 1000);
+            primary.transcript_path = Some(tpath.to_string_lossy().into_owned());
+            d.board.sessions.push(primary);
+        }
+
+        let crown_tid = ulid::Ulid(1);
+        d.board.crown = Some(crown_tid);
+        for j in 1..=2u128 {
+            let hpath = dir.path().join(format!("helper-{j}.jsonl"));
+            std::fs::write(&hpath, "{\"type\":\"user\",\"message\":{\"content\":\"helper\"}}\n")
+                .unwrap();
+            let mut helper = template.clone();
+            helper.id = uuid::Uuid::from_u128(0x9000 + j);
+            helper.ticket = ulid::Ulid(1);
+            helper.role = Some(format!("reviewer-{j}"));
+            helper.tier = format!("tier-{j}");
+            helper.started_by = (j == 1).then_some(crown_tid);
+            helper.state = if j == 1 {
+                SessionState::Running
+            } else {
+                SessionState::Exited { reason: ExitReason::Crashed }
+            };
+            helper.state_changed_at = Some(now);
+            helper.transcript_path = Some(hpath.to_string_lossy().into_owned());
+            helper.said = Some(mesimon_core::board::Said { at_ms: now, text: "live words".into() });
+            d.control_offer_trust(helper.id, Some("/secret/folder".into()));
+            d.board.sessions.push(helper);
+        }
+
+        let (build, reads) = d.shelf_plan().expect("shelf plan");
+        assert_eq!(reads.len(), TRANSCRIPTS, "10 transcript slots stay reserved for primaries");
+        assert!(
+            reads.iter().all(|r| !r.session.starts_with("00000000-0000-0000-0000-00000000900")),
+            "no helper transcript occupies a shelf slot"
+        );
+
+        let board_item = build.items.iter().find(|i| i.name == "board").unwrap();
+        let Some(Shelved::Board { board }) = &board_item.body else { panic!("board body") };
+        let val = serde_json::to_value(board).unwrap();
+        let helpers = val["tickets"][0]["helpers"].as_array().expect("shelved helpers");
+        assert_eq!(helpers.len(), 2);
+        for h in helpers {
+            let obj = h.as_object().unwrap();
+            for key in obj.keys() {
+                assert!(
+                    [
+                        "name",
+                        "tier",
+                        "crown_started",
+                        "session",
+                        "provider",
+                        "state",
+                        "since",
+                        "exit",
+                        "promptable",
+                    ]
+                    .contains(&key.as_str()),
+                    "unexpected non-allowlisted field on shelf helper: {key} in {h}"
+                );
+            }
+        }
+        assert_eq!(helpers[0]["crown_started"], true);
+        assert_eq!(helpers[1]["exit"]["reason"], "crashed");
+    }
 }

@@ -72551,3 +72551,45 @@ The cold QR-link regression holds browser-module initialization, presses Connect
 and checks for one paired connection, with the entered device name. The public
 page check requests identity encoding and accepts only Vary: Accept-Encoding
 as an additional header. Relay half: see mesimon-relay (T-2121).
+
+## See and read helpers in Remote Control (T-2108, T-2104 slice 4, 2026-12-26)
+
+`Ready` offers `helper_agents_v1`, and only a `Snapshot` that asks for it
+receives `Ticket.helpers`, `Ticket.helpers_omitted` and scoped
+`TicketDetail { session }`. Single-agent board and detail replies keep the
+same wire bytes either way. `Daemon::helper_target` matches every
+session-targeted operation exhaustively while leaving `control_target`
+primary-only: `Transcript` and standing `TicketDetail` open here, and
+`Preview`, `Keys`, `Park`, tier changes, folder trust, sign-in and Slice 5–7
+writes and answers are refused in the helper's name.
+
+Five 16 KiB plans on one ticket fit `BOARD_MAX_BYTES` (68 KiB) because
+`fit_board` cuts helpers' words and steps first, then ended helpers into
+`helpers_omitted`, hands/workspaces/queues, plan heads, permissions, and
+helper dialogs before primary dialogs, dropping seated helper rows only
+before whole cards. Opening each agent requests `TicketDetail { ticket,
+session }`, returning five bounded answers under 68 KiB instead of one
+oversized unscoped detail. The offline shelf and `BoardState.snapshot()`
+keep an allowlist of helper metadata (`name`, `tier`, `crown_started`,
+`session`, `provider`, `state`, `since`, `exit`), leaving all ten shelved
+transcript slots to primary agents. `project_holder` and `cluster.js`
+(`SEAT`, `seated`, `seatFrom`, `claimOrder`, `ownSeats`, `seen`, `shows`,
+`seatedElsewhere`, `sessionOn`) carry and strip helper seats across
+computers, helper-only tickets included.
+
+On the phone, multi-agent tickets draw `#agent-switcher` under the tabs
+(main first, seated helpers with tier and crown mark, ended or gone with `x`
+rather than `||`), hiding `Terminal` while a helper is chosen and leaving
+single-agent tickets unchanged. No bar ever sits between `.agent-row` and
+`.composer`: the mascot carries the state (`Last seen <state>` at
+translucent opacity when away, `X` eyes with `Crashed` and kept draft words
+on a crash, normal eyes with `Ended` when closed by a person), and
+user-facing copy names `your computer` or `terminal`, never `Mac`.
+
+**Refuted.** *Adding a new browser module for helper state*: an older active
+service worker renews from its own `PAGE` list and `ci/remote-page/files.txt`
+locks the published asset set, so helper projection and selection live in
+the existing modules. *Leaving `outputView` on `"raw"` across a helper
+visit*: `Terminal` hides on the helper and draws Chat, so returning to the
+main agent unexpectedly reopened raw pane keys instead of Chat; selecting a
+helper resets `"raw"` to `"chat"`.

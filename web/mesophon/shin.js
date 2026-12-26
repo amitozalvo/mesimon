@@ -13,6 +13,7 @@ const sprites = {
     eyes: "M3 5h1v1h-1zM9 5h1v1h-1zM2 6h2v1h-2zM8 6h2v1h-2z",
     glint: "M2 5h1v1h-1zM8 5h1v1h-1z",
     closed: "M2 6h2v1h-2zM8 6h2v1h-2z",
+    x: "M1.5 4.5h0.5v0.5h-0.5zM3.5 4.5h0.5v0.5h-0.5zM2 5h0.5v0.5h-0.5zM3 5h0.5v0.5h-0.5zM2.5 5.5h0.5v0.5h-0.5zM2 6h0.5v0.5h-0.5zM3 6h0.5v0.5h-0.5zM1.5 6.5h0.5v0.5h-0.5zM3.5 6.5h0.5v0.5h-0.5zM8 4.5h0.5v0.5h-0.5zM10 4.5h0.5v0.5h-0.5zM8.5 5h0.5v0.5h-0.5zM9.5 5h0.5v0.5h-0.5zM9 5.5h0.5v0.5h-0.5zM8.5 6h0.5v0.5h-0.5zM9.5 6h0.5v0.5h-0.5zM8 6.5h0.5v0.5h-0.5zM10 6.5h0.5v0.5h-0.5z",
     mouth: "M5 7h2v1h-2z",
     surprised: "M5 6h2v2h-2z",
     light: "M9 0h1v1h-1z",
@@ -26,6 +27,7 @@ const sprites = {
     eyes: "M5 8h2v1h-2zM14 8h2v1h-2zM4 9h3v1h-3zM13 9h3v1h-3zM4 10h2v1h-2zM13 10h2v1h-2z",
     glint: "M4 8h1v1h-1zM13 8h1v1h-1zM6 10h1v1h-1zM15 10h1v1h-1z",
     closed: "M4 9h1v1h-1zM6 9h1v1h-1zM13 9h1v1h-1zM15 9h1v1h-1zM5 10h1v1h-1zM14 10h1v1h-1z",
+    x: "M4 8h1v1h-1zM6 8h1v1h-1zM5 9h1v1h-1zM4 10h1v1h-1zM6 10h1v1h-1zM13 8h1v1h-1zM15 8h1v1h-1zM14 9h1v1h-1zM13 10h1v1h-1zM15 10h1v1h-1z",
     mouth: "M8 12h1v1h-1zM11 12h1v1h-1zM9 13h2v1h-2z",
     flat: "M9 13h2v1h-2z",
     surprised: "M9 12h2v1h-2zM9 13h2v1h-2z",
@@ -36,6 +38,9 @@ const sprites = {
 // What the creature does in each of the host's agent states (T-701), as the
 // TUI's `Anim::of` has it: a tool in flight is `working`, a turn with none
 // is `thinking`, and the host's `doing` tells them apart.
+export const isCrashed = (agent) =>
+  agent?.state === "failed" || (agent?.state === "exited" && agent.exit?.reason === "crashed");
+
 export function animOf(agent) {
   if (!agent) return undefined;
   switch (agent.state) {
@@ -48,8 +53,11 @@ export function animOf(agent) {
     case "sleeping":
       return "sleeping";
     case "failed":
-    case "exited":
       return "failed";
+    case "exited":
+      return agent.exit?.reason === "crashed" ? "failed" : "ended";
+    case "gone":
+      return "ended";
     case "rate limited":
       return "throttled";
     default:
@@ -58,16 +66,17 @@ export function animOf(agent) {
 }
 const ANIM_LIGHT = { starting: "calm", working: "calm", thinking: "calm", needs: "attn", failed: "err", throttled: "attn" };
 
-// mood: awake | asleep | surprised. light: calm | attn | dim | err. `anim`
-// (T-701) sets both, and the CSS animation, from the agent's state.
+// mood: awake | asleep | surprised | failed. light: calm | attn | dim | err.
+// `anim` (T-701, T-2108) sets both, and the CSS animation, from the agent's state.
 export function Shin({ size = "small", scale = 2, mood = "awake", light = "calm", anim }) {
   const s = sprites[size];
   const [, , w, h] = s.box.split(" ").map(Number);
   if (anim) {
-    mood = anim === "sleeping" ? "asleep" : anim === "needs" ? "surprised" : "awake";
+    mood = anim === "sleeping" ? "asleep" : anim === "needs" ? "surprised" : anim === "failed" ? "failed" : "awake";
     light = ANIM_LIGHT[anim] || "dim";
   }
   const asleep = mood === "asleep";
+  const crashed = mood === "failed";
   return html`<span class=${`shin shin-${mood}`} data-anim=${anim} aria-hidden="true">
     <svg width=${w * scale} height=${h * scale} viewBox=${s.box} shape-rendering="crispEdges">
       <path class="sh-body" d=${s.body} />
@@ -76,8 +85,10 @@ export function Shin({ size = "small", scale = 2, mood = "awake", light = "calm"
       <path class="sh-blush" d=${s.blush} />
       ${asleep
         ? html`<path class="sh-eye" d=${s.closed} />`
-        : html`<g class="sh-eyes"><path class="sh-eye" d=${s.eyes} /><path class="sh-glint" d=${s.glint} /></g>`}
-      <path class="sh-eye" d=${asleep ? s.flat || s.mouth : mood === "surprised" ? s.surprised : s.mouth} />
+        : crashed
+          ? html`<path class="sh-eye sh-eye-x" d=${s.x} />`
+          : html`<g class="sh-eyes"><path class="sh-eye" d=${s.eyes} /><path class="sh-glint" d=${s.glint} /></g>`}
+      <path class="sh-eye" d=${asleep || crashed ? s.flat || s.mouth : mood === "surprised" ? s.surprised : s.mouth} />
       <path class=${`sh-light sh-light-${light}`} d=${s.light} />
     </svg>
     ${asleep && html`<span class="shin-z">z</span><span class="shin-z shin-z2">Z</span>`}

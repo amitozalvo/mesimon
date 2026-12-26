@@ -59,14 +59,25 @@ fn a_phone_request_naming_a_helper_is_refused_by_name() {
     }
     assert_eq!(d.queued.len(), queued);
     assert!(d.owed.is_empty() && d.pending_resumes.is_empty());
-    // The reads answer the same words, never the primary's screen.
-    for request in [serde_json::json!({"op":"preview"}), serde_json::json!({"op":"transcript"})] {
-        let named = request_session(&ask(request)).unwrap().to_string();
-        let refused = d.control_helper_refusal(&Principal::Local, &named);
-        assert!(matches!(refused, Some(Reply::Rejected { .. })), "{refused:?}");
-    }
+    // Preview and permanent terminal-only operations stay refused by name,
+    // while read-only Transcript and scoped TicketDetail open in Slice 4.
+    let preview_req = ask(serde_json::json!({"op":"preview"}));
+    let (_, _, preview_op) = request_helper_op(&preview_req, &d.board).unwrap();
+    let refused = d.helper_target(&Principal::Local, &ticket, &session, preview_op);
+    assert!(matches!(refused, Err(Reply::Rejected { .. })), "{refused:?}");
+
+    let transcript_req = ask(serde_json::json!({"op":"transcript"}));
+    let (_, _, transcript_op) = request_helper_op(&transcript_req, &d.board).unwrap();
+    assert_eq!(
+        d.helper_target(&Principal::Local, &ticket, &session, transcript_op).unwrap(),
+        Some(HELPER)
+    );
+
     let primary = d.board.sessions[1].id.to_string();
-    assert!(d.control_helper_refusal(&Principal::Local, &primary).is_none());
+    assert_eq!(
+        d.helper_target(&Principal::Local, &ticket, &primary, HelperOp::Preview).unwrap(),
+        None
+    );
 }
 
 /// A mailed prompt that names a helper is refused and never queued at the
@@ -247,4 +258,314 @@ fn a_helpers_note_row_says_whose_it_is() {
         (Some(true), Some("Review")),
         "{row}"
     );
+}
+
+#[test]
+fn helper_agents_v1_negotiation_keeps_single_agent_bytes_and_gates_helper_projection() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut d, _peer, ticket) = helped(dir.path());
+    let by = Principal::Local;
+
+    // 1. Multi-agent ticket: without opt-in, helpers and helpers_omitted are absent.
+    let (without, _) = d.control_browser_board(&by, true, false, false, false, false);
+    let without_json = serde_json::to_value(&without).unwrap();
+    assert!(without_json["tickets"][0].get("helpers").is_none());
+    assert!(without_json["tickets"][0].get("helpers_omitted").is_none());
+
+    // With opt-in, standing helper is projected with name, tier and read-only promptable=false.
+    let (with_opt, _) = d.control_browser_board(&by, true, false, false, false, true);
+    let with_json = serde_json::to_value(&with_opt).unwrap();
+    let helpers = with_json["tickets"][0]["helpers"].as_array().expect("helpers array");
+    assert_eq!(helpers.len(), 1);
+    assert_eq!(helpers[0]["name"], "Review");
+    assert_eq!(helpers[0]["session"], HELPER.to_string());
+    assert_eq!(helpers[0]["promptable"], false);
+    assert!(helpers[0]["tier"].as_str().is_some_and(|t| !t.is_empty()));
+
+    // 2. Single-agent ticket (no helpers): opt-in vs no opt-in produces identical JSON bytes!
+    d.board.sessions.retain(|s| s.id != HELPER);
+    let (one_plain, _) = d.control_browser_board(&by, true, false, false, false, false);
+    let (one_opted, _) = d.control_browser_board(&by, true, false, false, false, true);
+    assert_eq!(
+        serde_json::to_vec(&one_plain).unwrap(),
+        serde_json::to_vec(&one_opted).unwrap(),
+        "single-agent ticket bytes must be identical with or without helper_agents_v1"
+    );
+    let (detail_plain, _) =
+        d.control_ticket_detail(&by, &ticket.to_string(), None, false, false, None, false, false);
+    let (detail_opted, _) =
+        d.control_ticket_detail(&by, &ticket.to_string(), None, false, false, None, false, true);
+    assert_eq!(
+        serde_json::to_vec(&detail_plain).unwrap(),
+        serde_json::to_vec(&detail_opted).unwrap()
+    );
+}
+
+#[test]
+fn helper_target_matrix_across_states_and_other_ticket_never_touches_primary() {
+    use mesimon_core::board::{ExitReason, StopReason};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (mut d, peer, ticket) = helped(dir.path());
+    let other_ticket = ulid::Ulid(9999);
+    d.board
+        .tickets
+        .push(super::super::super::queued_person_push_tests::worker_ticket(other_ticket, "TODO", "z"));
+
+    // Seed primary queued words to prove no helper request ever mutates primary state.
+    d.queued.clear();
+    let primary_seat = SeatKey::primary(ticket);
+    let primary_id = d.board.sessions[1].id;
+    d.park_ask(primary_seat, QueuedSeat::Pane(primary_id), "keep primary words".into(), super::super::super::Asker::Person, false, false)
+        .unwrap();
+
+    let states = [
+        ("awake", SessionState::Idle { stop_reason: StopReason::EndTurn }, ticket, false),
+        ("asleep", SessionState::Sleeping, ticket, false),
+        ("ended", SessionState::Exited { reason: ExitReason::Crashed }, ticket, false),
+        ("replaced", SessionState::Exited { reason: ExitReason::Crashed }, ticket, true),
+        ("other_ticket", SessionState::Running, ticket, false),
+    ];
+
+    let mut cmd_id = 1u64;
+    for (label, st, target_ticket, replaced) in states {
+        // Remove any prior replacement helper.
+        d.board.sessions.retain(|s| s.id == HELPER || s.role.is_none());
+        let h = d.board.sessions.iter_mut().find(|s| s.id == HELPER).unwrap();
+        h.ticket = if label == "other_ticket" { other_ticket } else { ticket };
+        h.set_state(st);
+        if replaced {
+            let mut newer = d.board.sessions[0].clone();
+            newer.id = uuid::Uuid::from_u128(0x2034);
+            newer.set_state(SessionState::Running);
+            d.board.sessions.push(newer);
+        }
+
+        let t_str = target_ticket.to_string();
+        let h_str = HELPER.to_string();
+
+        // Foreground naming a helper is also closed in Slice 4 until helper_alerts_v1.
+        let fg = d.helper_target(&Principal::Local, &t_str, &h_str, HelperOp::Foreground);
+        assert!(matches!(fg, Err(Reply::Rejected { .. })), "{label} foreground: {fg:?}");
+        let tr = d.helper_target(&Principal::Local, &t_str, &h_str, HelperOp::Transcript);
+        if label == "other_ticket" {
+            assert!(matches!(tr, Err(Reply::Rejected { .. })), "{label} transcript: {tr:?}");
+        } else {
+            assert_eq!(tr.unwrap(), Some(HELPER), "{label} transcript");
+        }
+
+        // Scoped TicketDetail is allowed while standing on own ticket, refused when replaced or on wrong ticket.
+        let td = d.helper_target(&Principal::Local, &t_str, &h_str, HelperOp::TicketDetail);
+        if label == "other_ticket" || replaced {
+            assert!(matches!(td, Err(Reply::Rejected { .. })), "{label} detail: {td:?}");
+        } else {
+            assert_eq!(td.unwrap(), Some(HELPER), "{label} detail");
+        }
+
+        // All non-read operations stay refused in Slice 4, with named refusal on own ticket.
+        let refused_requests = [
+            serde_json::json!({"op":"preview","ticket":t_str,"session":h_str}),
+            serde_json::json!({"op":"keys","ticket":t_str,"session":h_str,"text":"x"}),
+            serde_json::json!({"op":"park","ticket":t_str,"session":h_str}),
+            serde_json::json!({"op":"prompt","ticket":t_str,"session":h_str,"text":"hi","queued":true}),
+            serde_json::json!({"op":"prompt","ticket":t_str,"session":h_str,"text":"hi","queued":true,"tier":"astra"}),
+            serde_json::json!({"op":"send_now","ticket":t_str,"session":h_str}),
+            serde_json::json!({"op":"take_back","ticket":t_str,"session":h_str}),
+            serde_json::json!({"op":"resume","ticket":t_str,"session":h_str}),
+            serde_json::json!({"op":"dialog","ticket":t_str,"session":h_str,"request":"r1","response":{"answer":"accept"}}),
+            serde_json::json!({"op":"permission","ticket":t_str,"session":h_str,"request":"p1","decision":"allow"}),
+        ];
+        for raw in refused_requests {
+            let req: api::Request = serde_json::from_value(raw.clone()).unwrap();
+            d.control_command(&peer, cmd(&d, cmd_id, req));
+            let Reply::Rejected { message } = receipt(&d, cmd_id) else {
+                panic!("{label} {raw}: {:?}", receipt(&d, cmd_id));
+            };
+            if label == "other_ticket" {
+                assert_eq!(message, "session is no longer available");
+            } else {
+                assert!(message.starts_with("Review is a helper on this ticket:"), "{label}: {message}");
+                assert!(!message.contains("Mac"), "never hard-code Mac: {message}");
+            }
+            cmd_id += 1;
+        }
+
+        // Primary queue & state untouched.
+        assert_eq!(d.queued.len(), 1);
+        assert_eq!(d.queued[0].text, "keep primary words");
+        assert_eq!(d.board.live_agent(ticket).unwrap().id, primary_id);
+    }
+}
+
+#[test]
+fn five_16kib_plans_fit_board_and_five_scoped_ticket_details_each_succeed_under_68kib() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut d, _peer, ticket) = helped(dir.path());
+    d.board.sessions.retain(|s| s.role.is_none());
+    let primary_id = d.board.sessions[0].id;
+    d.board.sessions[0].set_state(SessionState::RequiresAction { reason: Reason::Plan });
+
+    let make_plan = |tag: usize| api::Dialog {
+        request: format!("plan-{tag}"),
+        content: api::DialogContent::Plan {
+            markdown: format!("# Plan {tag}\n\n{}", "step detail line for review\n".repeat(600)),
+        },
+        shown: None,
+    };
+    d.control.dialogs.insert(primary_id, make_plan(0));
+
+    let mut helper_ids = Vec::new();
+    for i in 1..=4 {
+        let mut h = d.board.sessions[0].clone();
+        h.id = uuid::Uuid::from_u128(0x3000 + i as u128);
+        h.claude_session_id = Some(h.id);
+        h.role = Some(format!("reviewer-{i}"));
+        h.tier = format!("tier-{i}");
+        h.set_state(SessionState::RequiresAction { reason: Reason::Plan });
+        d.control.dialogs.insert(h.id, make_plan(i));
+        helper_ids.push(h.id);
+        d.board.sessions.push(h);
+    }
+
+    // Board fits under 68 KiB while keeping every seated helper's name, tier and state!
+    let by = Principal::Local;
+    let (board, bytes) = d.control_browser_board(&by, true, false, false, true, true);
+    assert!(bytes.unwrap() <= BOARD_MAX_BYTES);
+    let Reply::Board { tickets, omitted, .. } = &board else { panic!("board") };
+    assert_eq!(*omitted, 0);
+    let card = &tickets[0];
+    assert_eq!(card.helpers.len(), 4);
+    assert_eq!(card.helpers_omitted, 0);
+
+    // Five scoped TicketDetail { session } calls: each returns that one agent's full 16 KiB plan under 68 KiB!
+    let t_str = ticket.to_string();
+    let (Reply::TicketDetail { ticket: main_detail }, main_bytes) = d.control_ticket_detail(
+        &by,
+        &t_str,
+        Some(&primary_id.to_string()),
+        false,
+        false,
+        None,
+        true,
+        true,
+    ) else {
+        panic!("main scoped detail");
+    };
+    assert!(main_bytes.unwrap() <= BOARD_MAX_BYTES);
+    assert_eq!(main_detail.detail_stamp, card.detail_stamp);
+    assert!(main_detail.helpers.is_empty(), "scoped primary detail omits helper payloads");
+    let Some(api::DialogContent::Plan { markdown }) =
+        main_detail.agent.as_ref().and_then(|a| a.dialog.as_ref()).map(|d| &d.content)
+    else {
+        panic!("main plan");
+    };
+    assert!(markdown.len() > 15_000);
+
+    for (idx, hid) in helper_ids.iter().enumerate() {
+        let h_str = hid.to_string();
+        let (Reply::TicketDetail { ticket: h_detail }, h_bytes) = d.control_ticket_detail(
+            &by,
+            &t_str,
+            Some(&h_str),
+            false,
+            false,
+            None,
+            true,
+            true,
+        ) else {
+            panic!("helper {idx} scoped detail");
+        };
+        assert!(h_bytes.unwrap() <= BOARD_MAX_BYTES);
+        assert_eq!(h_detail.detail_stamp, card.detail_stamp);
+        assert_eq!(h_detail.helpers.len(), 1);
+        assert_eq!(h_detail.helpers[0].agent.session, h_str);
+        assert_eq!(h_detail.helpers[0].detail_stamp, card.helpers[idx].detail_stamp);
+        let Some(api::DialogContent::Plan { markdown }) =
+            h_detail.helpers[0].agent.dialog.as_ref().map(|d| &d.content)
+        else {
+            panic!("helper {idx} plan");
+        };
+        assert!(markdown.len() > 15_000);
+    }
+}
+
+#[test]
+fn cut_order_drops_ended_helpers_before_seated_helpers_and_holder_stripping_clears_helpers() {
+    use mesimon_core::board::ExitReason;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (mut d, _peer, ticket) = helped(dir.path());
+    // Add an ended helper and verify crowded board drops ended helper first into helpers_omitted.
+    let mut ended = d.board.sessions[0].clone();
+    ended.id = uuid::Uuid::from_u128(0x4040);
+    ended.role = Some("verifier".into());
+    ended.tier = "opus".into();
+    ended.set_state(SessionState::Exited { reason: ExitReason::Crashed });
+    d.board.sessions.push(ended);
+
+    let by = Principal::Local;
+    let (mut reply, _) = d.control_browser_board(&by, true, false, false, false, true);
+    if let Reply::Board { tickets, .. } = &mut reply {
+        assert_eq!(tickets[0].helpers.len(), 2);
+        let mut filler = tickets[0].clone();
+        filler.id = ulid::Ulid(777).to_string();
+        filler.key = "T-777".into();
+        filler.agent = None;
+        filler.stopped = None;
+        filler.helpers.clear();
+        filler.title.clear();
+        tickets.insert(0, filler);
+    }
+    let bare = measure(&reply).unwrap();
+    if let Reply::Board { tickets, .. } = &mut reply {
+        // Push the reply 40 bytes past BOARD_MAX_BYTES so dropping the ended
+        // helper (~180 bytes) fits the board while keeping the seated helper.
+        tickets[0].title = "x".repeat(BOARD_MAX_BYTES - bare + 40);
+    }
+    assert!(measure(&reply).unwrap() > BOARD_MAX_BYTES);
+    let bytes = d.fit_board(&mut reply, &HashSet::new()).unwrap();
+    assert!(bytes <= BOARD_MAX_BYTES);
+    if let Reply::Board { tickets, omitted, .. } = &reply {
+        assert_eq!(*omitted, 0);
+        let card = tickets.iter().find(|t| t.id == ticket.to_string()).unwrap();
+        assert_eq!(card.helpers.len(), 1, "seated helper stays while ended helper goes");
+        assert_eq!(card.helpers[0].name, "Review");
+        assert_eq!(card.helpers_omitted, 1);
+    }
+
+    // Push past BOARD_MAX_BYTES again with no dialogs/permissions left: seated
+    // helper row goes into helpers_omitted before dropping whole ticket cards.
+    if let Reply::Board { tickets, .. } = &mut reply {
+        let now_bytes = serde_json::to_vec(&tickets).unwrap().len();
+        let grow = BOARD_MAX_BYTES.saturating_sub(bytes) + 60;
+        let _ = now_bytes;
+        tickets[0].title.push_str(&"y".repeat(grow));
+    }
+    let bytes2 = d.fit_board(&mut reply, &HashSet::new()).unwrap();
+    assert!(bytes2 <= BOARD_MAX_BYTES);
+    if let Reply::Board { tickets, omitted, .. } = &reply {
+        assert_eq!(*omitted, 0, "seated helper row goes before whole cards");
+        let card = tickets.iter().find(|t| t.id == ticket.to_string()).unwrap();
+        assert!(card.helpers.is_empty());
+        assert_eq!(card.helpers_omitted, 2);
+    }
+
+    // Daemon holder stripping: when another computer projects a ticket held by
+    // this device, non-holder fields including `helpers` and `helpers_omitted`
+    // are cleared so stale helper rows never leak onto another host's card.
+    let me_hex = d.seat_me().unwrap().to_hex();
+    let (Reply::Board { mut tickets, .. }, _) =
+        d.control_browser_board(&by, true, false, false, false, true)
+    else {
+        panic!("board");
+    };
+    let mut held = tickets.remove(0);
+    held.helpers_omitted = 1;
+    assert!(!held.helpers.is_empty());
+    d.project_holder(&mut held, Some("ffffffffffffffffffffffffffffffff"));
+    assert_eq!(held.holder_device.as_deref(), Some(me_hex.as_str()));
+    assert!(held.agent.is_none());
+    assert!(held.stopped.is_none());
+    assert!(held.helpers.is_empty());
+    assert_eq!(held.helpers_omitted, 0);
 }

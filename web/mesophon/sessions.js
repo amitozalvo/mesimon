@@ -177,7 +177,7 @@ export function dropPictures(entry) {
   if (entry) entry.pictures = [];
 }
 
-const sessionKey = (board, ticket) => JSON.stringify([board, ticket.id, ticket.agent?.session || null]);
+const sessionKey = (board, ticketId, session) => JSON.stringify([board, ticketId, session || null]);
 
 export class Sessions {
   constructor() {
@@ -187,16 +187,22 @@ export class Sessions {
   // A live replacement counts even when its card is off screen. Don't
   // create draft entries for unseen tickets or change the active session.
   observe(board, ticket) {
-    const agent = ticket?.agent;
+    if (!ticket) return;
+    const agent = ticket.agent;
     if (agent?.dialog || agent?.trust || agent?.permission)
-      observeRequests(this.entries.get(sessionKey(board, ticket)), agent);
+      observeRequests(this.entries.get(sessionKey(board, ticket.id, agent.session)), agent);
+    for (const h of ticket.helpers || [])
+      if (h?.dialog || h?.trust || h?.permission)
+        observeRequests(this.entries.get(sessionKey(board, ticket.id, h.session)), h);
   }
-  get(board, ticket) {
+  get(board, ticket, session = ticket?.agent?.session, { helper = false } = {}) {
     if (!ticket) return undefined;
     const target = JSON.stringify([board, ticket.id]);
-    const key = sessionKey(board, ticket);
+    const key = sessionKey(board, ticket.id, session);
     if (!this.entries.has(key)) {
-      const last = this.entries.get(this.targets.get(target));
+      // Helper entries never inherit from another UUID, same slot included
+      // (T-2108, Rev 3 §4.1); `targets` inheritance is the main agent's alone.
+      const last = helper ? undefined : this.entries.get(this.targets.get(target));
       const previous = last?.draft && last.draft === last.pinnedDraft ? undefined : last;
       const mask = maskedBy(previous);
       this.entries.set(key, {
@@ -204,7 +210,8 @@ export class Sessions {
         key,
         board,
         ticket: ticket.id,
-        session: ticket.agent?.session,
+        session,
+        helper,
         draft: previous?.draft || "",
         review: !!previous?.draft,
         delivery: "",
@@ -245,7 +252,7 @@ export class Sessions {
         chatPlace: undefined,
       });
     }
-    this.targets.set(target, key);
+    if (!helper) this.targets.set(target, key);
     return this.entries.get(key);
   }
   // Every receipt on its way, or with `incarnation` only those sent to that

@@ -12,7 +12,8 @@ import { letterWords, trackingLetter, waitingLetter } from "./letters.js";
 import { onPhone } from "./viewport.js";
 import { copyText } from "./markdown.js";
 import { answerBusy, forCard, cardKey, permissionClosed, receiptTick } from "./sessions.js";
-import { RECENT_MS, omittedWords, needsYou } from "./board.js";
+import { RECENT_MS, helperCardState, omittedWords, needsYou } from "./board.js";
+import { helperRecipient } from "./store.js";
 
 const clock = (at) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 export const lastSeen = (board) => (board?.receivedAt ? clock(board.receivedAt) : "");
@@ -200,32 +201,45 @@ function FromHere({ store, ticket }) {
 // The ticket's state at its title's start (T-948): the agent's mark. A
 // ticket's shells are the terminal's alone (T-1208): the phone draws none.
 function StateMark({ ticket, board }) {
+  const helpers = ticket.helpers || [];
   const state = ticket.agent?.state;
-  if (state === "needs attention") return html`<span class="title-glyph"><span class="mark mark-attn" aria-hidden="true"></span></span>`;
-  if (state === "starting" || state === "working" || state === "stopping") return html`<span class="title-glyph"><${Icon} name="spinner" size=${15} width=${2.4} cls="spin mark-icon" /></span>`;
-  if (board.stoppedNow(ticket)) return html`<span class="title-glyph"><span class="mark mark-stopped" aria-hidden="true"></span><span class="sr-only" dir="ltr">stopped: </span></span>`;
-  if (!ticket.agent) return null;
-  return html`<span class="title-glyph"><span class=${`mark ${state === "sleeping" || state === "exited" ? "mark-asleep" : "mark-idle"}`} aria-hidden="true"></span></span>`;
+  const helperNeeds = helpers.some((h) => h.state === "needs attention");
+  const helperWorks = helpers.some((h) => ["starting", "working", "stopping"].includes(h.state));
+  const helperFailed = helpers.some((h) => helperCardState(h, ticket, board.columns, board.now) === "failed");
+  if (state === "needs attention" || helperNeeds) return html`<span class="title-glyph"><span class="mark mark-attn" aria-hidden="true"></span></span>`;
+  if (state === "starting" || state === "working" || state === "stopping" || helperWorks)
+    return html`<span class="title-glyph"><${Icon} name="spinner" size=${15} width=${2.4} cls="spin mark-icon" /></span>`;
+  if (board.stoppedNow(ticket) || (!ticket.agent && helperFailed))
+    return html`<span class="title-glyph"><span class="mark mark-stopped" aria-hidden="true"></span><span class="sr-only" dir="ltr">stopped: </span></span>`;
+  if (!ticket.agent && !helpers.length) return null;
+  const asleep = ticket.agent
+    ? state === "sleeping" || state === "exited"
+    : helpers.every((h) => h.state === "sleeping" || h.state === "exited");
+  return html`<span class="title-glyph"><span class=${`mark ${asleep ? "mark-asleep" : "mark-idle"}`} aria-hidden="true"></span></span>`;
 }
 
 function InboxMark({ ticket, board }) {
   const agent = ticket.agent;
+  const helpers = ticket.helpers || [];
   const state = agent?.state;
   if (board.stoppedNow(ticket))
     return html`<span class="inbox-mark mark-stopped"><svg class="icon" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M9 6v12M15 6v12" /></svg><span class="sr-only" dir="ltr">stopped: </span></span>`;
-  const working = state === "starting" || state === "working" || state === "stopping";
+  const working = state === "starting" || state === "working" || state === "stopping" ||
+    helpers.some((h) => ["starting", "working", "stopping"].includes(h.state));
+  const helperPermission = helpers.some((h) => h.permission || h.trust || h.permission_omitted || h.permission_refusal);
+  const helperNeeds = helpers.some((h) => h.state === "needs attention");
   const wake = ticket.crown_wake_notice;
   const [tone, name, size = 16] = ticket.hand
     ? [" mark-attn", "hand"]
-    : agent?.permission || agent?.trust || agent?.permission_omitted || agent?.permission_refusal
+    : agent?.permission || agent?.trust || agent?.permission_omitted || agent?.permission_refusal || helperPermission
       ? [" mark-attn", "shield"]
-      : state === "needs attention" || (wake && !working)
-        ? [" mark-attn", wake && state !== "needs attention" ? "crown" : "hand"]
+      : state === "needs attention" || helperNeeds || (wake && !working)
+        ? [" mark-attn", wake && state !== "needs attention" && !helperNeeds ? "crown" : "hand"]
         : working
           ? [" mark-work", "spinner", 15]
-          : !agent
+          : !agent && !helpers.length
             ? ["", "file"]
-            : state === "sleeping"
+            : (agent ? state === "sleeping" : helpers.every((h) => h.state === "sleeping" || h.state === "exited"))
               ? [" mark-asleep", "moon", 15]
               : [" mark-idle", "check"];
   return html`<span class=${`inbox-mark${tone}`} aria-hidden="true"><${Icon} name=${name} size=${size}
@@ -273,16 +287,51 @@ function InboxMeta({ store, ticket, board, column, archived, cls = "" }) {
   return html`<span class=${`ticket-meta${cls ? ` ${cls}` : ""}`}><span class="ticket-key">${ticket.key}</span><${FromHere} store=${store} ticket=${ticket} />${(column || archived) && html`<span aria-hidden="true">·</span><span class=${archived ? "archived-word" : undefined} data-part="column">${archived ? "Archived" : ticket.column}</span>`}${showCrown && html`<span aria-hidden="true">·</span><${CrownWord} board=${board} ticket=${ticket} />`}${tags.map((t) => html`<span aria-hidden="true">·</span><span class=${`tag tint-${t.tint}`} key=${`${t.group}:${t.name}`}>${t.name}</span>`)}</span>`;
 }
 
+function helperCardName(helper, helpers) {
+  const sameRole = helpers.filter((h) => h.name === helper.name).length > 1;
+  return sameRole && helper.tier ? `${helper.name} ${helper.tier}` : helper.name;
+}
+
+// Quiet extra card line (T-2108): only working (`*`), failed/crashed (`x`), or
+// waiting (`!`) helpers appear. Idle, sleeping and cleanly ended helpers add nothing.
+function CardHelpers({ ticket, board, omitWaiting = false }) {
+  const helpers = ticket.helpers || [];
+  if (!helpers.length) return null;
+  const notable = helpers
+    .map((h) => ({ h, kind: helperCardState(h, ticket, board.columns, board.now) }))
+    .filter(({ kind }) => kind && !(omitWaiting && kind === "waiting"));
+  if (!notable.length) return null;
+  return html`<span class="card-helpers">${notable.map(({ h, kind }, idx) => html`${idx > 0 ? " " : ""}<span key=${h.session}
+    class=${`card-helper${kind === "waiting" ? " card-helper-attn" : ""}`} dir="auto">
+    <span class="card-helper-mark" aria-hidden="true">${kind === "waiting" ? "!" : kind === "working" ? "*" : "x"}</span>${" "}<span>${helperCardName(h, helpers)}</span>
+    ${h.crown_started && html`<${Icon} name="crown" size=${11} width=${2.2} cls="card-helper-crown" />`}
+  </span>`)}</span>`;
+}
+
+function helperNeedReason(helper) {
+  if (helper.permission) return `wants to use ${helper.permission.tool}`;
+  if (helper.permission_omitted || helper.permission_refusal) return "needs permission";
+  if (helper.trust) return "asks to trust this folder";
+  if (helper.dialog?.kind === "plan") return "has a plan";
+  if (helper.dialog?.kind === "questions") return "asks a question";
+  return "needs attention";
+}
+
 function Face({ store, ticket, board, column, archived, inbox = false, showMeta = true, sub = false }) {
   const agent = ticket.agent;
-  const since = stateAge(board, agent);
+  const helpers = ticket.helpers || [];
+  const primaryOrFirst = agent || helpers[0];
+  const since = stateAge(board, primaryOrFirst);
   if (inbox) {
     const kind = inboxHandKind(ticket);
     const state = agent?.state;
     const hasHeadline = !!(state === "stopping" || agent?.startup_notice || agent?.said || agent?.doing);
+    const hasNotableHelpers = helpers.some((h) => helperCardState(h, ticket, board.columns, board.now));
     const quietSub = !agent
-      ? "No agent yet"
-      : !hasHeadline && !needsYou(ticket)
+      ? helpers.length
+        ? "No main agent"
+        : "No agent yet"
+      : !hasHeadline && !needsYou(ticket) && !hasNotableHelpers
         ? state === "sleeping"
           ? "Asleep"
           : state === "idle" || state === "exited"
@@ -296,7 +345,8 @@ function Face({ store, ticket, board, column, archived, inbox = false, showMeta 
         : html`<${WorktreeMark} ticket=${ticket} />${!sub && since && html`<span class="card-age">${since}</span>`}`}</span>
       ${ticket.hand?.reason && html`<span class="card-hand" dir="auto"><span class="card-hand-text">${ticket.hand.reason}</span></span>`}
       ${!ticket.hand && ticket.crown_wake_notice && html`<span class="card-hand"><span class="card-hand-text">${ticket.crown_wake_notice}</span></span>`}
-      ${!ticket.hand && !ticket.crown_wake_notice && !sub && (hasHeadline ? html`<${Headline} agent=${agent} />` : quietSub && html`<span class="inbox-sub">${quietSub}</span>`)}
+      ${!ticket.hand && !ticket.crown_wake_notice && (!sub || (!agent && helpers.length)) && (hasHeadline ? html`<${Headline} agent=${agent} />` : quietSub && html`<span class="inbox-sub">${quietSub}</span>`)}
+      <${CardHelpers} ticket=${ticket} board=${board} omitWaiting=${sub} />
       ${showMeta && html`<${InboxMeta} store=${store} ticket=${ticket} board=${board} column=${column} archived=${archived} />`}
     </span>`;
   }
@@ -309,7 +359,9 @@ function Face({ store, ticket, board, column, archived, inbox = false, showMeta 
     ${tagged && html`<span class="card-line"><${Tags} ticket=${ticket} />${meta}</span>`}
     ${ticket.hand?.reason && html`<span class="card-hand" dir="auto"><span class="card-hand-text">${ticket.hand.reason}</span>${ticket.hand.more > 0 && html`<span class="card-hand-more"> +${ticket.hand.more}</span>`}</span>`}
     ${!ticket.hand && ticket.crown_wake_notice && html`<span class="card-hand"><span class="card-hand-text">${ticket.crown_wake_notice}</span></span>`}
+    ${!agent && helpers.length > 0 && html`<span class="headline headline-quiet">No main agent</span>`}
     <${Headline} agent=${agent} />
+    <${CardHelpers} ticket=${ticket} board=${board} />
   </span>`;
 }
 
@@ -359,7 +411,8 @@ function NeedCard({ store, ticket, board, live, inbox = false }) {
   // off (T-2087); it says the terminal is gone once that is known.
   // A phone draws them off at an outage the chip has said, and leaves the words to it.
   const drawn = live || store.steady || (onPhone() && store.outSaid);
-  const wakeOnly = ticket.crown_wake_notice && !ticket.hand && agent.state !== "needs attention";
+  const waitingHelpers = (ticket.helpers || []).filter((h) => h.state === "needs attention");
+  const wakeOnly = ticket.crown_wake_notice && !ticket.hand && agent.state !== "needs attention" && !waitingHelpers.length;
   const send = (body) => store.sendInteraction({ ...body, ticket: ticket.id, session }, entry);
   const held = !!(dialog && agent.text_left);
   const question = answerable(dialog) && !held ? dialog.questions[0] : undefined;
@@ -371,7 +424,7 @@ function NeedCard({ store, ticket, board, live, inbox = false }) {
   const asked = permission ? requestFields(permission) : undefined;
   const whole = !!asked && asked.command !== undefined && asked.fields.every((f) => f.name === "description");
   const more = asked && !whole ? asked.fields.length : 0;
-  const hasBody = !!(permission || trust || question || agent.permission_refusal || agent.pane_review || agent.dialog_omitted || held);
+  const hasBody = !!(permission || trust || question || agent.permission_refusal || agent.pane_review || agent.dialog_omitted || held || waitingHelpers.length);
   const hasActions = !drawn
     ? !wakeOnly
     : !!(permission || trust || dialog?.kind === "plan" || (dialog && !question) || agent.dialog_omitted || agent.permission_omitted);
@@ -410,6 +463,14 @@ function NeedCard({ store, ticket, board, live, inbox = false }) {
     ${agent.pane_review && html`<p class="need-note">Review in agy's pane.</p>`}
     ${agent.dialog_omitted && html`<div class="need-body"><p class="need-note">${store.canLoadTicketDetail
       ? "Open the ticket to review this dialog." : DIALOG_OMITTED}</p></div>`}
+    ${waitingHelpers.map((h) => html`<div key=${h.session} class="need-body need-helper" data-acts-on=${JSON.stringify(["helper-need", ticket.id, h.session])}>
+      <p class="need-helper-text" dir="auto">
+        <span class="need-helper-who"><b>${helperRecipient(h)}</b>${h.crown_started && html`<${Icon} name="crown" size=${12} width=${2.2} cls="card-helper-crown" />`}</span>
+        <span> ${helperNeedReason(h)}</span>
+      </p>
+      <button data-press=${"open-helper:" + h.session} type="button" class="btn need-helper-open"
+        onClick=${() => store.select(ticket.id, { session: h.session })}>Open</button>
+    </div>`)}
     ${!drawn
       ? !wakeOnly && html`<p class="need-note"><${Icon} name="moon" size=${14} /><span>Answer this ${store.whenBack}.</span></p>`
       : permission

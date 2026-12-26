@@ -688,7 +688,7 @@ function WorkList({ store, bp }) {
   const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
   // Now counts its agents, and the tickets in Recently created as new (T-668).
   const now = mode === "agents" && board?.sections();
-  const agents = now ? Object.values(now).flat().filter((t) => t.agent).length : 0;
+  const agents = now ? Object.values(now).flat().filter((t) => t.agent || t.helpers?.length).length : 0;
   const fresh = now ? now.created.length : 0;
   const count = !board
     ? ""

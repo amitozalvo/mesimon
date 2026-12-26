@@ -1211,6 +1211,10 @@ select {
 .shin[data-anim="starting"] .sh-light {
   animation-duration: 0.7s;
 }
+/* Computer away (T-2108): translucent "there and not there" mascot. */
+.shin[data-anim="stale"] {
+  opacity: 0.36;
+}
 @keyframes bob {
   0%, 100% { transform: translateY(0); }
   50% { transform: translateY(-1.5px); }
@@ -8009,9 +8013,159 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.agent-row :is([data-anim="stale"], [data-anim="failed"]) .sh-eyes { animation: none; }
+.agent-row :is([data-anim="stale"], [data-anim="failed"], [data-anim="ended"]) .sh-eyes { animation: none; }
 .agent-row .shin-z { inset-inline-start: auto; inset-inline-end: -5px; top: 0; font-size: 0.625rem; }
 .agent-row .shin-z2 { display: none; }
+
+/* ---- T-2108: multi-agent switcher and helper card lines ------------------- */
+.agent-switcher {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 2px 12px 6px;
+  touch-action: pan-x;
+}
+.agent-switcher::-webkit-scrollbar {
+  display: none;
+}
+.agent-pill {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  max-width: min(240px, calc(100vw - 64px));
+  padding: 0 11px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--ink2);
+  font: 500 0.84375rem/1 var(--sans);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.agent-pill::before {
+  content: "";
+  position: absolute;
+  inset: -6px 0;
+}
+.agent-pill.on {
+  background: var(--s2);
+  color: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--line2);
+}
+.agent-pill-ended {
+  color: var(--ink3);
+}
+.agent-pill-ended.on {
+  color: var(--ink2);
+}
+.agent-pill-mark {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--mono);
+  font-size: 0.78125rem;
+  font-weight: 600;
+}
+.agent-mark-attn {
+  color: var(--attn);
+}
+.agent-mark-ended,
+.agent-mark-asleep {
+  color: var(--ink3);
+}
+.agent-pill-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-pill-tier {
+  flex: none;
+  color: var(--ink3);
+  font-weight: 400;
+}
+.agent-pill.on .agent-pill-tier {
+  color: var(--ink2);
+}
+.agent-pill-crown {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  color: var(--ink2);
+}
+.agent-switcher-omitted {
+  flex: none;
+  padding-inline: 6px;
+  color: var(--ink3);
+  font-size: 0.8125rem;
+  white-space: nowrap;
+}
+.headline-quiet {
+  color: var(--ink3);
+}
+.card-helpers {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  color: var(--ink2);
+  font-size: 0.8125rem;
+  line-height: 1.25;
+}
+.card-helper {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.card-helper-mark {
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  color: var(--ink3);
+}
+.card-helper-attn,
+.card-helper-attn .card-helper-mark {
+  color: var(--attn);
+}
+.card-helper-crown {
+  flex: none;
+  margin-inline-start: 1px;
+  color: var(--ink3);
+}
+.need-body.need-helper {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.need-helper-text {
+  margin: 0;
+  min-width: 0;
+  flex: 1 1 auto;
+  font-size: 0.875rem;
+  line-height: 1.35;
+  color: var(--ink2);
+}
+.need-helper-who {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--ink);
+}
+.need-helper-open {
+  flex: none;
+}
 
 /* At wide sizes the bar and its gap take 34px. Use 16px of pane padding
    and 18px of composer padding so Chat keeps its height. Keep 4px under
@@ -8031,7 +8185,8 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
      view. */
   :root[data-keyboard="up"] #detail:has(.agent-row) { container: chat-page / size; }
   @container chat-page (max-height: 340px) {
-    .ticket-tabs { display: none; }
+    .ticket-tabs,
+    .agent-switcher { display: none; }
     #prompt { max-height: 44px; }
     .composer-area { gap: 4px; }
     .composer-area .agent-row { margin-bottom: 0; }
