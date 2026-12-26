@@ -5125,7 +5125,8 @@ impl Daemon {
             self.board.tickets.iter().filter(|t| !t.is_archived()).map(|t| (t.id, t)).collect();
         let mut changes = Vec::new();
         let mut phases = HashMap::new();
-        for session in self.board.sessions.iter().filter(|s| s.kind.is_agent()) {
+        for session in self.board.sessions.iter().filter(|s| s.kind.is_agent() && s.role.is_none())
+        {
             let Some(ticket) = tickets.get(&session.ticket) else { continue };
             let phase = api::Phase::of(&session.state);
             let owned = self.board.crown_owns_session(session);

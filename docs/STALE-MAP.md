@@ -72297,8 +72297,9 @@ follow that starter while a crown is worn. Permissions and hands addressed
 to the person stay theirs. A silent plan can turn straight into a permission
 even though both read as waiting for approval.
 
-Banners batch, quote and mute by session. Helper alerts name the helper
-unless push details are hidden. The phone still opens the ticket and gains
-no access to a helper's conversation. A person's queued wake takes effect
+Banners batch, quote and mute by session. Desktop banners and detailed Web
+Push name helpers. In-page awareness stays primary-only until Slice 7 adds
+`helper_alerts_v1` and per-session suppression. The phone opens the ticket
+without showing the helper's conversation. A person's queued wake takes effect
 when accepted, with or without words. Waiting for the checkout to clear
 could let the next crown inherit a helper the person woke between crowns.

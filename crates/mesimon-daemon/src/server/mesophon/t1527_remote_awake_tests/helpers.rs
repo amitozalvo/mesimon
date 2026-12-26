@@ -1,5 +1,5 @@
-//! A phone reads and prompts a ticket's primary agent alone. Helpers reach
-//! it through their raised hands and named alerts.
+//! In-page awareness, reads and prompts cover only the primary agent.
+//! Helpers can still reach the phone through raised hands and Web Push.
 
 use super::*;
 
@@ -92,7 +92,7 @@ fn a_mailed_prompt_never_reaches_a_helper() {
 }
 
 #[test]
-fn each_session_alerts_its_own_starter_on_all_three_surfaces() {
+fn alerts_follow_session_ownership_and_in_page_awareness_is_primary_only() {
     use mesimon_core::board::{Confidence, StopReason};
     use mesimon_core::notify::{
         push::{Levels, Tracker},
@@ -150,12 +150,19 @@ fn each_session_alerts_its_own_starter_on_all_three_surfaces() {
                         assert_eq!(item.reason.contains("Review"), id == HELPER);
                     }
                     let changes = d.awareness_changes();
+                    if id == HELPER {
+                        assert!(
+                            changes.is_empty(),
+                            "unexpected helper awareness {case}: {changes:?}"
+                        );
+                        continue;
+                    }
                     let [(key, notice, alert)] = &changes[..] else {
                         panic!("{case}: {changes:?}")
                     };
                     assert_eq!(*key, ticket.to_string());
                     assert_eq!(notice.phase, api::Phase::of(&state));
-                    assert_eq!(notice.headline.contains("Review"), id == HELPER);
+                    assert!(!notice.headline.contains("Review"));
                     assert_eq!(*alert, expected, "in-page {case}");
                     assert!(d.awareness_changes().is_empty());
                 }
@@ -165,19 +172,32 @@ fn each_session_alerts_its_own_starter_on_all_three_surfaces() {
 }
 
 #[test]
-fn a_lone_helpers_permission_after_a_silent_plan_is_news() {
+fn a_helpers_state_pushes_no_alert() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut d, _, ticket) = helped(dir.path());
+    let (mut d, _, _) = helped(dir.path());
     d.board.sessions.truncate(1);
-    d.board.crown = Some(ticket);
-    d.board.sessions[0].started_by = Some(ticket);
     assert!(d.awareness_changes().is_empty());
     d.board.sessions[0].set_state(SessionState::RequiresAction { reason: Reason::Permission });
-    d.board.sessions[0].detail = Some("terminal only".into());
+    assert!(d.awareness_changes().is_empty());
+    assert!(!d.control.phases.contains_key(&HELPER));
+}
+
+#[test]
+fn a_crown_started_primarys_permission_after_a_silent_plan_is_news() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut d, _, _) = helped(dir.path());
+    let crown = ulid::Ulid(2105);
+    d.board
+        .tickets
+        .push(super::super::super::queued_person_push_tests::worker_ticket(crown, "TODO", "b"));
+    d.board.crown = Some(crown);
+    d.board.sessions[1].started_by = Some(crown);
+    d.board.sessions[1].set_state(SessionState::RequiresAction { reason: Reason::Plan });
+    assert!(d.awareness_changes().is_empty());
+    d.board.sessions[1].set_state(SessionState::RequiresAction { reason: Reason::Permission });
     let changes = d.awareness_changes();
     let [(_, notice, true)] = &changes[..] else { panic!("{changes:?}") };
-    assert!(notice.headline.contains("Review"));
-    assert!(notice.detail.is_none());
+    assert_eq!(notice.phase, api::Phase::WaitingForApproval);
 }
 
 /// A helper's hand is in the Inbox and answered from the phone, with no
