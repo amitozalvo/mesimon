@@ -410,7 +410,12 @@ function NeedsSheet({ store }) {
     ${rows.map((row) => row.here
       ? html`<p key="here" class="needs-row needs-row-here"><span class="needs-row-name"><b>This ticket</b> · another session</span>
           <span class="needs-row-why"><span class="needs-why">✋ ${row.count}</span> · your terminal shows it</span></p>`
-      : html`<button key=${row.ticket.id} type="button" class="needs-row" onClick=${() => store.select(row.ticket.id)}>
+      : html`<button key=${row.ticket.id} type="button" class="needs-row" onClick=${() => {
+          const helper = row.ticket.agent?.state === "needs attention"
+            ? undefined
+            : row.ticket.helpers?.find((h) => h.state === "needs attention");
+          store.select(row.ticket.id, helper ? { session: helper.session } : undefined);
+        }}>
           <span class="needs-row-name" dir="auto"><b>${row.ticket.key}</b> · ${row.ticket.title}</span>
           <span class="needs-row-why needs-why" dir="auto">${row.why}</span></button>`)}
     <button id="needs-close" type="button" class="btn btn-quiet needs-close" onClick=${() => store.openNeeds(false)}>Close</button>

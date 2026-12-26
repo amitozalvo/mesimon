@@ -270,6 +270,9 @@ pub enum Request {
         /// Whether this page takes helper answer cards bound to `shown` (T-2110).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         helper_answers_v1: bool,
+        /// Whether this page reads helper awareness alerts and sends `Foreground.session` (T-2111).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        helper_alerts_v1: bool,
     },
     /// Read the details of an open ticket whose board card was compacted.
     TicketDetail {
@@ -418,6 +421,10 @@ pub enum Request {
         ticket: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         visible: Option<bool>,
+        /// The agent session currently on screen (`helper_alerts_v1`, T-2111).
+        /// Absent on older pages, which cover the primary agent and ticket-level items.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<String>,
     },
     Dialog {
         ticket: String,
@@ -1034,6 +1041,7 @@ impl Request {
         answer_shown_v1: false,
         helper_agents_v1: false,
         helper_answers_v1: false,
+        helper_alerts_v1: false,
     };
 }
 
@@ -2331,6 +2339,10 @@ pub enum Reply {
     },
     Awareness {
         ticket: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        helper: Option<String>,
         awareness: Awareness,
         alert: bool,
     },

@@ -165,10 +165,15 @@ export class Connection {
     const wp1 = this.features?.includes("web_push_v1");
     if (["push_status", "push_configure", "push_disable", "push_test"].includes(body.op) && !wp1)
       return;
+    const ha1 = this.features?.includes("helper_alerts_v1");
     if (body.op === "foreground") {
       if (!this.features?.includes("awareness") && !wp1) return;
       if (!wp1 && "visible" in body) {
         const { visible: _visible, ...legacy } = body;
+        body = legacy;
+      }
+      if (!ha1 && "session" in body) {
+        const { session: _session, ...legacy } = body;
         body = legacy;
       }
     }
@@ -186,6 +191,7 @@ export class Connection {
     if (helpers && body.op === "snapshot") body = { ...body, helper_agents_v1: true };
     if (helpers && shown && this.features?.includes("helper_answers_v1") && body.op === "snapshot")
       body = { ...body, helper_answers_v1: true };
+    if (ha1 && body.op === "snapshot") body = { ...body, helper_alerts_v1: true };
     if (!helpers && body.op === "ticket_detail" && "session" in body) {
       const { session: _session, ...legacy } = body;
       body = legacy;

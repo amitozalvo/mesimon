@@ -106,7 +106,7 @@ fn a_mailed_prompt_goes_to_the_agent_it_names() {
 }
 
 #[test]
-fn alerts_follow_session_ownership_and_in_page_awareness_is_primary_only() {
+fn alerts_follow_session_ownership_and_helper_awareness_requires_helper_alerts_v1() {
     use mesimon_core::board::{Confidence, StopReason};
     use mesimon_core::notify::{
         push::{Levels, Tracker},
@@ -161,23 +161,20 @@ fn alerts_follow_session_ownership_and_in_page_awareness_is_primary_only() {
                     let pending = phone.pending(&levels);
                     assert_eq!(pending.len(), usize::from(expected), "push {case}");
                     if let Some(item) = pending.values().next() {
+                        assert_eq!(item.session, Some(id));
+                        assert_eq!(item.helper.as_deref() == Some("Review"), id == HELPER);
                         assert_eq!(item.reason.contains("Review"), id == HELPER);
                     }
                     let changes = d.awareness_changes();
-                    if id == HELPER {
-                        assert!(
-                            changes.is_empty(),
-                            "unexpected helper awareness {case}: {changes:?}"
-                        );
-                        continue;
-                    }
-                    let [(key, notice, alert)] = &changes[..] else {
+                    let [change] = &changes[..] else {
                         panic!("{case}: {changes:?}")
                     };
-                    assert_eq!(*key, ticket.to_string());
-                    assert_eq!(notice.phase, api::Phase::of(&state));
-                    assert!(!notice.headline.contains("Review"));
-                    assert_eq!(*alert, expected, "in-page {case}");
+                    assert_eq!(change.ticket, ticket);
+                    assert_eq!(change.session, id);
+                    assert_eq!(change.phase, api::Phase::of(&state));
+                    assert_eq!(change.helper.as_deref() == Some("Review"), id == HELPER);
+                    assert_eq!(change.headline.contains("Review"), id == HELPER);
+                    assert_eq!(change.alert, expected, "in-page {case}");
                     assert!(d.awareness_changes().is_empty());
                 }
             }
@@ -186,14 +183,152 @@ fn alerts_follow_session_ownership_and_in_page_awareness_is_primary_only() {
 }
 
 #[test]
-fn a_helpers_state_pushes_no_alert() {
+fn helper_awareness_is_gated_by_helper_alerts_v1_and_foreground_suppresses_per_session() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut d, _, _) = helped(dir.path());
-    d.board.sessions.truncate(1);
+    let (mut d, legacy_peer, ticket) = helped(dir.path());
+    let primary_id = d.board.sessions[1].id;
+    let helper_b = uuid::Uuid::from_u128(0x2034);
+    let mut rec_b = d.board.sessions[0].clone();
+    rec_b.id = helper_b;
+    rec_b.role = Some("Audit".into());
+    d.board.sessions.push(rec_b);
+
+    // Add a second peer that opts into helper_alerts_v1 via BoardSnapshot.
+    let modern_peer = "peer-modern".to_string();
+    let (ch2, _) = Channel::host(
+        d.control.stored.as_ref().unwrap().board,
+        d.control.stored.as_ref().unwrap().grants[0].id,
+        d.control.incarnation,
+        d.control.stored.as_ref().unwrap().grants[0].public,
+        d.control.keys.as_ref().unwrap(),
+        serde_json::json!({}),
+        ObjectId::random(),
+    )
+    .unwrap();
+    d.control.peers.insert(
+        modern_peer.clone(),
+        Peer {
+            grant: d.control.stored.as_ref().unwrap().grants[0].id,
+            device: d.control.stored.as_ref().unwrap().grants[0].device,
+            channel: ch2,
+            hand_decision_v1: Some(true),
+            answer_shown_v1: false,
+            helpers: HelperView::Hidden,
+            helper_alerts_v1: false,
+            push_visible: false,
+            foreground: None,
+            foreground_seen: None,
+            floor: 1,
+            ceiling: 1_000_000,
+            high: 0,
+        },
+    );
+    let (tx, rx) = std::sync::mpsc::sync_channel(64);
+    d.control.jobs = Some(tx);
+    d.control_command(
+        &modern_peer,
+        cmd(
+            &d,
+            1,
+            api::Request::BoardSnapshot {
+                hand_decision_v1: true,
+                hand_answers_v2: true,
+                proposal_decisions_v1: true,
+                answer_shown_v1: true,
+                helper_agents_v1: true,
+                helper_answers_v1: true,
+                helper_alerts_v1: true,
+            },
+        ),
+    );
+    assert!(d.control.peers[&modern_peer].helper_alerts_v1);
+    assert!(!d.control.peers[&legacy_peer].helper_alerts_v1);
+
+    // Modern peer watches Helper A (HELPER). Legacy peer watches the ticket without `session`.
+    d.control_command(
+        &modern_peer,
+        cmd(
+            &d,
+            2,
+            api::Request::Foreground {
+                ticket: Some(ticket.to_string()),
+                visible: Some(true),
+                session: Some(HELPER.to_string()),
+            },
+        ),
+    );
+    assert!(
+        matches!(receipt(&d, 2), Reply::Delivery { status, .. } if status == "observed"),
+        "{:?}",
+        receipt(&d, 2)
+    );
+    d.control_command(
+        &legacy_peer,
+        cmd(
+            &d,
+            1,
+            api::Request::Foreground {
+                ticket: Some(ticket.to_string()),
+                visible: Some(true),
+                session: None,
+            },
+        ),
+    );
+    while rx.try_recv().is_ok() {}
+
+    // Seed baseline with all 3 running.
+    for s in &mut d.board.sessions {
+        s.set_state(SessionState::Running);
+    }
+    d.control.phases.clear();
+    d.control_awareness();
+    while rx.try_recv().is_ok() {}
+
+    // Helper A asks for permission (muted because modern_peer watches HELPER),
+    // Helper B asks for permission (UNMUTED — watching A never suppresses B, and legacy_peer without session never suppresses helpers!),
+    // Primary finishes a turn (muted because legacy_peer watches ticket without session).
+    d.board.sessions[0].set_state(SessionState::RequiresAction { reason: Reason::Permission });
+    d.board.sessions[1].set_state(SessionState::Idle {
+        stop_reason: mesimon_core::board::StopReason::EndTurn,
+    });
+    d.board.sessions[2].set_state(SessionState::RequiresAction { reason: Reason::Permission });
+    d.control_awareness();
+
+    let mut legacy_frames = 0usize;
+    let mut modern_frames = 0usize;
+    while let Ok(wire) = rx.try_recv() {
+        if let Wire::Packet { peer, .. } = wire {
+            if peer == legacy_peer {
+                legacy_frames += 1;
+            } else if peer == modern_peer {
+                modern_frames += 1;
+            }
+        }
+    }
+    assert_eq!(legacy_frames, 1, "legacy peer without helper_alerts_v1 receives ONLY primary awareness");
+    assert_eq!(modern_frames, 3, "opted-in peer receives primary and both helper awareness frames");
+
+    // Verify alert flags directly via AwarenessChange + Visible::covers_session.
+    for s in &mut d.board.sessions {
+        s.set_state(SessionState::Running);
+    }
+    d.control.phases.clear();
     assert!(d.awareness_changes().is_empty());
     d.board.sessions[0].set_state(SessionState::RequiresAction { reason: Reason::Permission });
-    assert!(d.awareness_changes().is_empty());
-    assert!(!d.control.phases.contains_key(&HELPER));
+    d.board.sessions[1].set_state(SessionState::RequiresAction { reason: Reason::Question });
+    d.board.sessions[2].set_state(SessionState::RequiresAction { reason: Reason::Permission });
+    let changes = d.awareness_changes();
+    assert_eq!(changes.len(), 3);
+    let vis_modern = d.control.peers[&modern_peer].foreground.unwrap().0;
+    let vis_legacy = d.control.peers[&legacy_peer].foreground.unwrap().0;
+    // Watching Helper A covers Helper A only, NOT Helper B and NOT Primary.
+    assert!(vis_modern.covers_session(ticket, HELPER, true));
+    assert!(!vis_modern.covers_session(ticket, helper_b, true));
+    assert!(!vis_modern.covers_session(ticket, primary_id, false));
+    // Legacy page without session covers Primary only, NOT Helper A or Helper B.
+    assert!(vis_legacy.covers_session(ticket, primary_id, false));
+    assert!(!vis_legacy.covers_session(ticket, HELPER, true));
+    assert!(!vis_legacy.covers_session(ticket, helper_b, true));
 }
 
 #[test]
@@ -210,7 +345,8 @@ fn a_crown_started_primarys_permission_after_a_silent_plan_is_news() {
     assert!(d.awareness_changes().is_empty());
     d.board.sessions[1].set_state(SessionState::RequiresAction { reason: Reason::Permission });
     let changes = d.awareness_changes();
-    let [(_, notice, true)] = &changes[..] else { panic!("{changes:?}") };
+    let [notice] = &changes[..] else { panic!("{changes:?}") };
+    assert!(notice.alert);
     assert_eq!(notice.phase, api::Phase::WaitingForApproval);
 }
 
@@ -373,9 +509,13 @@ fn helper_target_matrix_across_states_and_other_ticket_never_touches_primary() {
         let t_str = target_ticket.to_string();
         let h_str = HELPER.to_string();
 
-        // Foreground naming a helper is also closed in Slice 4 until helper_alerts_v1.
+        // Foreground naming a helper is admitted on its own ticket under helper_alerts_v1 and refused on another ticket.
         let fg = d.helper_target(&Principal::Local, &t_str, &h_str, HelperOp::Foreground);
-        assert!(matches!(fg, Err(Reply::Rejected { .. })), "{label} foreground: {fg:?}");
+        if label == "other_ticket" {
+            assert!(matches!(fg, Err(Reply::Rejected { .. })), "{label} foreground: {fg:?}");
+        } else {
+            assert_eq!(fg.unwrap(), Some(HELPER), "{label} foreground");
+        }
         let tr = d.helper_target(&Principal::Local, &t_str, &h_str, HelperOp::Transcript);
         if label == "other_ticket" {
             assert!(matches!(tr, Err(Reply::Rejected { .. })), "{label} transcript: {tr:?}");

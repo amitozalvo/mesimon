@@ -13812,7 +13812,7 @@ test("older computers without web_push_v1 never receive push_* ops or foreground
   assert.deepEqual(sent[1].request, { op: "foreground", ticket: "01ABC", visible: true });
 });
 
-function setupPushEnv(t, { pushInfo = { version: 1, public_key: TEST_VAPID_KEY, vapid_key_id: "vapid-1" }, features = ["awareness", "write_operations_v1", "web_push_v1"] } = {}) {
+function setupPushEnv(t, { pushInfo = { version: 1, public_key: TEST_VAPID_KEY, vapid_key_id: "vapid-1" }, features = ["awareness", "write_operations_v1", "web_push_v1"], tickets = null } = {}) {
   let currentPushInfo = pushInfo;
   let permission = "granted";
   let subSeq = 0;
@@ -14011,7 +14011,7 @@ function setupPushEnv(t, { pushInfo = { version: 1, public_key: TEST_VAPID_KEY, 
                 result: "board",
                 title: b === "board-a" ? "Mesimon" : "Second",
                 columns: ["TODO", "IN PROGRESS"],
-                tickets: [{ id: "01TICKET1", key: "T-1", title: "First", column: "IN PROGRESS", agent: null }],
+                tickets: tickets || [{ id: "01TICKET1", key: "T-1", title: "First", column: "IN PROGRESS", agent: null }],
               });
             } else if (request.op === "foreground") {
               reply({ result: "delivery", status: "observed" });
@@ -15786,4 +15786,235 @@ test("a helper's letter moves only to the computer its own session runs on", t =
   store.onRerouted({ id: item.id, removed: true });
   assert.deepEqual(sent.map((r) => r.body), [{ op: "prompt", ticket: "x", session: "h-astra", text: "follow me", queued: true }]);
   assert.deepEqual([item.host, item.status, item.operation], ["c", "awaiting_delivery", sent[0].operation]);
+});
+
+// ---- T-2111: Slice 7 helper_alerts_v1, Foreground.session, per-session awareness & deep links ----
+
+test("Connection negotiates helper_alerts_v1 on snapshot and strips Foreground.session on older hosts", (t) => {
+  mockSockets(t);
+  const packets = [];
+  const makeConn = (features) => {
+    const conn = new Connection({
+      Browser: FrameBrowser,
+      identity: { seed: "s" },
+      save() {},
+      onState() {},
+      onReady() {},
+      onReply() {},
+      onLost() {},
+    });
+    conn.online = true;
+    conn.features = features;
+    conn.incarnation = "i1";
+    conn.next = 1;
+    conn.crypto = { packet: (b) => b };
+    conn.socket = {
+      readyState: WebSocket.OPEN,
+      send(p) {
+        packets.push(JSON.parse(p).request);
+      },
+      close() {},
+    };
+    return conn;
+  };
+
+  const legacy = makeConn(["awareness", "helper_agents_v1"]);
+  legacy.request({ op: "snapshot" });
+  assert.equal(packets.at(-1).helper_alerts_v1, undefined);
+  legacy.request({ op: "foreground", ticket: "t1", session: "h-1", visible: true });
+  assert.deepEqual(packets.at(-1), { op: "foreground", ticket: "t1" });
+
+  packets.length = 0;
+  const modern = makeConn(["awareness", "web_push_v1", "helper_agents_v1", "helper_alerts_v1"]);
+  modern.request({ op: "snapshot" });
+  assert.equal(packets.at(-1).helper_alerts_v1, true);
+  modern.request({ op: "foreground", ticket: "t1", session: "h-1", visible: true });
+  assert.deepEqual(packets.at(-1), { op: "foreground", ticket: "t1", session: "h-1", visible: true });
+});
+
+test("awareness.js suppresses, tags, names, closes, and deep-links per session while watching another helper", async (t) => {
+  const { shouldAlert, showAlert, showHandAlert, clearAlerts } = await import("./awareness.js");
+  const notices = [];
+  const origNotification = globalThis.Notification;
+  const origWindow = globalThis.window;
+  globalThis.window = { focus() {} };
+  globalThis.Notification = class {
+    static permission = "granted";
+    constructor(title, options) {
+      this.title = title;
+      this.body = options?.body;
+      this.tag = options?.tag;
+      this.closed = false;
+      notices.push(this);
+    }
+    close() {
+      this.closed = true;
+    }
+  };
+  t.after(() => {
+    clearAlerts();
+    globalThis.Notification = origNotification;
+    globalThis.window = origWindow;
+  });
+
+  // Watching helper A ("h-astra") on ticket "t1":
+  // 1. Helper A's own alert is suppressed.
+  assert.equal(
+    shouldAlert(
+      {
+        result: "awareness",
+        ticket: "t1",
+        session: "h-astra",
+        helper: "reviewer · Astra",
+        alert: true,
+        awareness: { phase: "waiting_for_approval", headline: "T-1 · reviewer · Astra · Export CSV", deepLink: "#board=b1&ticket=t1&session=h-astra" },
+      },
+      "t1",
+      "h-astra",
+      true,
+    ),
+    false,
+  );
+
+  // 2. Helper B ("h-fable") and Main ("main-1") on the SAME ticket are NOT suppressed!
+  const navCalls = [];
+  showAlert(
+    {
+      result: "awareness",
+      ticket: "t1",
+      session: "h-fable",
+      helper: "reviewer · Fable",
+      alert: true,
+      awareness: { phase: "waiting_for_approval", headline: "T-1 · Export CSV", deepLink: "#board=b1&ticket=t1&session=h-fable" },
+    },
+    "t1",
+    (ticket, session) => navCalls.push([ticket, session]),
+    "h-astra",
+    true,
+  );
+  showAlert(
+    {
+      result: "awareness",
+      ticket: "t1",
+      session: "main-1",
+      alert: true,
+      awareness: { phase: "completed", headline: "T-1 · Export CSV", deepLink: "#board=b1&ticket=t1&session=main-1" },
+    },
+    "t1",
+    (ticket, session) => navCalls.push([ticket, session]),
+    "h-astra",
+    true,
+  );
+  assert.equal(notices.length, 2, "helper B and main alerts both coexist without closing each other");
+  assert.equal(notices[0].title, "Approval needed");
+  assert.match(notices[0].body, /reviewer · Fable/);
+  assert.equal(notices[0].tag, "#board=b1&ticket=t1&session=h-fable");
+  assert.equal(notices[1].tag, "#board=b1&ticket=t1&session=main-1");
+  assert.equal(notices[0].closed, false, "second session alert must not close first session alert");
+
+  // 3. Closing alerts for main-1 closes ONLY main-1's notice and keeps h-fable's open!
+  clearAlerts({ ticket: "t1", session: "main-1", primary: true });
+  assert.equal(notices[1].closed, true);
+  assert.equal(notices[0].closed, false);
+
+  // 4. Tapping h-fable's alert navigates directly to (t1, h-fable) and closes it.
+  notices[0].onclick();
+  assert.deepEqual(navCalls, [["t1", "h-fable"]]);
+  assert.equal(notices[0].closed, true);
+
+  // 5. Hand alert for a sibling helper tags by session and navigates to that helper on click.
+  showHandAlert(
+    { ticket: "t1", session: "h-fable", sibling: true, words: "T-1 · reviewer · Fable · Export CSV · Approve?" },
+    (ticket, session) => navCalls.push([ticket, session]),
+  );
+  assert.equal(notices.at(-1).tag, "hand:t1:h-fable");
+  notices.at(-1).onclick();
+  assert.deepEqual(navCalls.at(-1), ["t1", "h-fable"]);
+});
+
+test("Foreground.session, cold and live #board&ticket&session deep links, and per-session clearSettledNotifications", async (t) => {
+  const multiTicket = {
+    id: "01TICKET1",
+    key: "T-1",
+    title: "Multi-agent ticket",
+    column: "IN PROGRESS",
+    agent: { session: "main-1", provider: "claude", state: "working", promptable: true, since: 10 },
+    helpers: [
+      { name: "reviewer", tier: "Astra", crown_started: true, session: "h-astra", provider: "claude", state: "needs attention", promptable: false, since: 20 },
+      { name: "reviewer", tier: "Fable", crown_started: false, session: "h-fable", provider: "codex", state: "needs attention", promptable: false, since: 30 },
+    ],
+  };
+  const env = setupPushEnv(t, {
+    features: ["awareness", "write_operations_v1", "web_push_v1", "helper_agents_v1", "helper_alerts_v1"],
+    tickets: [multiTicket],
+  });
+  const store = new Store(env.PushBrowser);
+  const link = new URLSearchParams("board=board-a&ticket=01TICKET1&session=h-fable");
+  await store.boot(
+    env.storage,
+    {
+      seed: "s",
+      credential: "cred-1",
+      boards: [{ pin: { board: "board-a", grant: "grant-board-a" }, title: "Alpha" }],
+    },
+    link,
+  );
+  await flushPushTasks(25);
+
+  assert.equal(store.detailOpen, true);
+  assert.equal(store.viewingHelper(), true);
+  assert.equal(store.activeAgent()?.session, "h-fable", "cold boot deep-link opened exact helper session");
+  assert.equal(store.visibleTicket(), "01TICKET1");
+  assert.equal(store.visibleSession(), "h-fable");
+
+  // Foreground frame sent to helper_alerts_v1 host carries both ticket and session!
+  const fgFrames = env.macFrames.filter((f) => f.board === "board-a" && f.request.op === "foreground");
+  assert.equal(fgFrames.at(-1)?.request.ticket, "01TICKET1");
+  assert.equal(fgFrames.at(-1)?.request.session, "h-fable");
+
+  // clearSettledNotifications while watching h-fable closes h-fable's push notification,
+  // leaves h-astra's waiting push notification AND the open-board test notification untouched!
+  const closed = [];
+  env.setSwNotifications([
+    { body: "Alpha · reviewer · Fable · Plan", data: { navigate: "https://example.test/#board=board-a&ticket=01TICKET1&session=h-fable" }, close() { closed.push("h-fable"); } },
+    { body: "Alpha · reviewer · Astra · Permission", data: { navigate: "https://example.test/#board=board-a&ticket=01TICKET1&session=h-astra" }, close() { closed.push("h-astra"); } },
+    { body: "Phone notifications are on", data: { navigate: "https://example.test/#board=board-a&test=op-99" }, close() { closed.push("test"); } },
+  ]);
+  store.clearSettledNotifications();
+  await flushPushTasks();
+  assert.deepEqual(closed, ["h-fable"], "watching h-fable closes only h-fable and preserves h-astra and test");
+
+  // When h-astra settles (now working) while h-fable still needs attention, h-astra's single-session notification closes,
+  // while a multi-agent digest ("and 1 more need you") stays until all agents on the card settle!
+  store.back();
+  await flushPushTasks();
+  env.setSwNotifications([]);
+  closed.length = 0;
+  multiTicket.helpers[0] = { ...multiTicket.helpers[0], state: "working" };
+  store.onReply({
+    result: "board",
+    title: "Alpha",
+    columns: ["TODO", "IN PROGRESS"],
+    tickets: [multiTicket],
+  });
+  await flushPushTasks();
+  env.setSwNotifications([
+    { body: "Alpha · reviewer · Astra · Permission", data: { navigate: "https://example.test/#board=board-a&ticket=01TICKET1&session=h-astra" }, close() { closed.push("astra-single"); } },
+    { body: "Alpha · reviewer · Astra and 1 more need you", data: { navigate: "https://example.test/#board=board-a&ticket=01TICKET1&session=h-astra" }, close() { closed.push("digest"); } },
+  ]);
+  store.clearSettledNotifications();
+  await flushPushTasks();
+  assert.deepEqual(closed, ["astra-single"], "settled helper single notification closes while multi-agent digest waits for remaining helper");
+
+  // Live deep-link navigation switches straight to h-astra!
+  store.navigateTicket("board-a", "01TICKET1", { fromLink: true, wasDetail: false, session: "h-astra" });
+  assert.equal(store.detailOpen, true);
+  assert.equal(store.viewingHelper(), true);
+  assert.equal(store.activeAgent()?.session, "h-astra");
+
+  store.pushControl.stop();
+  store.cluster.stop(store.base);
+  store.base.stop();
+  store.mailbox.stop();
+  clearTimeout(store.calmTimer);
 });

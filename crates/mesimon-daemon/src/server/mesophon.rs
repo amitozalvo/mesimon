@@ -222,12 +222,14 @@ struct Peer {
     answer_shown_v1: bool,
     /// Its last snapshot reads `Ticket.helpers` and scoped `TicketDetail` (T-2108).
     helpers: HelperView,
+    /// Its last snapshot reads helper awareness alerts (`helper_alerts_v1`, T-2111).
+    helper_alerts_v1: bool,
     push_visible: bool,
-    foreground: Option<(String, Instant)>,
-    /// Last `Foreground` ticket observed from this peer: `None` before its
-    /// first `Foreground` frame, `Some(None)` on the board list, `Some(Some(id))`
-    /// viewing a ticket (T-1527).
-    foreground_seen: Option<Option<String>>,
+    foreground: Option<(mesimon_core::notify::push::Visible, Instant)>,
+    /// Last `Foreground` `(ticket, session)` observed from this peer: `None`
+    /// before its first `Foreground` frame, `Some(None)` on the board list,
+    /// `Some(Some((id, session)))` viewing a ticket (T-1527, T-2111).
+    foreground_seen: Option<Option<(String, Option<String>)>>,
     floor: u64,
     ceiling: u64,
     high: u64,
@@ -2224,6 +2226,7 @@ impl Daemon {
                     // Words for a helper, live or by mail, and its wake
                     // (T-2109).
                     "helper_writes_v1",
+                    "helper_alerts_v1",
                     // An idle agent parked, the desk's `x` (T-1090).
                     "park",
                     // The crown put on a ticket or taken off, the desk's
@@ -2285,6 +2288,7 @@ impl Daemon {
                 hand_decision_v1: None,
                 answer_shown_v1: false,
                 helpers: HelperView::Hidden,
+                helper_alerts_v1: false,
                 push_visible: false,
                 foreground: None,
                 foreground_seen: None,
@@ -2472,7 +2476,7 @@ impl Daemon {
                 .peers
                 .get(peer)
                 .and_then(|p| p.foreground_seen.as_ref())
-                .map(|o| o.as_deref()),
+                .map(|o| o.as_ref().map(|(t, s)| (t.as_str(), s.as_deref()))),
         );
         let by = Principal::Paired { device: device.to_hex(), grant: grant.to_hex() };
         // The board answer comes measured (T-688); every other is measured
@@ -2525,21 +2529,49 @@ impl Daemon {
             | api::Request::PushDisable { .. }) => {
                 self.phone_push(&by, device, grant, request, command.operation)
             }
-            api::Request::Foreground { ticket, visible } => {
+            api::Request::Foreground { ticket, visible, session } => {
                 if authorize(&by, &Action::Read, &Resource::Board).denied() {
                     return self.control.answer(peer, command.id, Reply::Revoked);
                 }
-                if ticket.as_ref().is_some_and(|id| {
-                    ulid::Ulid::from_string(id).ok().and_then(|id| self.board.ticket(id)).is_none()
-                }) {
-                    Reply::Rejected { message: "ticket unavailable".into() }
-                } else {
-                    if let Some(p) = self.control.peers.get_mut(peer) {
-                        p.push_visible = visible == Some(true);
-                        p.foreground_seen = Some(ticket.clone());
-                        p.foreground = ticket.map(|t| (t, Instant::now()));
+                let parsed_ticket = match &ticket {
+                    None => Ok(None),
+                    Some(id) => ulid::Ulid::from_string(id)
+                        .ok()
+                        .filter(|id| self.board.ticket(*id).is_some())
+                        .map(Some)
+                        .ok_or("ticket unavailable"),
+                };
+                let resolved = parsed_ticket.and_then(|tid| match (tid, &session) {
+                    (None, _) => Ok(None),
+                    (Some(tid), None) => Ok(Some(mesimon_core::notify::push::Visible::Ticket(tid))),
+                    (Some(tid), Some(raw)) => {
+                        let sid =
+                            uuid::Uuid::parse_str(raw).map_err(|_| "session is no longer available")?;
+                        match self.board.session(sid) {
+                            Some(rec) if rec.ticket != tid || !rec.kind.is_agent() => {
+                                Err("session is no longer available")
+                            }
+                            Some(rec) if rec.role.is_some() => {
+                                Ok(Some(mesimon_core::notify::push::Visible::Helper(tid, sid)))
+                            }
+                            Some(_) => {
+                                Ok(Some(mesimon_core::notify::push::Visible::Primary(tid, sid)))
+                            }
+                            None => Ok(Some(mesimon_core::notify::push::Visible::Helper(tid, sid))),
+                        }
                     }
-                    Reply::delivery("observed")
+                });
+                match resolved {
+                    Err(message) => Reply::Rejected { message: message.into() },
+                    Ok(vis) => {
+                        if let Some(p) = self.control.peers.get_mut(peer) {
+                            p.push_visible = visible == Some(true);
+                            p.foreground_seen =
+                                Some(ticket.map(|t| (t, session)));
+                            p.foreground = vis.map(|v| (v, Instant::now()));
+                        }
+                        Reply::delivery("observed")
+                    }
                 }
             }
             api::Request::Dialog { ticket, session, request, response, shown } => {
@@ -2561,6 +2593,7 @@ impl Daemon {
                 answer_shown_v1,
                 helper_agents_v1,
                 helper_answers_v1,
+                helper_alerts_v1,
             } => {
                 let helpers = match (helper_agents_v1, helper_answers_v1) {
                     (false, _) => HelperView::Hidden,
@@ -2576,6 +2609,7 @@ impl Daemon {
                         p.hand_decision_v1 = Some(hand_decision_v1);
                         p.answer_shown_v1 = answer_shown_v1;
                         p.helpers = helpers;
+                        p.helper_alerts_v1 = helper_alerts_v1;
                     }
                     let (reply, bytes) = self.control_browser_board(
                         &by,
@@ -5358,15 +5392,15 @@ impl Daemon {
         self.control.suppress_awareness = prompt;
     }
 
-    fn awareness_changes(&mut self) -> Vec<(String, api::Awareness, bool)> {
+    fn awareness_changes(&mut self) -> Vec<AwarenessChange> {
         let Some(stored) = &self.control.stored else { return Vec::new() };
         let board = stored.board.to_hex();
+        let book = self.tier_book();
         let tickets: HashMap<_, _> =
             self.board.tickets.iter().filter(|t| !t.is_archived()).map(|t| (t.id, t)).collect();
         let mut changes = Vec::new();
         let mut phases = HashMap::new();
-        for session in self.board.sessions.iter().filter(|s| s.kind.is_agent() && s.role.is_none())
-        {
+        for session in self.board.sessions.iter().filter(|s| s.kind.is_agent()) {
             let Some(ticket) = tickets.get(&session.ticket) else { continue };
             let phase = api::Phase::of(&session.state);
             let owned = self.board.crown_owns_session(session);
@@ -5386,27 +5420,25 @@ impl Daemon {
                 api::Phase::Failed => true,
                 _ => false,
             };
-            let role = session.role.as_deref().map(|s| format!(" · {s}")).unwrap_or_default();
+            let helper =
+                mesimon_core::notify::push::helper_label(&self.board, Some(&book), session);
+            let role = helper.as_deref().map(|s| format!(" · {s}")).unwrap_or_default();
             let headline = format!(
                 "{}{role} · {}",
                 ticket.short_key,
                 ticket.title.chars().take(120).collect::<String>()
             );
-            changes.push((
-                ticket.id.to_string(),
-                api::Awareness {
-                    phase,
-                    headline: mesimon_core::text::scrub_text(&headline),
-                    // Helper conversations remain terminal-only.
-                    detail: session
-                        .detail
-                        .as_ref()
-                        .filter(|_| session.role.is_none())
-                        .map(|s| mesimon_core::text::scrub_text(s)),
-                    deep_link: format!("#board={board}&ticket={}", ticket.id),
-                },
+            changes.push(AwarenessChange {
+                ticket: ticket.id,
+                ticket_str: ticket.id.to_string(),
+                session: session.id,
+                helper,
+                phase,
+                headline: mesimon_core::text::scrub_text(&headline),
+                detail: session.detail.as_ref().map(|s| mesimon_core::text::scrub_text(s)),
+                board_hex: board.clone(),
                 alert,
-            ));
+            });
         }
         self.control.phases = phases;
         changes
@@ -5422,24 +5454,21 @@ impl Daemon {
             .peers
             .iter()
             .filter(|(_, p)| p.hand_decision_v1.is_some())
-            .map(|(id, p)| (id.clone(), p.foreground.clone()))
+            .map(|(id, p)| (id.clone(), p.foreground.clone(), p.helper_alerts_v1))
             .collect();
-        for (ticket, awareness, alert) in changes {
-            let visible = peers.iter().any(|(_, foreground)| {
-                foreground.as_ref().is_some_and(|(id, stamp)| {
-                    id == &ticket && stamp.elapsed() < Duration::from_secs(15)
+        for change in changes {
+            let is_helper = change.helper.is_some();
+            let visible = peers.iter().any(|(_, foreground, _)| {
+                foreground.as_ref().is_some_and(|(vis, stamp)| {
+                    stamp.elapsed() < Duration::from_secs(15)
+                        && vis.covers_session(change.ticket, change.session, is_helper)
                 })
             });
-            for (peer, _) in &peers {
-                self.control.answer(
-                    peer,
-                    0,
-                    Reply::Awareness {
-                        ticket: ticket.clone(),
-                        awareness: awareness.clone(),
-                        alert: alert && !visible,
-                    },
-                );
+            for (peer, _, helper_alerts) in &peers {
+                if is_helper && !helper_alerts {
+                    continue;
+                }
+                self.control.answer(peer, 0, change.reply(*helper_alerts, !visible));
             }
         }
     }
@@ -8832,7 +8861,7 @@ impl Daemon {
         (reply, bytes)
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     fn control_ticket_row(
         &self,
         t: &Ticket,
@@ -9694,7 +9723,7 @@ impl Daemon {
             Err(Reply::Rejected { message: format!("{name} is a helper on this ticket: {why}") })
         };
         match op {
-            HelperOp::Transcript => Ok(Some(id)),
+            HelperOp::Transcript | HelperOp::Foreground => Ok(Some(id)),
             HelperOp::TicketDetail => {
                 if self.helpers_standing(tid).any(|s| s.id == id) {
                     Ok(Some(id))
@@ -9725,7 +9754,6 @@ impl Daemon {
             | HelperOp::MailPrompt
             | HelperOp::TakeBack { named: true }
             | HelperOp::Wake => self.helper_writable(by, tid, rec, &name, op).map(|()| Some(id)),
-            HelperOp::Foreground => refuse("prompt it at your terminal"),
         }
     }
 
@@ -12659,13 +12687,48 @@ fn seat_refusal(board: &Board, ticket: ulid::Ulid) -> Option<&'static str> {
     }
 }
 
+#[derive(Clone, Debug)]
+struct AwarenessChange {
+    ticket: ulid::Ulid,
+    ticket_str: String,
+    session: uuid::Uuid,
+    helper: Option<String>,
+    phase: api::Phase,
+    headline: String,
+    detail: Option<String>,
+    board_hex: String,
+    alert: bool,
+}
+
+impl AwarenessChange {
+    fn reply(&self, helper_alerts: bool, unmuted: bool) -> Reply {
+        let session_str = self.session.to_string();
+        let deep_link = if helper_alerts {
+            format!("#board={}&ticket={}&session={session_str}", self.board_hex, self.ticket_str)
+        } else {
+            format!("#board={}&ticket={}", self.board_hex, self.ticket_str)
+        };
+        Reply::Awareness {
+            ticket: self.ticket_str.clone(),
+            session: helper_alerts.then_some(session_str),
+            helper: helper_alerts.then(|| self.helper.clone()).flatten(),
+            awareness: api::Awareness {
+                phase: self.phase,
+                headline: self.headline.clone(),
+                detail: self.detail.clone(),
+                deep_link,
+            },
+            alert: self.alert && unmuted,
+        }
+    }
+}
+
 /// Every Remote Control operation that can target a session, matched
 /// exhaustively by `Daemon::helper_target` (T-2108, Rev 3 §4.5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HelperOp {
     Transcript,
     TicketDetail,
-    #[allow(dead_code)]
     Foreground,
     Prompt {
         has_tier: bool,
@@ -12700,6 +12763,9 @@ fn request_helper_op<'a>(
         }
         api::Request::TicketDetail { ticket, session: Some(session), .. } => {
             Some((ticket, session, HelperOp::TicketDetail))
+        }
+        api::Request::Foreground { ticket: Some(ticket), session: Some(session), .. } => {
+            Some((ticket, session, HelperOp::Foreground))
         }
         api::Request::Preview { ticket, session } => Some((ticket, session, HelperOp::Preview)),
         api::Request::Keys { ticket, session, .. } => Some((ticket, session, HelperOp::Keys)),
@@ -23163,6 +23229,7 @@ mod t1527_remote_awake_tests {
                 hand_decision_v1: Some(true),
                 answer_shown_v1: false,
                 helpers: HelperView::Hidden,
+                helper_alerts_v1: false,
                 push_visible: false,
                 foreground: None,
                 foreground_seen: None,
@@ -23232,7 +23299,15 @@ mod t1527_remote_awake_tests {
         // 1. Reconnect Foreground (None -> Some(t1)) is passive.
         d.control_command(
             &peer,
-            cmd(&d, 1, api::Request::Foreground { visible: None, ticket: Some(t1.to_string()) }),
+            cmd(
+                &d,
+                1,
+                api::Request::Foreground {
+                    visible: None,
+                    ticket: Some(t1.to_string()),
+                    session: None,
+                },
+            ),
         );
         assert!(
             !d.control.remote_awake_policy.is_engaged(Instant::now()),
@@ -23252,7 +23327,15 @@ mod t1527_remote_awake_tests {
         // 3. Explicit ticket switch (Some(t1) -> Some(t2)) DOES arm.
         d.control_command(
             &peer,
-            cmd(&d, 3, api::Request::Foreground { visible: None, ticket: Some(t2.to_string()) }),
+            cmd(
+                &d,
+                3,
+                api::Request::Foreground {
+                    visible: None,
+                    ticket: Some(t2.to_string()),
+                    session: None,
+                },
+            ),
         );
         assert!(
             d.control.remote_awake_policy.is_engaged(Instant::now()),
@@ -23281,6 +23364,7 @@ mod t1527_remote_awake_tests {
                 hand_decision_v1: Some(true),
                 answer_shown_v1: false,
                 helpers: HelperView::Hidden,
+                helper_alerts_v1: false,
                 push_visible: false,
                 foreground: None,
                 foreground_seen: None,
@@ -23292,7 +23376,7 @@ mod t1527_remote_awake_tests {
         d.control.remote_awake_policy.clear();
         d.control_command(
             &peer2,
-            cmd(&d, 1, api::Request::Foreground { visible: None, ticket: None }),
+            cmd(&d, 1, api::Request::Foreground { visible: None, ticket: None, session: None }),
         );
         assert!(
             !d.control.remote_awake_policy.is_engaged(Instant::now()),
@@ -23300,7 +23384,15 @@ mod t1527_remote_awake_tests {
         );
         d.control_command(
             &peer2,
-            cmd(&d, 2, api::Request::Foreground { visible: None, ticket: Some(t1.to_string()) }),
+            cmd(
+                &d,
+                2,
+                api::Request::Foreground {
+                    visible: None,
+                    ticket: Some(t1.to_string()),
+                    session: None,
+                },
+            ),
         );
         assert!(
             d.control.remote_awake_policy.is_engaged(Instant::now()),
@@ -23526,6 +23618,7 @@ mod seat_control_tests {
                 hand_decision_v1: Some(true),
                 answer_shown_v1: false,
                 helpers: HelperView::Hidden,
+                helper_alerts_v1: false,
                 push_visible: false,
                 foreground: None,
                 foreground_seen: None,

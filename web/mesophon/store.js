@@ -113,6 +113,17 @@ function needWhy(t) {
   if (t.hand) return `✋ ${t.hand.reason}${t.hand.more > 0 ? ` +${t.hand.more}` : ""}`;
   return t.crown_wake_notice;
 }
+function sessionNeedsYou(ticket, session) {
+  if (!ticket || !session) return false;
+  const seat = sessionAgent(ticket, session);
+  if (seat?.state === "needs attention") return true;
+  if (Array.isArray(ticket.person_hands) && (!ticket.detail_omitted || ticket.person_hands.length)) {
+    if (ticket.person_hands.some((h) => h.waits && h.session === session)) return true;
+  } else if (ticket.hand) {
+    return true;
+  }
+  return !!(ticket.crown_wake_notice && ticket.agent?.session === session);
+}
 const receiptOps = ["prompt", "send_now", "take_back", "permission", "dialog", "status"];
 // A retry is the same write only while its outcome is uncertain. Compare
 // the body we actually send, before adding any legacy inner operation.
@@ -592,6 +603,35 @@ export class Store {
   }
   reconcileSelectedAgent(board = this.active?.pin.board, ticket = this.board?.current) {
     if (!board || !ticket) return;
+    if (this.pendingSession) {
+      if (this.pendingSession.board !== board || this.pendingSession.ticket !== ticket.id) {
+        this.pendingSession = undefined;
+      } else {
+        const want = this.pendingSession.session;
+        const h = ticket.helpers?.find((x) => x.session === want);
+        if (h) {
+          this.pendingSession = undefined;
+          this.selectedAgent = {
+            board,
+            ticket: ticket.id,
+            main: false,
+            session: h.session,
+            snapshot: { name: h.name, tier: h.tier, crown_started: !!h.crown_started, provider: h.provider, session: h.session },
+          };
+          if (this.outputView === "raw") {
+            this.outputView = "chat";
+            remember("mesophon-view", "chat");
+          }
+          return;
+        }
+        if (ticket.agent?.session === want) {
+          this.pendingSession = undefined;
+          this.selectedAgent = { board, ticket: ticket.id, main: true, session: want };
+          return;
+        }
+        if (!this.board?.cached) this.pendingSession = undefined;
+      }
+    }
     const sel = this.selectedAgent;
     if (sel && sel.board === board && sel.ticket === ticket.id) {
       if (!sel.main && sel.session) {
@@ -699,6 +739,7 @@ export class Store {
     const board = this.active?.pin.board;
     const ticket = this.board?.tickets.find((t) => t.id === ticketId);
     if (!board || !ticket) return;
+    this.pendingSession = undefined;
     if (main || (ticket.agent && ticket.agent.session === session && !ticket.helpers?.some((h) => h.session === session))) {
       this.selectedAgent = { board, ticket: ticket.id, main: true, session: ticket.agent?.session };
     } else {
@@ -718,6 +759,11 @@ export class Store {
       this.outputView = "chat";
       remember("mesophon-view", "chat");
     }
+    clearAlerts({
+      ticket: ticket.id,
+      session: this.selectedAgent?.session,
+      primary: !!this.selectedAgent?.main,
+    });
     this.ticketDetail = this.detailAsked = undefined;
     this.outputKey = undefined;
     this.sync();
@@ -1008,10 +1054,14 @@ export class Store {
       this.ticketDetail = this.detailAsked = undefined;
       this.proposalOpen = undefined;
       this.selectedAgent = undefined;
+      this.outputKey = undefined;
     }
-    if (ticket && board && detailOpts?.session) {
-      const h = ticket.helpers?.find((x) => x.session === detailOpts.session);
+    if (!detailOpts?.session) {
+      this.pendingSession = undefined;
+    } else if (board) {
+      const h = ticket?.helpers?.find((x) => x.session === detailOpts.session);
       if (h) {
+        this.pendingSession = undefined;
         this.selectedAgent = {
           board,
           ticket: id,
@@ -1019,6 +1069,15 @@ export class Store {
           session: h.session,
           snapshot: { name: h.name, tier: h.tier, crown_started: !!h.crown_started, provider: h.provider, session: h.session },
         };
+        if (this.outputView === "raw") {
+          this.outputView = "chat";
+          remember("mesophon-view", "chat");
+        }
+      } else if (ticket?.agent?.session === detailOpts.session) {
+        this.pendingSession = undefined;
+        this.selectedAgent = { board, ticket: id, main: true, session: ticket.agent.session };
+      } else {
+        this.pendingSession = { board, ticket: id, session: detailOpts.session };
       }
     }
     this.reading = undefined;
@@ -1031,6 +1090,11 @@ export class Store {
     this.detail(true, detailOpts);
     this.focus = "selection";
     this.sync();
+    clearAlerts({
+      ticket: id,
+      session: this.visibleSession(),
+      primary: !this.viewingHelper(this.board?.current),
+    });
     this.loadTicketDetail();
     this.preview();
     this.foreground();
@@ -1042,10 +1106,12 @@ export class Store {
     this.pane = undefined;
     this.view = undefined;
     this.selectedAgent = undefined;
+    this.pendingSession = undefined;
     if (history.state?.detail) history.back();
     else this.detail(false);
     this.focus = "row";
     this.sync();
+    this.foreground();
   }
   popstate(state) {
     if (this._collapseLinkHistory) {
@@ -1264,7 +1330,7 @@ export class Store {
     }
     return undefined;
   }
-  applyNavigateTicket(chosen, ticket, { fromLink = false, wasDetail = false } = {}) {
+  applyNavigateTicket(chosen, ticket, { fromLink = false, wasDetail = false, session = undefined } = {}) {
     if (!chosen) return;
     if (this.settingsOpen) this.openSettings(false);
     const phoneLink = fromLink && narrow();
@@ -1275,6 +1341,7 @@ export class Store {
       }
     };
     if (!ticket) {
+      this.pendingSession = undefined;
       if (!this.showsBoard(chosen)) this.openBoard(chosen);
       else if (phoneLink && wasDetail) {
         this.detail(false, { skipHistory: true });
@@ -1283,20 +1350,23 @@ export class Store {
       if (phoneLink) collapseTo(false);
       return;
     }
-    const detailOpts = phoneLink
+    this.pendingSession = session ? { board: chosen.pin.board, ticket, session } : undefined;
+    const baseOpts = phoneLink
       ? wasDetail
         ? { skipHistory: true }
         : { replaceHistory: true }
       : undefined;
+    const detailOpts = session ? { ...baseOpts, session } : baseOpts;
     chosen.selected = ticket;
     if (this.showsBoard(chosen)) {
       if (this.active) this.active.selected = ticket;
       if (this.board?.tickets.some((t) => t.id === ticket)) {
         this.select(ticket, detailOpts);
+        if (this.pendingSession && this.live) this.refresh();
       } else {
         if (this.board) this.board.selected = ticket;
         this.persist();
-        this.detail(true, detailOpts);
+        this.detail(true, baseOpts);
         this.sync();
         if (this.live) this.refresh();
       }
@@ -1304,7 +1374,7 @@ export class Store {
       const held = this.boards.get(chosen.pin.board);
       if (held) held.selected = ticket;
       this.openBoard(chosen);
-      this.detail(true, detailOpts);
+      this.detail(true, baseOpts);
       this.sync();
     }
     if (phoneLink && wasDetail) collapseTo(true);
@@ -1328,15 +1398,28 @@ export class Store {
   pageVisible() {
     return !document.hidden && (typeof document.hasFocus !== "function" || document.hasFocus());
   }
-  visibleTicket() {
-    // Until Slice 7 adds per-session awareness (`helper_alerts_v1`), watching a
-    // helper sends `Foreground` with no ticket so nothing on the primary is silenced.
-    if (this.viewingHelper(this.board?.current)) return null;
+  ticketOnScreen() {
     return this.pageVisible() &&
       this.board?.current &&
       (!narrow() || this.detailOpen)
-      ? this.board.current.id
+      ? this.board.current
       : null;
+  }
+  visibleSession() {
+    const current = this.ticketOnScreen();
+    if (!current) return null;
+    const active = this.activeAgent(current);
+    if (active?.gone) return null;
+    return active?.session || null;
+  }
+  visibleTicket(conn = this.via(this.board?.current?.id)) {
+    const current = this.ticketOnScreen();
+    if (!current) return null;
+    if (this.viewingHelper(current)) {
+      const active = this.activeAgent(current);
+      if (active?.gone || !active?.session || !conn?.features?.includes("helper_alerts_v1")) return null;
+    }
+    return current.id;
   }
 
   // ---- host requests -----------------------------------------------------
@@ -1496,13 +1579,27 @@ export class Store {
     this.preview();
   }
   foreground() {
-    const ticket = this.visibleTicket();
     const visible = this.pageVisible();
+    const session = this.visibleSession();
     for (const c of this.connections) {
-      if (!c?.online || c.has("foreground")) continue;
+      if (!c?.online) continue;
       const wp1 = c.features?.includes("web_push_v1");
       if (!c.features?.includes("awareness") && !wp1) continue;
-      c.request(wp1 ? { op: "foreground", ticket, visible } : { op: "foreground", ticket });
+      const ha1 = c.features?.includes("helper_alerts_v1");
+      const ticket = this.visibleTicket(c);
+      const body = {
+        op: "foreground",
+        ticket,
+        ...(ha1 && ticket && session && { session }),
+        ...(wp1 && { visible }),
+      };
+      const inflight = [...c.pending.values()].find((p) => p.body.op === "foreground");
+      if (inflight) {
+        c._foregroundWanted = JSON.stringify(inflight.body) !== JSON.stringify(body);
+        continue;
+      }
+      c._foregroundWanted = false;
+      c.request(body);
     }
     if (visible && this.live) this.clearSettledNotifications();
   }
@@ -6246,7 +6343,14 @@ export class Store {
   }
   // `key` names the computer that answered (T-1618); absent, the paired one.
   onReply(reply, original, id, key = this.active?.pin.board) {
-    if (original?.body.op === "foreground") return;
+    if (original?.body.op === "foreground") {
+      const source = this.cluster?.host(key)?.conn || this.base;
+      if (source?._foregroundWanted) {
+        source._foregroundWanted = false;
+        this.foreground();
+      }
+      return;
+    }
     if ((original?.operation || original?.body.op === "status") && typeof original.context === "string" && definitive(reply)) {
       const source = this.cluster?.host(key)?.conn || this.base;
       const operation = original.operation ?? this.pendingWrite(key, source?.incarnation,
@@ -6303,8 +6407,16 @@ export class Store {
     if (context.startsWith("tell:")) return this.onTold(reply);
     if (reply.result === "awareness") {
       const originBoard = this.active?.pin.board;
-      if (!this.macPushAcknowledged(key))
-        showAlert(reply, this.visibleTicket(), (ticket) => this.navigateTicket(originBoard, ticket));
+      if (!this.macPushAcknowledged(key)) {
+        const current = this.ticketOnScreen();
+        showAlert(
+          reply,
+          current?.id || null,
+          (ticket, session) => this.navigateTicket(originBoard, ticket, session ? { session } : undefined),
+          this.visibleSession(),
+          current ? this.viewingHelper(current) : false,
+        );
+      }
       this.refresh();
       return;
     }
@@ -6604,17 +6716,24 @@ export class Store {
     this.handCounts = { board, counts };
     if (!before) return;
     const ticket = this.board.current;
-    const shown = !document.hidden && ticket && this.chatOnScreen(board, ticket.id) ? ticket.id : null;
-    for (const rise of newHands(before, counts, shown)) {
+    const onScreen = !document.hidden && ticket && this.chatOnScreen(board, ticket.id);
+    const shown = onScreen ? ticket.id : null;
+    const shownSession = onScreen ? (this.activeAgent(ticket)?.session || "") : undefined;
+    for (const rise of newHands(before, counts, shown, shownSession)) {
       const t = this.board.tickets.find((x) => x.id === rise.ticket);
       if (!t || this.macPushAcknowledgedForTicket(t, board)) continue;
+      if (rise.sibling && rise.session && !sessionAgent(t, rise.session)) continue;
+      const helper = rise.session ? t.helpers?.find((h) => h.session === rise.session) : undefined;
+      const who = helper ? helperRecipient(helper) : "";
+      const reason = rise.hand?.reason || (rise.first ? t.hand?.reason : "");
       showHandAlert({
         ticket: t.id,
+        session: rise.session,
         sibling: rise.sibling,
-        words: rise.sibling
+        words: rise.sibling && !rise.session
           ? (t.person_hands ? "on another session of this ticket" : "on another session of this ticket · your terminal shows it")
-          : `${t.key} · ${t.title.slice(0, 120)}${rise.first && t.hand?.reason ? ` · ${t.hand.reason}` : ""}`,
-      }, (id) => this.navigateTicket(board, id));
+          : `${t.key}${who ? ` · ${who}` : ""} · ${t.title.slice(0, 120)}${reason ? ` · ${reason}` : ""}`,
+      }, (id, session) => this.navigateTicket(board, id, session ? { session } : undefined));
     }
   }
   // What needs the person outside the conversation on screen: every other
@@ -7870,7 +7989,19 @@ export class Store {
     for (const b of this.identity?.boards || []) {
       if (!b.revoked) for (const k of this.logicalBoardPins(b)) knownPins.add(k);
     }
-    const visibleId = this.visibleTicket();
+    const current = this.ticketOnScreen();
+    const visibleId = current?.id || null;
+    const visibleSession = this.visibleSession();
+    const viewingHelper = current ? this.viewingHelper(current) : false;
+    if (visibleId) {
+      clearAlerts({ ticket: visibleId, session: visibleSession, primary: !viewingHelper });
+    }
+    for (const card of this.board.tickets) {
+      if (!needsYou(card)) clearAlerts({ ticket: card.id, primary: true });
+      for (const h of card.helpers || []) {
+        if (!sessionNeedsYou(card, h.session)) clearAlerts({ ticket: card.id, session: h.session, primary: false });
+      }
+    }
     const anyNeeds = this.board.tickets.some(needsYou);
     this.serviceWorkerRegistration()
       .then((reg) => reg?.getNotifications?.())
@@ -7878,11 +8009,12 @@ export class Store {
         if (!Array.isArray(list) || !list.length) return;
         for (const n of list) {
           const nav = n?.data?.navigate || n?.navigate || "";
-          let boardId = null, ticketId = null;
+          let boardId = null, ticketId = null, sessionId = null;
           try {
             const params = new URLSearchParams(new URL(nav, location.origin).hash.slice(1));
             boardId = params.get("board");
             ticketId = params.get("ticket");
+            sessionId = params.get("session");
           } catch {
             continue;
           }
@@ -7899,8 +8031,11 @@ export class Store {
           // board open, so closing it here hid every one (T-2117).
           if (!ticketId) continue;
           if (ticketId === visibleId) {
-            n?.close?.();
-            continue;
+            const matchesVisible = sessionId ? sessionId === visibleSession : !viewingHelper;
+            if (matchesVisible) {
+              n?.close?.();
+              continue;
+            }
           }
           const body = typeof n?.body === "string" ? n.body : "";
           if (/\btickets need you$/.test(body) || body === "Your board needs you") {
@@ -7909,11 +8044,29 @@ export class Store {
           }
           const card = this.board.tickets.find((t) => t.id === ticketId);
           // The board's name, and a helper's, may come before it.
-          if (/(^| · )Turn finished$/.test(body) || body === "A turn finished" || /\btickets finished a turn$/.test(body)) {
-            if (!card || card.agent?.state === "working") n?.close?.();
+          if (/(^| · )Turn finished$/.test(body) || body === "A turn finished" || /\bfinished a turn$/.test(body)) {
+            if (!card) {
+              n?.close?.();
+              continue;
+            }
+            if (/\btickets finished a turn$/.test(body) || /\band \d+ more finished a turn$/.test(body)) {
+              const all = [card.agent, ...(card.helpers || [])].filter(Boolean);
+              if (all.length && all.every((a) => a.state === "working")) n?.close?.();
+            } else if (sessionId) {
+              const seat = sessionAgent(card, sessionId);
+              if (!seat || seat.state === "working") n?.close?.();
+            } else if (card.agent?.state === "working") {
+              n?.close?.();
+            }
             continue;
           }
-          if (!card || !needsYou(card)) n?.close?.();
+          if (!card || !needsYou(card)) {
+            n?.close?.();
+            continue;
+          }
+          if (sessionId && !/\band \d+ more need you$/.test(body) && !sessionNeedsYou(card, sessionId)) {
+            n?.close?.();
+          }
         }
       })
       .catch(() => {});
@@ -9225,10 +9378,16 @@ export class Store {
     }
     const linkBoard = link.get("board");
     const linkTicket = link.get("ticket");
-    if (link.has("pair") || link.has("board") || link.has("ticket"))
+    const linkSession = link.get("session") || undefined;
+    if (link.has("pair") || link.has("board") || link.has("ticket") || link.has("session"))
       history.replaceState(history.state, "", location.pathname + location.search);
     const finishBoot = (linked) => {
-      if (linked && linkTicket) linked.selected = linkTicket;
+      if (linked && linkTicket) {
+        linked.selected = linkTicket;
+        if (linkSession) {
+          this.pendingSession = { board: linked.pin.board, ticket: linkTicket, session: linkSession };
+        }
+      }
       const remembered =
         linked || identity.boards.find((b) => b.pin.board === identity.lastBoard) || identity.boards[0];
       if (remembered) {

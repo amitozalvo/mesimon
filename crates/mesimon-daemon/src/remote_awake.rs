@@ -35,10 +35,13 @@ const POWER_POLL_EVERY: Duration = Duration::from_secs(5);
 ///
 /// `prev_foreground` distinguishes a brand-new peer before its first
 /// `Foreground` frame (`None`), a peer already on the board list (`Some(None)`),
-/// and a peer viewing ticket `T` (`Some(Some(T))`).
+/// and a peer viewing ticket `T` (and optional session `S`, `Some(Some((T, S)))`).
 ///
 /// Exhaustive match over [`Request`] so new ops must explicitly choose.
-pub fn is_interactive_request(req: &Request, prev_foreground: Option<Option<&str>>) -> bool {
+pub fn is_interactive_request(
+    req: &Request,
+    prev_foreground: Option<Option<(&str, Option<&str>)>>,
+) -> bool {
     match req {
         // Automatic / background polling traffic and prefetches from an open tab
         // (`Store.tick` + `NoteBook` automatically prefetch `Note` bodies).
@@ -61,11 +64,19 @@ pub fn is_interactive_request(req: &Request, prev_foreground: Option<Option<&str
         Request::Transcript { before, .. } => before.is_some(),
         // Initial `None -> Some(_)` on connect/reconnect is passive. Once the
         // peer's prior foreground is known, tapping a ticket from the board
-        // list (`Some(None) -> Some(Some(T))`) or switching between tickets
-        // (`Some(Some(T1)) -> Some(Some(T2))`) is interactive; repeats and
-        // clearing to `None` are passive.
-        Request::Foreground { ticket, .. } => match (prev_foreground, ticket.as_deref()) {
-            (Some(prev), Some(next)) => prev != Some(next),
+        // list (`Some(None) -> Some(Some(T))`), switching between tickets
+        // (`Some(Some((T1, _))) -> Some((T2, _))`), or switching between two
+        // known agent sessions on the same ticket (`(T, Some(S1)) -> (T, Some(S2))`)
+        // is interactive; repeats, initial session hydration (`None -> Some(S)`),
+        // and clearing to `None` are passive.
+        Request::Foreground { ticket, session, .. } => match (prev_foreground, ticket.as_deref()) {
+            (Some(Some((prev_t, prev_s))), Some(next_t)) => {
+                prev_t != next_t
+                    || (prev_s.is_some()
+                        && session.as_deref().is_some()
+                        && prev_s != session.as_deref())
+            }
+            (Some(None), Some(_)) => true,
             _ => false,
         },
         // All mutating and control actions, and a hand's Details, opened
@@ -500,32 +511,48 @@ mod tests {
         // from the board list (`Some(None) -> Some(Some(t1))`) or switching
         // tickets (`Some(Some(t1)) -> Some(Some(t2))`) is interactive.
         assert!(!is_interactive_request(
-            &Request::Foreground { visible: None, ticket: None },
+            &Request::Foreground { visible: None, ticket: None, session: None },
             None
         ));
         assert!(!is_interactive_request(
-            &Request::Foreground { visible: None, ticket: Some("t1".into()) },
+            &Request::Foreground { visible: None, ticket: Some("t1".into()), session: None },
             None
         ));
         assert!(!is_interactive_request(
-            &Request::Foreground { visible: None, ticket: None },
+            &Request::Foreground { visible: None, ticket: None, session: None },
             Some(None)
         ));
         assert!(is_interactive_request(
-            &Request::Foreground { visible: None, ticket: Some("t1".into()) },
+            &Request::Foreground { visible: None, ticket: Some("t1".into()), session: None },
             Some(None)
         ));
         assert!(!is_interactive_request(
-            &Request::Foreground { visible: None, ticket: Some("t1".into()) },
-            Some(Some("t1"))
-        ));
-        assert!(is_interactive_request(
-            &Request::Foreground { visible: None, ticket: Some("t2".into()) },
-            Some(Some("t1"))
+            &Request::Foreground { visible: None, ticket: Some("t1".into()), session: None },
+            Some(Some(("t1", None)))
         ));
         assert!(!is_interactive_request(
-            &Request::Foreground { visible: None, ticket: None },
-            Some(Some("t1"))
+            &Request::Foreground {
+                visible: None,
+                ticket: Some("t1".into()),
+                session: Some("s1".into()),
+            },
+            Some(Some(("t1", None)))
+        ));
+        assert!(is_interactive_request(
+            &Request::Foreground {
+                visible: None,
+                ticket: Some("t1".into()),
+                session: Some("s2".into()),
+            },
+            Some(Some(("t1", Some("s1"))))
+        ));
+        assert!(is_interactive_request(
+            &Request::Foreground { visible: None, ticket: Some("t2".into()), session: None },
+            Some(Some(("t1", None)))
+        ));
+        assert!(!is_interactive_request(
+            &Request::Foreground { visible: None, ticket: None, session: None },
+            Some(Some(("t1", None)))
         ));
         // Mutating actions are interactive.
         assert!(is_interactive_request(

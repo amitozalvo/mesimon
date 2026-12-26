@@ -307,7 +307,8 @@ impl Daemon {
             self.push_result(id, "unavailable", None, now)
         }
         let quiet = self.board_present(now);
-        let levels = Levels::read(&self.board, &self.train_holding());
+        let levels =
+            Levels::read_with_book(&self.board, Some(&self.tier_book()), &self.train_holding());
         let solo = self.seat_siblings().is_empty();
         let me = self.control_device_hex();
         let Some(stored) = self.control.stored.as_ref() else { return };
@@ -330,7 +331,7 @@ impl Daemon {
                 .filter(|p| p.grant == grant && p.device == device && p.push_visible)
                 .filter_map(|p| p.foreground.as_ref())
                 .filter(|(_, at)| at.elapsed() < Duration::from_secs(15))
-                .filter_map(|(t, _)| t.parse().ok())
+                .map(|(v, _)| *v)
                 .collect();
             phone.tracker.observe(&levels, phone.finished_turns, quiet, &visible);
             let mut pending = phone.tracker.pending(&levels);
@@ -623,30 +624,56 @@ fn payload(
         (name.to_string(), "Phone notifications are on".to_string())
     } else {
         let first = *items.first()?;
-        let t = data.ticket(first.ticket)?;
-        navigate.push_str(&format!("&ticket={}", first.ticket));
-        let count = items.iter().map(|i| i.ticket).collect::<BTreeSet<_>>().len();
+        let item = items
+            .iter()
+            .copied()
+            .find(|i| i.reason.starts_with("Hand raised: ") && i.session.is_some())
+            .or_else(|| items.iter().copied().find(|i| i.reason.starts_with("Hand raised: ")))
+            .or_else(|| items.iter().copied().find(|i| i.session.is_some()))
+            .unwrap_or(first);
+        let t = data.ticket(item.ticket)?;
+        navigate.push_str(&format!("&ticket={}", item.ticket));
+        if let Some(session) = item.session {
+            navigate.push_str(&format!("&session={session}"));
+        }
+        let ticket_count = items.iter().map(|i| i.ticket).collect::<BTreeSet<_>>().len();
         if hidden {
             (
                 name.into(),
-                if first.finished { "A turn finished" } else { "Your board needs you" }.into(),
+                if item.finished { "A turn finished" } else { "Your board needs you" }.into(),
             )
-        } else if count > 1 {
+        } else if ticket_count > 1 {
             (
                 name.into(),
-                if first.finished {
-                    format!("{count} tickets finished a turn")
+                if item.finished {
+                    format!("{ticket_count} tickets finished a turn")
                 } else {
-                    format!("{count} tickets need you")
+                    format!("{ticket_count} tickets need you")
                 },
             )
         } else {
-            let item = items
-                .iter()
-                .find(|i| i.reason.starts_with("Hand raised: "))
-                .copied()
-                .unwrap_or(first);
-            (t.title.clone(), format!("{name} · {}", item.reason))
+            let agent_sessions: BTreeSet<Uuid> =
+                items.iter().filter_map(|i| i.session).collect();
+            if agent_sessions.len() > 1 {
+                let who = item
+                    .helper
+                    .as_deref()
+                    .or_else(|| {
+                        item.session
+                            .and_then(|id| data.session(id))
+                            .map(|s| s.kind.word())
+                    })
+                    .unwrap_or("agent");
+                let more = agent_sessions.len() - 1;
+                let body = if item.finished {
+                    format!("{name} · {who} and {more} more finished a turn")
+                } else {
+                    format!("{name} · {who} and {more} more need you")
+                };
+                (t.title.clone(), body)
+            } else {
+                (t.title.clone(), format!("{name} · {}", item.reason))
+            }
         }
     };
     let plain = serde_json::to_vec(&serde_json::json!({"web_push":8030,"notification":{
@@ -755,8 +782,8 @@ mod tests {
         ] {
             assert!(make(bad, false).is_none(), "{bad}");
         }
-        let first = Item { ticket, reason: "One".into(), finished: false };
-        let other = Item { ticket: ulid::Ulid(2), reason: "Two".into(), finished: false };
+        let first = Item { ticket, session: None, helper: None, reason: "One".into(), finished: false };
+        let other = Item { ticket: ulid::Ulid(2), session: None, helper: None, reason: "Two".into(), finished: false };
         let done = Item { finished: true, ..first.clone() };
         let later = Item { finished: true, ..other.clone() };
         let words = |name, items: &[&Item], hidden, test| {
@@ -805,6 +832,171 @@ mod tests {
         assert_eq!(
             n["navigate"],
             format!("https://remote.example/#board={board}&test={}", Uuid::from_u128(7))
+        );
+    }
+
+    #[test]
+    fn multi_agent_digest_picks_one_item_for_name_reason_and_link_and_respects_hide_details_and_session_foreground() {
+        use mesimon_core::notify::push::Visible;
+        use mesimon_core::tier::ActiveTier;
+
+        let board = BoardId::random();
+        let page = "https://remote.example";
+        let mut data = mesimon_core::board::Board::default();
+        let ticket = ulid::Ulid(42);
+        let main_id = Uuid::from_u128(10);
+        let h_astra_id = Uuid::from_u128(11);
+        let h_fable_id = Uuid::from_u128(12);
+
+        let mut t = bare_ticket(ticket, "T-42", "Export CSV");
+        data.tickets.push(t.clone());
+
+        let mut main_rec = SessionRecord::new(
+            main_id,
+            SessionKind::Claude,
+            ticket,
+            vec![],
+            "/".into(),
+            SessionState::Running,
+        );
+        main_rec.confidence = mesimon_core::board::Confidence::High;
+
+        let mut h_astra = SessionRecord::new(
+            h_astra_id,
+            SessionKind::Claude,
+            ticket,
+            vec![],
+            "/".into(),
+            SessionState::RequiresAction { reason: mesimon_core::board::Reason::Permission },
+        );
+        h_astra.confidence = mesimon_core::board::Confidence::High;
+        h_astra.role = Some("reviewer".into());
+        h_astra.tier = "01ASTRA".into();
+        h_astra.active_tier = Some(ActiveTier {
+            name: "Astra".into(),
+            model: Some("astra".into()),
+            effort: mesimon_core::tier::Effort::High,
+        });
+
+        let mut h_fable = SessionRecord::new(
+            h_fable_id,
+            SessionKind::Codex,
+            ticket,
+            vec![],
+            "/".into(),
+            SessionState::RequiresAction { reason: mesimon_core::board::Reason::Plan },
+        );
+        h_fable.confidence = mesimon_core::board::Confidence::High;
+        h_fable.role = Some("reviewer".into());
+        h_fable.tier = "01FABLE".into();
+        h_fable.active_tier = Some(ActiveTier {
+            name: "Fable".into(),
+            model: Some("fable".into()),
+            effort: mesimon_core::tier::Effort::High,
+        });
+
+        data.sessions = vec![main_rec, h_astra, h_fable].into();
+
+        // 1. Watching helper A (Astra) covers Astra ONLY and never suppresses helper B (Fable).
+        let levels = Levels::read(&data, &[]);
+        let mut tracker = Tracker::default();
+        let vis_astra = BTreeSet::from([Visible::Helper(ticket, h_astra_id)]);
+        tracker.observe(&levels, false, false, &vis_astra);
+        let pending: Vec<_> = tracker.pending(&levels).into_values().collect();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].session, Some(h_fable_id));
+        assert_eq!(pending[0].helper.as_deref(), Some("reviewer · Fable"));
+
+        let single_json: serde_json::Value = serde_json::from_slice(
+            &payload(page, board, "Simbly", &data, &pending, false, None).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(single_json["notification"]["title"], "Export CSV");
+        assert_eq!(single_json["notification"]["body"], "Simbly · reviewer · Fable · PLAN");
+        assert_eq!(
+            single_json["notification"]["navigate"],
+            format!("{page}/#board={board}&ticket={ticket}&session={h_fable_id}")
+        );
+
+        // 2. Legacy page with no session (`Visible::Ticket`) covers main + ticket items, NEVER helpers!
+        let mut legacy_tracker = Tracker::default();
+        data.tickets[0].woke_at = Some("@99".into());
+        data.sessions[0].state =
+            SessionState::RequiresAction { reason: mesimon_core::board::Reason::Question };
+        let levels_all = Levels::read(&data, &[]);
+        legacy_tracker.observe(
+            &levels_all,
+            false,
+            false,
+            &BTreeSet::from([Visible::Ticket(ticket)]),
+        );
+        let legacy_pending: Vec<_> = legacy_tracker.pending(&levels_all).into_values().collect();
+        assert_eq!(
+            legacy_pending.iter().map(|i| i.session).collect::<Vec<_>>(),
+            vec![Some(h_astra_id), Some(h_fable_id)],
+            "legacy Foreground without session covers main + snooze but leaves both helpers pending"
+        );
+
+        // 3. Multi-agent digest on one ticket: "Simbly · reviewer · Astra and 1 more need you",
+        // and when Fable also has an open hand, ONE item (Fable's hand) is picked for name AND link!
+        let digest_json: serde_json::Value = serde_json::from_slice(
+            &payload(page, board, "Simbly", &data, &legacy_pending, false, None).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(digest_json["notification"]["title"], "Export CSV");
+        assert_eq!(
+            digest_json["notification"]["body"],
+            "Simbly · reviewer · Astra and 1 more need you"
+        );
+        assert_eq!(
+            digest_json["notification"]["navigate"],
+            format!("{page}/#board={board}&ticket={ticket}&session={h_astra_id}")
+        );
+
+        // Hide details hides board name, ticket title/key, helper name, and reason.
+        let hidden_str =
+            String::from_utf8(payload(page, board, "Simbly", &data, &legacy_pending, true, None).unwrap())
+                .unwrap();
+        for secret in ["Simbly", "Export CSV", "T-42", "reviewer", "Astra", "Fable", "PLAN", "PERMISSION"] {
+            assert!(!hidden_str.contains(secret), "leaked {secret} in {hidden_str}");
+        }
+        let hidden_json: serde_json::Value = serde_json::from_str(&hidden_str).unwrap();
+        assert_eq!(hidden_json["notification"]["title"], "Mesimon");
+        assert_eq!(hidden_json["notification"]["body"], "Your board needs you");
+        assert_eq!(
+            hidden_json["notification"]["navigate"],
+            format!("{page}/#board={board}&ticket={ticket}&session={h_astra_id}")
+        );
+
+        // Add a raised hand authored by Fable: ONE item (Fable's hand) is picked for both name and link.
+        t.open_hands.push(OpenHand {
+            id: "h-fable".into(),
+            by: mesimon_core::person_hand::author(h_fable_id),
+            reason: "Approve schema?".into(),
+            ..Default::default()
+        });
+        data.tickets[0] = t;
+        let levels_hand = Levels::read(&data, &[]);
+        let mut hand_tracker = Tracker::default();
+        hand_tracker.observe(
+            &levels_hand,
+            false,
+            false,
+            &BTreeSet::from([Visible::Ticket(ticket)]),
+        );
+        let hand_pending: Vec<_> = hand_tracker.pending(&levels_hand).into_values().collect();
+        let hand_digest: serde_json::Value = serde_json::from_slice(
+            &payload(page, board, "Simbly", &data, &hand_pending, false, None).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            hand_digest["notification"]["body"],
+            "Simbly · reviewer · Fable and 1 more need you"
+        );
+        assert_eq!(
+            hand_digest["notification"]["navigate"],
+            format!("{page}/#board={board}&ticket={ticket}&session={h_fable_id}"),
+            "name and deep-link must come from the exact same picked item"
         );
     }
 }

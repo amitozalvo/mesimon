@@ -1,16 +1,89 @@
 //! Phone notifications track outstanding work, including work already open
 //! when a phone connects. Only identifiers and coverage survive a restart.
-use crate::board::{Board, Confidence, SessionState, StopReason};
+use crate::board::{Board, Confidence, SessionRecord, SessionState, StopReason};
+use crate::tier::{self, Book, MachineTiers};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use ulid::Ulid;
 use uuid::Uuid;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Item {
     pub ticket: Ulid,
+    pub session: Option<Uuid>,
+    pub helper: Option<String>,
     pub reason: String,
     pub finished: bool,
+}
+
+/// What a foregrounded Remote Control page currently covers (`helper_alerts_v1`, T-2111).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Visible {
+    /// An older page with no `session` on `Foreground` (or an open ticket with no
+    /// agent): covers the primary agent and ticket-level items, never helpers.
+    Ticket(Ulid),
+    /// A `helper_alerts_v1` page watching the primary agent: covers that primary
+    /// session and ticket-level items, never helpers.
+    Primary(Ulid, Uuid),
+    /// A `helper_alerts_v1` page watching a specific helper: covers only that
+    /// helper session.
+    Helper(Ulid, Uuid),
+}
+
+impl Visible {
+    pub fn covers(&self, item: &Item) -> bool {
+        match *self {
+            Self::Ticket(t) => item.ticket == t && item.helper.is_none(),
+            Self::Primary(t, s) => {
+                item.ticket == t && item.helper.is_none() && item.session.is_none_or(|id| id == s)
+            }
+            Self::Helper(t, s) => item.ticket == t && item.session == Some(s),
+        }
+    }
+
+    pub fn covers_session(&self, ticket: Ulid, session: Uuid, is_helper: bool) -> bool {
+        match *self {
+            Self::Ticket(t) => t == ticket && !is_helper,
+            Self::Primary(t, s) | Self::Helper(t, s) => t == ticket && s == session,
+        }
+    }
+}
+
+/// Human-facing label for a helper session (`"reviewer · Astra"` when launched on
+/// a custom tier or disambiguated among sibling helpers of the same role, else `"Review"`).
+/// Returns `None` for primary agents (`s.role.is_none()`).
+pub fn helper_label(board: &Board, book: Option<&Book<'_>>, s: &SessionRecord) -> Option<String> {
+    let raw_role = s.role.as_deref()?;
+    let role = crate::text::scrub_text(raw_role);
+    let resolved = (!s.tier.is_empty())
+        .then(|| {
+            book.and_then(|b| b.get(&s.tier))
+                .filter(|t| Some(t.provider) == s.kind.provider())
+                .map(|t| t.name)
+        })
+        .flatten()
+        .or_else(|| s.active_tier.as_ref().map(|a| a.name.clone()));
+    let custom_tier = resolved.map(|n| crate::text::scrub_text(&n)).filter(|n| {
+        !n.is_empty() && !tier::is_builtin_id(&s.tier) && !n.eq_ignore_ascii_case(s.kind.word())
+    });
+    if let Some(tier_name) = custom_tier {
+        return Some(format!("{role} · {tier_name}"));
+    }
+    let duplicate_role = board.sessions.iter().any(|other| {
+        other.id != s.id
+            && other.ticket == s.ticket
+            && other.kind.is_agent()
+            && other.role.as_deref().is_some_and(|r| crate::helper::same_name(r, raw_role))
+    });
+    if duplicate_role {
+        let fallback = book
+            .and_then(|b| b.get(s.tier_id()))
+            .map(|t| crate::text::scrub_text(&t.name))
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| s.kind.word().to_string());
+        return Some(format!("{role} · {fallback}"));
+    }
+    Some(role)
 }
 
 #[derive(Default)]
@@ -20,42 +93,69 @@ pub struct Levels {
     running: BTreeSet<Uuid>,
 }
 
-fn named(role: Option<&str>, reason: &str) -> String {
-    match role {
-        Some(role) => format!("{} · {reason}", crate::text::scrub_text(role)),
+fn named(helper: Option<&str>, reason: &str) -> String {
+    match helper {
+        Some(helper) => format!("{helper} · {reason}"),
         None => reason.into(),
     }
 }
 
 impl Levels {
     pub fn read(board: &Board, train: &[Ulid]) -> Self {
+        Self::read_with_book(board, None, train)
+    }
+
+    pub fn read_with_book(board: &Board, book: Option<&Book<'_>>, train: &[Ulid]) -> Self {
+        let empty_machine = MachineTiers::default();
+        let fallback_book;
+        let book = match book {
+            Some(b) => b,
+            None => {
+                fallback_book = Book::new(&empty_machine, board);
+                &fallback_book
+            }
+        };
         let mut levels = Self::default();
         let mut tickets = BTreeSet::new();
         for t in board.tickets.iter().filter(|t| !t.is_archived()) {
             tickets.insert(t.id);
-            let mut add = |key: String, reason: String| {
-                levels.items.insert(
-                    format!("{}/{key}", t.id),
-                    Item { ticket: t.id, reason, finished: false },
-                );
-            };
+            let mut add =
+                |key: String, session: Option<Uuid>, helper: Option<String>, reason: String| {
+                    levels.items.insert(
+                        format!("{}/{key}", t.id),
+                        Item { ticket: t.id, session, helper, reason, finished: false },
+                    );
+                };
             for h in t.open_hands.iter().filter(|h| h.needs_person()) {
                 let author = super::hand_session(board, t.id, &h.by);
-                let reason = named(author.and_then(|s| s.role.as_deref()), &h.reason);
-                add(format!("hand/{}", h.id), format!("Hand raised: {reason}"));
+                let helper = author.and_then(|s| helper_label(board, Some(book), s));
+                let reason = named(helper.as_deref(), &h.reason);
+                add(
+                    format!("hand/{}", h.id),
+                    author.map(|s| s.id),
+                    helper,
+                    format!("Hand raised: {reason}"),
+                );
             }
             if let Some(r) = &t.raised {
                 let agent =
                     super::hand_session(board, t.id, &r.by).or_else(|| board.live_agent(t.id));
                 if !r.for_crown && !agent.is_some_and(|s| board.crown_owns_session(s)) {
-                    add(format!("raised/{}", r.at), format!("Hand raised: {}", r.reason));
+                    let helper = agent.and_then(|s| helper_label(board, Some(book), s));
+                    let reason = named(helper.as_deref(), &r.reason);
+                    add(
+                        format!("raised/{}", r.at),
+                        agent.map(|s| s.id),
+                        helper,
+                        format!("Hand raised: {reason}"),
+                    );
                 }
             }
             if let Some(at) = &t.woke_at {
-                add(format!("wake/{at}"), "Snooze ended".into());
+                add(format!("wake/{at}"), None, None, "Snooze ended".into());
             }
             if board.crown == Some(t.id) && board.crown_wake_notice.is_some() {
-                add("crown".into(), "Your crown needs you".into());
+                add("crown".into(), None, None, "Your crown needs you".into());
             }
         }
         for s in &board.sessions {
@@ -63,10 +163,17 @@ impl Levels {
                 continue;
             }
             let crown = board.crown_owns_session(s);
+            let helper = helper_label(board, Some(book), s);
             let mut add = |key: &str, reason: &str, finished| {
                 levels.items.insert(
                     format!("{}/{key}/{}", s.ticket, s.id),
-                    Item { ticket: s.ticket, reason: named(s.role.as_deref(), reason), finished },
+                    Item {
+                        ticket: s.ticket,
+                        session: Some(s.id),
+                        helper: helper.clone(),
+                        reason: named(helper.as_deref(), reason),
+                        finished,
+                    },
                 );
             };
             if s.unsent_words().is_some() {
@@ -131,7 +238,7 @@ impl Tracker {
         levels: &Levels,
         finished: bool,
         quiet: bool,
-        visible: &BTreeSet<Ulid>,
+        visible: &BTreeSet<Visible>,
     ) {
         self.open.retain(|key, _| {
             levels.items.contains_key(key)
@@ -147,7 +254,7 @@ impl Tracker {
                         && !session(key).is_some_and(|s| self.running.contains(&s)),
                 }
             });
-            if (item.finished && (!finished || quiet)) || visible.contains(&item.ticket) {
+            if (item.finished && (!finished || quiet)) || visible.iter().any(|v| v.covers(item)) {
                 entry.covered = true;
             }
         }

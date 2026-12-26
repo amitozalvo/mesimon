@@ -72736,3 +72736,30 @@ or produce a Remote Control browser alert. A pending wake retains the original r
 The failure itself neither retries the prompt nor moves a column. Rank 9 is outside
 the header's attention count, Remote Control's needs-you list and phone push levels.
 A separate held crown wake notice can count. Resumed work follows the usual working rule.
+## Per-session helper alerts, `Foreground.session` and push deep-links (T-2111, T-2104 slice 7, 2026-12-26)
+
+`Ready` offers `helper_alerts_v1`, and only a `Snapshot` that asks for it
+receives helper `Reply::Awareness` frames (`session`, `helper`, and
+`#board=...&ticket=...&session=...` deep links); non-opted-in connections keep
+identical primary-only bytes. `Foreground` accepts optional `session` (wired
+through `HelperOp::Foreground`), resolved into `push::Visible` (`Ticket`,
+`Primary`, `Helper`) so watching helper A suppresses only helper A's
+in-page alerts and Web Push, while older pages with no `session` cover only
+the primary agent and ticket-level items.
+
+`push::Item` carries `session` and `helper` (`helper_label` adds custom or
+disambiguating tier names such as `reviewer · Astra`), and `payload` picks a
+single item for the reason, multi-agent digest name (`Simbly · reviewer ·
+Astra and 1 more need you`), and `&session=<uuid>` deep link while keeping
+`Hide details` free of board, ticket, helper and reason text. On the browser,
+`awareness.js` and `store.js` keep active in-page notices by per-session tag,
+close settled or foregrounded alerts and Web Push notifications by session
+without closing open-board `Send a test` notifications, and route cold and
+live `#board=...&ticket=...&session=...` deep links (`pendingSession`) straight
+to the named helper or primary seat.
+
+**Refuted.** *Sharing one `foregroundWanted` boolean across cluster sockets*:
+a second peer connection still holding an in-flight `Foreground` re-armed the
+flag when the first peer answered, bouncing `Foreground` frames between peers;
+tracking `_foregroundWanted` per connection only when the desired payload
+differs from that socket's in-flight body settles in one round trip.

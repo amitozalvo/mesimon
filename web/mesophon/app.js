@@ -163,8 +163,9 @@ async function loadApp(crypto, cryptoReady, takeEntry, handoffActive) {
     if (link.has("pair")) store.pairFromLink(link.get("pair"));
     else if (link.has("board") || link.has("ticket")) {
       const wasDetail = store.detailOpen;
+      const session = link.get("session") || undefined;
       history.replaceState(history.state, "", location.pathname + location.search);
-      store.navigateTicket(link.get("board"), link.get("ticket"), { fromLink: true, wasDetail });
+      store.navigateTicket(link.get("board"), link.get("ticket"), { fromLink: true, wasDetail, session });
     }
   });
   addEventListener("popstate", (event) => store.popstate(event.state));

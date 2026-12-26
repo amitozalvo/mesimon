@@ -501,16 +501,43 @@ export const handCount = (ticket) => ticket?.person_hands?.filter(h => h.waits).
 const ownOpen = (agent) => (agent?.hands?.length ? agent.hands.filter((h) => !h.closed_by).length : agent?.hand ? 1 : 0);
 // A host that lists the ticket's hands has each one on its page (T-1869),
 // so all of them are the page's own; an older host names only the seat's.
-export const handCounts = (tickets) => new Map((tickets || []).map(t =>
-  [t.id, { n: handCount(t), own: t.person_hands ? handCount(t) : ownOpen(t.agent) }]));
+export const handCounts = (tickets) => new Map((tickets || []).map((t) => [
+  t.id,
+  {
+    n: handCount(t),
+    own: t.person_hands ? handCount(t) : ownOpen(t.agent),
+    open: Array.isArray(t.person_hands)
+      ? t.person_hands.filter((h) => h.waits).map((h) => ({ id: h.id, session: h.session, asker: h.asker, reason: h.reason }))
+      : undefined,
+  },
+]));
 // The hands raised between two boards, by ticket: the card's count rose.
 // The words are the card's only while they are the new hand's (it had
 // none). On the ticket whose conversation is `shown`, a rise its own agent
 // accounts for is the hand bar's to say; any more is another session's.
-export function newHands(before, after, shown) {
+export function newHands(before, after, shown, shownSession = undefined) {
   const out = [];
   for (const [ticket, now] of after) {
     const was = before.get(ticket) || { n: 0, own: 0 };
+    if (shownSession !== undefined && Array.isArray(now.open)) {
+      const prevIds = new Set((was.open || []).map((h) => h.id));
+      const added = now.open.filter((h) => !prevIds.has(h.id));
+      if (!added.length && now.n <= was.n) continue;
+      if (ticket === shown) {
+        for (const hand of added) {
+          if (hand.session && hand.session !== shownSession) {
+            out.push({ ticket, sibling: true, session: hand.session, hand });
+          }
+        }
+      } else if (added.length) {
+        for (const hand of added) {
+          out.push({ ticket, first: was.n === 0 && hand === added[0], session: hand.session || undefined, hand });
+        }
+      } else if (now.n > was.n) {
+        out.push({ ticket, first: was.n === 0 });
+      }
+      continue;
+    }
     const rise = now.n - was.n;
     if (rise <= 0) continue;
     if (ticket === shown) {

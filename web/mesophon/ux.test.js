@@ -22438,7 +22438,7 @@ async function helpersFlow(browser, engineName, size, viewport) {
   });
   await context.addInitScript(fixture);
   await context.addInitScript(() => {
-    window.fixture.features.push("helper_agents_v1", "transcript", "ticket_detail", "resume", "keys", "notes");
+    window.fixture.features.push("helper_agents_v1", "helper_alerts_v1", "transcript", "ticket_detail", "resume", "keys", "notes");
     const now = Date.now();
     // Single-agent ticket (ticket-4: idle): unchanged, no switcher.
     // Quiet-helper ticket (ticket-5): idle + sleeping + person-closed helpers add NO .card-helpers line!
@@ -22580,10 +22580,10 @@ async function helpersFlow(browser, engineName, size, viewport) {
     await pairPage(page);
     await page.locator('.ticket[data-id="ticket-0"]').first().waitFor();
 
-    // Verify snapshot negotiated helper_agents_v1: true.
+    // Verify snapshot negotiated helper_agents_v1: true and helper_alerts_v1: true.
     assert(
-      await page.evaluate(() => fixture.requests.some((r) => r.op === "snapshot" && r.helper_agents_v1 === true)),
-      "snapshot negotiated helper_agents_v1",
+      await page.evaluate(() => fixture.requests.some((r) => r.op === "snapshot" && r.helper_agents_v1 === true && r.helper_alerts_v1 === true)),
+      "snapshot negotiated helper_agents_v1 and helper_alerts_v1",
     );
 
     // Inbox / Board cards:
@@ -22715,12 +22715,80 @@ async function helpersFlow(browser, engineName, size, viewport) {
     await assertHelperFooterAligned("helper h-astra view");
     assert.equal(await page.locator("#prompt").inputValue(), "", "main draft never leaks into helper");
     assert(await page.locator("#prompt").isDisabled(), "Slice 4 helper composer is read-only");
-    assert.equal(
-      await page.evaluate(() => fixture.requests.filter((r) => r.op === "foreground").at(-1)?.ticket),
-      null,
-      "watching a helper sends Foreground { ticket: null } until Slice 7",
+    await until(
+      page,
+      () => {
+        const last = fixture.requests.filter((r) => r.op === "foreground").at(-1);
+        return last?.ticket === "ticket-0" && last?.session === "h-astra";
+      },
     );
     await assertNoBarBetweenMascotAndComposer("helper h-astra view");
+
+    // Watching h-astra while h-astra and h-fable send awareness events (Slice 7 helper_alerts_v1):
+    // h-astra is suppressed, h-fable alerts with helper name & per-session tag, and tapping switches straight to h-fable!
+    await page.evaluate(() => {
+      window.helperNotices = [];
+      window.Notification = class {
+        static permission = "granted";
+        constructor(title, options) {
+          Object.assign(this, { title, ...options, closed: false });
+          window.helperNotices.push(this);
+        }
+        close() {
+          this.closed = true;
+        }
+      };
+      fixture.reply({
+        result: "awareness",
+        ticket: "ticket-0",
+        session: "h-astra",
+        helper: "reviewer · Astra",
+        alert: true,
+        awareness: {
+          phase: "waiting_for_approval",
+          headline: "T-1 · reviewer · Astra · Export the stats table as CSV",
+          deepLink: "#board=board-a&ticket=ticket-0&session=h-astra",
+        },
+      });
+      fixture.reply({
+        result: "awareness",
+        ticket: "ticket-0",
+        session: "h-fable",
+        helper: "reviewer · Fable",
+        alert: true,
+        awareness: {
+          phase: "waiting_for_input",
+          headline: "T-1 · reviewer · Fable · Export the stats table as CSV",
+          deepLink: "#board=board-a&ticket=ticket-0&session=h-fable",
+        },
+      });
+    });
+    await until(page, () => window.helperNotices.length === 1);
+    const fableNotice = await page.evaluate(() => ({
+      title: window.helperNotices[0].title,
+      body: window.helperNotices[0].body,
+      tag: window.helperNotices[0].tag,
+    }));
+    assert.equal(fableNotice.title, "Your input is needed");
+    assert.match(fableNotice.body, /reviewer · Fable/);
+    assert.equal(fableNotice.tag, "#board=board-a&ticket=ticket-0&session=h-fable");
+    await page.evaluate(() => window.helperNotices[0].onclick());
+    await until(
+      page,
+      () => document.querySelector('#agent-switcher .agent-pill[data-session="h-fable"]')?.getAttribute("aria-selected") === "true",
+    );
+    await until(page, () => document.querySelector("#chat")?.textContent.includes("Fable reviewer is running the unit suite."));
+
+    // Live #board=board-a&ticket=ticket-0&session=h-astra deep link switches back to h-astra and clears hash!
+    await page.evaluate(() => {
+      location.hash = "#board=board-a&ticket=ticket-0&session=h-astra";
+    });
+    await until(
+      page,
+      () =>
+        location.hash === "" &&
+        document.querySelector('#agent-switcher .agent-pill[data-session="h-astra"]')?.getAttribute("aria-selected") === "true",
+    );
 
     // Tap ended/crashed helper at the far right of the strip -> scrolled into full horizontal view + Crashed X-eyes mascot!
     await page.locator('#agent-switcher .agent-pill[data-session="h-crashed"]').click();
@@ -22886,7 +22954,19 @@ async function helpersFlow(browser, engineName, size, viewport) {
     }
 
     assert.deepEqual(errors, []);
-    console.log(`${engineName} ${size}: helper_agents_v1 switcher, scoped detail, helper-only card, and 5 UI refinements passed`);
+
+    // Cold deep-link boot `#board=board-a&ticket=ticket-0&session=h-astra` opens ticket-0 directly on h-astra!
+    await page.goto(`${origin}/#board=board-a&ticket=ticket-0&session=h-astra`);
+    await page.locator('#agent-switcher .agent-pill[data-session="h-astra"]').waitFor();
+    await until(
+      page,
+      () =>
+        location.hash === "" &&
+        document.querySelector('#agent-switcher .agent-pill[data-session="h-astra"]')?.getAttribute("aria-selected") === "true" &&
+        document.querySelector("#chat")?.textContent.includes("Astra reviewer found unquoted commas"),
+    );
+    assert.deepEqual(errors, []);
+    console.log(`${engineName} ${size}: helper_agents_v1 + helper_alerts_v1 switcher, per-session alerts, deep-links, and 5 UI refinements passed`);
   } catch (error) {
     await page.screenshot({ path: path.join(output, `${engineName}-${size}-helpers-failure.png`) }).catch(() => {});
     throw error;
