@@ -4100,6 +4100,11 @@ select {
   align-items: center;
   gap: 6px;
 }
+/* The row is one row (T-2118): the menus give way, each down to a press,
+   and the plus, the hand's chip and Send keep their size. */
+.composer-bar .chip-pick {
+  min-width: 44px;
+}
 .composer .attach-press {
   position: relative;
   flex: none;
@@ -4138,6 +4143,7 @@ select {
   field-sizing: content;
 }
 .composer .send {
+  flex: none;
   width: 44px;
   height: 44px;
   margin: calc((var(--send) - 44px) / 2);
@@ -7806,17 +7812,12 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
   .composer { gap: 2px; padding: 6px; border-radius: 26px; }
   #prompt { margin: 0; padding: 9.5px 12px; }
   .hand-bar { margin: -6px -6px 0; border-radius: 25px 25px 0 0; }
-  .composer-bar { flex-wrap: wrap; }
   :root[data-keyboard="up"] { --pill: 36px; --send: 36px; }
   :root[data-keyboard="up"] .chat { padding-block: 4px; }
   :root[data-keyboard="up"] .composer-area { padding: 2px 8px; }
   :root[data-keyboard="up"] .composer { gap: 4px; padding: 4px 6px; border-radius: 22px; }
-  :root[data-keyboard="up"] .composer-bar { flex-wrap: nowrap; gap: 4px; }
+  :root[data-keyboard="up"] .composer-bar { gap: 4px; }
   :root[data-keyboard="up"] .chip-pick select { padding: 0 20px 0 8px !important; background-position: calc(100% - 12px) center, calc(100% - 7px) center; }
-  @container (max-width: 345px) {
-    :root:not([data-keyboard="up"]) .composer-bar:has(.mode-pick):has(.tier-pick) .tier-pick { order: 9; flex: 1 1 100%; }
-    :root:not([data-keyboard="up"]) .composer-bar:has(.mode-pick):has(.tier-pick) .tier-pick select { width: 100%; max-width: none; }
-  }
 }
 @media (max-width: 360px) { .ticket-tabs { gap: 0; padding-inline: 8px; } .ticket-tabs button { padding-inline: 10px; font-size: 0.875rem; } }
 @media (max-width: 280px) { .pill, .pill[data-link="live"] { height: 34px; padding-inline: 9px; } .ticket-tabs { padding-inline: 4px; } .ticket-tabs button { min-width: 0; padding-inline: 6px; font-size: 0.75rem; } }
@@ -7870,6 +7871,11 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
   }
   #shell[data-mode="agents"] #tickets .need.need-rich > .need-open + .need-body { margin-top: 0; }
   #shell[data-mode="agents"] #tickets .need.need-rich > .need-meta { margin-top: 6px; }
+  /* The card pads 6px itself, so its rows pad that much less: their marks,
+     words and right edge stand where the other rows' do (T-2118). */
+  #shell[data-mode="agents"] #tickets .inbox-brief > .need.need-rich,
+  #shell[data-mode="agents"] #tickets .inbox-brief > .need > .need-open { padding-inline: 6px; }
+  #shell[data-mode="agents"] #tickets .inbox-brief > .need.need-rich > .need-open { margin-inline: -6px; }
   .inbox-mark, .inbox-mark:is(.mark-idle, .mark-stopped, .mark-asleep) {
     width: 28px; height: 28px; margin-top: 1px; border-radius: 50%; display: grid; place-items: center; flex: none;
     background: var(--s2); color: var(--ink2); box-shadow: none;

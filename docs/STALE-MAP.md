@@ -72438,3 +72438,17 @@ A card whose words only a helper holds (a `!` line, a plan) reads `queued ∙ af
 does the status line. `waits_on` names both by the ticket, so `after its turn` was said of an
 idle agent; the daemon now tells them apart (`Pending::behind_helper`, `ask_behind_helper`).
 Not the helper's name: a card's row has 22 cells. The phone still says `after its turn` there.
+## Remote Control: one row under the message box, one edge down the Inbox (T-2118, 2026-12-26)
+
+- **The message box's row never wraps.** `+`, both menus, the hand's chip and Send or Stop
+  share one row at every width, text size and keyboard state; the menus shrink, each down to
+  44 px, and truncate. **Why it wrapped:** the no-wrap rule hung on `data-keyboard="up"`,
+  which is set only when the visual viewport is shorter than the layout viewport. Android
+  Chrome under `interactive-widget=resizes-content` shrinks both, so it is never set there.
+- **Reversed from T-1925:** at a container of 345 px or less, keyboard down, the tier menu no
+  longer takes a second row of its own.
+- **The Inbox's needs-you card** pads 6 px itself, so its rows pad 6 px less than other rows:
+  marks, words and right edges share one line.
+- **Not fixed here:** on Android the other `data-keyboard="up"` rules (the hand's chip in
+  place of the hand bar, the 36 px pills) still never apply.
+- Flows `composer-row` and `inbox-align`.

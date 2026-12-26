@@ -45,6 +45,7 @@ MESOPHON_UX_FLOW=notes MESOPHON_UX_ENGINE=chromium MESOPHON_UX_SIZES=phone node 
 | New words arriving: the thinking block, line-by-line rows, words crossing over (motion on) | `arrive`, `scroll`, `chat` |
 | The live step and the running call's own row (one call, one row) | `one-call`, `arrive` |
 | Ticket tabs (tablet and phone) | `tabs` |
+| The message box’s row and the Inbox rows’ shared edges (phone) | `composer-row`, `inbox-align` |
 | Pairing, history, keyboard, service worker, a release reaching a kept page, rejected credentials, oversized board, forgetting a board (phone) | `pair-link`, `back`, `keyboard`, `kept`, `release`, `refused`, `big-board`, `forget` |
 
 Filters accept comma-separated names. After a web change, run the full

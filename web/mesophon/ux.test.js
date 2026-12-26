@@ -16513,7 +16513,7 @@ async function handKeysFlow(browser, engineName, size, viewport) {
     await page.setViewportSize({ width: 320, height: 568 });
     await setVisual(320, 568, 568);
     await page.waitForTimeout(100);
-    // Keyboard down at 320x568: hand bar's last 4 px hit #hand-bar-main (never #prompt), and tier-pick wraps to row 2.
+    // Keyboard down at 320x568: hand bar's last 4 px hit #hand-bar-main (never #prompt), and tier-pick stays beside Queue (T-2118).
     const barDown = await page.evaluate(() => {
       const main = document.querySelector("#hand-bar-main");
       const prompt = document.querySelector("#prompt");
@@ -16529,7 +16529,7 @@ async function handKeysFlow(browser, engineName, size, viewport) {
         barOwnsLast4: main.contains(hitLast4),
         last4Owner: hitLast4?.id || hitLast4?.className || "none",
         promptOwnsTop: hitPromptTop === prompt,
-        tierWrapped: tierR.top >= modeR.bottom - 1,
+        tierBeside: Math.abs(tierR.top - modeR.top) < 1 && tierR.left >= modeR.right,
       };
     });
     // Keyboard up at 320x568 with visualViewport = 280 px: type "Hello", tap single #hand-chip ->
@@ -16664,7 +16664,7 @@ async function handKeysFlow(browser, engineName, size, viewport) {
     );
     assert.deepEqual(
       barDown,
-      { mainSize: [true, true], promptSize: [true, true], barOwnsLast4: true, last4Owner: barDown.last4Owner, promptOwnsTop: true, tierWrapped: true },
+      { mainSize: [true, true], promptSize: [true, true], barOwnsLast4: true, last4Owner: barDown.last4Owner, promptOwnsTop: true, tierBeside: true },
       `320x568 keyboard-down hand-bar & prompt ownership: ${JSON.stringify(barDown)}`,
     );
     // Wider keyboard-up neighbour: 393x851 with 440 px visible, sampled after tapping #hand-chip without scrolling.
@@ -21831,6 +21831,194 @@ async function pushFlow(browser, engineName, size, viewport) {
   }
 }
 
+// The message box's row is one row (T-2118): +, both menus, the hand's chip
+// and Send or Stop, at every width and text size, with the keyboard down,
+// covering the page (iOS) or shrinking it (Android, resizes-content).
+async function composerRowFlow(browser, engineName, size, viewport) {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block" });
+  await context.addInitScript(fixture);
+  await context.addInitScript(handsFixture);
+  await context.addInitScript(() => {
+    class Visual extends EventTarget {
+      covered = 0;
+      offsetTop = 0;
+      pageTop = 0;
+      get width() { return innerWidth; }
+      get height() { return innerHeight - this.covered; }
+      cover(px) {
+        this.covered = px;
+        this.dispatchEvent(new Event("resize"));
+      }
+    }
+    Object.defineProperty(window, "visualViewport", { value: new Visual(), configurable: true });
+  });
+  const { page, errors } = await fixturePage(context);
+  try {
+    await page.goto(origin);
+    await pairPage(page);
+    await page.locator('.ticket[data-id="ticket-0"]').first().click();
+    await until(page, () => !!document.querySelector("#prompt"));
+    await page.evaluate(() => {
+      for (const f of ["tiers", "ask_pictures", "keys"])
+        if (!fixture.features.includes(f)) fixture.features.push(f);
+      fixture.tiers = [
+        { id: "coder", name: "coder", provider: "claude" },
+        { id: "opus", name: "Opus reviewer", provider: "claude" },
+      ];
+      const snap = fixture.snapshot.bind(fixture);
+      fixture.snapshot = () => ({ ...snap(), tiers: fixture.tiers });
+      Object.assign(fixture.tickets[0].agent, { state: "working", doing: "Checking lanes", tier: "coder" });
+      fixture.channel().close();
+    });
+    await until(page, () => !!document.querySelector("#prompt-tier"));
+    // Where the row already fits, short names: kept to compare pixel for pixel.
+    await page.locator("#prompt").fill("Hello");
+    for (const width of [390, 375]) {
+      await page.setViewportSize({ width, height: 780 });
+      await page.locator(".composer").screenshot({ path: path.join(output, `composer-fits-${width}.png`) });
+    }
+    await page.evaluate(() => {
+      fixture.tickets[0].agent.tier = "opus";
+      fixture.update();
+    });
+    await until(page, () => document.querySelector("#prompt-tier").value === "opus");
+    // Another tier than the agent's: the longest name, "coder · at the turn’s end".
+    await page.locator("#prompt-tier").selectOption("coder");
+    const hands = (on) => page.evaluate((on) => {
+      const t = fixture.tickets[0];
+      t.agent.hands = on ? [{ id: "h1", ms: fixture.handsAt, reason: "Ship it?" }, { id: "h2", ms: fixture.handsAt + 60000, reason: "Which width?" }] : [];
+      t.hand = on ? { reason: "Ship it?", more: 1 } : undefined;
+      fixture.update();
+    }, on);
+    const measure = () => page.evaluate(() => {
+      const bar = document.querySelector(".composer-bar");
+      const box = document.querySelector(".composer").getBoundingClientRect();
+      const kids = [...bar.querySelectorAll(":scope > :is(#attach, .mode-pick, .tier-pick, #hand-chip, #stop, #send)")]
+        .filter((n) => n.getClientRects().length)
+        .map((n) => ({ name: n.id || n.classList[1], rect: n.getBoundingClientRect() }))
+        .sort((a, b) => a.rect.left - b.rect.left);
+      const wrong = [];
+      const mid = (r) => r.top + r.height / 2;
+      for (const [i, { name, rect }] of kids.entries()) {
+        if (Math.abs(mid(rect) - mid(kids[0].rect)) > 2) wrong.push(`${name} on another row`);
+        if (rect.left < box.left - 1 || rect.right > box.right + 1) wrong.push(`${name} outside the box`);
+        if (i && rect.left < kids[i - 1].rect.right - 0.5) wrong.push(`${name} over ${kids[i - 1].name}`);
+        if (["attach", "send", "stop", "hand-chip"].includes(name) && (rect.width < 43.5 || rect.height < 43.5))
+          wrong.push(`${name} is ${Math.round(rect.width)}x${Math.round(rect.height)}`);
+        if (/pick/.test(name) && rect.width < 43.5) wrong.push(`${name} is ${Math.round(rect.width)} wide`);
+      }
+      if (document.documentElement.scrollWidth > innerWidth) wrong.push("page wider than the screen");
+      return { names: kids.map((k) => k.name), wrong };
+    });
+    const shots = new Set([
+      "390-100-closed-send-plain", "375-100-closed-send-plain", "390-130-android-send-plain", "360-130-android-send-plain", "360-130-closed-send-plain",
+      "320-100-closed-send-plain", "320-100-android-stop-plain", "320-200-android-send-plain", "320-130-ios-stop-hand",
+    ]);
+    const failures = [];
+    const handsSeen = new Set();
+    for (const hand of [false, true]) {
+      await hands(hand);
+      for (const variant of ["stop", "send"]) {
+        await page.locator("#prompt").fill(variant === "send" ? "Hello" : "");
+        await page.locator(`#${variant}`).waitFor();
+        for (const width of [390, 375, 360, 320])
+          for (const text of [100, 130, 150, 200])
+            for (const keyboard of ["closed", "android", "ios"]) {
+              await page.setViewportSize({ width, height: keyboard === "android" ? 460 : 780 });
+              await page.evaluate(([text, covered]) => {
+                document.documentElement.style.fontSize = `${text}%`;
+                visualViewport.cover(covered);
+              }, [text, keyboard === "ios" ? 320 : 0]);
+              await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+              const name = `${width}-${text}-${keyboard}-${variant}-${hand ? "hand" : "plain"}`;
+              const got = await measure();
+              for (const needed of ["attach", "mode-pick", "tier-pick", variant])
+                assert(got.names.includes(needed), `${name} draws ${needed}: ${got.names}`);
+              if (got.names.includes("hand-chip")) handsSeen.add(variant);
+              if (got.wrong.length) failures.push(`${name}: ${got.wrong.join(", ")}`);
+              if (shots.has(name)) await page.screenshot({ path: path.join(output, `composer-${name}.png`) });
+            }
+      }
+    }
+    assert.equal(handsSeen.size, 2, "the hand's chip stood beside both Stop and Send");
+    assert.deepEqual(failures, []);
+    assert.deepEqual(errors, []);
+    console.log(`${engineName} ${size}: the message box's row stayed one row`);
+  } finally {
+    await context.close();
+  }
+}
+
+// The Inbox's rows share their edges (T-2118): the needs-you card's mark,
+// words and right edge stand where a Working or an Idle row's do.
+async function inboxAlignFlow(browser, engineName, size, viewport) {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block" });
+  await context.addInitScript(fixture);
+  const { page, errors } = await fixturePage(context);
+  try {
+    await page.goto(origin);
+    await pairPage(page);
+    await page.locator('.ticket[data-id="ticket-0"]').first().waitFor();
+    const themes = await page.evaluate(async () => (await import("./themes.js")).THEMES.map((t) => t.id));
+    const failures = [];
+    for (const count of ["single", "multiple"]) {
+      await page.evaluate((count) => {
+        const now = Date.now();
+        const agent = (id, state, more = {}) => ({ session: `s-${id}`, provider: "claude", state, since: now - 300000, promptable: true, ...more });
+        const hand = (id, column, title, n) => ({
+          id, key: `T-${id.slice(1)}`, title, column, tags: [], hand: { reason: "Which width should the proof use?", more: n - 1 },
+          agent: agent(id, "idle", { hands: Array.from({ length: n }, (_, i) => ({ id: `${id}-${i}`, ms: now - 60000, reason: "Which width should the proof use?" })) }),
+        });
+        fixture.tickets = [
+          hand("t1", "REVIEW", "Keep the message box on one row", count === "single" ? 1 : 2),
+          ...(count === "single" ? [] : [{ id: "t5", key: "T-5", title: "Bump the parser", column: "IN PROGRESS", tags: [],
+            agent: agent("t5", "needs attention", { permission: { request: "perm", tool: "Bash", input: { command: "cargo update -p syn" }, expires_at: now + 600000 } }) }]),
+          { id: "t9", key: "T-9", title: "Export the stats table as CSV", column: "IN PROGRESS", tags: [], agent: agent("t9", "working", { doing: "Running the tests" }) },
+          { id: "t8", key: "T-8", title: "Keep the quiet idle row", column: "REVIEW", tags: [], agent: agent("t8", "sleeping") },
+        ];
+        fixture.channel().close();
+      }, count);
+      await until(page, (n) => document.querySelectorAll("#tickets .inbox-mark").length === n, count === "single" ? 3 : 4);
+      for (const [width, height] of [[393, 851], [320, 568]]) {
+        await page.setViewportSize({ width, height });
+        for (const theme of themes) {
+          await page.evaluate((theme) => { document.documentElement.dataset.theme = theme; }, theme);
+          const rows = await page.evaluate(() => [...document.querySelectorAll("#tickets .inbox-mark")].map((mark) => {
+            const row = mark.closest(".need") || mark.closest(".ticket");
+            const x = (n, side = "left") => n && Math.round(n.getBoundingClientRect()[side] * 2) / 2;
+            return {
+              id: row.querySelector("[data-id]")?.dataset.id || row.dataset.id,
+              mark: x(mark),
+              title: x(row.querySelector(".ticket-title")),
+              right: x(row.querySelector(".face"), "right"),
+              // What the row says at its right edge: "2 hands", an age.
+              corner: row.querySelector(".card-corner")?.getClientRects().length ? x(row.querySelector(".card-corner"), "right") : null,
+              under: [...row.querySelectorAll(".need-body, .need-meta, .face > .ticket-meta")].map((n) => x(n)),
+            };
+          }));
+          const [first] = rows.filter((r) => r.id === "t9");
+          for (const row of rows) {
+            for (const edge of ["mark", "title", "right"])
+              if (Math.abs(row[edge] - first[edge]) > 0.5) failures.push(`${count} ${width} ${theme} ${row.id} ${edge} ${row[edge]} ≠ ${first[edge]}`);
+            if (row.corner != null && Math.abs(row.corner - first.corner) > 0.5)
+              failures.push(`${count} ${width} ${theme} ${row.id} corner ${row.corner} ≠ ${first.corner}`);
+            for (const left of row.under)
+              if (Math.abs(left - first.title) > 0.5) failures.push(`${count} ${width} ${theme} ${row.id} line under at ${left} ≠ ${first.title}`);
+          }
+          if (width === 393 && (theme === "graphite" || theme === "chalk"))
+            await page.screenshot({ path: path.join(output, `inbox-${theme === "graphite" ? "dark" : "light"}-${count}.png`) });
+        }
+      }
+      await page.setViewportSize({ width: 390, height: 844 });
+    }
+    assert.deepEqual(failures, []);
+    assert.deepEqual(errors, []);
+    console.log(`${engineName} ${size}: the Inbox's rows share their edges in ${themes.length} themes`);
+  } finally {
+    await context.close();
+  }
+}
+
 const flows = {
   "chat-edge": chatEdgeFlow,
   decision: decisionFlow,
@@ -21844,6 +22032,7 @@ const pairFlows = { "pair-pending": pendingPairFlow, "pair-link": pairLinkFlow, 
 const phoneFlows = {
   ...pairFlows, "legacy-summary": legacySummaryFlow, "pair-form": pairFormFlow, back: backFlow, kept: keptFlow, release: releaseFlow,
   "big-board": bigBoardFlow, "hand-keys": handKeysFlow, "layout-batch1": layoutBatch1Flow,
+  "composer-row": composerRowFlow, "inbox-align": inboxAlignFlow,
 };
 const bySize = {
   desktop: { ...flows, ...pairFlows, kept: keptFlow },
