@@ -46,9 +46,12 @@ Row 8, at both widths:
 - 0 running agents: no empty slot left of `|` on the top chip;
 - relay unreachable: top chip only, no overflowing away banner;
 - no `"Since X: 0 running"` digest brief;
-- raised-hand bar joins the prompt input cleanly; the selected hand has a clean indication, no
-  harsh outline;
-- a running agent's `Doing` row shows the blue dot and no extra `>` command icon.
+- raised-hand bar joins the prompt input cleanly;
+- selected hand, at 700px and narrower: a 2px inset ring on the card, amber (`--attn`) when the
+  hand is open and neutral (`--ink2`) when it is closed; wider: a tinted fill, plus the left
+  accent bar;
+- a running agent's activity shows once, on the one line above the prompt field, beside the
+  mascot: no `Doing` row under the chat, no blue dot and no `>` command icon.
 
 ## Running a walk
 
