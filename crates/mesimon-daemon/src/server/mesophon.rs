@@ -4,6 +4,7 @@ pub(super) mod decisions;
 pub(super) mod hand_replies;
 mod operations;
 pub(super) mod proposals;
+mod push;
 
 use super::crownplan::CrownDialog;
 use super::*;
@@ -56,6 +57,8 @@ pub(super) enum Answered {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Grant {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    push: Option<push::Phone>,
     pub(super) id: BoardId,
     pub(super) device: DeviceId,
     pub(super) public: DevicePublic,
@@ -205,6 +208,7 @@ struct Peer {
     channel: Channel,
     /// Capability from this connection’s snapshot; absent until its first board.
     hand_decision_v1: Option<bool>,
+    push_visible: bool,
     foreground: Option<(String, Instant)>,
     /// Last `Foreground` ticket observed from this peer: `None` before its
     /// first `Foreground` frame, `Some(None)` on the board list, `Some(Some(id))`
@@ -531,6 +535,7 @@ struct TakenSubmit {
 const RECEIPTS_KEPT: usize = 128;
 
 pub(super) struct Control {
+    push: push::SenderState,
     hand_boot_ms: u64,
     /// Hand IDs seen by each legacy browser, by ticket, including across reconnect.
     legacy_hand_visits: HashMap<BoardId, HashMap<ulid::Ulid, HashSet<String>>>,
@@ -767,6 +772,7 @@ impl Control {
             tx,
             jobs: None,
             hand_boot_ms: now_ms(),
+            push: Default::default(),
             legacy_hand_visits: Default::default(),
             generation: 0,
             retired: None,
@@ -873,12 +879,14 @@ impl Control {
     /// What the relay serves is unknown again (T-1672, Carbon R3): the
     /// `Published` of a publish sent before now admits nothing.
     pub(super) fn new_epoch(&mut self) {
+        self.push.invalidate();
         self.effective = None;
         self.epoch += 1;
     }
     /// What this host knows of the relay's binding, gone (T-1631): a
     /// disable, another identity or a lost connection starts it afresh.
     pub(super) fn forget_binding(&mut self) {
+        self.push = Default::default();
         self.new_epoch();
         self.in_flight_publish = None;
         self.in_flight_devices.clear();
@@ -1026,6 +1034,8 @@ impl Daemon {
                         && s.grants.len() <= 32
                         && s.grants.iter().all(|g| g.device == g.public.id()) =>
                 {
+                    let mut s = s;
+                    push::validate(&mut s);
                     self.control.seat = s.seat.clone();
                     self.control.stored = Some(s);
                     if self.control.retire_unknown {
@@ -1425,12 +1435,16 @@ impl Daemon {
             // A browser the seat withdrew a grant of here is left out once
             // (Carbon review B2), and listed by the publish after.
             let clearing = &self.control.clearing_withheld;
+            let mut unique = HashSet::new();
             let listed: Vec<&Grant> = if serving {
-                s.grants.iter().filter(|g| !clearing.contains(&g.device)).collect()
+                s.grants
+                    .iter()
+                    .filter(|g| !clearing.contains(&g.device) && unique.insert(g.device))
+                    .collect()
             } else {
                 Vec::new()
             };
-            let omitted = serving && listed.len() < s.grants.len();
+            let omitted = serving && s.grants.iter().any(|g| clearing.contains(&g.device));
             let mut devices: Vec<DeviceId> = listed.iter().map(|g| g.device).collect();
             self.control.in_flight_grants = listed.iter().map(|g| g.id).collect();
             self.control.in_flight_devices = devices.clone();
@@ -1451,8 +1465,24 @@ impl Daemon {
                 _ => Vec::new(),
             };
             invites.extend(assistant_code);
-            let wire =
-                Wire::Host { board: s.board, team_board, devices, invites, hold: !serving, reader };
+            let wire = if self.control.push.enabled {
+                self.control.push.publish_number += 1;
+                let grants = listed
+                    .iter()
+                    .map(|g| control::PushGrant { device: g.device, grant: g.id })
+                    .collect();
+                Wire::PushHost {
+                    board: s.board,
+                    team_board,
+                    devices,
+                    invites,
+                    hold: !serving,
+                    reader,
+                    grants,
+                }
+            } else {
+                Wire::Host { board: s.board, team_board, devices, invites, hold: !serving, reader }
+            };
             self.control.send(wire);
         }
     }
@@ -1544,6 +1574,7 @@ impl Daemon {
         self.control_deliver_dialogs();
         self.control_sync_dialogs();
         self.control_drive_remote_awake();
+        self.push_tick(now_ms());
         // A withdrawal stripped in memory whose grant file did not save
         // (T-1636, A-H4): saved again until it is, whatever the identity
         // (T-1653). Once it is, this computer tells the seat it enforces
@@ -1692,7 +1723,8 @@ impl Daemon {
                 | NetEvent::Frame(Wire::Peer { .. } | Wire::Gone { .. } | Wire::Error { .. })
         );
         match event {
-            NetEvent::Online(origin, mail, shelf, attach) => {
+            NetEvent::Online(origin, mail, shelf, attach, push) => {
+                self.control.push.connect(push);
                 // Every browser was on the connection before (Carbon B4).
                 self.control.peers.clear();
                 self.control.welcomes_waiting.clear();
@@ -1791,6 +1823,9 @@ impl Daemon {
                 self.control.welcomes_waiting.retain(|w| w.peer != peer);
                 self.assistant_gone(&peer);
             }
+            NetEvent::Frame(Wire::PushResult { id, outcome, retry_after }) => {
+                self.push_result(id, &outcome, retry_after, now_ms());
+            }
             // The board's list reached the relay: a retirement this board
             // took back is finished (T-698).
             NetEvent::Frame(Wire::Published { devices }) => {
@@ -1847,10 +1882,11 @@ impl Daemon {
                         }
                         None => {
                             self.control_take_effective(&submitted, &grants, &submitted);
-                            submitted
+                            submitted.clone()
                         }
                     };
                     if current {
+                        self.control.push.published(&submitted, &grants, &served);
                         self.control.effective = Some(served.into_iter().collect());
                     }
                 }
@@ -2083,6 +2119,7 @@ impl Daemon {
                     "dialog",
                     "ticket_detail",
                     "awareness",
+                    "web_push_v1",
                     "create",
                     "start",
                     // The card edits (T-530).
@@ -2165,6 +2202,7 @@ impl Daemon {
                 device,
                 channel,
                 hand_decision_v1: None,
+                push_visible: false,
                 foreground: None,
                 foreground_seen: None,
                 floor: next,
@@ -2219,6 +2257,7 @@ impl Daemon {
             // the browser, whatever this clock reads.
             let floor = self.control.seat.withdrawn.get(&device.to_hex()).map_or(0, |w| w + 1);
             let g = Grant {
+                push: Default::default(),
                 id,
                 device,
                 public,
@@ -2362,7 +2401,10 @@ impl Daemon {
         let sessionless = read
             || matches!(
                 command.request,
-                api::Request::LowerHandById { .. }
+                api::Request::PushConfigure { .. }
+                    | api::Request::PushDisable { .. }
+                    | api::Request::PushTest { .. }
+                    | api::Request::LowerHandById { .. }
                     | api::Request::AnswerDecision { .. }
                     | api::Request::AnswerHand { .. }
                     | api::Request::ReplyHand { .. }
@@ -2378,7 +2420,13 @@ impl Daemon {
         let mut measured: Option<Option<usize>> = None;
         let reply = match command.request {
             _ if helper.is_some() => helper.expect("the guard read it"),
-            api::Request::Foreground { ticket } => {
+            request @ (api::Request::PushStatus
+            | api::Request::PushConfigure { .. }
+            | api::Request::PushTest { .. }
+            | api::Request::PushDisable { .. }) => {
+                self.phone_push(&by, device, grant, request, command.operation)
+            }
+            api::Request::Foreground { ticket, visible } => {
                 if authorize(&by, &Action::Read, &Resource::Board).denied() {
                     return self.control.answer(peer, command.id, Reply::Revoked);
                 }
@@ -2388,6 +2436,7 @@ impl Daemon {
                     Reply::Rejected { message: "ticket unavailable".into() }
                 } else {
                     if let Some(p) = self.control.peers.get_mut(peer) {
+                        p.push_visible = visible == Some(true);
                         p.foreground_seen = Some(ticket.clone());
                         p.foreground = ticket.map(|t| (t, Instant::now()));
                     }
@@ -9478,6 +9527,7 @@ impl Daemon {
         self.control.pending.insert(c.id, c.pending);
     }
     fn control_revoke(&mut self, grant: BoardId) {
+        self.control.push.forget(grant);
         self.control.operations.retain(|(_, g), _| *g != grant);
         self.control.taken_submits.remove(&grant);
         self.control.legacy_hand_visits.remove(&grant);
@@ -10253,6 +10303,7 @@ impl Daemon {
                 continue;
             }
             adopt.push(Grant {
+                push: Default::default(),
                 id: grant,
                 device,
                 public,
@@ -19027,6 +19078,7 @@ mod keys_resume_tests {
             board: BoardId::random(),
             host: host.id(),
             grants: vec![Grant {
+                push: Default::default(),
                 revocation_gen: 0,
                 seen: Default::default(),
                 id: grant,
@@ -21517,6 +21569,7 @@ mod t1527_remote_awake_tests {
         let phone_keys = mesimon_team::crypto::DeviceKeys::generate();
         let board_id = BoardId::random();
         let grant = Grant {
+            push: Default::default(),
             revocation_gen: 0,
             seen: Default::default(),
             id: BoardId::random(),
@@ -21557,6 +21610,7 @@ mod t1527_remote_awake_tests {
                 device: phone_keys.id(),
                 channel,
                 hand_decision_v1: Some(true),
+                push_visible: false,
                 foreground: None,
                 foreground_seen: None,
                 floor: 1,
@@ -21625,7 +21679,7 @@ mod t1527_remote_awake_tests {
         // 1. Reconnect Foreground (None -> Some(t1)) is passive.
         d.control_command(
             &peer,
-            cmd(&d, 1, api::Request::Foreground { ticket: Some(t1.to_string()) }),
+            cmd(&d, 1, api::Request::Foreground { visible: None, ticket: Some(t1.to_string()) }),
         );
         assert!(
             !d.control.remote_awake_policy.is_engaged(Instant::now()),
@@ -21645,7 +21699,7 @@ mod t1527_remote_awake_tests {
         // 3. Explicit ticket switch (Some(t1) -> Some(t2)) DOES arm.
         d.control_command(
             &peer,
-            cmd(&d, 3, api::Request::Foreground { ticket: Some(t2.to_string()) }),
+            cmd(&d, 3, api::Request::Foreground { visible: None, ticket: Some(t2.to_string()) }),
         );
         assert!(
             d.control.remote_awake_policy.is_engaged(Instant::now()),
@@ -21672,6 +21726,7 @@ mod t1527_remote_awake_tests {
                 device: d.control.stored.as_ref().unwrap().grants[0].device,
                 channel: ch2,
                 hand_decision_v1: Some(true),
+                push_visible: false,
                 foreground: None,
                 foreground_seen: None,
                 floor: 1,
@@ -21680,14 +21735,17 @@ mod t1527_remote_awake_tests {
             },
         );
         d.control.remote_awake_policy.clear();
-        d.control_command(&peer2, cmd(&d, 1, api::Request::Foreground { ticket: None }));
+        d.control_command(
+            &peer2,
+            cmd(&d, 1, api::Request::Foreground { visible: None, ticket: None }),
+        );
         assert!(
             !d.control.remote_awake_policy.is_engaged(Instant::now()),
             "initial Foreground(None) on board list must be passive"
         );
         d.control_command(
             &peer2,
-            cmd(&d, 2, api::Request::Foreground { ticket: Some(t1.to_string()) }),
+            cmd(&d, 2, api::Request::Foreground { visible: None, ticket: Some(t1.to_string()) }),
         );
         assert!(
             d.control.remote_awake_policy.is_engaged(Instant::now()),
@@ -21888,6 +21946,7 @@ mod seat_control_tests {
             board,
             host: host.id(),
             grants: vec![Grant {
+                push: Default::default(),
                 revocation_gen: 0,
                 seen: Default::default(),
                 id: grant,
@@ -21910,6 +21969,7 @@ mod seat_control_tests {
                 device: phone.id(),
                 channel,
                 hand_decision_v1: Some(true),
+                push_visible: false,
                 foreground: None,
                 foreground_seen: None,
                 floor: 1,
@@ -24431,7 +24491,7 @@ exit 1
         // The next connection lists it; that peer is not on it.
         let (tx, wires) = std::sync::mpsc::sync_channel(64);
         b.d.control.jobs = Some(tx);
-        b.d.on_control(generation, NetEvent::Online(String::new(), false, false, false));
+        b.d.on_control(generation, NetEvent::Online(String::new(), false, false, false, false));
         b.d.on_control(generation, NetEvent::Frame(Wire::Published { devices: None }));
         let sent: Vec<Wire> = wires.try_iter().collect();
         assert!(!sent.iter().any(|w| matches!(w, Wire::Welcome { .. })), "no stale welcome");
@@ -24514,6 +24574,7 @@ exit 1
             .map(|_| {
                 let k = DeviceKeys::generate();
                 Grant {
+                    push: Default::default(),
                     id: BoardId::random(),
                     device: k.id(),
                     public: k.public(),
@@ -24872,7 +24933,7 @@ exit 1
         let (tx, wires) = std::sync::mpsc::sync_channel(64);
         b.d.control.jobs = Some(tx);
         let generation = b.d.control.generation;
-        b.d.on_control(generation, NetEvent::Online(String::new(), false, false, false));
+        b.d.on_control(generation, NetEvent::Online(String::new(), false, false, false, false));
         assert!(wires.try_iter().any(|w| matches!(w,
             Wire::Host { hold: false, reader: r, devices, .. } if r == reader && devices.is_empty())));
         for sharing_on in [false, true] {
@@ -24902,7 +24963,7 @@ exit 1
         assert!(!b.d.control_serving());
         let generation = b.d.control.generation;
         while b.wires.try_recv().is_ok() {}
-        b.d.on_control(generation, NetEvent::Online(String::new(), true, false, false));
+        b.d.on_control(generation, NetEvent::Online(String::new(), true, false, false, false));
         let sent: Vec<Wire> = b.wires.try_iter().collect();
         assert!(!sent.iter().any(|w| matches!(w, Wire::Collect { .. })), "no Collect while held");
         let board = b.d.control.stored.as_ref().unwrap().board;
@@ -25517,7 +25578,7 @@ exit 1
         // Its retirement owed again on the next connection, at the rules too.
         let (tx, wires) = std::sync::mpsc::sync_channel(64);
         b.d.control.jobs = Some(tx);
-        b.d.on_control(generation, NetEvent::Online(String::new(), true, false, false));
+        b.d.on_control(generation, NetEvent::Online(String::new(), true, false, false, false));
         assert!(wires.try_iter().any(|w| matches!(
             w,
             Wire::Host { reader, hold: false, .. }
@@ -25600,7 +25661,7 @@ exit 1
         assert!(b.d.control.jobs.is_none(), "no connection opened");
         let (tx, wires) = std::sync::mpsc::sync_channel(64);
         b.d.control.jobs = Some(tx);
-        b.d.on_control(generation, NetEvent::Online(String::new(), true, false, false));
+        b.d.on_control(generation, NetEvent::Online(String::new(), true, false, false, false));
         b.d.on_control(generation, NetEvent::Frame(Wire::Published { devices: Some(Vec::new()) }));
         assert!(!wires.try_iter().any(|w| matches!(w, Wire::Host { .. })), "no retirement sent");
         assert!(b.d.control.retired.is_some(), "kept");
@@ -27461,6 +27522,7 @@ exit 1
         let second_grant = next.grant;
         let stored = b.d.control.stored.as_mut().unwrap();
         stored.grants.push(Grant {
+            push: Default::default(),
             id: next.grant,
             device: next.device,
             public: second_phone.public(),
@@ -27706,7 +27768,7 @@ exit 1
         let desk = DeviceKeys::generate();
         let (mut b, desk_board, id) = parked_phone_words(&desk);
         let generation = b.d.control.generation;
-        b.d.on_control(generation, NetEvent::Online(String::new(), true, false, false));
+        b.d.on_control(generation, NetEvent::Online(String::new(), true, false, false, false));
         let board = b.d.control.stored.as_ref().unwrap().board;
         let envelope =
             control::seal_mail(board, b.grant, &b.phone, &b.host.public(), serde_json::json!({}))

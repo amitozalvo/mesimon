@@ -1515,6 +1515,13 @@ pub enum Command {
     /// answer for a pane nobody is in. A read, and denied to agents like
     /// every other session read.
     FocusQuiet,
+    /// Local TUI heartbeat. Reports the age of input without sending its contents.
+    BoardPresence {
+        token: uuid::Uuid,
+        focused: bool,
+        input_age_ms: Option<u64>,
+        attached_pid: Option<u32>,
+    },
     /// Ask one session's mod for a pong (T-574): queues a `ping` for the
     /// session's bridge and answers [`Response::ModPonged`] when the mod's
     /// `ModPong` frame comes back up through `mesimon hook`, or an error
@@ -2226,6 +2233,7 @@ impl Command {
         use Command::*;
         let m = |action, logged, subject| Meta { action, logged, subject };
         match self {
+            BoardPresence { .. } => m(Action::ReportPresence, false, None),
             Hello { .. }
             | Snapshot
             | Subscribe
@@ -2714,6 +2722,8 @@ pub enum Response {
         /// This connection checks the optional original recipient on prompt_session.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         bound_prompts: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        presence_token: Option<uuid::Uuid>,
         /// The daemon's own CARGO_PKG_VERSION (docs/02 §5.2's `server_build`).
         /// Empty = a daemon predating this field.
         #[serde(default)]
@@ -6342,6 +6352,7 @@ mod tests {
     #[test]
     fn hello_roundtrips_with_identity() {
         let h = Response::Hello {
+            presence_token: None,
             bound_prompts: false,
             version: PROTOCOL_VERSION,
             daemon_pid: 4711,

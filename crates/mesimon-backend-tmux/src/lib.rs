@@ -1243,6 +1243,32 @@ impl TmuxBackend {
         Ok(!self.client_activities(pane)?.is_empty())
     }
 
+    /// Only the tty client spawned for this TUI's current handover counts.
+    pub fn client_presence(&self, target: &str, pid: u32) -> Option<(bool, u64)> {
+        let out = self
+            .run(&[
+                "list-clients",
+                "-t",
+                target,
+                "-F",
+                "#{client_pid} #{client_flags} #{client_activity}",
+            ])
+            .ok()?;
+        out.lines().find_map(|line| {
+            let mut row = line.split_whitespace();
+            if row.next()?.parse::<u32>().ok()? != pid {
+                return None;
+            }
+            let mut flags = row.next()?.split(',');
+            if !flags.clone().any(|f| f == "attached")
+                || flags.clone().any(|f| f == "control-mode" || f == "suspended")
+            {
+                return None;
+            }
+            Some((flags.any(|f| f == "focused"), row.next()?.parse().ok()?))
+        })
+    }
+
     /// `#{client_activity}` of every client on `target`, epoch seconds, one
     /// fork (T-966): the last input tmux read from each (`client_activities`).
     pub fn client_activities(&self, target: &str) -> Result<Vec<Option<u64>>> {

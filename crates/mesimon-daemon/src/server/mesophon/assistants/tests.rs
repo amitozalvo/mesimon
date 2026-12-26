@@ -880,7 +880,7 @@ fn the_offline_copy_is_written_only_while_its_switch_is_on() {
     b.d.assistants_tick();
     assert!(shelved(&mut b).is_empty());
     let generation = b.d.control.generation;
-    b.d.on_control(generation, NetEvent::Online("relay.example".into(), true, true, false));
+    b.d.on_control(generation, NetEvent::Online("relay.example".into(), true, true, false, false));
     assert_eq!(shelved(&mut b), vec![(Vec::new(), false)]);
     // The phone's own shelf setting and file never moved.
     assert!(!b.d.control.stored.as_ref().unwrap().shelf_off);
@@ -911,7 +911,7 @@ fn a_revoke_refuses_at_once_and_owes_the_relay_its_cleanup() {
     b.wires = wires;
     b.log.clear();
     let generation = b.d.control.generation;
-    b.d.on_control(generation, NetEvent::Online("relay.example".into(), true, true, false));
+    b.d.on_control(generation, NetEvent::Online("relay.example".into(), true, true, false, false));
     let listed = b.take(|w| match w {
         Wire::Host { devices, .. } => Some(devices.clone()),
         _ => None,
@@ -1339,7 +1339,7 @@ fn turning_notes_off_replaces_the_offline_copy_at_once() {
     b.wires = wires;
     b.log.clear();
     let generation = b.d.control.generation;
-    b.d.on_control(generation, NetEvent::Online("relay.example".into(), true, true, false));
+    b.d.on_control(generation, NetEvent::Online("relay.example".into(), true, true, false, false));
     let after = copies(&mut b);
     assert!(matches!(after.as_slice(), [Some(c)] if c.words == Some(false)), "{after:?}");
 

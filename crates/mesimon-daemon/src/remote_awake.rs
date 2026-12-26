@@ -42,7 +42,11 @@ pub fn is_interactive_request(req: &Request, prev_foreground: Option<Option<&str
     match req {
         // Automatic / background polling traffic and prefetches from an open tab
         // (`Store.tick` + `NoteBook` automatically prefetch `Note` bodies).
-        Request::BoardSnapshot { .. }
+        Request::PushConfigure { .. }
+        | Request::PushDisable { .. }
+        | Request::PushStatus
+        | Request::PushTest { .. }
+        | Request::BoardSnapshot { .. }
         | Request::ReviewHand { .. }
         | Request::HandDetail { .. }
         | Request::TicketDetail { .. }
@@ -60,7 +64,7 @@ pub fn is_interactive_request(req: &Request, prev_foreground: Option<Option<&str
         // list (`Some(None) -> Some(Some(T))`) or switching between tickets
         // (`Some(Some(T1)) -> Some(Some(T2))`) is interactive; repeats and
         // clearing to `None` are passive.
-        Request::Foreground { ticket } => match (prev_foreground, ticket.as_deref()) {
+        Request::Foreground { ticket, .. } => match (prev_foreground, ticket.as_deref()) {
             (Some(prev), Some(next)) => prev != Some(next),
             _ => false,
         },
@@ -492,22 +496,34 @@ mod tests {
         // value repeated, and clearing to `None` are passive; tapping a ticket
         // from the board list (`Some(None) -> Some(Some(t1))`) or switching
         // tickets (`Some(Some(t1)) -> Some(Some(t2))`) is interactive.
-        assert!(!is_interactive_request(&Request::Foreground { ticket: None }, None));
-        assert!(!is_interactive_request(&Request::Foreground { ticket: Some("t1".into()) }, None));
-        assert!(!is_interactive_request(&Request::Foreground { ticket: None }, Some(None)));
+        assert!(!is_interactive_request(
+            &Request::Foreground { visible: None, ticket: None },
+            None
+        ));
+        assert!(!is_interactive_request(
+            &Request::Foreground { visible: None, ticket: Some("t1".into()) },
+            None
+        ));
+        assert!(!is_interactive_request(
+            &Request::Foreground { visible: None, ticket: None },
+            Some(None)
+        ));
         assert!(is_interactive_request(
-            &Request::Foreground { ticket: Some("t1".into()) },
+            &Request::Foreground { visible: None, ticket: Some("t1".into()) },
             Some(None)
         ));
         assert!(!is_interactive_request(
-            &Request::Foreground { ticket: Some("t1".into()) },
+            &Request::Foreground { visible: None, ticket: Some("t1".into()) },
             Some(Some("t1"))
         ));
         assert!(is_interactive_request(
-            &Request::Foreground { ticket: Some("t2".into()) },
+            &Request::Foreground { visible: None, ticket: Some("t2".into()) },
             Some(Some("t1"))
         ));
-        assert!(!is_interactive_request(&Request::Foreground { ticket: None }, Some(Some("t1"))));
+        assert!(!is_interactive_request(
+            &Request::Foreground { visible: None, ticket: None },
+            Some(Some("t1"))
+        ));
         // Mutating actions are interactive.
         assert!(is_interactive_request(
             &Request::Prompt {

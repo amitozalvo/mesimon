@@ -836,6 +836,10 @@ pub fn phone_request_samples() -> Vec<serde_json::Value> {
         json!({"op": "tell_agent", "ticket": "T-1", "note": "n"}),
         json!({"op": "keys", "ticket": "T-1", "session": session, "key": "enter"}),
         json!({"op": "resume", "ticket": "T-1", "session": session}),
+        json!({"op":"push_status"}),
+        json!({"op":"push_configure","expected_revision":0,"subscription_id":"id","p256dh":"key","auth":"secret"}),
+        json!({"op":"push_disable","expected_revision":1}),
+        json!({"op":"push_test","expected_revision":1}),
     ]
 }
 
@@ -994,9 +998,13 @@ mod tests {
             TellAgent { .. } => 39,
             Keys { .. } => 40,
             Resume { .. } => 41,
+            PushStatus => 42,
+            PushConfigure { .. } => 43,
+            PushDisable { .. } => 44,
+            PushTest { .. } => 45,
         }
     }
-    const PHONE_REQUESTS: usize = 42;
+    const PHONE_REQUESTS: usize = 46;
 
     /// Every request a phone can send, as its page spells it, reads as a
     /// phone's and never as an assistant's: bare, in a phone's command, or

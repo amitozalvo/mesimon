@@ -916,6 +916,8 @@ def main():
                     resp = {"kind": "control_mail", "version": 1}
                 elif kind == "control_shelf":
                     resp = {"kind": "control_shelf", "version": 1}
+                elif kind == "control_push" and os.path.exists(os.path.join(state_dir, "push-v1")):
+                    resp = {"kind": "control_push", "version": 1}
                 elif kind == "control_attach":
                     resp = {"kind": "control_attach", "version": 1}
                 elif kind == "boards":
@@ -996,7 +998,10 @@ def main():
                 wire = json.loads(msg)
                 kind = wire.get("kind")
                 with mu:
-                    if kind == "host":
+                    if kind in ("host", "push_host"):
+                        if kind == "push_host":
+                            with open(os.path.join(state_dir, "push-host.log"), "a") as log:
+                                log.write(msg + "\n")
                         # A computer removed from a team board publishes no
                         # control board bound to it, nor unbinds one it bound
                         # (T-1631).

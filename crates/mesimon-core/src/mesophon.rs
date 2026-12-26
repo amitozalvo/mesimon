@@ -229,6 +229,23 @@ pub enum LocalAction {
     },
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct PushSecret(pub String);
+
+impl std::fmt::Debug for PushSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[redacted]")
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PushTestResult {
+    pub operation: uuid::Uuid,
+    pub outcome: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
@@ -363,8 +380,27 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         revision: Option<u64>,
     },
+    PushStatus,
+    PushConfigure {
+        expected_revision: u64,
+        subscription_id: String,
+        p256dh: PushSecret,
+        auth: PushSecret,
+        #[serde(default)]
+        hide_details: bool,
+        #[serde(default)]
+        finished_turns: bool,
+    },
+    PushDisable {
+        expected_revision: u64,
+    },
+    PushTest {
+        expected_revision: u64,
+    },
     Foreground {
         ticket: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        visible: Option<bool>,
     },
     Dialog {
         ticket: String,
@@ -752,6 +788,9 @@ pub enum Letter {
 /// ticket. An older host reads either as a ticket with no title and
 /// refuses it, so it never files one as the other.
 pub fn read_letter(body: serde_json::Value) -> Option<Letter> {
+    if body.get("op").and_then(|op| op.as_str()).is_some_and(|op| op.starts_with("push_")) {
+        return None;
+    }
     match body.get("kind").and_then(serde_json::Value::as_str) {
         Some("note") => serde_json::from_value(body).ok().map(Letter::Note),
         Some("prompt") => serde_json::from_value(body).ok().map(Letter::Prompt),
@@ -906,9 +945,13 @@ impl Request {
             | Transcript { .. }
             | Notes { .. }
             | Note { .. }
+            | PushStatus
             | Foreground { .. }
             | Status { .. } => false,
-            Create { .. }
+            PushConfigure { .. }
+            | PushDisable { .. }
+            | PushTest { .. }
+            | Create { .. }
             | WriteNote { .. }
             | TellAgent { .. }
             | Upload { .. }
@@ -1948,6 +1991,15 @@ pub struct PeerHost {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum Reply {
+    PushStatus {
+        revision: u64,
+        subscription_id: Option<String>,
+        hide_details: bool,
+        finished_turns: bool,
+        available: bool,
+        status: String,
+        last_test: Option<PushTestResult>,
+    },
     Ready {
         incarnation: String,
         next: u64,

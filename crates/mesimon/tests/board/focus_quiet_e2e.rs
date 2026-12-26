@@ -252,3 +252,44 @@ fn a_board_that_dies_inside_the_pane_gives_the_focus_token_back() {
     });
     assert!(matches!(second.request(Command::FocusEnd { session: sids[1] }), Response::Ok));
 }
+
+#[test]
+fn board_presence_requires_a_live_subscription_and_its_own_daemon_token() {
+    if !require_tmux() {
+        return;
+    }
+    let fixture = TestFixture::new("board-presence");
+    let repo = fixture.dir.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let sock = fixture.paths(&repo).orch_sock();
+    let _daemon = fixture.daemon(&repo);
+    let mut tui = TestClient::connect(&sock);
+    let mut observer = TestClient::connect(&sock);
+    let hello = Command::Hello {
+        version: mesimon_core::command::PROTOCOL_VERSION,
+        client: "mesimon-tui/test".into(),
+    };
+    let Response::Hello { presence_token: Some(token), .. } = tui.request(hello.clone()) else {
+        panic!()
+    };
+    let Response::Hello { presence_token: Some(other), .. } = observer.request(hello) else {
+        panic!()
+    };
+    let pulse = |token| Command::BoardPresence {
+        token,
+        focused: true,
+        input_age_ms: Some(1),
+        attached_pid: None,
+    };
+    assert!(matches!(observer.request(pulse(token)), Response::Err { .. }));
+    assert!(matches!(tui.request(Command::Subscribe), Response::Ok));
+    assert!(matches!(observer.request(pulse(other)), Response::Err { .. }));
+    assert!(matches!(observer.request(pulse(token)), Response::Ok));
+    drop(tui);
+    let end = Instant::now() + Duration::from_secs(3);
+    while matches!(observer.request(pulse(token)), Response::Ok) {
+        assert!(Instant::now() < end, "lease outlived its board");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(matches!(observer.request(Command::Shutdown), Response::Ok));
+}

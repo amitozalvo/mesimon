@@ -348,6 +348,7 @@ fn another_pair_can_use_the_same_operation_and_disable_clears_both() {
     b.grant = BoardId::random();
     let stored = b.d.control.stored.as_mut().unwrap();
     stored.grants.push(Grant {
+        push: Default::default(),
         id: b.grant,
         device: b.phone.id(),
         public: b.phone.public(),
@@ -531,4 +532,450 @@ fn mail_preserves_uncertainty_and_refusals_without_claiming_a_queue() {
         },
     );
     assert_eq!(retry_by_mail(&mut b, &prompt), json!({"result":"rejected","message":"not pasted"}));
+}
+
+#[cfg(test)]
+mod web_push {
+    use super::*;
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
+    use mesimon_core::person_hand::OpenHand;
+    const AUTH: &str = "BTBZMqHH6r4Tts7J_aSIgg";
+    const POINT: &str =
+        "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4";
+
+    fn configure(sub: ObjectId, revision: u64) -> Value {
+        json!({
+            "op": "push_configure", "subscription_id": sub.to_hex(),
+            "p256dh": POINT, "auth": AUTH, "expected_revision": revision
+        })
+    }
+    fn publish(b: &mut Bed) {
+        b.d.on_control(
+            b.d.control.generation,
+            NetEvent::Frame(Wire::Published { devices: Some(vec![b.phone.id()]) }),
+        );
+    }
+    fn setup() -> (Bed, Channel, ObjectId) {
+        let mut b = bed(&[]);
+        b.d.board.sessions.clear();
+        b.d.board.tickets = vec![bare_ticket(ulid::Ulid(1), "T-1", "First")];
+        b.d.control.origin = "https://remote.example".into();
+        b.d.control.push.connect(true);
+        b.d.control_publish();
+        let Wire::PushHost { grants, devices, .. } = b.wires.try_recv().unwrap() else { panic!() };
+        assert_eq!(devices, [b.phone.id()]);
+        assert_eq!(grants.len(), 1);
+        assert_eq!(grants[0].grant, b.grant);
+        publish(&mut b);
+        let mut phone = connect(&mut b);
+        let sub = ObjectId::random();
+        send(&mut b, &mut phone, 1, Some(Uuid::new_v4()), configure(sub, 0));
+        let r = receive(&mut b, &mut phone, 1);
+        assert_eq!(r["revision"], 1, "{r}");
+        assert_eq!(r["hide_details"], false);
+        assert_eq!(r["finished_turns"], false);
+        (b, phone, sub)
+    }
+    fn tick(b: &mut Bed, now: u64) -> Option<(ObjectId, String, u32)> {
+        b.d.push_tick(now);
+        let mut sent = None;
+        for wire in b.wires.try_iter() {
+            if let Wire::PushSend { id, device, grant, topic, body, ttl, urgency, .. } = wire {
+                assert!(sent.is_none());
+                assert_eq!(device, b.phone.id());
+                assert_eq!(grant, b.grant);
+                assert_eq!(topic.len(), 22);
+                assert_eq!(B64.decode(&topic).unwrap().len(), 16);
+                assert_eq!(B64.decode(body).unwrap().len(), 2048);
+                assert_eq!(urgency, if ttl == 86400 { "high" } else { "normal" });
+                sent = Some((id, topic, ttl));
+            }
+        }
+        sent
+    }
+
+    #[test]
+    fn sealed_only_validated_and_never_shared() {
+        let (mut b, mut phone, sub) = setup();
+        let mut req = configure(sub, 0);
+        assert!(api::read_letter(req.clone()).is_none());
+        req["title"] = json!("not a ticket");
+        assert!(api::read_letter(req).is_none());
+        let debug =
+            format!("{:?}", serde_json::from_value::<api::Request>(configure(sub, 0)).unwrap());
+        let seat = serde_json::to_string(&b.d.control_seat_snapshot()).unwrap();
+        for secret in [AUTH, POINT] {
+            assert!(!debug.contains(secret) && !seat.contains(secret))
+        }
+        for (i, (field, bad)) in [
+            ("p256dh", B64.encode([4; 65])),
+            ("p256dh", String::new()),
+            ("auth", B64.encode([7; 17])),
+            ("auth", "a".repeat(4096)),
+            ("subscription_id", "1".into()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut req = configure(ObjectId::random(), 1);
+            req[field] = json!(bad);
+            let id = i as u64 + 2;
+            send(&mut b, &mut phone, id, None, req);
+            assert_eq!(receive(&mut b, &mut phone, id)["result"], "rejected");
+        }
+        send(&mut b, &mut phone, 10, None, configure(ObjectId::random(), 0));
+        assert_eq!(receive(&mut b, &mut phone, 10)["message"], "stale");
+        let old = b.d.paths.state_dir.clone();
+        b.d.paths.state_dir = old.join("mesophon.json");
+        send(&mut b, &mut phone, 11, None, configure(ObjectId::random(), 1));
+        assert_eq!(receive(&mut b, &mut phone, 11)["result"], "rejected");
+        b.d.paths.state_dir = old;
+        send(&mut b, &mut phone, 12, None, json!({"op":"push_status"}));
+        assert_eq!(receive(&mut b, &mut phone, 12)["subscription_id"], sub.to_hex());
+    }
+
+    #[test]
+    fn parked_hand_at_ten_seconds_and_snooze_fold_at_twenty_even_without_a_peer() {
+        let (mut b, _, _) = setup();
+        b.d.control.peers.clear();
+        let t = &mut b.d.board.tickets[0];
+        t.open_hands.push(OpenHand {
+            id: "h".into(),
+            reason: "Keep rows?".into(),
+            ..Default::default()
+        });
+        let id = t.id;
+        b.d.board.sessions.push(SessionRecord::new(
+            Uuid::new_v4(),
+            SessionKind::Claude,
+            id,
+            vec![],
+            "/".into(),
+            SessionState::Running,
+        ));
+        assert!(tick(&mut b, 0).is_none());
+        b.d.board.sessions[0].state = SessionState::Sleeping;
+        assert!(tick(&mut b, 10_000).is_none());
+        let mut t = bare_ticket(ulid::Ulid(2), "T-2", "No agent");
+        t.woke_at = Some("@1".into());
+        b.d.board.tickets.push(t);
+        assert!(tick(&mut b, 19_999).is_none());
+        let (id, _, ttl) = tick(&mut b, 20_000).unwrap();
+        assert_eq!(ttl, 86400);
+        assert!(tick(&mut b, 21_000).is_none());
+        b.d.push_result(id, "accepted", None, 21_000);
+        assert!(tick(&mut b, 22_000).is_none());
+        assert!(tick(&mut b, 50_000).is_none());
+        b.d.board.tickets[0].open_hands.push(OpenHand { id: "new".into(), ..Default::default() });
+        tick(&mut b, 51_000);
+        assert!(tick(&mut b, 71_000).is_some());
+    }
+
+    #[test]
+    fn only_the_current_holder_sends_even_when_the_local_agent_is_parked() {
+        use mesimon_core::team::{SharedSeatPresence, SharedSeatRun};
+        let (mut b, _, _) = setup();
+        let desk = DeviceKeys::generate();
+        let sibling = desk.id().to_hex();
+        let ticket = b.d.board.tickets[0].id;
+        b.d.board.tickets[0]
+            .open_hands
+            .push(OpenHand { id: "parked".into(), ..Default::default() });
+        b.d.board.sessions.push(SessionRecord::new(
+            Uuid::new_v4(),
+            SessionKind::Claude,
+            ticket,
+            vec![],
+            "/".into(),
+            SessionState::Sleeping,
+        ));
+        let state = b.d.team_state_for_test().as_mut().unwrap();
+        state.verified_owners.insert(sibling.clone(), desk.public());
+        state.seat_presence.insert(
+            sibling.clone(),
+            SharedSeatPresence {
+                host: sibling.clone(),
+                tickets: vec![SharedSeatRun {
+                    ticket,
+                    since_ms: 5,
+                    has_session: true,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        );
+        assert!(!b.d.control_live(), "an unknown reader holds service");
+        b.d.control.seat.hosts.push(host_entry(&desk, BoardId::random(), &[]));
+        assert!(b.d.control_live());
+        assert_eq!(b.d.seat_holder(ticket), Some((sibling.clone(), 5)));
+        assert_eq!(b.d.seat_siblings(), [sibling]);
+        assert!(tick(&mut b, 0).is_none());
+        assert!(tick(&mut b, 20_000).is_none());
+        b.d.team_state_for_test().as_mut().unwrap().seat_held_since.insert(ticket, 6);
+        assert_eq!(b.d.seat_holder(ticket), Some((b.host.id().to_hex(), 6)));
+        assert!(tick(&mut b, 21_000).is_none());
+        assert!(tick(&mut b, 41_000).is_some());
+    }
+
+    #[test]
+    fn focus_and_recent_activity_must_be_on_the_same_client_of_this_board() {
+        let (mut b, _, _) = setup();
+        let (mut other, _, _) = setup();
+        for board in [&mut b, &mut other] {
+            board.d.board.tickets[0].woke_at = Some("@1".into());
+        }
+        for client in [1, 2] {
+            b.d.subscribers.insert(client, std::sync::mpsc::sync_channel(1).0);
+        }
+        let active = b.d.presence.hello(1);
+        let idle = b.d.presence.hello(2);
+        let pulse = |b: &mut Bed, focused| {
+            assert!(matches!(
+                b.d.report_presence(3, active, focused, Some(100), None),
+                Response::Ok
+            ));
+            assert!(matches!(
+                b.d.report_presence(4, idle, true, Some(120_000), None),
+                Response::Ok
+            ));
+        };
+        let now = now_ms();
+        assert!(tick(&mut b, now - 20_000).is_none());
+        assert!(tick(&mut other, now - 20_000).is_none());
+        pulse(&mut b, true);
+        assert!(tick(&mut b, now_ms()).is_none());
+        assert!(tick(&mut other, now).is_some());
+        pulse(&mut b, false);
+        let away = now_ms();
+        assert!(tick(&mut b, away).is_none());
+        assert!(tick(&mut b, away + 19_999).is_none());
+        assert!(tick(&mut b, away + 20_000).is_some());
+    }
+
+    #[test]
+    fn finished_turn_retries_the_persisted_topic_after_reconnect_only_once_republished() {
+        use mesimon_core::board::{Confidence, StopReason};
+        let (mut b, mut phone, sub) = setup();
+        let mut req = configure(sub, 1);
+        req["finished_turns"] = json!(true);
+        send(&mut b, &mut phone, 2, Some(Uuid::new_v4()), req);
+        assert_eq!(receive(&mut b, &mut phone, 2)["revision"], 2);
+        let mut s = SessionRecord::new(
+            Uuid::new_v4(),
+            SessionKind::Claude,
+            ulid::Ulid(1),
+            vec![],
+            "/".into(),
+            SessionState::Running,
+        );
+        s.confidence = Confidence::High;
+        b.d.board.sessions.push(s);
+        assert!(tick(&mut b, 0).is_none());
+        b.d.board.sessions[0].state = SessionState::Idle { stop_reason: StopReason::EndTurn };
+        assert!(tick(&mut b, 1).is_none());
+        let (old, topic, ttl) = tick(&mut b, 20_001).unwrap();
+        assert_eq!(ttl, 3600);
+        let path = b.d.paths.state_dir.join("mesophon.json");
+        b.d.control.stored = Some(serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap());
+        b.d.control.push.connect(true);
+        b.d.control_publish();
+        b.d.on_control(
+            b.d.control.generation,
+            NetEvent::Frame(Wire::PushState {
+                id: old,
+                revision: 5,
+                status: "future".into(),
+                subscription_id: Some(sub),
+                group: None,
+            }),
+        );
+        b.d.push_result(old, "accepted", None, 21_000);
+        assert!(tick(&mut b, 21_000).is_none());
+        assert!(tick(&mut b, 41_000).is_none());
+        publish(&mut b);
+        let (id, retried, ttl) = tick(&mut b, 41_001).unwrap();
+        assert_ne!(old, id);
+        assert_eq!((retried, ttl), (topic, 3600));
+        b.d.push_result(id, "accepted", None, 41_002);
+        b.d.control.stored = Some(serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap());
+        assert!(tick(&mut b, 42_000).is_none());
+        assert!(tick(&mut b, 62_000).is_none());
+    }
+
+    #[test]
+    fn lost_result_retry_floor_same_topic_and_new_subscription_fence() {
+        let (mut b, mut phone, sub) = setup();
+        b.d.board.tickets[0].woke_at = Some("@1".into());
+        tick(&mut b, 0);
+        let (id, topic, _) = tick(&mut b, 20_000).unwrap();
+        send(&mut b, &mut phone, 2, None, configure(sub, 1));
+        assert_eq!(receive(&mut b, &mut phone, 2)["revision"], 1);
+        assert!(tick(&mut b, 65_000).is_none());
+        assert!(b.d.control.online && b.d.control.peers.contains_key(&b.peer));
+        b.d.push_result(id, "gone", None, 66_000);
+        let mut now = 70_000;
+        for word in ["busy", "rate_limited", "unavailable", "future"] {
+            let (id, next, _) = tick(&mut b, now).unwrap();
+            assert_eq!(next, topic);
+            b.d.push_result(id, word, Some(40), now);
+            assert!(tick(&mut b, now + 39_999).is_none());
+            now += 50_000;
+        }
+        let (old, _, _) = tick(&mut b, now).unwrap();
+        let next = ObjectId::random();
+        send(&mut b, &mut phone, 3, None, configure(next, 1));
+        assert_eq!(receive(&mut b, &mut phone, 3)["revision"], 2);
+        b.d.push_result(old, "gone", None, now + 1);
+        tick(&mut b, now + 2);
+        assert_ne!(tick(&mut b, now + 20_002).unwrap().1, topic);
+    }
+
+    #[test]
+    fn denied_waits_for_own_publish_then_for_phone_refresh() {
+        let (mut b, mut phone, sub) = setup();
+        b.d.board.tickets[0].woke_at = Some("@1".into());
+        tick(&mut b, 0);
+        let (id, topic, _) = tick(&mut b, 20_000).unwrap();
+        b.d.control_publish();
+        b.d.push_result(id, "denied", None, 20_000);
+        publish(&mut b);
+        assert!(tick(&mut b, 21_000).is_none(), "an older publish is not the repair");
+        publish(&mut b);
+        let (id, next, _) = tick(&mut b, 22_000).unwrap();
+        assert_eq!(topic, next);
+        b.d.push_result(id, "denied", None, 22_000);
+        assert!(tick(&mut b, 90_000).is_none());
+        send(&mut b, &mut phone, 2, None, json!({"op":"push_status"}));
+        assert_eq!(receive(&mut b, &mut phone, 2)["status"], "denied");
+        send(&mut b, &mut phone, 3, None, configure(sub, 1));
+        assert_eq!(receive(&mut b, &mut phone, 3)["revision"], 1);
+        assert_eq!(tick(&mut b, 91_000).unwrap().1, topic);
+    }
+
+    #[test]
+    fn queued_test_and_loss_outcomes_are_reported_only_to_that_phone() {
+        for word in [
+            "accepted",
+            "gone",
+            "needs_resubscribe",
+            "signing_error",
+            "lapsed",
+            "invalid",
+            "rejected",
+        ] {
+            let (mut b, mut phone, _) = setup();
+            let op = Uuid::new_v4();
+            send(&mut b, &mut phone, 2, Some(op), json!({"op":"push_test","expected_revision":1}));
+            assert_eq!(receive(&mut b, &mut phone, 2)["status"], "queued");
+            let (id, _, ttl) = tick(&mut b, 0).unwrap();
+            assert_eq!(ttl, 120);
+            b.d.push_result(id, word, None, 1);
+            if matches!(word, "invalid" | "rejected") {
+                let (id, _, _) = tick(&mut b, 2).unwrap();
+                b.d.push_result(id, word, None, 2);
+            }
+            assert!(tick(&mut b, 80_000).is_none());
+            send(&mut b, &mut phone, 3, None, json!({"op":"push_status"}));
+            let r = receive(&mut b, &mut phone, 3);
+            assert_eq!(r["last_test"], json!({"operation":op,"outcome":word}));
+            let disk = std::fs::read_to_string(b.d.paths.state_dir.join("mesophon.json")).unwrap();
+            assert_eq!(disk.contains(AUTH), word != "gone");
+        }
+    }
+
+    #[test]
+    fn two_phones_do_not_share_visibility_or_inflight_slots() {
+        let (mut b, mut phone, _) = setup();
+        let second = DeviceKeys::generate();
+        let grant = BoardId::random();
+        let stored = b.d.control.stored.as_mut().unwrap();
+        stored.grants.push(Grant {
+            id: grant,
+            device: second.id(),
+            public: second.public(),
+            push: None,
+            ..stored.grants[0].clone()
+        });
+        b.d.control_publish();
+        b.d.on_control(
+            b.d.control.generation,
+            NetEvent::Frame(Wire::Published { devices: Some(vec![b.phone.id(), second.id()]) }),
+        );
+        let by = Principal::Paired { device: second.id().to_hex(), grant: grant.to_hex() };
+        let reply = b.d.phone_push(
+            &by,
+            second.id(),
+            grant,
+            serde_json::from_value(configure(ObjectId::random(), 0)).unwrap(),
+            None,
+        );
+        assert!(matches!(reply, Reply::PushStatus { available: true, .. }), "{reply:?}");
+        b.d.board.tickets[0].woke_at = Some("@1".into());
+        let req =
+            json!({"op":"foreground","ticket":b.d.board.tickets[0].id.to_string(),"visible":true});
+        send(&mut b, &mut phone, 2, None, req);
+        receive(&mut b, &mut phone, 2);
+        b.d.push_tick(0);
+        b.d.push_tick(20_000);
+        let sent: Vec<_> = b
+            .wires
+            .try_iter()
+            .filter_map(|w| match w {
+                Wire::PushSend { device, .. } => Some(device),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sent, [second.id()]);
+        b.d.control.peers.clear();
+        b.d.board.tickets[0].woke_at = Some("@2".into());
+        tick(&mut b, 21_000);
+        assert!(tick(&mut b, 41_000).is_some(), "the second phone is still waiting");
+    }
+
+    #[test]
+    fn visible_covers_only_this_phone_and_old_foreground_does_not() {
+        for visible in [Some(true), Some(false), None] {
+            let (mut b, mut phone, _) = setup();
+            b.d.board.tickets[0].woke_at = Some("@1".into());
+            let mut req = json!({"op":"foreground","ticket":b.d.board.tickets[0].id.to_string()});
+            if let Some(v) = visible {
+                req["visible"] = json!(v)
+            }
+            send(&mut b, &mut phone, 2, None, req);
+            receive(&mut b, &mut phone, 2);
+            tick(&mut b, 0);
+            b.d.control.peers.clear();
+            assert_eq!(tick(&mut b, 20_000).is_some(), visible != Some(true));
+        }
+    }
+}
+
+#[test]
+fn web_push_publishes_exactly_one_pair_per_listed_phone_and_plain_retirement() {
+    let mut b = bed(&[]);
+    b.d.control.push.connect(true);
+    let g = the_grant(&mut b.d).clone();
+    b.d.control.stored.as_mut().unwrap().grants.push(Grant { id: BoardId::random(), ..g.clone() });
+    b.d.control_publish();
+    let Wire::PushHost { devices, grants, .. } = b.wires.try_recv().unwrap() else { panic!() };
+    assert_eq!(devices, [g.device]);
+    assert_eq!(grants.len(), 1);
+    assert_eq!(grants[0].grant, g.id);
+    assert_eq!(grants[0].device, g.device);
+    answer_taken(&mut b);
+    b.d.control.clearing_withheld.insert(g.device);
+    b.d.control_publish();
+    assert!(b.wires.try_iter().any(
+        |w| matches!(w, Wire::PushHost { devices, grants, .. } if devices.is_empty() && grants.is_empty())
+    ));
+    b.d.control_send_retirement(BoardId::random(), None);
+    assert!(matches!(b.wires.try_recv(), Ok(Wire::Host { devices, .. }) if devices.is_empty()));
+    let desk = DeviceKeys::generate();
+    let mut b = bed(&[&desk]);
+    b.d.control.push.connect(true);
+    let _ = take(&mut b.d, &older(&desk, BoardId::random()));
+    assert!(b.wires.try_iter().any(|w| matches!(
+        w, Wire::PushHost { hold: true, devices, grants, .. }
+            if devices.is_empty() && grants.is_empty()
+    )));
 }

@@ -20,6 +20,7 @@ use semver::Version;
 /// The app's seam to the daemon: the real `Client` over `orch.sock`, or a
 /// canned fake under test (the TestBackend harness never spawns a daemon).
 pub trait Transport {
+    fn presence(&mut self, _focused: bool, _input: Option<Instant>, _attached_pid: Option<u32>) {}
     fn request(&mut self, command: Command) -> Result<Response>;
     /// The same request, answered through a channel instead of the return
     /// (T-431): the caller keeps drawing while the daemon works. The default
@@ -92,6 +93,7 @@ pub trait Transport {
 }
 
 pub struct Client {
+    presence: Option<PresenceLane>,
     repo_root: PathBuf,
     conn: Option<Conn>,
     /// A restart that did not converge disables the mechanism for this
@@ -216,6 +218,7 @@ struct Conn {
 /// What the daemon said about itself in the handshake.
 #[derive(Debug, Clone, Default)]
 struct DaemonIdent {
+    presence_token: Option<uuid::Uuid>,
     pid: u32,
     build: String,
     exe_stamp: Option<ExeStamp>,
@@ -266,6 +269,14 @@ fn build_skew(d: &DaemonIdent, mine: Option<ExeStamp>) -> bool {
 }
 
 impl Transport for Client {
+    fn presence(&mut self, focused: bool, input: Option<Instant>, attached_pid: Option<u32>) {
+        let Some(token) = self.conn.as_ref().and_then(|c| c.daemon.presence_token) else { return };
+        if self.observer {
+            return;
+        }
+        let lane = self.presence.get_or_insert_with(|| PresenceLane::start(self.repo_root.clone()));
+        lane.update(Pulse { token, focused, input, attached_pid });
+    }
     fn request(&mut self, command: Command) -> Result<Response> {
         self.collect_loan();
         if self.loan.is_some() {
@@ -436,6 +447,7 @@ impl Client {
     /// each constructor starts from.
     fn base(repo_root: &Path) -> Self {
         Client {
+            presence: None,
             repo_root: repo_root.to_path_buf(),
             conn: None,
             restart_suppressed: false,
@@ -927,10 +939,16 @@ fn hello(stream: UnixStream, version: u32, wait: Duration) -> Result<Conn> {
         wait,
     )?;
     match hello {
-        Response::Hello { version: received, daemon_pid, build, exe_stamp, detached, .. }
-            if received == version =>
-        {
-            c.daemon = DaemonIdent { pid: daemon_pid, build, exe_stamp, detached };
+        Response::Hello {
+            version: received,
+            daemon_pid,
+            build,
+            exe_stamp,
+            detached,
+            presence_token,
+            ..
+        } if received == version => {
+            c.daemon = DaemonIdent { pid: daemon_pid, build, exe_stamp, detached, presence_token };
         }
         Response::Err { message } => {
             if let Some(other) = message
@@ -970,6 +988,77 @@ impl Conn {
                 Err(anyhow!("the daemon hung up before answering"))
             }
         }
+    }
+}
+
+/// A separate, existing-daemon-only lane. Coalesce keystrokes and never
+/// make drawing or the terminal handover wait for a socket response.
+#[derive(Clone, Copy)]
+struct Pulse {
+    token: uuid::Uuid,
+    focused: bool,
+    input: Option<Instant>,
+    attached_pid: Option<u32>,
+}
+struct PresenceLane {
+    latest: Arc<Mutex<Option<Pulse>>>,
+    wake: std::sync::mpsc::SyncSender<()>,
+    sent: Option<(Pulse, Instant)>,
+}
+impl PresenceLane {
+    fn start(repo: PathBuf) -> Self {
+        let (wake, rx) = std::sync::mpsc::sync_channel(1);
+        let latest = Arc::new(Mutex::new(None::<Pulse>));
+        let slot = latest.clone();
+        std::thread::spawn(move || {
+            let mut conn = None;
+            loop {
+                let timed = match rx.recv_timeout(Duration::from_secs(5)) {
+                    Ok(()) => false,
+                    Err(RecvTimeoutError::Timeout) => true,
+                    Err(RecvTimeoutError::Disconnected) => break,
+                };
+                let Some(p) = *slot.lock().unwrap_or_else(|p| p.into_inner()) else { continue };
+                // The UI loop is blocked for the duration of a tmux attach.
+                // On screen, only a live loop renews the lease.
+                if timed && p.attached_pid.is_none() {
+                    continue;
+                }
+                if conn.is_none() {
+                    conn = open_lane(&repo).ok()
+                }
+                let Some(c) = &mut conn else { continue };
+                if c.daemon.presence_token.is_none() {
+                    continue;
+                }
+                let cmd = Command::BoardPresence {
+                    token: p.token,
+                    focused: p.focused,
+                    input_age_ms: p.input.map(|i| i.elapsed().as_millis() as u64),
+                    attached_pid: p.attached_pid,
+                };
+                if !matches!(c.request(cmd), Ok(Response::Ok)) {
+                    conn = None
+                }
+            }
+        });
+        Self { latest, wake, sent: None }
+    }
+    fn update(&mut self, p: Pulse) {
+        if let Some((prev, at)) = self.sent {
+            if prev.token == p.token
+                && prev.focused == p.focused
+                && prev.attached_pid == p.attached_pid
+                && at.elapsed() < Duration::from_secs(5)
+                && (prev.input == p.input
+                    || (prev.input.is_some() && at.elapsed() < Duration::from_millis(500)))
+            {
+                return;
+            }
+        }
+        self.sent = Some((p, Instant::now()));
+        *self.latest.lock().unwrap_or_else(|p| p.into_inner()) = Some(p);
+        let _ = self.wake.try_send(());
     }
 }
 
@@ -1101,6 +1190,7 @@ mod tests {
                 reply(
                     &mut reader,
                     Response::Hello {
+                        presence_token: None,
                         bound_prompts: false,
                         version,
                         daemon_pid: 123,
@@ -1138,6 +1228,7 @@ mod tests {
                 // A client that gave up has hung up: the late answer may
                 // meet a closed socket.
                 let hello = serde_json::to_string(&Response::Hello {
+                    presence_token: None,
                     bound_prompts: false,
                     version: PROTOCOL_VERSION,
                     daemon_pid: 7,
@@ -1169,6 +1260,7 @@ mod tests {
             reply(
                 &mut reader,
                 Response::Hello {
+                    presence_token: None,
                     bound_prompts: false,
                     version: 99,
                     daemon_pid: 123,
@@ -1222,6 +1314,7 @@ mod tests {
 
     fn ident(build: &str, mtime: u64, detached: bool) -> DaemonIdent {
         DaemonIdent {
+            presence_token: None,
             // Any pid but our own: the in-process guard is tested separately.
             pid: std::process::id() + 1,
             build: build.into(),
@@ -1375,6 +1468,7 @@ mod tests {
                 }
             };
             let hello = Response::Hello {
+                presence_token: None,
                 bound_prompts: false,
                 version: PROTOCOL_VERSION,
                 daemon_pid: 123,

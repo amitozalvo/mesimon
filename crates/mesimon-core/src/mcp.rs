@@ -2911,6 +2911,8 @@ pub fn agent_allows(cmd: &Command) -> bool {
         // above, and a fact about the PERSON besides — the notification
         // thread is the only caller it was built for.
         | Command::FocusQuiet
+        // Only the connected local TUI can report the person's activity.
+        | Command::BoardPresence { .. }
         // A dialog's Enter is a person's answer (T-844): the board and a
         // paired phone press it for a person who asked, never an agent.
         | Command::AcceptTrust { .. } | Command::ReviewPlan { .. } => false,

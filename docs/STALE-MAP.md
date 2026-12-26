@@ -72219,3 +72219,28 @@ own rule, so the checker reads the wire itself. *Refusing every page but the new
 relay on an older version serves an honest page, so it matches its own and is called older.
 *A rebuild's own manifest as proof*: it is the build's word, so the checker hashes the files it made.
 *An empty `--root` as no pin*: a script's unset variable would drop the check it asked for.
+
+## Phone notification sender and board presence (T-2096, T-1829 slice 1b, 2026-12-26)
+
+When you turn on phone notifications, only the paired phone can configure its
+own grant over the sealed channel. Each computer keeps its own subscription
+keys, preferences and notification history by id in its private grant file.
+The endpoint belongs with the relay. The computer builds the navigation link,
+scrubs the title and hand reason, encrypts a padded RFC 8291 record and reuses
+an opaque Topic on retry. Acceptance says nothing about display. Browser
+enrollment and PushState belong to T-2097.
+
+Probe on each connection (T-2099). An unsupported answer selects plain Host.
+A transport failure needs a fresh connection. A missing send result leaves the
+existing connection usable. Waiting for a new attention edge missed hands
+that outlived their agent pane, and treating Unknown as answered repeated
+alerts after restart. Track outstanding needs by occurrence on the holding
+computer, including parked agents and solo-board wakes. Crown-owned news
+stays quiet. Permission prompts still belong to the person (T-2083).
+
+Focus alone left an unattended terminal quiet forever. A connected client
+must also have real input in the last two minutes on this board. tmux 3.6a
+advanced client_activity on both blur and refocus in a private PTY. Sample
+the attached client on the pane worker and ignore those transitions. Twenty
+seconds away gives the person time to return and lets open requests share
+one notification. Phone visibility covers only that phone’s matching ticket.

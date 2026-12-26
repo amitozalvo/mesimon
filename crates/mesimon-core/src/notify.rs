@@ -24,6 +24,8 @@
 //! Everything here is pure and time-injected, the way `attention.rs` is: the
 //! caller passes `now_ms` and the platform half holds no policy.
 
+pub mod push;
+
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ulid::Ulid;

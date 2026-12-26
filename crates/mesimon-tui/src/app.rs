@@ -2836,6 +2836,7 @@ pub struct App {
     /// except where `lib.rs::run` read `MESIMON_IDLE_SNAKE_MS`; a test sets
     /// it to zero.
     pub(crate) last_input: Instant,
+    pub(crate) has_input: bool,
     pub(crate) idle_after: Duration,
     /// Whether the terminal says somebody is looking — true until it says
     /// otherwise, since a terminal that never reports focus never will.
@@ -3940,6 +3941,7 @@ impl App {
             team_drafts_seeded: false,
             arcade: std::cell::RefCell::new(None),
             last_input: Instant::now(),
+            has_input: false,
             idle_after: crate::arcade::IDLE_AFTER,
             focused: true,
             too_small: std::cell::Cell::new(false),
@@ -6183,7 +6185,12 @@ impl App {
     /// taking it back — `lib.rs` around every handover. While it is away the
     /// terminal being FOCUSED says nothing about whether anybody is looking
     /// at the board (T-291), and the escape rungs write nothing at all.
-    pub fn saw_board(&self, on_screen: bool) {
+    pub fn saw_board(&mut self, on_screen: bool) {
+        self.client.presence(
+            on_screen && self.focused,
+            self.has_input.then_some(self.last_input),
+            None,
+        );
         if let Some(n) = self.notifier.as_ref() {
             n.saw_board(on_screen, (!on_screen).then(|| self.watched_ticket()).flatten());
         }
@@ -6829,6 +6836,7 @@ impl App {
     /// returns whether a redraw is needed.
     pub(crate) fn tick_until(&mut self, deadline: Option<Instant>) -> Result<bool> {
         let mut dirty = self.pump()?;
+        self.client.presence(self.focused, self.has_input.then_some(self.last_input), None);
         dirty |= self.settle_link_ack();
         // The tour's practice board, on its own clock (T-763).
         if let Some(tour) = self.tour.as_mut() {
@@ -6982,6 +6990,7 @@ impl App {
         // saying whether they are looking is not.
         if !matches!(ev, TermEvent::FocusGained | TermEvent::FocusLost | TermEvent::Resize(..)) {
             self.last_input = Instant::now();
+            self.has_input = true;
         }
         let key = match ev {
             TermEvent::Key(key) => key,

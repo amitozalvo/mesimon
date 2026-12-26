@@ -535,7 +535,7 @@ fn silence_a_dropped_connection_and_a_late_answer_save_nothing() {
     b.d.control.jobs = Some(tx);
     b.wires = wires;
     b.log.clear();
-    b.d.on_control(generation, NetEvent::Online("relay.example".into(), true, true, true));
+    b.d.on_control(generation, NetEvent::Online("relay.example".into(), true, true, true, false));
     b.published();
     assert_eq!(forgets(&mut b), vec![vec![second.id()]]);
     assert_eq!(b.file()["owed"].as_array().unwrap().len(), 1, "owed until the relay says so");
@@ -929,7 +929,7 @@ fn nothing_is_sent_before_the_relay_took_this_boards_list() {
 
     for bed in [&mut b, &mut c] {
         let generation = bed.d.control.generation;
-        bed.d.on_control(generation, NetEvent::Online(String::new(), false, false, true));
+        bed.d.on_control(generation, NetEvent::Online(String::new(), false, false, true, false));
         let _ = bed.wires.try_iter().count();
     }
     assert!(b.info().assistant_offers.is_empty(), "not this board's connection yet");
@@ -996,7 +996,7 @@ fn turned_on_from_the_page(b: &mut Bed) {
     (b.d.control.jobs, b.wires) = (Some(tx), wires);
     b.local(LocalAction::Enable).unwrap();
     let generation = b.d.control.generation;
-    let online = NetEvent::Online("https://relay.example".into(), true, true, true);
+    let online = NetEvent::Online("https://relay.example".into(), true, true, true, false);
     b.d.on_control(generation, online);
     b.pump();
 }

@@ -549,7 +549,9 @@ fn event_loop(terminal: &mut Term, app: &mut App, mut veil: Option<loader::Veil>
             tab.sync(&mut std::io::stdout(), &app.tab_frame(true))?;
             restore_terminal()?;
             blank_primary_screen()?;
-            let ho = handover::run(&argv, cwd.as_deref());
+            let ho = handover::run_attached(&argv, cwd.as_deref(), |pid| {
+                app.client.presence(false, app.has_input.then_some(app.last_input), Some(pid))
+            });
             // Alt screen back up FIRST — the drain's settle sleep must not
             // leave the primary screen (stale logs) on display.
             dirty = true;

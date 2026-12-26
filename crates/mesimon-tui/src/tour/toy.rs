@@ -582,6 +582,7 @@ impl World {
             Command::SeenTicket { .. }
             | Command::OpenedTicket { .. }
             | Command::LowerHand { .. }
+            | Command::BoardPresence { .. }
             | Command::FocusQuiet
             | Command::SetFollowUpMode { .. } => Response::Ok,
             Command::GateStatus => Response::Gate { passed: true, attach_argv: None },
@@ -591,6 +592,7 @@ impl World {
                 refuse("on your own board this opens the agent's session")
             }
             Command::Hello { .. } => Response::Hello {
+                presence_token: None,
                 bound_prompts: false,
                 version: mesimon_core::command::PROTOCOL_VERSION,
                 daemon_pid: 0,

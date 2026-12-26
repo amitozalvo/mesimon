@@ -16,6 +16,14 @@ use anyhow::{bail, Context, Result};
 /// screen immediately (the primary screen shows stale shell output) and then
 /// call `drain_stdin`.
 pub fn run(argv: &[String], cwd: Option<&std::path::Path>) -> Result<()> {
+    run_attached(argv, cwd, |_| {})
+}
+
+pub fn run_attached(
+    argv: &[String],
+    cwd: Option<&std::path::Path>,
+    attached: impl FnOnce(u32),
+) -> Result<()> {
     let Some((prog, rest)) = argv.split_first() else {
         bail!("empty attach argv");
     };
@@ -35,7 +43,15 @@ pub fn run(argv: &[String], cwd: Option<&std::path::Path>) -> Result<()> {
     let (old_int, old_quit) = unsafe {
         (libc::signal(libc::SIGINT, libc::SIG_IGN), libc::signal(libc::SIGQUIT, libc::SIG_IGN))
     };
-    let status = cmd.status().context("attach child");
+    let status = cmd
+        .spawn()
+        .and_then(|mut child| {
+            if !shell {
+                attached(child.id())
+            }
+            child.wait()
+        })
+        .context("attach child");
     unsafe {
         libc::signal(libc::SIGINT, old_int);
         libc::signal(libc::SIGQUIT, old_quit);

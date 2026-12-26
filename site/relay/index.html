@@ -112,12 +112,18 @@
     phone keeps its live view. A ticket filed from the phone while your computer is away is
     refused until you enter a new license key.</dd>
     <dt>Who can read my board?</dt>
-    <dd>You, and only you. The board, the notes and your agents' words are encrypted on your
-    computer before they leave it; the service routes them and cannot read them. It stores the
+    <dd>Your computer encrypts the board, notes and agents' words for your paired phones.
+    The service cannot read these encrypted records. It stores the
     encrypted records, which phones belong to which computer, your display name and public
     keys, and the seat your key holds. A ticket your phone files while your computer is away is
     deleted after 30 days. Each paired browser's encrypted copy of the board is deleted after 7
     days without a refresh.</dd>
+    <dd>When you turn on phone notifications, your computer encrypts each alert. The service
+    stores the push endpoint and sees routing ids, timing, size, urgency, expiry, an opaque
+    retry identifier and the delivery service's response. It could withhold or resend an alert.
+    Apple, Google or Mozilla can see delivery metadata such as destination, timing and size.
+    Your phone's OS may store the displayed text in plaintext. Ticket titles and hand reasons
+    can appear on the lock screen unless you choose <em>Hide details</em>.</dd>
     <dd>If you connect an assistant, the service can read that assistant's requests and the
     replies while it handles them, and the assistant's maker receives them. It stores them
     only in a form it cannot read. You choose what each assistant may do, and you can revoke

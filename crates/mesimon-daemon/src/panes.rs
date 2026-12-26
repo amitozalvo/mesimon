@@ -69,6 +69,7 @@ impl AgyPaneTarget {
 /// rather than skipping: the read is late, never lost.
 #[derive(Default)]
 pub struct Query {
+    pub presence: Option<PresenceTarget>,
     /// `pane_facts`: titles, foregrounds and the `!` terminals
     /// (`refresh_panes`), and the pane pids the RSS figure measures.
     pub facts: bool,
@@ -102,7 +103,8 @@ pub struct Query {
 
 impl Query {
     pub fn is_empty(&self) -> bool {
-        !self.facts
+        self.presence.is_none()
+            && !self.facts
             && !self.activity
             && self.startup.is_empty()
             && self.screens.is_empty()
@@ -131,7 +133,8 @@ impl Query {
     /// How many forks the worker will make: the journal's word for a slow
     /// sample.
     pub fn forks(&self) -> usize {
-        usize::from(self.facts || self.rss.is_some())
+        usize::from(self.presence.is_some())
+            + usize::from(self.facts || self.rss.is_some())
             + usize::from(self.activity)
             + self.startup.len() * 2
             + self.screens.len()
@@ -145,9 +148,21 @@ impl Query {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PresenceTarget {
+    pub token: uuid::Uuid,
+    pub sid: String,
+    pub pid: u32,
+}
+pub struct PresenceSample {
+    pub target: PresenceTarget,
+    pub activity: Option<(bool, u64)>,
+}
+
 /// What the worker read. `None` where the query did not ask or tmux did not
 /// answer: the writer's absorb of each part runs only on `Some`.
 pub struct Sample {
+    pub presence: Option<PresenceSample>,
     pub gen: u64,
     /// Epoch ms when the reads began: the time every observation is dated.
     pub at: u64,
@@ -228,7 +243,12 @@ pub fn take(backend: &TmuxBackend, repo: &Path, q: Query, gen: u64, at: u64) -> 
     }
     let alive = q.alive.then(|| backend.server_alive());
     let access = q.access.then(|| backend.folder_access(repo));
+    let presence = q.presence.map(|target| PresenceSample {
+        activity: backend.client_presence(&target.sid, target.pid),
+        target,
+    });
     Sample {
+        presence,
         gen,
         at,
         facts,

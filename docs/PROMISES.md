@@ -166,7 +166,7 @@ What the tools can and cannot do is in
 |---|---|
 | `<repo>/.mesimon/` | Your board: columns, tickets, optional user-authored `CROWN.md` instructions (created only if you write or accept one or apply a change your crown proposed, or, on a board shared with sharing on, written there when another of your own linked computers of the board's seat saved one: it syncs among those computers alone, never to a teammate), durable content-import receipts/staging under `board/imports/`, and your crown's proposed setup changes under `board/proposals/`, each with what your approval replaced. Excluded via `$GIT_DIR/info/exclude`, never `.gitignore`. |
 | `$GIT_DIR/info/exclude` | One line, so `.mesimon/` does not show up in `git status`. |
-| `~/.local/state/mesimon/<project key>/` | Sessions, worktrees, hook settings, provider launch settings (including each agy session's `agy/<session>/` folder and `agy/<session>.json`), normalized previews, logs, the token counts behind each ticket's estimated cost, the private tmux server's conf, and read-only copies of the agy artifacts you open from a ticket's note (`open/`), each replaced when you open it again. (Its socket is in the runtime dir below.) |
+| `~/.local/state/mesimon/<project key>/` | Sessions, worktrees, hook settings, provider launch settings (including each agy session's `agy/<session>/` folder and `agy/<session>.json`), normalized previews, logs, Remote Control grants in `mesophon.json` (0600), including each subscribed phone’s push encryption keys, preferences, outstanding notification ids, retry and acceptance state, and last test result, the token counts behind each ticket's estimated cost, the private tmux server's conf, and read-only copies of the agy artifacts you open from a ticket's note (`open/`), each replaced when you open it again. (Its socket is in the runtime dir below.) |
 | `~/.local/state/mesimon/CROWN.md` | Optional machine-wide crown instructions, written (`0600`) only when you accept the starter template, save it yourself in Mesimon or apply a change your crown proposed. |
 | `~/.local/state/mesimon/tiers.toml` | The agent tiers you made for every board on the machine, and the machine's default tier: written only when you save one in Settings or apply a change your crown proposed. |
 | `~/.local/state/mesimon/agy-models.tsv` | The model list `agy models` last printed, cached across boards when agy is enabled. |
@@ -184,6 +184,15 @@ What the tools can and cannot do is in
 Nothing else. If you ever find mesimon writing outside that list, that is a bug worth reporting
 above all others.
 
-The Teams relay is a separate server binary, in its own repository, with its own
-database; nothing in this list is written by it, and nothing it stores is
-readable to it.
+The relay has its own database and writes none of the files above. It cannot
+open encrypted board records or phone notifications. It can read account and
+routing metadata, including device and board associations. A connected
+assistant’s requests and replies are readable while the service handles them.
+
+When you turn on phone notifications, the relay stores the push endpoint and
+sees routing ids, timing, urgency, expiry, an opaque repeat identifier and
+service responses. It can withhold or resend an encrypted notification.
+Apple, Google or Mozilla can see delivery metadata such as the destination,
+timing and message size. The phone’s OS can store the displayed text in
+plaintext, including on the lock screen. [Hide details](REMOTE-CONTROL.md#alerts)
+keeps ticket information out of that text.

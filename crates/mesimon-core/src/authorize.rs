@@ -4,6 +4,8 @@ use crate::Principal;
 /// path constructs one of these before acting (D32c invariant 2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
+    ManagePhonePush,
+    ReportPresence,
     Read,
     /// Read a bounded sample of one agent session (T-973): its turn's age,
     /// the tool in flight, its last tools and text, its pane's last rows.
@@ -157,6 +159,7 @@ pub enum Action {
 /// What it is being attempted on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Resource {
+    PhoneGrant { device: String, grant: String },
     Board,
     Ticket { id: ulid::Ulid },
     Column { name: String },
@@ -257,6 +260,22 @@ pub fn authorize(principal: &Principal, action: &Action, resource: &Resource) ->
                 deny("this assistant may not read or answer the crown's raised hands")
             }
             _ => deny("an assistant reads the board, files tickets and nothing else"),
+        };
+    }
+    if *action == Action::ManagePhonePush {
+        return match (principal, resource) {
+            (Principal::Paired { device, grant }, Resource::PhoneGrant { device: d, grant: g })
+                if device == d && grant == g =>
+            {
+                Decision::Allow
+            }
+            _ => deny("only the paired phone can manage its own notifications"),
+        };
+    }
+    if *action == Action::ReportPresence {
+        return match (principal, resource) {
+            (Principal::Local, Resource::Board) => Decision::Allow,
+            _ => deny("only the local board reports presence"),
         };
     }
     // Nobody else's (T-2062): a person types to the crown, a linked board
@@ -961,11 +980,34 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_the_exact_phone_manages_push() {
+        let own = Resource::PhoneGrant { device: "a".into(), grant: "one".into() };
+        let phone = |d: &str, g: &str| Principal::Paired { device: d.into(), grant: g.into() };
+        assert_eq!(authorize(&phone("a", "one"), &Action::ManagePhonePush, &own), Decision::Allow);
+        for p in [
+            phone("b", "one"),
+            phone("a", "two"),
+            Principal::Local,
+            assistant_of(true, true, true, true),
+            agent(),
+            automation(),
+            remote(),
+            Principal::Peer { board: "p".into() },
+        ] {
+            assert!(authorize(&p, &Action::ManagePhonePush, &own).denied());
+        }
+        assert!(authorize(&phone("a", "one"), &Action::ManagePhonePush, &Resource::Board).denied());
+        assert!(authorize(&phone("a", "one"), &Action::Mutate, &own).denied());
+    }
+
     /// Every action there is. The match is exhaustive, so a new action does
     /// not compile until it is listed here and so judged for an assistant.
     fn every_action() -> Vec<Action> {
         use Action::*;
         let all = vec![
+            ManagePhonePush,
+            ReportPresence,
             Read,
             ReadWords,
             SampleAgent { crown: true },
@@ -1009,6 +1051,8 @@ mod tests {
                 | Mutate
                 | LowerHand
                 | AnswerHand
+                | ManagePhonePush
+                | ReportPresence
                 | ImportContent
                 | LayStructure
                 | Seat

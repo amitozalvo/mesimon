@@ -394,62 +394,6 @@ marked with when they were read. An edit made then waits at the relay, sealed, w
 and lands when the terminal is back; until then **Unsend** takes it back. Pictures in a note
 are named, not shown.
 
-## Alerts
-
-Connected-browser alerts carry encrypted per-ticket phase changes. They never
-announce completion on prompt submission and are silenced while a paired browser
-is foregrounded on that ticket. Updates appear in the page with a ticket link.
-Enable optional system notifications through
-**Enable connected-browser alerts**. This version requires the browser to remain
-connected; it does not provide closed-browser Web Push or mobile live activities.
-Older M1 hosts remain usable through capability negotiation.
-
-## Revoking access
-
-Under **Remote Control › Phones**, select a paired device and press Enter twice to revoke it.
-Turning Remote Control off removes every grant for this board; re-enabling requires new
-pairing. **Forget this browser** removes the browser’s local identity and remembered
-boards; revoke on the host to remove the corresponding grants too.
-
-To remove one board from the browser, open the board picker under the board’s name, press
-the bin beside that board and then **Forget**. The other boards stay paired. Use it for a
-board whose host is gone; a board whose host still runs keeps listing the browser until you
-revoke it there.
-
-## What is stored where
-
-The daemon stores `mesophon.json` (mode 0600) in its existing per-board state
-directory, containing the opaque board identity, the device grants, whether the board
-keeps a copy at the relay, and the ids of the
-tickets it filed most recently from the relay, with their keys, and of the note edits and
-prompts it answered most recently, with their answers. After Remote Control is disabled, and until
-the relay has heard the board has no browsers left, `mesophon-retired.json` (mode 0600)
-holds that board's identity and its host's. A ticket filed from the
-relay also records that id in its own `ticket.toml`, and, once it is picked up, when and
-how (`[picked]`: opened at the desk or an agent started). Pairing
-secrets and delivery receipts live in memory. The browser stores device keys,
-credentials, remembered grants and, per grant, the last board it saw, the tickets
-it sent, the notes it read and the note edits it sent, and the prompts waiting for an
-away terminal (with their words, until it answers), in IndexedDB. The remembered board holds ticket keys, titles, columns (with
-their descriptions), tags, the board’s tag names, agent states and when each agent
-entered its state. A crown also keeps its last known held-wake reason, drawn from eight fixed phrases.
-The browser shows it as of the saved board and measures no wake time offline. The saved board excludes output, an agent’s step or reply line, prompt or queued text,
-tool input or dialog content. The Sent list keeps every ticket still on its way (sealed,
-while it is only in this browser) and up to 50 settled ones: title, column, tags, key,
-status and when it was picked up, and the details only of a ticket that has not landed.
-The remembered board may come from your terminal's copy at the relay, with the same
-fields and nothing more.
-The notes kept are those of the 40 tickets whose notes were read most recently: each note's
-name, author and time, and the bodies read; a note edit is kept, with its words, until the
-terminal answers it. Revocation and **Forget this browser** delete all three, and forgetting one board deletes its own. The page’s service worker keeps a
-copy of the page’s own files (HTML, scripts, styles, fonts, icons and the Wasm module)
-in the browser’s Cache Storage, and nothing of the board. The conversation, the screen and unsent prompts remain in memory. The relay routes encrypted content and stores routing metadata for
-Mesophon, plus the tickets, note edits and prompts that wait for an away terminal and the terminal’s answers:
-sealed, with the board, device and ticket ids, deleted after 30 days; and each paired
-browser's copy of the board, its notes and the newest pages of its conversations, sealed
-to that browser and kept by slot, deleted after 7 days without a refresh. Browser assets are served by the relay, so the relay’s web
-deployment is part of the browser client’s trust boundary.
-
 ## Check the page
 
 The page a relay serves is public: `web/mesophon` and `crates/mesimon-web` in this repository.
@@ -480,3 +424,98 @@ that the relay serves only to somebody else.
 
 It exits 0 for a match, 1 for a mismatch and 2 when the check could not finish. The published
 fingerprints are in `remote-page/` of the `mesimon-releases` repository.
+
+## Alerts
+
+Connected-browser alerts carry encrypted per-ticket phase changes. They never
+announce completion on prompt submission and are silenced while a paired browser
+is foregrounded on that ticket. Updates appear in the page with a ticket link.
+Enable optional system notifications through
+**Enable connected-browser alerts**. These alerts need an open connection.
+Older hosts remain usable through capability negotiation.
+
+### Phone notifications
+
+When you turn on phone notifications with a compatible page, computer and relay,
+the computer can send a Web Push alert even with the page closed. The computer
+must be running and able to reach the relay. A page without this option can
+still use connected-browser alerts.
+
+By default, the phone gets requests for your attention. A ticket title and the
+reason for a raised hand can appear on your lock screen. Commands, tool inputs
+and conversation excerpts are excluded. **Hide details** uses a generic message.
+**Finished turns too** starts off. News for the crown stays with the crown.
+A permission prompt still belongs to you.
+
+Only activity on the sending computer’s board quiets the phone. A connected
+terminal must be focused and have received input in the last two minutes,
+including in an attached agent pane. If the terminal reports no focus changes,
+recent input is the signal. The computer waits 20 seconds once you’re away,
+combines outstanding needs and drops those already resolved. A need visible
+on this phone counts as seen here. Other boards and phones act independently.
+
+A push service can hold a request for up to a day, a finished turn for an hour,
+or a test for two minutes. Acceptance does not guarantee a notification will
+appear. One can arrive twice or after you answered it. Open the ticket for its
+current state. Revoking access stops future sends but cannot recall a message
+already sent or remove it from notification history.
+
+The phone gives the relay its push endpoint and each computer the encryption
+keys over its sealed connection. The computer encrypts and pads the notification
+before sending it. The relay can see which devices and boards are linked,
+when messages go out, their size, urgency, expiry, an opaque identifier for
+retries and the service response. It could withhold or resend a message.
+Apple, Google or Mozilla can see delivery metadata including the destination,
+timing and size. The phone’s OS may store notification text in plaintext.
+Hiding details changes future alerts. It does not erase earlier ones.
+
+## Revoking access
+
+Under **Remote Control › Phones**, select a paired device and press Enter twice to revoke it.
+Turning Remote Control off removes every grant for this board; re-enabling requires new
+pairing. **Forget this browser** removes the browser’s local identity and remembered
+boards; revoke on the host to remove the corresponding grants too.
+
+To remove one board from the browser, open the board picker under the board’s name, press
+the bin beside that board and then **Forget**. The other boards stay paired. Use it for a
+board whose host is gone; a board whose host still runs keeps listing the browser until you
+revoke it there.
+
+## What is stored where
+
+The daemon stores `mesophon.json` (mode 0600) in its existing per-board state
+directory, containing the opaque board identity, the device grants, whether the board
+keeps a copy at the relay, and the ids of the
+tickets it filed most recently from the relay, with their keys, and of the note edits and
+prompts it answered most recently, with their answers. When you turn on phone
+notifications, the phone’s grant also holds the subscription id, public key
+and authentication secret, a random key for grouping retries, your switches,
+pending and covered notification ids, retry state and the last test outcome.
+Each computer keeps its own copy. Terminal activity stays in memory.
+After Remote Control is disabled, and until
+the relay has heard the board has no browsers left, `mesophon-retired.json` (mode 0600)
+holds that board's identity and its host's. A ticket filed from the
+relay also records that id in its own `ticket.toml`, and, once it is picked up, when and
+how (`[picked]`: opened at the desk or an agent started). Pairing
+secrets and live command receipts stay in memory. The browser stores device keys,
+credentials, remembered grants and, per grant, the last board it saw, the tickets
+it sent, the notes it read and the note edits it sent, and the prompts waiting for an
+away terminal (with their words, until it answers), in IndexedDB. The remembered board holds ticket keys, titles, columns (with
+their descriptions), tags, the board’s tag names, agent states and when each agent
+entered its state. A crown also keeps its last known held-wake reason, drawn from eight fixed phrases.
+The browser shows it as of the saved board and measures no wake time offline. The saved board excludes output, an agent’s step or reply line, prompt or queued text,
+tool input or dialog content. The Sent list keeps every ticket still on its way (sealed,
+while it is only in this browser) and up to 50 settled ones: title, column, tags, key,
+status and when it was picked up, and the details only of a ticket that has not landed.
+The remembered board may come from your terminal's copy at the relay, with the same
+fields and nothing more.
+The notes kept are those of the 40 tickets whose notes were read most recently: each note's
+name, author and time, and the bodies read; a note edit is kept, with its words, until the
+terminal answers it. Revocation and **Forget this browser** delete all three, and forgetting one board deletes its own. The page’s service worker keeps a
+copy of the page’s own files (HTML, scripts, styles, fonts, icons and the Wasm module)
+in the browser’s Cache Storage, and nothing of the board. The conversation, the screen and unsent prompts remain in memory. The relay routes encrypted content and stores routing metadata for
+Mesophon, plus the tickets, note edits and prompts that wait for an away terminal and the terminal’s answers:
+sealed, with the board, device and ticket ids, deleted after 30 days; and each paired
+browser's copy of the board, its notes and the newest pages of its conversations, sealed
+to that browser and kept by slot, deleted after 7 days without a refresh. Browser assets are served by the relay, so the relay’s web
+deployment is part of the browser client’s trust boundary.

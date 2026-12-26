@@ -3,7 +3,7 @@ use super::device::DeviceFile;
 use mesimon_team::{
     control::{Auth, Wire, QUEUE},
     relay::RelayClient,
-    wire::{Request, Response},
+    wire::{ErrorCode, Request, Response},
 };
 use std::{
     sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError},
@@ -16,7 +16,7 @@ pub enum Event {
     /// it is away (T-497), whether it keeps a shelf for each paired
     /// browser (T-698), and whether it puts an assistant on one more board
     /// of its Mac (T-2072).
-    Online(String, bool, bool, bool),
+    Online(String, bool, bool, bool, bool),
     Offline,
     Frame(Wire),
 }
@@ -59,6 +59,22 @@ pub fn spawn(
     });
     tx
 }
+fn push_probe(answer: Result<Response, ErrorCode>) -> Result<bool, ()> {
+    match answer {
+        Ok(Response::ControlPush { version: 1 }) => Ok(true),
+        Err(ErrorCode::Unavailable) => Err(()),
+        _ => Ok(false),
+    }
+}
+
+#[test]
+fn push_probe_distinguishes_unreachable_from_unsupported() {
+    assert_eq!(push_probe(Err(ErrorCode::Unavailable)), Err(()));
+    assert_eq!(push_probe(Err(ErrorCode::InvalidRequest)), Ok(false));
+    assert_eq!(push_probe(Ok(Response::ControlPush { version: 2 })), Ok(false));
+    assert_eq!(push_probe(Ok(Response::ControlPush { version: 1 })), Ok(true));
+}
+
 fn run(device: DeviceFile, rx: Receiver<Wire>, report: &impl Fn(Event) -> bool) -> Result<(), ()> {
     let client = RelayClient::new(device.relay).map_err(|_| ())?;
     let origin =
@@ -85,6 +101,7 @@ fn run(device: DeviceFile, rx: Receiver<Wire>, report: &impl Fn(Event) -> bool) 
         client.call(device.credential.as_ref(), Request::ControlAttach),
         Ok(Response::ControlAttach { version: 1 })
     );
+    let push = push_probe(client.call(device.credential.as_ref(), Request::ControlPush))?;
     let mut ws = client.control_socket(&origin).map_err(|_| ())?;
     let auth = Auth { credential: device.credential, register: None };
     ws.send(Message::Text(serde_json::to_string(&auth).map_err(|_| ())?.into())).map_err(|_| ())?;
@@ -93,7 +110,7 @@ fn run(device: DeviceFile, rx: Receiver<Wire>, report: &impl Fn(Event) -> bool) 
         return Err(());
     }
     ws.get_mut().set_read_timeout(Some(Duration::from_millis(100))).map_err(|_| ())?;
-    if !report(Event::Online(origin, mail, shelf, attach)) {
+    if !report(Event::Online(origin, mail, shelf, attach, push)) {
         return Err(());
     }
     let (mut heard, mut pinged) = (Instant::now(), Instant::now());

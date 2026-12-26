@@ -327,3 +327,75 @@ fn mesophon_multihost_and_sleeping_revoke_e2e() {
     assert!(rig.frames().contains("revoke_control_peer"));
     drop(b);
 }
+
+#[test]
+fn phone_push_is_local_to_the_grant_and_reprobed_on_restart() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    if !require_tmux() {
+        return;
+    }
+    let rig = Rig::new("mesophon-push");
+    let flag = rig.dir().join("push-v1");
+    fs::write(&flag, "").unwrap();
+    let mut mac = rig.mac("Studio", repository(&rig.dir().join("studio"), "first"));
+    enable(&mut mac);
+    let mut phone = Phone::new();
+    let mut link = phone.pair(&mut mac, rig.relay.http_port);
+    let pin = PeerHost {
+        device: link.host.id().to_hex(),
+        display_name: "Studio".into(),
+        online: true,
+        tickets: vec![],
+        control_board: Some(link.welcome_board.to_hex()),
+        host_sign: Some(mesimon_team::hex::encode(&link.host.sign)),
+        host_kex: Some(mesimon_team::hex::encode(&link.host.kex)),
+        grant: Some(link.welcome_grant.to_hex()),
+        relay: None,
+    };
+    let sub = ObjectId::random().to_hex();
+    let auth = "BTBZMqHH6r4Tts7J_aSIgg";
+    let point =
+        "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4";
+    let configure = api::Request::PushConfigure {
+        expected_revision: 0,
+        subscription_id: sub.clone(),
+        hide_details: true,
+        finished_turns: false,
+        p256dh: api::PushSecret(point.into()),
+        auth: api::PushSecret(auth.into()),
+    };
+    for _ in 0..2 {
+        let r = link.call(&phone.keys, configure.clone());
+        assert!(
+            matches!(r, Reply::PushStatus { revision: 1, available: true, hide_details: true, .. }),
+            "{r:?}"
+        );
+    }
+    let path = rig.paths(&mac.home, &mac.repo).state_dir.join("mesophon.json");
+    assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    assert!(fs::read_to_string(&path).unwrap().contains(auth));
+    let hosts = fs::read_to_string(rig.dir().join("push-host.log")).unwrap();
+    assert!(hosts.contains(&link.welcome_grant.to_hex()));
+    assert!(!hosts.contains(auth) && !hosts.contains(&sub));
+    drop(link);
+    let stopped = rig.stop(mac);
+    fs::remove_file(flag).unwrap();
+    let _mac = rig.start("Studio", stopped.home.clone(), stopped.repo.clone());
+    let board = pin.control_board.as_ref().unwrap();
+    wait_until(LONG, "legacy relay after restart", || {
+        control(&rig)[board]["online"] == true && rig.frames().matches("control_push").count() >= 2
+    });
+    let mut again = phone.connect(rig.relay.http_port, &pin);
+    let status = again.call(&phone.keys, api::Request::PushStatus);
+    assert!(
+        matches!(status, Reply::PushStatus {
+            revision: 1, available: false, subscription_id: Some(ref s), ..
+        } if s == &sub),
+        "{status:?}"
+    );
+    let cleared = again.call(&phone.keys, api::Request::PushDisable { expected_revision: 1 });
+    assert!(matches!(cleared, Reply::PushStatus { revision: 2, subscription_id: None, .. }));
+    let disk = fs::read_to_string(path).unwrap();
+    assert!(!disk.contains(auth) && !disk.contains(&sub));
+}

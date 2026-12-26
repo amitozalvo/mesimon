@@ -164,6 +164,7 @@ mod peer;
 mod person_hands;
 mod pr_aside;
 mod pr_preview;
+mod presence;
 mod proposals;
 mod recut;
 mod responsive;
@@ -871,6 +872,7 @@ pub struct Daemon {
     /// Each connection's Hello `client` string, by the writer `Arc`'s address,
     /// so a `Shutdown` can be journalled with who asked. Pruned on ClientGone.
     clients: HashMap<usize, String>,
+    presence: presence::Clients,
     /// When `begin_shutdown` ran, so `stopped` can say how long the flush took.
     stop_started: Option<Instant>,
     /// The slowest stage of the turn in hand, for the slow-turn line: a
@@ -2923,6 +2925,7 @@ impl Daemon {
             shutting_down: false,
             journal,
             clients: HashMap::new(),
+            presence: Default::default(),
             stop_started: None,
             tick_slowest: ("", Duration::ZERO),
             notices,
@@ -5060,6 +5063,16 @@ impl Daemon {
         if let Decision::Deny { reason } = authorize(&env.principal, &meta.action, &resource) {
             return Response::Err { message: format!("denied: {reason}") };
         }
+        // Ephemeral presence never asks the board for a refresh or changes a shared record.
+        if let Command::BoardPresence { token, focused, input_age_ms, attached_pid } = env.command {
+            return self.report_presence(
+                conn_key(stream),
+                token,
+                focused,
+                input_age_ms,
+                attached_pid,
+            );
+        }
         // A viewer's copy of a team board (T-335): the same chokepoint, one
         // rule later, so the refusal names the board's owner.
         if let Some(message) = self.team_read_only(&env.command) {
@@ -5103,6 +5116,7 @@ impl Daemon {
                     };
                 }
                 Response::Hello {
+                    presence_token: Some(self.presence.hello(conn_key(stream))),
                     bound_prompts: true,
                     version: PROTOCOL_VERSION,
                     daemon_pid: std::process::id(),
@@ -5656,6 +5670,7 @@ impl Daemon {
                 self.begin_terminal_close(ticket, pane_key)
             }
             Command::TerminalCapture { ticket } => self.local_terminal_capture(ticket),
+            Command::BoardPresence { .. } => unreachable!("answered at authorization"),
             Command::FocusQuiet => self.focus_quiet(),
             Command::AttachExternal { claude_session_id, ticket } => {
                 match self.attach_external(&env.principal, claude_session_id, ticket) {
@@ -20457,6 +20472,7 @@ impl Daemon {
     fn on_client_gone(&mut self, stream: &Arc<Mutex<UnixStream>>) {
         self.subscribers.remove(&conn_key(stream));
         self.clients.remove(&conn_key(stream));
+        self.presence.gone(conn_key(stream));
         // What this board asked to be read goes with it (T-327).
         self.usage.drop_conn(conn_key(stream));
         // The board that was inside the pane is gone, however it went: give
@@ -28016,6 +28032,9 @@ impl Daemon {
                 s.took.as_millis()
             ));
         }
+        if let Some(sample) = &s.presence {
+            self.presence.absorb(sample, s.at);
+        }
         let wake_read = self.wake_watch.completed(&s);
         let at = s.at;
         let mut changed = false;
@@ -31226,6 +31245,7 @@ mod queued_person_push_tests {
         box_read: Option<mesimon_backend_tmux::InputScreen>,
     ) -> crate::panes::Sample {
         crate::panes::Sample {
+            presence: None,
             gen,
             at,
             facts: Some(facts(sid, at)),

@@ -1,0 +1,702 @@
+//! Web Push is independent of open browser connections. The writer commits
+//! intent before handing a sealed record to the existing control worker.
+mod seal;
+use super::*;
+use mesimon_core::{
+    notify::push::{Grace, Item, Levels, Tracker},
+    text::scrub_text,
+};
+use std::collections::BTreeSet;
+use uuid::Uuid;
+
+const MAX_FLIGHTS: usize = 3;
+const TIMEOUT_MS: u64 = 45_000;
+
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+struct Keys {
+    p256dh: String,
+    auth: String,
+    topic_key: [u8; 32],
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct Phone {
+    revision: u64,
+    subscription_id: Option<ObjectId>,
+    keys: Option<Keys>,
+    hide_details: bool,
+    finished_turns: bool,
+    status: String,
+    last_test: Option<api::PushTestResult>,
+    tracker: Tracker,
+    batch: Option<Batch>,
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+struct Batch {
+    id: Uuid,
+    test: Option<Uuid>,
+    serials: BTreeSet<u64>,
+    finished: bool,
+    generic: bool,
+    attempts: u8,
+    unknowns: u8,
+    denied: bool,
+    retry_at: u64,
+}
+
+impl Batch {
+    fn delivery(&self) -> (&'static str, u32) {
+        if self.test.is_some() {
+            ("normal", 120)
+        } else if self.finished {
+            ("normal", 3600)
+        } else {
+            ("high", 86400)
+        }
+    }
+}
+
+pub(super) fn validate(stored: &mut Stored) {
+    for phone in stored.grants.iter_mut().filter_map(|g| g.push.as_mut()) {
+        if phone.keys.as_ref().is_some_and(|k| {
+            phone.subscription_id.is_none()
+                || k.topic_key == [0; 32]
+                || !seal::valid(&k.p256dh, &k.auth)
+        }) {
+            phone.gone();
+        }
+    }
+}
+
+impl Phone {
+    fn gone(&mut self) {
+        self.keys = None;
+        self.batch = None;
+        self.status = "gone".into();
+    }
+    fn ready(&self) -> bool {
+        self.keys.is_some() && self.status != "needs_resubscribe"
+    }
+    fn reply(&self, available: bool) -> Reply {
+        Reply::PushStatus {
+            revision: self.revision,
+            subscription_id: self.subscription_id.map(|s| s.to_hex()),
+            hide_details: self.hide_details,
+            finished_turns: self.finished_turns,
+            available,
+            status: if self.status.is_empty() { "off".into() } else { self.status.clone() },
+            last_test: self.last_test.clone(),
+        }
+    }
+}
+
+struct Flight {
+    id: ObjectId,
+    device: DeviceId,
+    grant: BoardId,
+    revision: u64,
+    subscription: ObjectId,
+    batch: Uuid,
+    sent: u64,
+}
+
+#[derive(Default)]
+pub(super) struct SenderState {
+    pub(super) enabled: bool,
+    served: HashSet<(DeviceId, BoardId)>,
+    flights: Vec<Flight>,
+    grace: HashMap<BoardId, Grace>,
+    wait_publish: HashMap<BoardId, u64>,
+    pub(super) publish_number: u64,
+    pause_until: u64,
+}
+
+impl SenderState {
+    pub(super) fn connect(&mut self, enabled: bool) {
+        *self = Self { enabled, ..Default::default() };
+    }
+    pub(super) fn invalidate(&mut self) {
+        self.served.clear();
+        self.flights.clear();
+    }
+    pub(super) fn published(
+        &mut self,
+        devices: &[DeviceId],
+        grants: &[BoardId],
+        served: &[DeviceId],
+    ) {
+        if !self.enabled {
+            return;
+        }
+        self.served = devices
+            .iter()
+            .copied()
+            .zip(grants.iter().copied())
+            .filter(|(d, _)| served.contains(d))
+            .collect();
+        self.wait_publish.retain(|_, n| *n > self.publish_number);
+    }
+    pub(super) fn forget(&mut self, grant: BoardId) {
+        self.served.retain(|(_, g)| *g != grant);
+        self.flights.retain(|f| f.grant != grant);
+        self.wait_publish.remove(&grant);
+        self.grace.remove(&grant);
+    }
+}
+
+fn reject(message: &str) -> Reply {
+    Reply::Rejected { message: message.into() }
+}
+
+impl Daemon {
+    fn push_available(&self, device: DeviceId, grant: BoardId) -> bool {
+        self.control.online
+            && self.control.push.enabled
+            && self.control.push.served.contains(&(device, grant))
+    }
+
+    pub(super) fn phone_push(
+        &mut self,
+        by: &Principal,
+        device: DeviceId,
+        grant: BoardId,
+        request: api::Request,
+        operation: Option<Uuid>,
+    ) -> Reply {
+        if authorize(
+            by,
+            &Action::ManagePhonePush,
+            &Resource::PhoneGrant { device: device.to_hex(), grant: grant.to_hex() },
+        )
+        .denied()
+            || !self.control_live()
+            || !self.control_admits(grant, device)
+        {
+            return Reply::Revoked;
+        }
+        let available = self.push_available(device, grant);
+        let Some(mut stored) = self.control.stored.clone() else { return Reply::Revoked };
+        let Some(g) = stored.grants.iter_mut().find(|g| g.id == grant && g.device == device) else {
+            return Reply::Revoked;
+        };
+        let p = g.push.get_or_insert_with(Phone::default);
+        use api::Request::{PushConfigure, PushDisable, PushStatus, PushTest};
+        let expected = match &request {
+            PushStatus => return p.reply(available),
+            PushDisable { expected_revision }
+            | PushConfigure { expected_revision, .. }
+            | PushTest { expected_revision } => *expected_revision,
+            _ => return Reply::Revoked,
+        };
+        if !available && !matches!(request, PushDisable { .. }) {
+            return reject("push unavailable");
+        }
+        let next = p.revision.saturating_add(1);
+        let mut reset = false;
+        let reply = match request {
+            PushConfigure {
+                subscription_id, p256dh, auth, hide_details, finished_turns, ..
+            } => {
+                let Some(id) =
+                    ObjectId::parse(&subscription_id).filter(|id| id.to_hex() == subscription_id)
+                else {
+                    return reject("invalid subscription");
+                };
+                let same = p.subscription_id == Some(id) && p.keys.is_some();
+                if same && p.keys.as_ref().is_some_and(|k| k.auth != auth.0 || k.p256dh != p256dh.0)
+                {
+                    return reject("replacement requires a new subscription id");
+                }
+                if same && p.status == "needs_resubscribe" {
+                    return p.reply(available);
+                }
+                let unchanged =
+                    same && p.hide_details == hide_details && p.finished_turns == finished_turns;
+                if !unchanged && expected != p.revision {
+                    return reject("stale");
+                }
+                if !same {
+                    if !seal::valid(&p256dh.0, &auth.0) {
+                        return reject("invalid subscription keys");
+                    }
+                    let Some(topic_key) = seal::random() else { return reject("push unavailable") };
+                    p.keys = Some(Keys { p256dh: p256dh.0, auth: auth.0, topic_key });
+                    p.subscription_id = Some(id);
+                }
+                if !unchanged {
+                    p.revision = next;
+                    p.hide_details = hide_details;
+                    p.finished_turns = finished_turns;
+                    p.last_test = None;
+                    p.batch = None;
+                    reset = true;
+                }
+                if !unchanged || p.status == "denied" {
+                    p.status = "on".into()
+                }
+                p.reply(available)
+            }
+            _ if expected != p.revision => return reject("stale"),
+            PushDisable { .. } => {
+                *p = Phone { revision: next, ..Default::default() };
+                reset = true;
+                p.reply(available)
+            }
+            PushTest { .. } => {
+                let Some(operation) = operation else { return reject("operation required") };
+                if !p.ready() {
+                    return reject("phone notifications are off");
+                }
+                if p.last_test.as_ref().is_some_and(|t| t.operation == operation) {
+                    return Reply::delivery("queued");
+                }
+                if p.last_test.as_ref().is_some_and(|t| t.outcome == "queued")
+                    || p.batch.as_ref().is_some_and(|b| b.test.is_some())
+                {
+                    return reject("test already queued");
+                }
+                p.last_test = Some(api::PushTestResult { operation, outcome: "queued".into() });
+                Reply::delivery("queued")
+            }
+            _ => return Reply::Revoked,
+        };
+        if self
+            .control
+            .stored
+            .as_ref()
+            .and_then(|s| s.grants.iter().find(|g| g.id == grant))
+            .and_then(|g| g.push.as_ref())
+            != Some(p)
+        {
+            if self.control_save(&stored).is_err() {
+                return reject("could not save notification settings");
+            }
+            self.control.stored = Some(stored);
+        }
+        if reset {
+            self.control.push.grace.remove(&grant);
+        }
+        if !matches!(reply, Reply::Delivery { .. }) {
+            self.control.push.wait_publish.remove(&grant);
+        }
+        reply
+    }
+
+    pub(super) fn push_tick(&mut self, now: u64) {
+        if self.control.barred
+            || !self
+                .control
+                .stored
+                .as_ref()
+                .is_some_and(|s| s.grants.iter().any(|g| g.push.as_ref().is_some_and(Phone::ready)))
+        {
+            return;
+        }
+        let expired: Vec<_> = self
+            .control
+            .push
+            .flights
+            .iter()
+            .filter(|f| now.saturating_sub(f.sent) >= TIMEOUT_MS)
+            .map(|f| f.id)
+            .collect();
+        for id in expired {
+            self.push_result(id, "unavailable", None, now)
+        }
+        let quiet = self.board_present(now);
+        let levels = Levels::read(&self.board, &self.train_holding());
+        let solo = self.seat_siblings().is_empty();
+        let me = self.control_device_hex();
+        let Some(stored) = self.control.stored.as_ref() else { return };
+        let board = stored.board;
+        let phones: Vec<_> = stored
+            .grants
+            .iter()
+            .enumerate()
+            .filter_map(|(i, g)| {
+                Some((i, g.device, g.id, g.push.as_ref().filter(|p| p.ready())?.clone()))
+            })
+            .collect();
+        let mut changed = false;
+        let mut jobs = Vec::new();
+        for (index, device, grant, mut phone) in phones {
+            let visible = self
+                .control
+                .peers
+                .values()
+                .filter(|p| p.grant == grant && p.device == device && p.push_visible)
+                .filter_map(|p| p.foreground.as_ref())
+                .filter(|(_, at)| at.elapsed() < Duration::from_secs(15))
+                .filter_map(|(t, _)| t.parse().ok())
+                .collect();
+            phone.tracker.observe(&levels, phone.finished_turns, quiet, &visible);
+            let mut pending = phone.tracker.pending(&levels);
+            if !solo {
+                pending.retain(|_, item| {
+                    self.seat_holder(item.ticket)
+                        .is_some_and(|(owner, _)| Some(&owner) == me.as_ref())
+                });
+            }
+            let due = self.control.push.grace.entry(grant).or_default().due(
+                now,
+                !pending.is_empty(),
+                quiet,
+            );
+            let busy = self.control.push.flights.iter().any(|f| f.device == device);
+            if !busy
+                && phone.batch.as_ref().is_some_and(|b| {
+                    b.test.is_none()
+                        && (!phone.tracker.outstanding(&b.serials)
+                            || ((!pending.is_empty()
+                                || phone
+                                    .last_test
+                                    .as_ref()
+                                    .is_some_and(|t| t.outcome == "queued"))
+                                && !b.serials.iter().any(|id| pending.contains_key(id))))
+                })
+            {
+                phone.batch = None;
+            }
+            let allowed = !busy
+                && self.control.push.flights.len() + jobs.len() < MAX_FLIGHTS
+                && self.push_available(device, grant)
+                && self.control_live()
+                && self.control_admits(grant, device)
+                && !self.control.grants_unsaved
+                && !self.control.push.wait_publish.contains_key(&grant)
+                && now >= self.control.push.pause_until;
+            if allowed {
+                if phone.batch.is_none() {
+                    let test = phone
+                        .last_test
+                        .as_ref()
+                        .filter(|t| t.outcome == "queued")
+                        .map(|t| t.operation);
+                    if test.is_some() || due {
+                        let finished = test.is_none() && pending.values().all(|item| item.finished);
+                        let serials = pending
+                            .iter()
+                            .filter(|(_, item)| test.is_none() && item.finished == finished)
+                            .map(|(s, _)| *s)
+                            .collect();
+                        phone.batch = Some(Batch {
+                            id: Uuid::new_v4(),
+                            test,
+                            serials,
+                            finished,
+                            ..Default::default()
+                        });
+                    }
+                }
+                // A retry must cover only what can still be sent. An
+                // uncertain stop remains open even when another item from
+                // its digest is ready to be sent again.
+                if let Some(batch) = phone.batch.as_mut() {
+                    if batch.serials.iter().any(|s| pending.contains_key(s)) {
+                        batch.serials.retain(|s| pending.contains_key(s));
+                    }
+                }
+                if let Some(batch) =
+                    phone.batch.as_ref().filter(|b| now >= b.retry_at && (b.test.is_some() || due))
+                {
+                    let items: Vec<_> =
+                        batch.serials.iter().filter_map(|s| pending.get(s).copied()).collect();
+                    if !items.is_empty() || batch.test.is_some() {
+                        if let Some(job) =
+                            self.push_job(&phone, board, device, grant, batch, &items, now)
+                        {
+                            jobs.push(job);
+                        }
+                    }
+                }
+            }
+            let Some(old) = self.control.stored.as_mut().map(|s| &mut s.grants[index].push) else {
+                return;
+            };
+            if old.as_ref() != Some(&phone) {
+                *old = Some(phone);
+                changed = true
+            }
+        }
+        if changed {
+            self.control_save_live()
+        }
+        if self.control.grants_unsaved {
+            return;
+        }
+        for (flight, wire) in jobs {
+            if self.control.jobs.as_ref().is_some_and(|tx| tx.try_send(wire).is_ok()) {
+                self.control.push.flights.push(flight);
+            }
+        }
+    }
+
+    fn push_job(
+        &self,
+        p: &Phone,
+        board: BoardId,
+        device: DeviceId,
+        grant: BoardId,
+        batch: &Batch,
+        items: &[&Item],
+        now: u64,
+    ) -> Option<(Flight, Wire)> {
+        let keys = p.keys.as_ref()?;
+        let subscription = p.subscription_id?;
+        let plain = payload(
+            &self.control.origin,
+            board,
+            &self.board,
+            items,
+            p.hide_details || batch.generic,
+            batch.test.is_some(),
+        )?;
+        let body = seal::encrypt(&keys.p256dh, &keys.auth, &plain)?;
+        let topic = seal::topic(&keys.topic_key, batch.id.as_bytes());
+        let (urgency, ttl) = batch.delivery();
+        let id = ObjectId::random();
+        Some((
+            Flight {
+                id,
+                device,
+                grant,
+                subscription,
+                revision: p.revision,
+                batch: batch.id,
+                sent: now,
+            },
+            Wire::PushSend {
+                id,
+                device,
+                grant,
+                subscription_id: subscription,
+                body,
+                topic,
+                urgency: urgency.into(),
+                ttl,
+            },
+        ))
+    }
+
+    pub(super) fn push_result(
+        &mut self,
+        id: ObjectId,
+        word: &str,
+        retry_after: Option<u32>,
+        now: u64,
+    ) {
+        let state = &mut self.control.push;
+        let Some(i) = state.flights.iter().position(|f| f.id == id) else { return };
+        let f = state.flights.swap_remove(i);
+        let Some(p) = self
+            .control
+            .stored
+            .as_mut()
+            .and_then(|s| s.grants.iter_mut().find(|g| g.device == f.device && g.id == f.grant))
+            .and_then(|g| g.push.as_mut())
+            .filter(|p| p.revision == f.revision && p.subscription_id == Some(f.subscription))
+        else {
+            return;
+        };
+        let Some(b) = p.batch.as_mut().filter(|b| b.id == f.batch) else { return };
+        let mut publish = false;
+        let mut retire = false;
+        let mut pause = false;
+        let word = match word {
+            "accepted" | "busy" | "unavailable" | "rate_limited" | "denied" | "gone"
+            | "needs_resubscribe" | "signing_error" | "lapsed" | "rejected" | "invalid" => word,
+            _ => "unknown",
+        };
+        if let Some(test) = p.last_test.as_mut().filter(|t| Some(t.operation) == b.test) {
+            test.outcome = word.into();
+        }
+        match word {
+            "accepted" => {
+                retire = true;
+                p.status = "on".into()
+            }
+            "denied" => {
+                p.status = word.into();
+                publish = !b.denied;
+                b.denied = true;
+                // If another publish is outstanding, the repair must wait for
+                // the one we queue behind it.
+                state.wait_publish.insert(f.grant, state.publish_number + 1);
+            }
+            "gone" => p.gone(),
+            "needs_resubscribe" => {
+                p.status = word.into();
+                p.batch = None;
+            }
+            "rejected" | "invalid" => {
+                if b.generic {
+                    self.feed.board("web_push", word, None);
+                    retire = true;
+                } else {
+                    b.generic = true
+                }
+            }
+            other => {
+                b.attempts = b.attempts.saturating_add(1);
+                let jitter = u64::from(id.0[0]) * 4;
+                let delay = (1u64 << b.attempts.min(8)).max(u64::from(retry_after.unwrap_or(0)));
+                b.retry_at = now.saturating_add(delay * 1000 + jitter);
+                if matches!(other, "signing_error" | "lapsed") {
+                    state.pause_until = b.retry_at.max(now.saturating_add(300_000));
+                    pause = other == "lapsed";
+                }
+                if other == "unknown" {
+                    b.unknowns = b.unknowns.saturating_add(1)
+                }
+                if b.unknowns >= 5 {
+                    p.status = "unavailable".into();
+                    retire = true;
+                }
+            }
+        }
+        if retire {
+            if let Some(batch) = p.batch.take() {
+                p.tracker.cover(&batch.serials);
+                if batch.test.is_none() {
+                    state.grace.remove(&f.grant);
+                }
+            }
+        }
+        self.control_save_live();
+        if publish {
+            self.control_publish()
+        }
+        if pause {
+            self.team_on_lapse()
+        }
+    }
+}
+
+fn clipped(raw: &str, limit: usize) -> String {
+    let mut text = scrub_text(raw);
+    if text.len() > limit {
+        let mut at = limit - 3;
+        while !text.is_char_boundary(at) {
+            at -= 1
+        }
+        text.truncate(at);
+        text.push('…');
+    }
+    text
+}
+
+fn payload(
+    origin: &str,
+    board: BoardId,
+    data: &mesimon_core::board::Board,
+    items: &[&Item],
+    hidden: bool,
+    test: bool,
+) -> Option<Vec<u8>> {
+    let uri = origin.parse::<http::Uri>().ok()?;
+    let authority = uri.authority()?.as_str();
+    if uri.scheme_str() != Some("https")
+        || uri.host()?.is_empty()
+        || authority.contains(['@', '\\', '%'])
+        || ![format!("https://{authority}"), format!("https://{authority}/")]
+            .iter()
+            .any(|s| s == origin)
+    {
+        return None;
+    }
+    let mut navigate = format!("https://{authority}/#board={board}");
+    let (title, body) = if test {
+        ("Mesimon".to_string(), "Phone notifications are on".to_string())
+    } else {
+        let first = *items.first()?;
+        let t = data.ticket(first.ticket)?;
+        navigate.push_str(&format!("&ticket={}", first.ticket));
+        let count = items.iter().map(|i| i.ticket).collect::<BTreeSet<_>>().len();
+        if hidden {
+            (
+                "Mesimon".into(),
+                if first.finished { "A turn finished" } else { "Your board needs you" }.into(),
+            )
+        } else if count > 1 {
+            (
+                "Mesimon".into(),
+                if first.finished {
+                    format!("{count} tickets finished a turn")
+                } else {
+                    format!("{count} tickets need you")
+                },
+            )
+        } else {
+            let item = items
+                .iter()
+                .find(|i| i.reason.starts_with("Hand raised: "))
+                .copied()
+                .unwrap_or(first);
+            (format!("{} · {}", t.short_key, t.title), item.reason.clone())
+        }
+    };
+    let plain = serde_json::to_vec(&serde_json::json!({"web_push":8030,"notification":{
+        "title":clipped(&title,240),"body":clipped(&body,480),"navigate":scrub_text(&navigate)
+    }}))
+    .ok()?;
+    (plain.len() <= seal::LIMIT).then_some(plain)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mesimon_core::person_hand::OpenHand;
+    #[test]
+    fn only_scrubbed_title_and_reason_reach_the_declarative_notification() {
+        let board = BoardId::random();
+        let mut data = mesimon_core::board::Board::default();
+        let ticket = ulid::Ulid(1);
+        let mut t = bare_ticket(ticket, "T-1", "Title\u{202e}\n");
+        t.open_hands.push(OpenHand {
+            id: "h".into(),
+            reason: format!("Which\u{202e} rows?\n{}", "😀".repeat(400)),
+            ..Default::default()
+        });
+        data.tickets.push(t);
+        let levels = Levels::read(&data, &[]);
+        let mut tracker = Tracker::default();
+        tracker.observe(&levels, false, false, &Default::default());
+        let items = tracker.pending(&levels).into_values().collect::<Vec<_>>();
+        let make = |origin, hidden| payload(origin, board, &data, &items, hidden, false);
+        let page = "https://remote.example";
+        let read = |hidden| {
+            serde_json::from_slice::<serde_json::Value>(&make(page, hidden).unwrap()).unwrap()
+        };
+        let detail = read(false);
+        let n = &detail["notification"];
+        assert_eq!(detail["web_push"], 8030);
+        assert_eq!(detail.as_object().unwrap().len(), 2);
+        assert_eq!(n.as_object().unwrap().len(), 3);
+        assert_eq!(n["title"], "T-1 · Title");
+        let body = n["body"].as_str().unwrap();
+        assert!(body.starts_with("Hand raised: Which rows?😀") && body.len() <= 480);
+        assert_eq!(n["navigate"], format!("{page}/#board={board}&ticket={ticket}"));
+        let hidden = read(true).to_string();
+        for canary in ["Title", "Which", "T-1"] {
+            assert!(!hidden.contains(canary))
+        }
+        for bad in [
+            "http://evil",
+            "https://evil#x",
+            "https://example.com/@foo",
+            "https://user@other",
+            "//example.com",
+            "",
+        ] {
+            assert!(make(bad, false).is_none(), "{bad}");
+        }
+        let first = Item { ticket, reason: "One".into(), finished: false };
+        let other = Item { ticket: ulid::Ulid(2), reason: "Two".into(), finished: false };
+        let batch = payload(page, board, &data, &[&first, &first, &other], false, false).unwrap();
+        assert!(String::from_utf8(batch).unwrap().contains("2 tickets need you"));
+    }
+}

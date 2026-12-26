@@ -5903,6 +5903,7 @@ pub(in crate::server) mod tests {
         let _query = std::mem::take(&mut b.d.pane_due);
         b.d.pane_inflight = true;
         b.d.on_pane_sampled(crate::panes::Sample {
+            presence: None,
             gen: b.d.pane_gen,
             at,
             facts: None,
