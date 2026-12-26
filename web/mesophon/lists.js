@@ -421,6 +421,37 @@ function Ghost({ store, item, column }) {
   </button>`;
 }
 
+// A helper opens on its own tab. Only a fully visible permission can
+// also be decided here, under the same rule as the primary's.
+function HelperNeed({ store, ticket, h, live }) {
+  const p = h.permission;
+  const asked = p && requestFields(p);
+  const whole = asked && asked.command !== undefined && asked.fields.every(f => f.name === "description");
+  const inline = whole && !store.helperAnswerBlock(ticket, h);
+  const entry = p && store.entryFor(ticket, h.session);
+  const off = !live || answerBusy(entry) || (p && (Date.now() >= p.expires_at || permissionClosed(entry, cardKey(p))));
+  const decide = decision => store.sendInteraction({
+    op: "permission", ticket: ticket.id, session: h.session, ...forCard(p), decision,
+  }, entry);
+  return html`<div class="need-body" data-acts-on=${actsOn("helper-need", ticket, p || h.dialog, h)}>
+    <div class="need-body need-helper">
+      <p class="need-helper-text" dir="auto">
+        <span class="need-helper-who"><b>${helperRecipient(h)}</b>${h.crown_started && html`<${Icon} name="crown" size=${12} width=${2.2} cls="card-helper-crown" />`}</span>
+        <span> ${helperNeedReason(h)}</span>
+      </p>
+      <button data-press=${"open-helper:" + h.session} type="button" class="btn need-helper-open"
+        onClick=${() => store.select(ticket.id, { session: h.session })}>Open</button>
+    </div>
+    ${inline && html`<${RequestFields} permission=${p} cls="need-code" />
+      <div class="need-actions">
+        <button data-press="deny" type="button" class="btn" disabled=${off} onClick=${() => decide("deny")}>Deny</button>
+        <button data-press="allow" type="button" class="btn btn-attn" disabled=${off} onClick=${() => decide("allow")}>Approve once</button>
+      </div>`}
+    ${h.answer_blocked && html`<p class="need-note">${h.answer_blocked}</p>`}
+    ${entry?.delivery && html`<p class="need-delivery" role="status">${entry.delivery}</p>`}
+  </div>`;
+}
+
 // A needs-you card is a card that answers what it can in place; the rest
 // opens the ticket.
 function NeedCard({ store, ticket, board, live, inbox = false }) {
@@ -428,7 +459,7 @@ function NeedCard({ store, ticket, board, live, inbox = false }) {
   // A ticket can need you for its hand alone (T-1598), with no agent at all.
   const agent = ticket.agent || {};
   const { permission, dialog, trust, session } = agent;
-  const entry = (permission || dialog || trust) ? store.entryFor(ticket) : undefined;
+  const entry = (permission || dialog || trust) ? store.entryFor(ticket, session) : undefined;
   const off = !live || answerBusy(entry);
   // While the connection is remade the card stands as it was, its buttons
   // off (T-2087); it says the terminal is gone once that is known.
@@ -486,14 +517,7 @@ function NeedCard({ store, ticket, board, live, inbox = false }) {
     ${agent.pane_review && html`<p class="need-note">Review in agy's pane.</p>`}
     ${agent.dialog_omitted && html`<div class="need-body"><p class="need-note">${store.canLoadTicketDetail
       ? "Open the ticket to review this dialog." : DIALOG_OMITTED}</p></div>`}
-    ${waitingHelpers.map((h) => html`<div key=${h.session} class="need-body need-helper" data-acts-on=${JSON.stringify(["helper-need", ticket.id, h.session])}>
-      <p class="need-helper-text" dir="auto">
-        <span class="need-helper-who"><b>${helperRecipient(h)}</b>${h.crown_started && html`<${Icon} name="crown" size=${12} width=${2.2} cls="card-helper-crown" />`}</span>
-        <span> ${helperNeedReason(h)}</span>
-      </p>
-      <button data-press=${"open-helper:" + h.session} type="button" class="btn need-helper-open"
-        onClick=${() => store.select(ticket.id, { session: h.session })}>Open</button>
-    </div>`)}
+    ${waitingHelpers.map((h) => html`<${HelperNeed} key=${h.session} store=${store} ticket=${ticket} h=${h} live=${live} />`)}
     ${!drawn
       ? !wakeOnly && html`<p class="need-note"><${Icon} name="moon" size=${14} /><span>Answer this ${store.whenBack}.</span></p>`
       : permission

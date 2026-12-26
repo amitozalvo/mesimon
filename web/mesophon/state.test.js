@@ -11522,6 +11522,27 @@ test("submission: Yes, No, Yes remembers both confirmations until a new request"
   assert.equal(count(), 3);
 });
 
+for (const op of ["dialog", "permission"]) test("helper answers follow the ticket holder and the visible " + op, t => {
+  const { store, base } = phoneWrites(t);
+  const helper = { ...working("h", "needs attention"), name: "reviewer", [op]: { request: "9", shown: "h9" } };
+  const ticket = card("x", working("s"), { helpers: [helper] });
+  store.onReply(boardOf([ticket]));
+  const target = store.entryFor(ticket, "h");
+  const holder = { online: true, features: [op, "answer_shown_v1", "helper_agents_v1"] };
+  base.features.push("helper_answers_v1", ...holder.features);
+  store.via = id => { assert.equal(id, "x"); return holder; };
+  const choice = op === "permission" ? { decision: "allow" } : { response: { answer: "choice", index: 0 } };
+  const tap = shown => store.sendInteraction({ ticket: "x", session: "h", op, request: "9", shown, ...choice }, target);
+  assert.equal(tap("h9"), false);
+  holder.features.push("helper_answers_v1");
+  assert.equal(tap("other-seat"), false);
+  assert.equal(tap(undefined), false);
+  assert.equal(store.helperAnswerBlock(ticket, { ...helper, answer_blocked: "pending" }), "pending");
+  assert.equal(store.helperAnswerBlock(ticket, { ...helper, blocked: "viewer" }), "viewer");
+  assert.ok(!store.helperAnswerBlock(ticket, helper));
+  assert.equal(target.answer, undefined);
+});
+
 for (const op of ["dialog", "permission"]) test("submission: a new card at the same request takes its own " + op, t => {
   const { store, target, count, settle, advance } = answering(t, op);
   const choice = op === "permission" ? { decision: "allow" } : { response: { answer: "choice", index: 0 } };
@@ -15050,6 +15071,12 @@ test("Connection negotiates helper_agents_v1 on snapshot and scopes ticket_detai
   const modern = makeConn(["dialog", "permission", "helper_agents_v1"]);
   modern.request({ op: "snapshot" });
   assert.equal(packets.at(-1).helper_agents_v1, true);
+  assert.equal(packets.at(-1).helper_answers_v1, undefined);
+  const answers = makeConn([...modern.features, "answer_shown_v1", "helper_answers_v1"]);
+  answers.request({ op: "snapshot" });
+  assert.equal(packets.at(-1).helper_answers_v1, true);
+  answers.request({ op: "permission", ticket: "t1", session: "helper-1", request: "9", shown: "card" });
+  assert.equal(packets.at(-1).shown, "card");
   modern.request({ op: "ticket_detail", ticket: "t1", session: "helper-1" });
   assert.equal(packets.at(-1).session, "helper-1");
   modern.request({ op: "ticket_detail", ticket: "t1" });

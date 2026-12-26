@@ -165,9 +165,11 @@ export function Attention({ store, ticket, agent = ticket?.agent, helper = false
   const omitted = agent?.dialog_omitted;
   const refusal = agent?.permission_refusal;
   const who = helper && agent ? (agent.tier ? `${agent.name} · ${agent.tier}` : agent.name) : "";
-  const canAnswer = !helper || !!store.connection?.features?.includes("helper_answers_v1");
   if (agent?.pane_review) return html`<section id="attention" class="attention" aria-label="Plan review"><p class="attention-note">Review in agy's pane.</p></section>`;
   if (!drawsAttention(agent)) return html`<section id="attention" hidden></section>`;
+  const blocked = helper && store.helperAnswerBlock(ticket, agent);
+  const canAnswer = !blocked;
+  const features = store.via(ticket.id)?.features;
   // An answer on its way, never a prompt queued for the turn (T-568).
   const busy = answerBusy(entry);
   const off = !live || busy || !canAnswer;
@@ -191,17 +193,17 @@ export function Attention({ store, ticket, agent = ticket?.agent, helper = false
       <${RequestFields} permission=${permission} cls="attention-code" />
       <${SandboxNote} permission=${permission} cls="attention-note" />
       <p class="attention-note">${!canAnswer
-        ? "Answer this helper at your terminal."
+        ? blocked
         : expired
           ? "This request expired here: answer it at your terminal."
           : "Here or at the terminal, whichever answers first wins."}</p>
       ${canAnswer && html`<div class="attention-actions">
         <button data-press="deny" type="button" class="btn" disabled=${closed}
           onClick=${() => send({ op: "permission", ...forCard(permission), decision: "deny" })}>Deny</button>
-        <button id="deny-why" type="button" class="link-press" disabled=${closed}
+        ${(!helper || (agent.promptable && features?.includes("helper_writes_v1"))) && html`<button id="deny-why" type="button" class="link-press" disabled=${closed}
           onClick=${() => {
             if (send({ op: "permission", ...forCard(permission), decision: "deny" })) store.sayWhy();
-          }}>Deny and say why</button>
+          }}>Deny and say why</button>`}
         <button data-press="allow" type="button" class="btn btn-attn" disabled=${closed}
           onClick=${() => send({ op: "permission", ...forCard(permission), decision: "allow" })}>Approve once</button>
       </div>`}
@@ -225,7 +227,7 @@ export function Attention({ store, ticket, agent = ticket?.agent, helper = false
       ${canAnswer && artifact && !held && html`<label class="field">Feedback if rejecting<input type="text" maxlength="1000" autocomplete="off"
         value=${feedback()} onInput=${(e) => { entry.dialogDraft = { card: cardKey(dialog), text: e.currentTarget.value }; }} /></label>`}
       ${!canAnswer
-        ? html`<p class="attention-note">Answer this helper at your terminal.</p>`
+        ? html`<p class="attention-note">${blocked}</p>`
         : held
           ? html`<p class="attention-note">${TEXT_LEFT}</p>`
           : html`<div class="attention-actions">
@@ -243,8 +245,8 @@ export function Attention({ store, ticket, agent = ticket?.agent, helper = false
   const supported = !pane && answerable(dialog);
   // Offline it is drawn disabled; a live host too old for `answers` leaves
   // the dialog to the pane.
-  if (!pane && !supported && measured(dialog) && (!live || store.answersWhole))
-    return html`<${QuestionsForm} store=${store} ticket=${ticket} dialog=${dialog} entry=${entry} off=${off} send=${send} />`;
+  if (!pane && !supported && measured(dialog) && (!live || features?.includes("dialog_multi")))
+    return html`<${QuestionsForm} store=${store} ticket=${ticket} agent=${agent} who=${who} dialog=${dialog} entry=${entry} off=${off} send=${send} />`;
   const draft = entry?.dialogDraft?.card === cardKey(dialog) ? entry.dialogDraft.text : "";
   return html`<section id="attention" class="attention" aria-label="Agent needs your answer" data-acts-on=${actsOn("dialog", ticket, dialog, agent)}>
     ${(dialog.questions || []).map((question) => html`<div class="attention-question">
@@ -270,7 +272,7 @@ export function Attention({ store, ticket, agent = ticket?.agent, helper = false
             }}>Send answer</button>
         </div>`
       : html`<p class="attention-note">${!canAnswer
-          ? "Answer this helper at your terminal."
+          ? blocked
           : held
             ? TEXT_LEFT
             : store.takesKeys && !helper
@@ -305,7 +307,7 @@ export function TrustAccept({ trust, off, send }) {
 // either, and one Submit. The host walks the pane's dialog tab by tab and
 // presses its own Submit once; the receipt is the agent's hook, as for one
 // question. The form keeps what was picked through a retry.
-function QuestionsForm({ store, ticket, dialog, entry, off, send }) {
+function QuestionsForm({ store, ticket, agent, who, dialog, entry, off, send }) {
   const form = dialogForm(entry, dialog);
   const answers = formAnswers(dialog, form);
   const pick = (q, index) => {
@@ -316,13 +318,13 @@ function QuestionsForm({ store, ticket, dialog, entry, off, send }) {
     store.emit();
   };
   const several = dialog.questions.length > 1;
-  return html`<section id="attention" class="attention" aria-label="Agent needs your answer" data-acts-on=${actsOn("dialog", ticket, dialog)}>
+  return html`<section id="attention" class="attention" aria-label="Agent needs your answer" data-acts-on=${actsOn("dialog", ticket, dialog, agent)}>
     ${dialog.questions.map((question, q) => {
       const multi = !!question.multiSelect;
       const head = `att-${dialog.request}-q${q}`;
       const typed = !!form.texts[q].trim();
       return html`<div class="attention-question" data-question=${q}>
-        <h3 class="attention-head" id=${head}><${Icon} name="bell" size=${18} cls="attn-ink" /><span dir="auto">${question.question}</span></h3>
+        <h3 class="attention-head" id=${head}><${Icon} name="bell" size=${18} cls="attn-ink" /><span dir="auto">${who ? `${who} · ${question.question}` : question.question}</span></h3>
         ${several || multi ? html`<p class="attention-note">${multi ? "Tick any that apply." : "Pick one."}</p>` : null}
         <div class="options" role=${multi ? "group" : "radiogroup"} aria-labelledby=${head}>
           ${question.options.map((option, index) => {

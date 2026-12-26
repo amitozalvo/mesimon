@@ -362,7 +362,12 @@ impl Daemon {
                     return settled("unknown", A_PERSON_ATTACHED);
                 }
                 match self.press_deny(id, &sid, denial.pane.as_deref(), &denial.handle) {
-                    Pressed::Decided => (denial.step, denial.at) = (Step::Denied, now),
+                    Pressed::Decided => {
+                        (denial.step, denial.at) = (Step::Denied, now);
+                        if seat.helper.is_some() {
+                            self.control_changed();
+                        }
+                    }
                     Pressed::Moved if denial.moves < MOVES_MAX => {
                         (denial.moves, denial.at) = (denial.moves + 1, now);
                     }
@@ -461,6 +466,9 @@ impl Daemon {
         reason: Option<String>,
     ) {
         let CrownDenial { crown, session, seat, text, reply, .. } = denial;
+        if seat.helper.is_some() {
+            self.control_changed();
+        }
         self.feed.board_outcome("agent", "deny_permission", Some(seat.ticket), status);
         let by = self.board.ticket(crown).map(|t| t.short_key.clone()).unwrap_or_default();
         let said = text.split_whitespace().collect::<Vec<_>>().join(" ");

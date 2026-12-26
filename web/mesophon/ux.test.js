@@ -22860,6 +22860,114 @@ async function helpersFlow(browser, engineName, size, viewport) {
   }
 }
 
+async function helperAnswersFlow(browser, engineName) {
+  const context = await browser.newContext({
+    viewport: { width: 375, height: 812 }, deviceScaleFactor: 2, hasTouch: true,
+    colorScheme: "dark", reducedMotion: "reduce",
+  });
+  await context.addInitScript(fixture);
+  await context.addInitScript(() => {
+    const f = window.fixture;
+    f.features.push("helper_agents_v1", "answer_shown_v1", "helper_answers_v1", "transcript", "keys");
+    const now = Date.now();
+    const ticket = f.tickets[0];
+    ticket.title = "Export stats as CSV";
+    f.tickets[1].title = "Tidy the release notes";
+    f.tickets[2].title = "Update the monthly report";
+    ticket.agent = { session: "main", provider: "claude", state: "working", since: now - 30000 };
+    const helper = { name: "reviewer", provider: "codex", state: "needs attention", since: now - 8000 };
+    ticket.helpers = [
+      { ...helper, session: "a", tier: "Astra", permission: {
+        request: "9", shown: "approve-a", tool: "Bash", input: { command: "cargo test -p mesimon-core stats" },
+        expires_at: now + 86400000,
+      } },
+      { ...helper, session: "b", tier: "Fable", crown_started: true, dialog: {
+        request: "9", shown: "ask-b", kind: "questions", questions: [
+          { question: "Include column headers?", options: [{ label: "Yes" }, { label: "No" }] },
+        ],
+      } },
+    ];
+    f.conversations = { a: "conv-a", b: "conv-b" };
+    f.transcripts = {
+      a: [{ at: 10, kind: "reply", text: "I’ll check that the CSV export handles commas in names." }],
+      b: [{ at: 10, kind: "reply", text: "The export includes every visible column." }],
+    };
+  });
+  const { page, errors } = await fixturePage(context);
+  const shot = async name => {
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (name !== "failure") {
+      const selector = name === "inbox" ? ".need [data-press=allow]" : "#attention button";
+      await satStill(page.locator(selector).first(), async () => {});
+    }
+    await page.screenshot({ path: path.join(output, `helper-${name}.png`) });
+  };
+  try {
+    await page.goto(origin);
+    await pairPage(page);
+    const card = page.locator('.need:has(.ticket[data-id="ticket-0"])');
+    await card.locator('[data-press="allow"]').waitFor();
+    assert(await page.evaluate(() => fixture.requests.some(r => r.op === "snapshot" && r.helper_answers_v1)));
+    await shot("inbox");
+    await card.locator('[data-press="open-helper:a"]').click();
+    await page.locator('#attention [data-press="allow"]').waitFor();
+    assert.match(await page.locator("#attention").textContent(), /Permission for reviewer · Astra/);
+    await shot("permission");
+    await page.locator('#attention [data-press="allow"]').click();
+    await until(page, () => document.querySelector("#detail").textContent.includes("Approved once"));
+    await page.locator('#agent-switcher [data-session="b"]').click();
+    await page.locator('#attention [data-press="choice:0"]').waitFor();
+    assert.doesNotMatch(await page.locator("#detail").textContent(), /Approved once/);
+    await shot("question");
+    await page.evaluate(() => {
+      fixture.tickets[0].helpers[1].answer_blocked = "the crown is answering this";
+      fixture.update();
+    });
+    await until(page, () => document.querySelector("#attention").textContent.includes("the crown is answering this"));
+    assert(await page.locator('#attention [data-press="choice:0"]').isDisabled());
+    await shot("claimed");
+    await page.evaluate(() => {
+      delete fixture.tickets[0].helpers[1].answer_blocked;
+      fixture.update();
+    });
+    await page.locator('#attention [data-press="choice:0"]').click();
+    await until(page, () => fixture.requests.some(r => r.shown === "ask-b"));
+    await page.evaluate(() => {
+      fixture.tickets[0].helpers[1].dialog = {
+        kind: "plan", request: "10", shown: "plan-b",
+        markdown: "### Export CSV\n\n1. Write the header row.\n2. Escape commas and quotes.\n3. Test a round trip.",
+      };
+      fixture.update();
+    });
+    await page.locator('#attention [data-press="accept"]').waitFor();
+    await shot("plan");
+    await page.locator('#attention [data-press="accept"]').click();
+    await until(page, () => fixture.requests.some(r => r.shown === "plan-b"));
+    assert.deepEqual(await page.evaluate(() => fixture.requests.filter(r => ["permission", "dialog"].includes(r.op))
+      .map(r => [r.session, r.request, r.shown, r.decision || r.response.answer])),
+    [["a", "9", "approve-a", "allow"], ["b", "9", "ask-b", "choice"], ["b", "10", "plan-b", "accept"]]);
+    // A cold open from a notification starts with the saved pairing and
+    // an empty page. The first snapshot must ask for helper answers again.
+    await page.close();
+    const reopened = await context.newPage();
+    reopened.on("pageerror", error => errors.push(String(error)));
+    await reopened.goto(`${origin}/#board=board-a&ticket=ticket-0`);
+    await reopened.locator('#agent-switcher [data-session="a"]').click();
+    await reopened.locator('#attention [data-press="allow"]').click();
+    await until(reopened, () => fixture.requests.some(r => r.op === "permission"));
+    assert(await reopened.evaluate(() => fixture.requests.find(r => r.op === "snapshot").helper_answers_v1));
+    assert.deepEqual(await reopened.evaluate(() => fixture.requests.filter(r => r.op === "permission")
+      .map(r => [r.session, r.request, r.shown, r.decision])), [["a", "9", "approve-a", "allow"]]);
+    assert.deepEqual(errors, []);
+    console.log(`${engineName} helper answers follow the selected session and card`);
+  } catch (error) {
+    if (!page.isClosed()) await shot("failure");
+    throw error;
+  } finally {
+    await context.close();
+  }
+}
+
 const flows = {
   helpers: helpersFlow,
   "chat-edge": chatEdgeFlow,
@@ -22872,6 +22980,7 @@ const flows = {
 };
 const pairFlows = { "pair-pending": pendingPairFlow, "pair-link": pairLinkFlow, keyboard: keyboardFlow, refused: refusedFlow, forget: forgetFlow };
 const phoneFlows = {
+  "helper-answers": helperAnswersFlow,
   ...pairFlows, "legacy-summary": legacySummaryFlow, "pair-form": pairFormFlow, back: backFlow, kept: keptFlow, release: releaseFlow,
   "big-board": bigBoardFlow, "hand-keys": handKeysFlow, "layout-batch1": layoutBatch1Flow,
   "composer-row": composerRowFlow, "inbox-align": inboxAlignFlow, offline: offlineFlow,

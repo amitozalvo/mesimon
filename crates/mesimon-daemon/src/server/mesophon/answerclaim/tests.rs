@@ -60,7 +60,7 @@ impl Bed {
 
     fn named(&self) -> CrownDialog {
         CrownDialog {
-            seat: SeatKey::primary(self.ticket),
+            seat: self.d.seat_key_of(self.id, self.ticket),
             key: "T-1".into(),
             who: "T-1's agent".into(),
             request: Some("9".into()),
@@ -131,7 +131,9 @@ impl Bed {
             true => api::DialogAnswer::Accept,
             false => api::DialogAnswer::Choice { index: 0 },
         };
-        refused(self.phone_with(answer, None))
+        let shown =
+            self.d.board.sessions[0].role.as_ref().and_then(|_| self.d.dialog_shown(self.id));
+        refused(self.phone_with(answer, shown.as_deref()))
     }
 
     fn walks(&self) -> bool {
@@ -184,8 +186,15 @@ fn stops() -> [(SessionKind, api::DialogContent); 6] {
 
 #[test]
 fn the_claim_table() {
-    for (kind, content) in stops() {
-        let what = format!("{kind:?} {content:?}");
+    for (kind, content, helper) in
+        stops().into_iter().flat_map(|(k, c)| [(k, c.clone(), false), (k, c, true)])
+    {
+        let what = format!("{kind:?} {content:?} helper={helper}");
+        let bed = |kind, content| {
+            let mut b = bed(kind, content);
+            b.d.board.sessions[0].role = helper.then(|| "Review".into());
+            b
+        };
         let agy_plan = kind == Agy && matches!(content, api::DialogContent::Plan { .. });
         let person = |b: &mut Bed| match agy_plan {
             false => b.phone(),
@@ -215,7 +224,29 @@ fn the_claim_table() {
         // The crown's, started: everyone is refused, and it goes on.
         let mut b = bed(kind, content);
         let receipt = b.crown().expect(&what);
+        let projected_claim = |b: &Bed| {
+            let (Reply::Board { tickets, .. }, _) = b.d.control_browser_board(
+                &Principal::Local,
+                true,
+                false,
+                false,
+                true,
+                HelperView::Answers,
+            ) else {
+                panic!("the board");
+            };
+            let row = &tickets.iter().find(|t| t.id == b.ticket.to_string()).unwrap().helpers[0];
+            assert!(row.crown_started);
+            assert_eq!(row.agent.dialog.as_ref().unwrap().shown, b.d.dialog_shown(b.id));
+            row.answer_blocked.clone()
+        };
+        if helper {
+            assert_eq!(projected_claim(&b), None, "{what}");
+        }
         b.start_crown();
+        if helper {
+            assert_eq!(projected_claim(&b).as_deref(), Some(CROWN_ANSWERING), "{what}");
+        }
         assert_eq!(person(&mut b).unwrap_err(), "the crown is answering this", "{what}");
         assert!(b.crown().unwrap_err().contains("already on its way"), "{what}");
         assert!(b.crown_waits() && receipt.try_recv().is_err(), "{what}");
@@ -419,7 +450,7 @@ fn words_left_in_the_field_hold_every_road() {
     let agent = |b: &Bed, shown| {
         let by = Principal::Local;
         let (Reply::Board { tickets, .. }, _) =
-            b.d.control_browser_board(&by, true, false, false, shown, false)
+            b.d.control_browser_board(&by, true, false, false, shown, HelperView::Hidden)
         else {
             panic!("the board");
         };
@@ -491,10 +522,20 @@ fn only_a_page_that_asked_reads_shown() {
     let mut b = bed(Claude, questions("Which color?"));
     let read = |b: &Bed, shown: bool| {
         let by = Principal::Local;
-        let board = b.d.control_browser_board(&by, true, false, false, shown, false).0;
+        let board = b.d.control_browser_board(&by, true, false, false, shown, HelperView::Hidden).0;
         let ticket = b.ticket.to_string();
         let detail =
-            b.d.control_ticket_detail(&by, &ticket, None, false, false, None, shown, false).0;
+            b.d.control_ticket_detail(
+                &by,
+                &ticket,
+                None,
+                false,
+                false,
+                None,
+                shown,
+                HelperView::Hidden,
+            )
+            .0;
         [board, detail].map(|reply| serde_json::to_value(reply).unwrap())
     };
     let plain = read(&b, false);

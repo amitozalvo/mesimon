@@ -363,6 +363,9 @@ impl Daemon {
     pub(super) fn crown_plan_start(&mut self, id: uuid::Uuid, started: bool) {
         if let Some(plan) = self.crown_plans.get_mut(&id) {
             plan.started = started;
+            if plan.seat.helper.is_some() {
+                self.control_changed();
+            }
         }
     }
 
@@ -492,6 +495,9 @@ impl Daemon {
         status: &'static str,
         reason: Option<String>,
     ) {
+        if plan.started && plan.seat.helper.is_some() {
+            self.control_changed();
+        }
         self.feed.board_outcome("agent", "accept_plan", Some(plan.seat.ticket), status);
         // Standing is judged by the edge, not the state: a record leaving
         // its plan still reads `Plan` through the attention settle (1.5 s)

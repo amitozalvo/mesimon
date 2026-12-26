@@ -1744,11 +1744,28 @@ export class Store {
       });
     }
   }
+  // A helper card belongs to its holder, which can have a different version
+  // than the computer serving the rest of this board.
+  helperAnswerBlock(ticket, agent) {
+    const features = this.via(ticket.id)?.features;
+    const card = agent.permission || agent.dialog;
+    if (!card?.shown || !["helper_agents_v1", "answer_shown_v1", "helper_answers_v1", agent.permission ? "permission" : "dialog"]
+      .every(word => features?.includes(word))) return "Answer this helper at your terminal.";
+    return agent.blocked || agent.answer_blocked;
+  }
   // Permission and dialog answers, bound to the exact ticket, session and card.
   sendInteraction(body, target) {
     const c = this.via(body.ticket);
     if (!this.live || !c.online || !c.features?.includes(body.op) || !target || answerBusy(target))
       return false;
+    const current = this.currentTicket;
+    const ticket = current?.id === body.ticket ? current : this.board?.tickets.find((t) => t.id === body.ticket);
+    const agent = sessionAgent(ticket, body.session);
+    if (target.helper || agent && agent !== ticket.agent) {
+      const card = agent?.[body.op];
+      if (!target.helper || target.session !== body.session || !card || this.helperAnswerBlock(ticket, agent) ||
+          card.shown !== body.shown || card.request !== body.request) return false;
+    }
     if (body.op === "dialog") body = { ...body, response: dialogResponse(body.response) };
     const record = nextAnswer(target, body);
     if (!record) return false;
@@ -1758,8 +1775,6 @@ export class Store {
     record(target.answer);
     // What was answered (T-1219): the line says it, and the card marks the
     // option picked.
-    const current = this.currentTicket;
-    const agent = (current?.id === body.ticket ? current : this.board?.tickets.find((t) => t.id === body.ticket))?.agent;
     target.answer.said = answerWords(agent, body);
     if (body.response?.answer === "choice") target.answer.pick = { card: cardKey(body), index: body.response.index };
     this.sync();
@@ -3960,7 +3975,7 @@ export class Store {
     const ticket = this.boards.get(board)?.tickets.find((t) => t.id === about.ticket) ||
       (board === this.active?.pin.board ? this.board?.tickets.find((t) => t.id === about.ticket) : undefined);
     // A tail held beside a reader scrolled up (T-1599) is where it was said.
-    const entry = ticket?.agent ? this.sessions.get(board, ticket) : undefined;
+    const entry = about.answerEntry || (ticket?.agent ? this.sessions.get(board, ticket) : undefined);
     const chat = entry?.chatPendingTail || entry?.chat;
     const at = Date.now();
     let tickets = this.lines.get(board);
@@ -3972,7 +3987,8 @@ export class Store {
       // A line from another conversation than the one shown leads it: an
       // empty seat's start, before its agent wrote anything, leads the new one.
       conversation: chat?.conversation,
-      after: chat ? chat.end : ticket?.agent ? undefined : -1,
+      after: chat ? chat.end : entry ? undefined : -1,
+      answerSession: about.answerEntry?.session,
       text,
       tick,
       err: !!about.err,
@@ -4002,9 +4018,11 @@ export class Store {
     if (shown || !entry.delivery) return;
     const err = ["rejected", "unknown"].includes(status);
     const tick = err ? null : receiptTick(status);
-    const kept = receipt.line && this.linesOf(this.board?.current).includes(receipt.line);
+    const kept = receipt.line && this.lines.get(entry.board)?.get(entry.ticket)?.includes(receipt.line);
     if (kept) Object.assign(receipt.line, { text: entry.delivery, tick, err });
-    else receipt.line = this.addLine({ board: entry.board, ticket: entry.ticket, err }, entry.delivery, tick) || undefined;
+    else receipt.line = this.addLine({
+      board: entry.board, ticket: entry.ticket, err, answerEntry: receipt.answers ? entry : undefined,
+    }, entry.delivery, tick) || undefined;
   }
   // Words that did not go, and why: under the field, or in the
   // conversation while that is on screen (T-1312).
@@ -4021,7 +4039,10 @@ export class Store {
   }
   linesOf(ticket) {
     const board = this.active?.pin.board;
-    return (ticket && this.lines.get(board)?.get(ticket.id)) || [];
+    const lines = ticket && this.lines.get(board)?.get(ticket.id);
+    if (!lines) return [];
+    const session = this.activeAgent(ticket)?.session;
+    return lines.filter(line => !line.answerSession || line.answerSession === session);
   }
   dropLine(board, ticket, line) {
     const list = this.lines.get(board)?.get(ticket);
@@ -4070,7 +4091,7 @@ export class Store {
   // The first read of a conversation places the lines said before it.
   placeLines(entry) {
     for (const line of this.lines.get(entry.board)?.get(entry.ticket) || [])
-      if (line.after === undefined) {
+      if (line.after === undefined && (!line.answerSession || line.answerSession === entry.session)) {
         const chat = entry.chatPendingTail || entry.chat;
         line.after = chat.end;
         line.conversation = chat.conversation;

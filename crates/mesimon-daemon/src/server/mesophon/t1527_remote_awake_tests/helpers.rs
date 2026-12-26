@@ -1,5 +1,4 @@
-//! In-page awareness, reads and prompts cover only the primary agent.
-//! Helpers can still reach the phone through raised hands and Web Push.
+//! Helper reads and answers, and the operations that remain primary-only.
 
 use super::*;
 
@@ -27,10 +26,10 @@ fn receipt(d: &Daemon, id: u64) -> &Reply {
     d.control.receipts[&grant].get(&id).unwrap_or_else(|| panic!("no answer to {id}"))
 }
 
-/// Every request naming a helper's session is refused with its name, and
+/// Each terminal-only request naming a helper is refused with its name, and
 /// nothing reaches the helper or the primary in its place.
 #[test]
-fn a_phone_request_naming_a_helper_is_refused_by_name() {
+fn terminal_only_requests_are_refused_by_helper_name() {
     let dir = tempfile::tempdir().unwrap();
     let (mut d, peer, ticket) = helped(dir.path());
     let (ticket, session) = (ticket.to_string(), HELPER.to_string());
@@ -267,13 +266,13 @@ fn helper_agents_v1_negotiation_keeps_single_agent_bytes_and_gates_helper_projec
     let by = Principal::Local;
 
     // 1. Multi-agent ticket: without opt-in, helpers and helpers_omitted are absent.
-    let (without, _) = d.control_browser_board(&by, true, false, false, false, false);
+    let (without, _) = d.control_browser_board(&by, true, false, false, false, HelperView::Hidden);
     let without_json = serde_json::to_value(&without).unwrap();
     assert!(without_json["tickets"][0].get("helpers").is_none());
     assert!(without_json["tickets"][0].get("helpers_omitted").is_none());
 
     // With opt-in, standing helper is projected with name, tier and read-only promptable=false.
-    let (with_opt, _) = d.control_browser_board(&by, true, false, false, false, true);
+    let (with_opt, _) = d.control_browser_board(&by, true, false, false, false, HelperView::Read);
     let with_json = serde_json::to_value(&with_opt).unwrap();
     let helpers = with_json["tickets"][0]["helpers"].as_array().expect("helpers array");
     assert_eq!(helpers.len(), 1);
@@ -284,17 +283,34 @@ fn helper_agents_v1_negotiation_keeps_single_agent_bytes_and_gates_helper_projec
 
     // 2. Single-agent ticket (no helpers): opt-in vs no opt-in produces identical JSON bytes!
     d.board.sessions.retain(|s| s.id != HELPER);
-    let (one_plain, _) = d.control_browser_board(&by, true, false, false, false, false);
-    let (one_opted, _) = d.control_browser_board(&by, true, false, false, false, true);
+    let (one_plain, _) =
+        d.control_browser_board(&by, true, false, false, false, HelperView::Hidden);
+    let (one_opted, _) = d.control_browser_board(&by, true, false, false, false, HelperView::Read);
     assert_eq!(
         serde_json::to_vec(&one_plain).unwrap(),
         serde_json::to_vec(&one_opted).unwrap(),
         "single-agent ticket bytes must be identical with or without helper_agents_v1"
     );
-    let (detail_plain, _) =
-        d.control_ticket_detail(&by, &ticket.to_string(), None, false, false, None, false, false);
-    let (detail_opted, _) =
-        d.control_ticket_detail(&by, &ticket.to_string(), None, false, false, None, false, true);
+    let (detail_plain, _) = d.control_ticket_detail(
+        &by,
+        &ticket.to_string(),
+        None,
+        false,
+        false,
+        None,
+        false,
+        HelperView::Hidden,
+    );
+    let (detail_opted, _) = d.control_ticket_detail(
+        &by,
+        &ticket.to_string(),
+        None,
+        false,
+        false,
+        None,
+        false,
+        HelperView::Read,
+    );
     assert_eq!(
         serde_json::to_vec(&detail_plain).unwrap(),
         serde_json::to_vec(&detail_opted).unwrap()
@@ -362,7 +378,20 @@ fn helper_target_matrix_across_states_and_other_ticket_never_touches_primary() {
             assert_eq!(td.unwrap(), Some(HELPER), "{label} detail");
         }
 
-        // All non-read operations stay refused in Slice 4, with named refusal on own ticket.
+        // No snapshot has opted into answers. Terminal-only operations stay closed.
+        for op in [
+            HelperOp::Trust,
+            HelperOp::SignIn,
+            HelperOp::Keys,
+            HelperOp::Park,
+            HelperOp::Preview,
+            HelperOp::Prompt { has_tier: true },
+        ] {
+            assert!(matches!(
+                d.helper_target(&Principal::Local, &t_str, &h_str, op),
+                Err(Reply::Rejected { .. })
+            ));
+        }
         let refused_requests = [
             serde_json::json!({"op":"preview","ticket":t_str,"session":h_str}),
             serde_json::json!({"op":"keys","ticket":t_str,"session":h_str,"text":"x"}),
@@ -381,7 +410,9 @@ fn helper_target_matrix_across_states_and_other_ticket_never_touches_primary() {
             let Reply::Rejected { message } = receipt(&d, cmd_id) else {
                 panic!("{label} {raw}: {:?}", receipt(&d, cmd_id));
             };
-            if label == "other_ticket" {
+            if label == "awake" && matches!(raw["op"].as_str(), Some("dialog" | "permission")) {
+                assert!(message.contains("supports helper answers"));
+            } else if label == "other_ticket" {
                 assert_eq!(message, "session is no longer available");
             } else {
                 assert!(message.starts_with("Review is a helper on this ticket:"), "{label}: {message}");
@@ -429,7 +460,8 @@ fn five_16kib_plans_fit_board_and_five_scoped_ticket_details_each_succeed_under_
 
     // Board fits under 68 KiB while keeping every seated helper's name, tier and state!
     let by = Principal::Local;
-    let (board, bytes) = d.control_browser_board(&by, true, false, false, true, true);
+    let (board, bytes) =
+        d.control_browser_board(&by, true, false, false, true, HelperView::Answers);
     assert!(bytes.unwrap() <= BOARD_MAX_BYTES);
     let Reply::Board { tickets, omitted, .. } = &board else { panic!("board") };
     assert_eq!(*omitted, 0);
@@ -447,7 +479,7 @@ fn five_16kib_plans_fit_board_and_five_scoped_ticket_details_each_succeed_under_
         false,
         None,
         true,
-        true,
+        HelperView::Answers,
     ) else {
         panic!("main scoped detail");
     };
@@ -471,7 +503,7 @@ fn five_16kib_plans_fit_board_and_five_scoped_ticket_details_each_succeed_under_
             false,
             None,
             true,
-            true,
+            HelperView::Answers,
         ) else {
             panic!("helper {idx} scoped detail");
         };
@@ -504,7 +536,7 @@ fn cut_order_drops_ended_helpers_before_seated_helpers_and_holder_stripping_clea
     d.board.sessions.push(ended);
 
     let by = Principal::Local;
-    let (mut reply, _) = d.control_browser_board(&by, true, false, false, false, true);
+    let (mut reply, _) = d.control_browser_board(&by, true, false, false, false, HelperView::Read);
     if let Reply::Board { tickets, .. } = &mut reply {
         assert_eq!(tickets[0].helpers.len(), 2);
         let mut filler = tickets[0].clone();
@@ -555,7 +587,7 @@ fn cut_order_drops_ended_helpers_before_seated_helpers_and_holder_stripping_clea
     // are cleared so stale helper rows never leak onto another host's card.
     let me_hex = d.seat_me().unwrap().to_hex();
     let (Reply::Board { mut tickets, .. }, _) =
-        d.control_browser_board(&by, true, false, false, false, true)
+        d.control_browser_board(&by, true, false, false, false, HelperView::Read)
     else {
         panic!("board");
     };
@@ -568,4 +600,269 @@ fn cut_order_drops_ended_helpers_before_seated_helpers_and_holder_stripping_clea
     assert!(held.stopped.is_none());
     assert!(held.helpers.is_empty());
     assert_eq!(held.helpers_omitted, 0);
+}
+
+fn negotiate(d: &mut Daemon, peer: &str, id: u64, answers: bool) {
+    let snapshot = serde_json::from_value(serde_json::json!({
+        "op":"snapshot", "answer_shown_v1":true, "helper_agents_v1":true,
+        "helper_answers_v1":answers
+    }))
+    .unwrap();
+    d.control_command(peer, cmd(d, id, snapshot));
+    assert!(
+        d.control.peers[peer].helpers
+            == if answers { HelperView::Answers } else { HelperView::Read }
+    );
+}
+
+fn approve(d: &mut Daemon, peer: &str, id: u64, shown: Option<String>) {
+    let request = api::Request::Permission {
+        ticket: d.board.session(HELPER).unwrap().ticket.to_string(),
+        session: HELPER.to_string(),
+        request: d.control.permissions[&HELPER].projection.request.clone(),
+        decision: api::PermissionDecision::Allow,
+        shown,
+    };
+    d.control_command(peer, cmd(d, id, request));
+}
+
+#[test]
+fn a_pending_helper_delivery_follows_only_its_own_seat_and_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut d, peer, ticket) = helped(dir.path());
+    let phone = &d.control.peers[&peer];
+    d.control.pending.insert(HELPER, Pending::new(phone.grant, phone.device, 1, ticket));
+    assert!(d.control_delivery_stands(HELPER));
+    d.board.ticket_mut(ticket).unwrap().execution_policy =
+        mesimon_core::board::ExecutionPolicy::OwnerOnly;
+    assert_eq!(d.delivery_block(HELPER), Some("board policy changed"));
+    d.board.ticket_mut(ticket).unwrap().execution_policy = Default::default();
+    d.board.sessions[0].id = uuid::Uuid::new_v4();
+    assert!(!d.control_delivery_stands(HELPER), "another helper and the main agent remain");
+}
+
+#[test]
+fn a_closed_phone_reopens_on_a_renewed_helper_permission_and_approves_once() {
+    use crate::server::queued_person_push_tests::prompt_frame;
+    use mesimon_core::road::Road;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut d, peer, ticket) = helped(dir.path());
+    d.control.online = true;
+    d.board.sessions[0].set_state(SessionState::RequiresAction { reason: Reason::Permission });
+    assert!(d.board.crown_holder().is_none());
+    let connection = d.control.peers.remove(&peer).unwrap();
+    let by =
+        Principal::Paired { device: connection.device.to_hex(), grant: connection.grant.to_hex() };
+    let frame = HookFrame {
+        event: "PermissionRequest".into(),
+        reason: Some("renew".into()),
+        payload: serde_json::json!({"hook_event_name":"PermissionRequest","session_id":HELPER,
+            "tool_name":"Bash","tool_input":{"command":"ls"}}),
+        ..prompt_frame(HELPER, Road::Mod, "")
+    };
+    let (host, old) = UnixStream::pair().unwrap();
+    d.control_permission_wait(frame.clone(), host);
+    let shown = d.permission_shown(HELPER).unwrap();
+    drop(old);
+    d.control_expire_permissions();
+    let (host, mut hook) = UnixStream::pair().unwrap();
+    d.control_permission_wait(frame, host);
+    d.control_expire_permissions();
+    assert_eq!(d.permission_shown(HELPER).as_ref(), Some(&shown));
+    assert!(d.control.peers.is_empty());
+    d.control.peers.insert(peer.clone(), connection);
+    negotiate(&mut d, &peer, 1, false);
+    let card = |d: &Daemon| {
+        let (Reply::TicketDetail { ticket }, _) = d.control_ticket_detail(
+            &by,
+            &ticket.to_string(),
+            Some(&HELPER.to_string()),
+            false,
+            false,
+            None,
+            true,
+            d.control.peers[&peer].helpers,
+        ) else {
+            panic!()
+        };
+        ticket.helpers[0].agent.permission.clone()
+    };
+    assert!(card(&d).is_none());
+    approve(&mut d, &peer, 2, Some(shown.clone()));
+    assert!(matches!(receipt(&d, 2), Reply::Rejected { .. }));
+    negotiate(&mut d, &peer, 3, true);
+    assert_eq!(card(&d).unwrap().shown.as_ref(), Some(&shown));
+    approve(&mut d, &peer, 4, None);
+    approve(&mut d, &peer, 5, Some("stale".into()));
+    for id in [4, 5] {
+        assert!(matches!(receipt(&d, id), Reply::Rejected { .. }));
+    }
+    d.board.ticket_mut(ticket).unwrap().execution_policy =
+        mesimon_core::board::ExecutionPolicy::OwnerOnly;
+    approve(&mut d, &peer, 6, Some(shown.clone()));
+    assert!(matches!(receipt(&d, 6), Reply::Rejected { .. }));
+    d.board.ticket_mut(ticket).unwrap().execution_policy = Default::default();
+    approve(&mut d, &peer, 7, Some(shown));
+    assert!(
+        matches!(receipt(&d,7),Reply::Delivery {status,..} if status=="decision_sent"),
+        "{:?}",
+        receipt(&d, 7)
+    );
+    assert!(card(&d).is_none());
+    assert_eq!(
+        serde_json::from_reader::<_, api::PermissionDecision>(&mut hook).unwrap(),
+        api::PermissionDecision::Allow
+    );
+}
+
+#[test]
+fn helper_approvals_recheck_the_seat_card_and_authority_at_delivery() {
+    use crate::agents::codex::{Ask, AskKind};
+    for kind in [SessionKind::Codex, SessionKind::Agy] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, peer, ticket) = helped(dir.path());
+        d.control.online = true;
+        let connection = d.control.peers.remove(&peer).unwrap();
+        d.board.sessions[0].kind = kind;
+        d.board.sessions[0].set_state(SessionState::RequiresAction { reason: Reason::Permission });
+        if kind == SessionKind::Codex {
+            let ask = Ask {
+                id: "9".into(),
+                kind: AskKind::Approval {
+                    what: "command".into(),
+                    command: Some("/bin/zsh -lc ls".into()),
+                    cwd: Some("/w".into()),
+                    reason: None,
+                    decisions: Vec::new(),
+                },
+            };
+            d.control_codex_ask(HELPER, Some(&ask), None);
+        } else {
+            d.control.agy_calls.insert(
+                HELPER,
+                AgyCall {
+                    id: "9".into(),
+                    tool: "run_command".into(),
+                    input: serde_json::json!({"CommandLine":"ls"}),
+                    pending: true,
+                    offered: false,
+                },
+            );
+            d.control_offer_agy_permission(HELPER);
+        }
+        d.control_expire_permissions();
+        let shown = d.permission_shown(HELPER).unwrap();
+        d.control.peers.insert(peer.clone(), connection);
+        negotiate(&mut d, &peer, 1, true);
+        approve(&mut d, &peer, 2, Some(shown.clone()));
+        approve(&mut d, &peer, 3, Some(shown));
+        assert!(matches!(receipt(&d,3), Reply::Rejected {message} if message.contains("pending")));
+        let walk = &d.control.dialog_deliveries[&HELPER];
+        assert!(d.delivery_standing(HELPER, walk).is_some());
+        assert_eq!(d.delivery_refused(HELPER, walk), None);
+        d.board.sessions[0].pane_key = Some("new pane".into());
+        assert!(d.delivery_standing(HELPER, walk).is_none());
+        d.board.ticket_mut(ticket).unwrap().execution_policy =
+            mesimon_core::board::ExecutionPolicy::OwnerOnly;
+        assert!(d.delivery_refused(HELPER, walk).is_some());
+        d.control_deliver_dialogs();
+        assert!(
+            matches!(receipt(&d,2),Reply::Delivery {status,..} if status=="rejected"),
+            "{:?}",
+            receipt(&d, 2)
+        );
+        assert!(d.control.dialog_deliveries.is_empty());
+    }
+}
+
+#[test]
+fn two_codex_seats_at_nine_require_the_right_pane_and_a_live_claim() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut d, peer, ticket) = helped(dir.path());
+    let main = d.board.sessions[1].id;
+    let offer = uuid::Uuid::new_v4();
+    for s in &mut d.board.sessions {
+        s.kind = SessionKind::Codex;
+        s.codex_generation = Some(1);
+        s.set_state(SessionState::RequiresAction { reason: Reason::Question });
+        d.control.dialogs.insert(
+            s.id,
+            api::Dialog {
+                request: "9".into(),
+                shown: None,
+                content: api::DialogContent::Questions {
+                    questions: vec![api::Question {
+                        question: "Include headers?".into(),
+                        header: "CSV".into(),
+                        multi_select: false,
+                        options: ["Yes", "No"]
+                            .map(|label| api::QuestionOption {
+                                label: label.into(),
+                                description: String::new(),
+                            })
+                            .to_vec(),
+                    }],
+                },
+            },
+        );
+    }
+    d.codex_bound.insert(
+        HELPER,
+        crate::server::codex_input::Seat {
+            generation: 1,
+            answer: Some(("9".into(), offer)),
+            ..Default::default()
+        },
+    );
+    let answer = |d: &mut Daemon, n, shown| {
+        let req = api::Request::Dialog {
+            ticket: ticket.to_string(),
+            session: HELPER.to_string(),
+            request: "9".into(),
+            response: api::DialogAnswer::Choice { index: 0 },
+            shown,
+        };
+        d.control_command(&peer, cmd(d, n, req));
+    };
+    let original = d.dialog_shown(HELPER);
+    answer(&mut d, 1, original.clone());
+    negotiate(&mut d, &peer, 2, true);
+    let main_shown = d.dialog_shown(main);
+    answer(&mut d, 3, main_shown.clone());
+    answer(&mut d, 4, None);
+    d.board.sessions[0].pane_key = Some("after wake".into());
+    answer(&mut d, 5, original);
+    let shown = d.dialog_shown(HELPER);
+    *d.team_state_for_test() = Some(crate::team::state::TeamState::new(
+        BoardId::random(),
+        mesimon_team::wire::Role::Viewer,
+        true,
+        "owner".into(),
+    ));
+    answer(&mut d, 6, shown.clone());
+    *d.team_state_for_test() = None;
+    for n in [1, 3, 4, 5, 6] {
+        assert!(matches!(receipt(&d, n), Reply::Rejected { .. }), "{n}: {:?}", receipt(&d, n));
+    }
+    assert!(d.control.dialog_deliveries.is_empty());
+    answer(&mut d, 7, shown.clone());
+    let pending = d.control.dialog_deliveries.get_mut(&HELPER).unwrap();
+    pending.by_codex = Some(offer);
+    pending.started = true;
+    assert!(d.control_codex_answer_allowed(HELPER, offer));
+    answer(&mut d, 8, shown);
+    assert!(
+        matches!(receipt(&d,8),Reply::Rejected {message} if message=="input is already pending")
+    );
+    assert!(!d.control_codex_answer_allowed(main, offer));
+    assert_eq!(main_shown, d.dialog_shown(main));
+    assert!(!d.control.dialog_deliveries.contains_key(&main));
+    d.board.ticket_mut(ticket).unwrap().execution_policy =
+        mesimon_core::board::ExecutionPolicy::OwnerOnly;
+    assert!(!d.control_codex_answer_allowed(HELPER, offer));
+    d.board.ticket_mut(ticket).unwrap().execution_policy = Default::default();
+    d.board.sessions[0].pane_key = Some("another pane".into());
+    assert!(!d.control_codex_answer_allowed(HELPER, offer));
+    d.control_codex_answer_result(HELPER, crate::agents::codex::dispatch::Outcome::Refused);
+    assert!(matches!(receipt(&d,7), Reply::Delivery {status,..} if status=="rejected"));
 }

@@ -203,6 +203,15 @@ fn measure(reply: &impl Serialize) -> Option<usize> {
 /// How many archived tickets a phone filed ride the board (T-665): as many
 /// as Sent keeps (`KEEP` in `web/mesophon/sent.js`).
 const ARCHIVED_SENT: usize = 50;
+
+/// A connection may read helper conversations without taking answer cards.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HelperView {
+    Hidden,
+    Read,
+    Answers,
+}
+
 struct Peer {
     grant: BoardId,
     device: DeviceId,
@@ -212,7 +221,7 @@ struct Peer {
     /// Its last snapshot reads `shown` on a waiting card (T-2106).
     answer_shown_v1: bool,
     /// Its last snapshot reads `Ticket.helpers` and scoped `TicketDetail` (T-2108).
-    helper_agents_v1: bool,
+    helpers: HelperView,
     push_visible: bool,
     foreground: Option<(String, Instant)>,
     /// Last `Foreground` ticket observed from this peer: `None` before its
@@ -238,6 +247,9 @@ struct DialogDelivery {
     by: Deliverer,
     ticket: ulid::Ulid,
     request: String,
+    /// A phone answering a helper must still have that helper's authority
+    /// at every subsequent write, even if the record has disappeared.
+    phone_helper: bool,
     /// What the answer found standing (`dialog_shown`, `permission_shown`):
     /// another dialog under the same `request`, or the same one in the pane a
     /// wake opened, takes none of its keys. `None` for the board's `w`, which
@@ -290,6 +302,7 @@ impl DialogDelivery {
             ticket,
             request,
             shown: None,
+            phone_helper: false,
             started: false,
             answer,
             deadline: Instant::now() + walk,
@@ -2164,6 +2177,7 @@ impl Daemon {
                     "answer_shown_v1",
                     "delivery_outcome_v1",
                     "helper_agents_v1",
+                    "helper_answers_v1",
                     // An idle agent parked, the desk's `x` (T-1090).
                     "park",
                     // The crown put on a ticket or taken off, the desk's
@@ -2224,7 +2238,7 @@ impl Daemon {
                 channel,
                 hand_decision_v1: None,
                 answer_shown_v1: false,
-                helper_agents_v1: false,
+                helpers: HelperView::Hidden,
                 push_visible: false,
                 foreground: None,
                 foreground_seen: None,
@@ -2329,7 +2343,7 @@ impl Daemon {
         let (grant, device) = (p.grant, p.device);
         let snapshot_hands = p.hand_decision_v1;
         let answer_shown = p.answer_shown_v1;
-        let helper_agents = p.helper_agents_v1;
+        let helpers = p.helpers;
         let board_request = matches!(command.request, api::Request::BoardSnapshot { .. });
         // Admitted by the relay's answer too (T-1672, Carbon R3).
         let refusal = if !self.control_admits(grant, device) {
@@ -2440,8 +2454,22 @@ impl Daemon {
                     | api::Request::DismissProposal { .. }
             );
 
-        let helper = request_helper_op(&command.request, &self.board)
-            .and_then(|(ticket, session, op)| self.helper_target(&by, ticket, session, op).err());
+        let helper =
+            request_helper_op(&command.request, &self.board).and_then(|(ticket, session, op)| {
+                match self.helper_target(&by, ticket, session, op) {
+                    Err(reply) => Some(reply),
+                    Ok(Some(_))
+                        if matches!(op, HelperOp::Dialog | HelperOp::Permission)
+                            && helpers != HelperView::Answers =>
+                    {
+                        Some(Reply::Rejected {
+                            message: "open this helper on a page that supports helper answers"
+                                .into(),
+                        })
+                    }
+                    _ => None,
+                }
+            });
         let mut measured: Option<Option<usize>> = None;
         let reply = match command.request {
             _ if helper.is_some() => helper.expect("the guard read it"),
@@ -2486,7 +2514,13 @@ impl Daemon {
                 proposal_decisions_v1,
                 answer_shown_v1,
                 helper_agents_v1,
+                helper_answers_v1,
             } => {
+                let helpers = match (helper_agents_v1, helper_answers_v1) {
+                    (false, _) => HelperView::Hidden,
+                    (true, false) => HelperView::Read,
+                    (true, true) => HelperView::Answers,
+                };
                 let hand_answers_v2 = hand_answers_v2 || proposal_decisions_v1;
                 let hand_decision_v1 = hand_decision_v1 || hand_answers_v2;
                 if authorize(&by, &Action::Read, &Resource::Board).denied() {
@@ -2495,7 +2529,7 @@ impl Daemon {
                     if let Some(p) = self.control.peers.get_mut(peer) {
                         p.hand_decision_v1 = Some(hand_decision_v1);
                         p.answer_shown_v1 = answer_shown_v1;
-                        p.helper_agents_v1 = helper_agents_v1;
+                        p.helpers = helpers;
                     }
                     let (reply, bytes) = self.control_browser_board(
                         &by,
@@ -2503,7 +2537,7 @@ impl Daemon {
                         hand_answers_v2,
                         proposal_decisions_v1,
                         answer_shown_v1,
-                        helper_agents_v1,
+                        helpers,
                     );
                     if !hand_decision_v1 {
                         self.remember_legacy_hands(grant, &reply);
@@ -2529,7 +2563,7 @@ impl Daemon {
                     proposal_decisions_v1,
                     legacy,
                     answer_shown,
-                    helper_agents || session.is_some(),
+                    helpers,
                 );
                 if legacy_page {
                     self.remember_legacy_hands(grant, &reply);
@@ -3501,7 +3535,13 @@ impl Daemon {
     /// `delivery` on its way to the dialog `id` stands at now, and to no
     /// other (`DialogDelivery::shown`).
     fn queue_dialog_answer(&mut self, id: uuid::Uuid, mut delivery: DialogDelivery) {
-        delivery.shown = self.dialog_shown(id);
+        delivery.shown = match delivery.answer {
+            DeliveryAnswer::Approval { .. } => self.permission_shown(id),
+            _ => self.dialog_shown(id),
+        };
+        delivery.phone_helper = matches!(delivery.by, Deliverer::Phone { .. })
+            && self.board.session(id).is_some_and(|s| s.role.is_some());
+        self.control.dirty |= delivery.phone_helper;
         self.control.dialog_deliveries.insert(id, delivery);
     }
 
@@ -3595,8 +3635,9 @@ impl Daemon {
         response: api::DialogAnswer,
         shown: Option<&str>,
     ) -> Reply {
-        let Some(id) = self.control_target(ticket, session) else {
-            return Reply::Rejected { message: "session changed".into() };
+        let id = match self.answer_target(by, ticket, session, HelperOp::Dialog, shown) {
+            Ok(id) => id,
+            Err(reply) => return reply,
         };
         if authorize(by, &Action::PromptExisting, &Resource::Session { id }).denied() {
             return Reply::Revoked;
@@ -3614,6 +3655,13 @@ impl Daemon {
         let Some(dialog) = self.control.dialogs.get(&id).filter(|d| d.request == request) else {
             return Reply::Rejected { message: "dialog changed; check the pane".into() };
         };
+        if self.board.session(id).is_some_and(|s| {
+            s.role.is_some()
+                && (self.control_dialog_of(s).is_none()
+                    || matches!(dialog.content, api::DialogContent::Trust { .. }))
+        }) {
+            return Reply::Rejected { message: "dialog changed; check the pane".into() };
+        }
         if shown.is_some_and(|shown| self.dialog_shown(id).as_deref() != Some(shown)) {
             return Reply::Rejected { message: "dialog changed; check the pane".into() };
         }
@@ -3893,7 +3941,8 @@ impl Daemon {
                 }
                 None if gone.is_some() => {
                     let reason = gone.map(str::to_string);
-                    self.control_settle_dialog(id, pending, "unknown", reason, "")
+                    let status = if pending.phone_helper { "rejected" } else { "unknown" };
+                    self.control_settle_dialog(id, pending, status, reason, "")
                 }
                 None if Instant::now() >= until && queued => {
                     let reason = Some("pane_unreachable".into());
@@ -4012,6 +4061,24 @@ impl Daemon {
                 && s.pane_key == pending.walk.review_pane
                 && s.agy_conversation_id.as_deref() == conversation
         });
+        // The artifact decision has closed its dialog. Its follow-up is
+        // bound to that pane and conversation, and still needs permission.
+        if pending.phone_helper
+            && (!self.phone_walk_owns_claim(id)
+                || !self.board.session(id).is_some_and(|s| {
+                    s.role.is_some()
+                        && self.helper_answer_block(&pending.by.principal(), s).is_none()
+                }))
+        {
+            self.control_settle_dialog(
+                id,
+                pending,
+                "rejected",
+                Some("helper access changed".into()),
+                "",
+            );
+            return;
+        }
         if !authorized || !same_seat {
             self.control_settle_dialog(id, pending, "unknown", Some("session changed".into()), "");
             return;
@@ -4110,6 +4177,16 @@ impl Daemon {
             let refused = self.delivery_refused(id, &pending);
             let (allowed, held) = (refused.is_none(), refused.unwrap_or("state_changed"));
             let standing = self.delivery_standing(id, &pending);
+            if pending.phone_helper && (!allowed || standing.is_none()) {
+                self.control_settle_seen(
+                    id,
+                    pending,
+                    "rejected",
+                    Some("helper or request changed".into()),
+                    None,
+                );
+                continue;
+            }
             if allowed && Instant::now() < pending.deadline {
                 let bound = self
                     .codex_input_seat(id)
@@ -4121,6 +4198,7 @@ impl Daemon {
                 {
                     let request = *request;
                     pending.by_codex = Some(request);
+                    self.control.dirty = true;
                     pending.started = true;
                     self.control.dialog_deliveries.insert(id, pending);
                     if !self.dispatch_codex(
@@ -4157,6 +4235,7 @@ impl Daemon {
             if let Some(answers) = mod_answers {
                 let tool_use_id = pending.request.clone();
                 pending.started = true;
+                self.control.dirty = true;
                 let frame = self.mod_enqueue(id, ModCommand::Answer { tool_use_id, answers });
                 pending.by_mod = Some(frame);
                 self.feed.board(
@@ -4255,6 +4334,12 @@ impl Daemon {
             // Marked before the key, whatever becomes of it: a send that fails
             // may have gone in.
             if let Ok(step) = &step {
+                if step.starts()
+                    && !pending.started
+                    && matches!(pending.by, Deliverer::Crown { .. })
+                {
+                    self.control.dirty = true;
+                }
                 pending.started |= step.starts();
                 if let DialogStep::Paste { question, .. } = step {
                     pending.walk.typed.push(*question);
@@ -4432,6 +4517,7 @@ impl Daemon {
         if let Some(pending) = self.control.dialog_deliveries.get_mut(&id) {
             // Codex took nothing: the keys begin where the answer did.
             pending.by_codex = None;
+            self.control.dirty = true;
             pending.started = false;
             pending.next = Instant::now() + Duration::from_millis(250);
         }
@@ -4449,25 +4535,8 @@ impl Daemon {
         {
             return false;
         }
-        match pending.by {
-            Deliverer::Phone { grant, device, .. } => {
-                let approval = matches!(pending.answer, DeliveryAnswer::Approval { .. });
-                let action =
-                    if approval { Action::ApproveExisting } else { Action::PromptExisting };
-                // Never while the seat holds Remote Control (T-1669), nor
-                // before the relay's answer admits the browser (T-1672).
-                self.control_live()
-                    && self.control_admits(grant, device)
-                    && !authorize(&pending.by.principal(), &action, &Resource::Session { id })
-                        .denied()
-                    && self.control_target(&pending.ticket.to_string(), &id.to_string()) == Some(id)
-                    && if approval { self.approval_waiting(id) } else { self.dialog_waiting(id) }
-            }
-            Deliverer::Crown { crown, session, .. } => {
-                self.crown_answer_allowed(crown, session, pending.ticket, id)
-            }
-            Deliverer::Board | Deliverer::BoardReview { .. } => self.dialog_waiting(id),
-        }
+        (!matches!(pending.by, Deliverer::Phone { .. }) || self.control_live())
+            && self.delivery_refused(id, pending).is_none()
     }
 
     /// The crown's answer is the turn's from here (T-569): its end wakes the
@@ -4481,24 +4550,29 @@ impl Daemon {
         self.mark_turn(seat, TurnAsk::Crown(*crown));
     }
 
-    pub(super) fn control_codex_answer_result(&mut self, id: uuid::Uuid, answered: bool) {
+    pub(super) fn control_codex_answer_result(
+        &mut self,
+        id: uuid::Uuid,
+        outcome: crate::agents::codex::dispatch::Outcome,
+    ) {
+        use crate::agents::codex::dispatch::Outcome;
         let Some(mut pending) = self.control.dialog_deliveries.remove(&id) else { return };
         if pending.by_codex.is_none() {
             self.control.dialog_deliveries.insert(id, pending);
             return;
         }
-        if answered {
-            pending.steps = 1;
-            self.crown_takes_turn(id, &mut pending);
-        }
-        let reason = (!answered).then(|| "Codex did not confirm this answer".into());
-        self.control_settle_seen(
-            id,
-            pending,
-            if answered { "answered" } else { "unknown" },
-            reason,
-            None,
-        );
+        let (status, reason) = match outcome {
+            Outcome::Answered => {
+                pending.steps = 1;
+                self.crown_takes_turn(id, &mut pending);
+                ("answered", None)
+            }
+            Outcome::Refused if pending.phone_helper => {
+                ("rejected", Some("Codex refused this answer".into()))
+            }
+            _ => ("unknown", Some("Codex did not confirm this answer".into())),
+        };
+        self.control_settle_seen(id, pending, status, reason, None);
     }
 
     fn is_plan_accept_delivery(&self, session: uuid::Uuid, d: &DialogDelivery) -> bool {
@@ -4552,6 +4626,35 @@ impl Daemon {
         Ok(true)
     }
 
+    fn phone_answer_stands(
+        &self,
+        id: uuid::Uuid,
+        pending: &DialogDelivery,
+        by: &Principal,
+    ) -> bool {
+        let Some(s) = self.board.session(id) else { return false };
+        if !pending.phone_helper {
+            return s.role.is_none();
+        }
+        if s.role.is_none()
+            || self.helper_answer_block(by, s).is_some()
+            || pending.shown.is_none()
+            || !self.phone_walk_owns_claim(id)
+        {
+            return false;
+        }
+        match pending.answer {
+            DeliveryAnswer::Approval { .. } => {
+                let Deliverer::Phone { grant, .. } = pending.by else { return false };
+                self.control
+                    .permissions
+                    .get(&id)
+                    .is_some_and(|p| p.grants.contains(&grant) && Instant::now() < p.deadline)
+            }
+            _ => self.control_dialog_of(s).is_some(),
+        }
+    }
+
     /// Why whoever sent `pending` may not answer `id` now, `None` when they
     /// may: a phone's grant and the crown's reach, read again before each act.
     fn delivery_refused(&self, id: uuid::Uuid, pending: &DialogDelivery) -> Option<&'static str> {
@@ -4570,7 +4673,8 @@ impl Daemon {
                 };
                 self.control_admits(*grant, *device)
                     && !authorize(&by, &action, &Resource::Session { id }).denied()
-                    && self.control_target(&pending.ticket.to_string(), &id.to_string()) == Some(id)
+                    && self.control_seat_pane(pending.ticket, id)
+                    && self.phone_answer_stands(id, pending, &by)
                     && waiting
             }
             Deliverer::Crown { crown, session, .. } => match &pending.answer {
@@ -4751,7 +4855,8 @@ impl Daemon {
                         && s.agy_plan_request.as_deref() == Some(dialog.request.as_str())
                 });
             let checkout_held = reason.as_deref() == Some(CHECKOUT_HELD) && pending.steps == 0;
-            if waiting && (question || reviewing || checkout_held || drawn) {
+            if waiting && (question || reviewing || checkout_held || drawn || status == "rejected")
+            {
                 standing = true;
             } else if !question {
                 self.control.dialogs.remove(&id);
@@ -4786,7 +4891,7 @@ impl Daemon {
                     | DeliveryAnswer::AcceptArtifactWithText { .. } => "mesophon_dialog_answer",
                     DeliveryAnswer::Approval { .. } => {
                         // The one it answered: the next may be up already.
-                        if status != "unknown" && approved {
+                        if matches!(status, "answered" | "input_sent") && approved {
                             self.control.permissions.remove(&id);
                         }
                         "mesophon_permission_answer"
@@ -5299,7 +5404,7 @@ impl Daemon {
         let Some(rec) = self.board.sessions.iter().find(|s| s.id == id) else { return };
         let phones = self.control.stored.is_some()
             && self.control.online
-            && self.control_target(&rec.ticket.to_string(), &id.to_string()) == Some(id);
+            && self.control_seat_pane(rec.ticket, id);
         let crown = self.crown_hears_permission(id);
         if rec.kind != SessionKind::Claude
             || !(phones || crown)
@@ -5346,6 +5451,9 @@ impl Daemon {
         if let Some(old) = self.control.permissions.remove(&id) {
             if renews && takes_over(&old, tool, input) {
                 let road = PermissionRoad::Hook { stream, renews, closed: None };
+                // A renewal keeps the helper's original audience. Pairing
+                // another browser mid-request cannot add it to that offer.
+                let grants = if rec.role.is_some() { old.grants } else { grants };
                 let wait = PermissionWait { road, grants, crown, ..old };
                 self.control.permissions.insert(id, wait);
                 return;
@@ -5413,11 +5521,10 @@ impl Daemon {
             .filter(|(id, p)| {
                 p.lapsed(now, granted)
                     || !(p.crown && self.crown_hears_permission(**id)
-                        || self.board.sessions.iter().any(|s| {
-                            s.id == **id
-                                && self.control_target(&s.ticket.to_string(), &s.id.to_string())
-                                    == Some(**id)
-                        }))
+                        || self
+                            .board
+                            .session(**id)
+                            .is_some_and(|s| self.control_seat_pane(s.ticket, **id)))
             })
             .map(|(id, _)| *id)
             .collect();
@@ -5501,8 +5608,9 @@ impl Daemon {
         decision: api::PermissionDecision,
         shown: Option<&str>,
     ) -> Reply {
-        let Some(id) = self.control_target(ticket, session) else {
-            return Reply::Rejected { message: "session changed".into() };
+        let id = match self.answer_target(by, ticket, session, HelperOp::Permission, shown) {
+            Ok(id) => id,
+            Err(reply) => return reply,
         };
         if authorize(by, &Action::ApproveExisting, &Resource::Session { id }).denied() {
             return Reply::Revoked;
@@ -5524,6 +5632,14 @@ impl Daemon {
                 message: "permission expired or was already answered; check the pane".into(),
             };
         }
+        // The hook is a decision too. Check the claim only after the card
+        // and its original grant match, before consuming either kind of wait.
+        if let Err(message) = self.person_may_claim(id) {
+            return Reply::Rejected { message: message.into() };
+        }
+        if self.control_input_in_flight(id) {
+            return Reply::Rejected { message: "input is already pending".into() };
+        }
         if self.control.permissions.get(&id).is_some_and(PermissionWait::walked) {
             // A Codex (T-846) or agy (T-1235) approval: the answer walks the
             // pane's dialog, as a question's does, and the receipt waits for
@@ -5532,27 +5648,22 @@ impl Daemon {
             let (Ok(ticket), Some(grant)) = (ulid::Ulid::from_string(ticket), grant) else {
                 return Reply::Rejected { message: "invalid ticket".into() };
             };
-            if let Err(message) = self.person_may_claim(id) {
-                return Reply::Rejected { message: message.into() };
-            }
-            if self.control_input_in_flight(id) {
-                return Reply::Rejected { message: "input is already pending".into() };
-            }
             let Some(device) = self.control.peers.get(peer).map(|p| p.device) else {
                 return Reply::Rejected { message: "session changed".into() };
             };
             self.person_takes_claim(id);
-            let mut pending = DialogDelivery::new(
+            let pending = DialogDelivery::new(
                 Deliverer::Phone { grant, device, command },
                 ticket,
                 request.into(),
                 DeliveryAnswer::Approval { allow: decision == api::PermissionDecision::Allow },
                 ONE_WALK,
             );
-            pending.shown = self.permission_shown(id);
-            self.control.dialog_deliveries.insert(id, pending);
+            self.queue_dialog_answer(id, pending);
             return Reply::delivery("awaiting_delivery");
         }
+        // The writer takes the claim and writes the decision in this turn.
+        self.person_takes_claim(id);
         let Some(mut pending) = self.control.permissions.remove(&id) else {
             return Reply::Rejected { message: "permission is no longer pending".into() };
         };
@@ -5671,7 +5782,7 @@ impl Daemon {
                 if authorize(&by, &Action::Mutate, &Resource::Session { id }).denied()
                     || self.control.stored.is_none()
                     || !self.control.online
-                    || self.control_target(&ticket.to_string(), &id.to_string()) != Some(id)
+                    || !self.control_seat_pane(ticket, id)
                 {
                     return;
                 }
@@ -6062,7 +6173,7 @@ impl Daemon {
         if authorize(&by, &Action::Mutate, &Resource::Session { id }).denied()
             || self.control.stored.is_none()
             || !self.control.online
-            || self.control_target(&ticket.to_string(), &id.to_string()) != Some(id)
+            || !self.control_seat_pane(ticket, id)
         {
             return;
         }
@@ -7819,13 +7930,13 @@ impl Daemon {
             false,
             None,
             false,
-            false,
+            HelperView::Hidden,
         )
     }
 
     #[cfg(test)]
     pub(super) fn control_board_for(&self, by: &Principal) -> (Reply, Option<usize>) {
-        self.control_browser_board(by, true, false, false, false, false)
+        self.control_browser_board(by, true, false, false, false, HelperView::Hidden)
     }
 
     fn control_browser_board(
@@ -7835,7 +7946,7 @@ impl Daemon {
         hand_answers_v2: bool,
         proposal_decisions_v1: bool,
         answer_shown: bool,
-        helper_agents: bool,
+        helpers: HelperView,
     ) -> (Reply, Option<usize>) {
         let paired_or_local = matches!(by, Principal::Paired { .. } | Principal::Local);
         let seat = match by {
@@ -7858,7 +7969,7 @@ impl Daemon {
             proposal_decisions_v1,
             legacy,
             answer_shown,
-            helper_agents,
+            helpers,
         )
     }
 
@@ -7877,7 +7988,7 @@ impl Daemon {
             false,
             None,
             false,
-            true,
+            HelperView::Read,
         )
     }
 
@@ -7893,7 +8004,7 @@ impl Daemon {
         proposal_decisions_v1: bool,
         legacy: Option<&Grant>,
         answer_shown: bool,
-        helper_agents: bool,
+        helpers: HelperView,
     ) -> (Reply, Option<usize>) {
         let stamps = self.subtask_stamps(!matches!(seat, SeatView::None));
         let columns = self.board.sorted_columns();
@@ -7941,7 +8052,7 @@ impl Daemon {
                         hand_answers_v2,
                         proposal_decisions_v1,
                         live,
-                        helper_agents,
+                        helpers != HelperView::Hidden,
                     );
                     if let Some(stamp) = stamps.get(&t.id) {
                         row.noted.push_str(&format!("-{stamp:016x}"));
@@ -7994,13 +8105,8 @@ impl Daemon {
                             agent.promptable = false;
                         }
                     }
-                    if live && answer_shown {
-                        card_agents(&mut row).for_each(|agent| self.put_shown(agent));
-                    }
                     if live {
-                        for h in &mut row.helpers {
-                            h.detail_stamp = helper_detail_stamp(h);
-                        }
+                        self.project_answers(&mut row, by, answer_shown, helpers);
                     }
                     row
                 })
@@ -8299,7 +8405,7 @@ impl Daemon {
         proposal_decisions_v1: bool,
         legacy: Option<&Grant>,
         answer_shown: bool,
-        helper_agents: bool,
+        helpers: HelperView,
     ) -> (Reply, Option<usize>) {
         let rejected = |message: &str| (Reply::Rejected { message: message.into() }, None);
         let Some(t) = self.control_ticket(ticket).and_then(|id| self.board.ticket(id)) else {
@@ -8316,7 +8422,7 @@ impl Daemon {
             hand_answers_v2,
             proposal_decisions_v1,
             true,
-            helper_agents || session.is_some(),
+            helpers != HelperView::Hidden || session.is_some(),
         );
         let paired = matches!(by, Principal::Paired { .. });
         if let Some(stamp) = self.subtask_stamps(paired).get(&t.id) {
@@ -8328,12 +8434,7 @@ impl Daemon {
         if let Some(g) = legacy {
             self.mark_legacy_hands(g, t, &mut row);
         }
-        if answer_shown {
-            card_agents(&mut row).for_each(|agent| self.put_shown(agent));
-        }
-        for h in &mut row.helpers {
-            h.detail_stamp = helper_detail_stamp(h);
-        }
+        self.project_answers(&mut row, Some(by), answer_shown, helpers);
         // Of what the browser receives (T-1669, Carbon R4), as the board's.
         row.detail_stamp = ticket_detail_stamp(&row);
         if let Some(target) = session {
@@ -8538,6 +8639,46 @@ impl Daemon {
         None
     }
 
+    // The opt-in belongs to this connection, not to the permission wait.
+    // Older readers keep the read-only plan/question previews from T-2108.
+    fn project_answers(
+        &self,
+        row: &mut api::Ticket,
+        by: Option<&Principal>,
+        shown: bool,
+        helpers: HelperView,
+    ) {
+        if shown {
+            for agent in row.agent.iter_mut().chain(row.stopped.iter_mut()) {
+                self.put_shown(agent);
+            }
+        }
+        for h in &mut row.helpers {
+            let a = &mut h.agent;
+            if helpers == HelperView::Answers {
+                if let Ok(id) = uuid::Uuid::parse_str(&a.session) {
+                    if let Some(Principal::Paired { grant, .. }) = by {
+                        if !BoardId::parse(grant).is_some_and(|g| {
+                            self.control.permissions.get(&id).is_some_and(|p| p.grants.contains(&g))
+                        }) {
+                            a.permission = None;
+                        }
+                    }
+                    self.put_shown(a);
+                    if a.dialog.is_some() || a.permission.is_some() {
+                        h.answer_blocked = self.person_may_claim(id).err().map(str::to_owned);
+                    }
+                }
+            } else {
+                a.permission = None;
+                if a.dialog.is_some() {
+                    a.card_answers = Some(false);
+                }
+            }
+            h.detail_stamp = helper_detail_stamp(h);
+        }
+    }
+
     /// One standing helper on a live `helper_agents_v1` connection (T-2108).
     fn control_helper(
         &self,
@@ -8549,14 +8690,10 @@ impl Daemon {
     ) -> api::HelperAgent {
         let mut agent = self.control_agent(t, s, self.control_words(s));
         agent.tier = Some(Self::helper_tier_name(s, book));
-        // Slice 4 is read-only for helpers: writes open under `helper_writes_v1`
-        // and card answers under `helper_answers_v1`.
         agent.promptable = false;
-        if agent.dialog.is_some() {
-            agent.card_answers = Some(false);
-        }
         let (queued, queue, waiting) = self.control_seat_queue(s.seat_key(), order);
         api::HelperAgent {
+            answer_blocked: None,
             name: mesimon_core::text::scrub_text(s.role.as_deref().unwrap_or_default()),
             crown_started: self.board.crown_owns_session(s),
             blocked: self.helper_blocked(by, t, s),
@@ -8578,6 +8715,7 @@ impl Daemon {
         book: &mesimon_core::tier::Book<'_>,
     ) -> api::HelperAgent {
         api::HelperAgent {
+            answer_blocked: None,
             name: mesimon_core::text::scrub_text(s.role.as_deref().unwrap_or_default()),
             crown_started: self.board.crown_owns_session(s),
             blocked: None,
@@ -9244,6 +9382,15 @@ impl Daemon {
                     Err(Reply::Rejected { message: "session is no longer available".into() })
                 }
             }
+            HelperOp::Dialog | HelperOp::Permission => {
+                if !self.control_seat_pane(tid, id) {
+                    return refuse("session is no longer available");
+                }
+                if let Some(reason) = self.helper_answer_block(by, rec) {
+                    return refuse(&reason);
+                }
+                Ok(Some(id))
+            }
             HelperOp::Preview => refuse("its terminal screen is only on your terminal"),
             HelperOp::Keys => refuse("terminal keys and Stop are only on your terminal"),
             HelperOp::Park => refuse("park or end it at your terminal"),
@@ -9255,14 +9402,50 @@ impl Daemon {
             | HelperOp::TakeBack
             | HelperOp::MailPrompt
             | HelperOp::Wake
-            | HelperOp::Dialog
-            | HelperOp::Permission
-            | HelperOp::Foreground => refuse(
-                "it is prompted and answered at your terminal, and its raised hands are in the \
-                 Inbox",
-            ),
+            | HelperOp::Foreground => refuse("prompt it at your terminal"),
         }
     }
+    /// Only routes converted to session addressing use this. In particular,
+    /// terminal keys, preview and park still require the primary control_target.
+    fn control_seat_pane(&self, ticket: ulid::Ulid, id: uuid::Uuid) -> bool {
+        let Some(s) = self.board.session(id) else { return false };
+        s.ticket == ticket
+            && s.kind.is_agent()
+            && s.state.has_pane()
+            && !s.observe_only()
+            && self.board.pane_of(s.seat_key()).is_some_and(|seat| seat.id == id)
+    }
+
+    fn helper_answer_block(&self, by: &Principal, s: &SessionRecord) -> Option<String> {
+        let Some(t) = self.board.ticket(s.ticket).filter(|t| !t.is_archived()) else {
+            return Some("ticket unavailable".into());
+        };
+        if s.on_trust_dialog() || s.on_agy_sign_in() {
+            return Some("answer at your terminal".into());
+        }
+        self.helper_blocked(Some(by), t, s)
+    }
+
+    fn answer_target(
+        &self,
+        by: &Principal,
+        ticket: &str,
+        session: &str,
+        op: HelperOp,
+        shown: Option<&str>,
+    ) -> Result<uuid::Uuid, Reply> {
+        if let Some(id) = self.helper_target(by, ticket, session, op)? {
+            if shown.is_none() {
+                return Err(Reply::Rejected {
+                    message: "read this helper’s current card before answering".into(),
+                });
+            }
+            return Ok(id);
+        }
+        self.control_target(ticket, session)
+            .ok_or_else(|| Reply::Rejected { message: "session changed".into() })
+    }
+
     fn control_target(&self, ticket: &str, session: &str) -> Option<uuid::Uuid> {
         let ticket = ulid::Ulid::from_string(ticket).ok()?;
         let id = uuid::Uuid::parse_str(session).ok()?;
@@ -9750,19 +9933,31 @@ impl Daemon {
         {
             return Some("access changed");
         }
-        if p.mail && self.mail_blocked(&self.control_delivery_principal(id)?, p.ticket) {
+        let seat = self.board.session(id).filter(|s| s.ticket == p.ticket);
+        if let Some(s) = seat.filter(|s| s.role.is_some()) {
+            let by = self.control_delivery_principal(id)?;
+            if authorize(&by, &Action::PromptExisting, &Resource::Session { id }).denied()
+                || !self
+                    .board
+                    .ticket(p.ticket)
+                    .is_some_and(|t| self.helper_blocked(Some(&by), t, s).is_none())
+            {
+                return Some("board policy changed");
+            }
+        } else if p.mail && self.mail_blocked(&self.control_delivery_principal(id)?, p.ticket) {
             return Some("board policy changed");
         }
         // A Codex seat parked for its tier switch (T-643) has no pane until
         // its runtime stops and the wake follows: the words wait as its
         // `Wake` entry, and so does the phone's receipt.
-        let switching = self.board.sessions.iter().any(|s| s.id == id && s.tier_wake);
+        let switching = seat.is_some_and(|s| s.tier_wake && s.role.is_none());
+        let holder =
+            self.board.seat(self.seat_key_of(id, p.ticket)).filter(|s| s.ticket == p.ticket);
         let stands = !self.board.ticket(p.ticket).is_some_and(|t| t.is_archived())
             && (switching
-                || (self.control_owns_resume(id)
-                    && self.board.live_agent(p.ticket).is_some_and(|s| s.id == id))
-                || self.control_target(&p.ticket.to_string(), &id.to_string()) == Some(id));
-        (!stands).then_some(if self.board.live_agent(p.ticket).is_some_and(|s| s.id != id) {
+                || (self.control_owns_resume(id) && holder.is_some_and(|s| s.id == id))
+                || self.control_seat_pane(p.ticket, id));
+        (!stands).then_some(if holder.is_some_and(|s| s.id != id) {
             "the agent was replaced"
         } else {
             "the agent ended or its ticket is gone"
@@ -11608,10 +11803,12 @@ impl PermissionWait {
     /// it ends with its request or its day.
     fn lapsed(&self, now: Instant, granted: impl Fn(BoardId) -> bool) -> bool {
         let run_gone = match &self.road {
-            PermissionRoad::Hook { stream, closed, .. } => closed.map_or_else(
-                || permission_peer_closed(stream),
-                |at| now >= at + PERMISSION_RENEW_GRACE,
-            ),
+            // note_closed sampled the renewing socket for this tick. A
+            // second read could see EOF in between and skip the grace.
+            PermissionRoad::Hook { renews: true, closed, .. } => {
+                closed.is_some_and(|at| now >= at + PERMISSION_RENEW_GRACE)
+            }
+            PermissionRoad::Hook { stream, renews: false, .. } => permission_peer_closed(stream),
             PermissionRoad::Codex | PermissionRoad::Agy => false,
         };
         now >= self.deadline || run_gone || !(self.crown || self.grants.iter().any(|g| granted(*g)))
@@ -17602,6 +17799,7 @@ Enter to select · ↑/↓ to navigate · Esc to cancel"#;
         assert_eq!(hook_road(&p).1, None, "open while its run lives");
         drop(hook);
         await_peer_closed(hook_road(&p).0);
+        assert!(!p.lapsed(now, |g| g == phone), "closed between the sample and expiry");
         p.note_closed(now);
         assert_eq!(hook_road(&p).1, Some(now));
         assert!(!p.lapsed(now, |g| g == phone), "within the grace");
@@ -18883,9 +19081,16 @@ mod board_fit_tests {
         let agent = t.agent.as_ref().unwrap();
         assert!(agent.hand.is_none());
         assert_eq!(agent.hands.iter().map(|h| h.id.as_str()).collect::<Vec<_>>(), ["open"]);
-        let (Reply::TicketDetail { ticket }, _) =
-            d.control_ticket_detail(&Principal::Local, &t.id, None, false, false, None, false, false)
-        else {
+        let (Reply::TicketDetail { ticket }, _) = d.control_ticket_detail(
+            &Principal::Local,
+            &t.id,
+            None,
+            false,
+            false,
+            None,
+            false,
+            HelperView::Hidden,
+        ) else {
             panic!("the open ticket's details")
         };
         assert!(t.detail_stamp.is_some());
@@ -19010,8 +19215,16 @@ mod board_fit_tests {
             ),
         );
         offer_permission(&mut d, serde_json::json!({"command": "a".repeat(BOARD_MAX_BYTES)}));
-        let (reply, bytes) =
-            d.control_ticket_detail(&Principal::Local, &id.to_string(), None, false, false, None, false, false);
+        let (reply, bytes) = d.control_ticket_detail(
+            &Principal::Local,
+            &id.to_string(),
+            None,
+            false,
+            false,
+            None,
+            false,
+            HelperView::Hidden,
+        );
         assert_eq!(bytes, measure(&reply));
         assert!(bytes.unwrap() <= BOARD_MAX_BYTES);
         let Reply::TicketDetail { ticket } = reply else { panic!("detail should fit") };
@@ -19104,9 +19317,16 @@ mod board_fit_tests {
         }
         assert!(cut > 0);
         let dropped = tickets.iter().find(|t| t.agent.as_ref().unwrap().dialog_omitted).unwrap();
-        let (Reply::TicketDetail { ticket }, bytes) =
-            d.control_ticket_detail(&Principal::Local, &dropped.id, None, false, false, None, false, false)
-        else {
+        let (Reply::TicketDetail { ticket }, bytes) = d.control_ticket_detail(
+            &Principal::Local,
+            &dropped.id,
+            None,
+            false,
+            false,
+            None,
+            false,
+            HelperView::Hidden,
+        ) else {
             panic!("the open ticket's details");
         };
         assert!(bytes.unwrap() <= BOARD_MAX_BYTES);
@@ -19151,7 +19371,7 @@ mod board_fit_tests {
             false,
             None,
             false,
-            false,
+            HelperView::Hidden,
         ) else {
             panic!("the open ticket's details");
         };
@@ -19270,9 +19490,16 @@ mod board_fit_tests {
         let finished = &kept[24];
         assert!(finished.detail_omitted);
         assert!(finished.workspace.as_ref().unwrap().branch.is_empty());
-        let (Reply::TicketDetail { ticket }, _) =
-            d.control_ticket_detail(&Principal::Local, &finished.id, None, false, false, None, false, false)
-        else {
+        let (Reply::TicketDetail { ticket }, _) = d.control_ticket_detail(
+            &Principal::Local,
+            &finished.id,
+            None,
+            false,
+            false,
+            None,
+            false,
+            HelperView::Hidden,
+        ) else {
             panic!("the open ticket's details")
         };
         assert_eq!(ticket.detail_stamp, finished.detail_stamp);
@@ -22402,7 +22629,7 @@ mod t1527_remote_awake_tests {
                 channel,
                 hand_decision_v1: Some(true),
                 answer_shown_v1: false,
-                helper_agents_v1: false,
+                helpers: HelperView::Hidden,
                 push_visible: false,
                 foreground: None,
                 foreground_seen: None,
@@ -22520,7 +22747,7 @@ mod t1527_remote_awake_tests {
                 channel: ch2,
                 hand_decision_v1: Some(true),
                 answer_shown_v1: false,
-                helper_agents_v1: false,
+                helpers: HelperView::Hidden,
                 push_visible: false,
                 foreground: None,
                 foreground_seen: None,
@@ -22765,7 +22992,7 @@ mod seat_control_tests {
                 channel,
                 hand_decision_v1: Some(true),
                 answer_shown_v1: false,
-                helper_agents_v1: false,
+                helpers: HelperView::Hidden,
                 push_visible: false,
                 foreground: None,
                 foreground_seen: None,
@@ -26220,9 +26447,16 @@ exit 1
             Reply::Rejected { .. }
         ));
         assert!(b.d.board.ticket(ticket).unwrap().open_hands[0].responses.is_empty());
-        let (Reply::TicketDetail { ticket: detail }, _) =
-            b.d.control_ticket_detail(&paired, &ticket.to_string(), None, false, false, None, false, false)
-        else {
+        let (Reply::TicketDetail { ticket: detail }, _) = b.d.control_ticket_detail(
+            &paired,
+            &ticket.to_string(),
+            None,
+            false,
+            false,
+            None,
+            false,
+            HelperView::Hidden,
+        ) else {
             panic!("detail")
         };
         assert!(detail.agent.is_none() && detail.queued.is_none() && detail.workspace.is_none());

@@ -158,6 +158,12 @@ impl Daemon {
         self.answer_claims(id).any(|c| c.side == Side::Person)
     }
 
+    /// The writer holds the phone walk, either in dialog_deliveries (Codex
+    /// or a mod) or removed for its next key. No other claim may coexist.
+    pub(super) fn phone_walk_owns_claim(&self, id: uuid::Uuid) -> bool {
+        self.answer_claims(id).all(|c| c.road == Road::Walk && c.side == Side::Person)
+    }
+
     /// Whether a person may answer `id`'s dialog now. It ends nothing: an
     /// answer refused afterwards must leave the crown's where it was
     /// (`person_takes_claim`).

@@ -98,7 +98,7 @@ impl Daemon {
         if owned {
             self.control_cancel(id);
         }
-        self.control_codex_answer_result(id, false);
+        self.control_codex_answer_result(id, Outcome::Unknown);
         true
     }
 
@@ -525,9 +525,9 @@ impl Daemon {
                 }
                 self.feed.board("daemon", "command_sent", Some(ticket));
             }
-            Outcome::Answered => self.control_codex_answer_result(id, true),
+            Outcome::Answered => self.control_codex_answer_result(id, outcome),
             Outcome::Deferred if card_answer => {
-                self.control_codex_answer_result(id, false);
+                self.control_codex_answer_result(id, outcome);
             }
             Outcome::Deferred
                 if self.owed.get(&id).is_some_and(|o| o.parked.is_some() || o.sent.is_some()) =>
@@ -568,7 +568,7 @@ impl Daemon {
             }
             _ => {
                 if card_answer {
-                    self.control_codex_answer_result(id, false);
+                    self.control_codex_answer_result(id, outcome);
                     return true;
                 }
                 rec.pending_prefill = false;

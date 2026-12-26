@@ -184,6 +184,8 @@ export class Connection {
     }
     const helpers = this.features?.includes("helper_agents_v1");
     if (helpers && body.op === "snapshot") body = { ...body, helper_agents_v1: true };
+    if (helpers && shown && this.features?.includes("helper_answers_v1") && body.op === "snapshot")
+      body = { ...body, helper_answers_v1: true };
     if (!helpers && body.op === "ticket_detail" && "session" in body) {
       const { session: _session, ...legacy } = body;
       body = legacy;

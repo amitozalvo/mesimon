@@ -267,6 +267,9 @@ pub enum Request {
         /// Whether this page reads `Ticket.helpers` and scoped `TicketDetail` (T-2108).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         helper_agents_v1: bool,
+        /// Whether this page takes helper answer cards bound to `shown` (T-2110).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        helper_answers_v1: bool,
     },
     /// Read the details of an open ticket whose board card was compacted.
     TicketDetail {
@@ -1030,6 +1033,7 @@ impl Request {
         proposal_decisions_v1: false,
         answer_shown_v1: false,
         helper_agents_v1: false,
+        helper_answers_v1: false,
     };
 }
 
@@ -1694,6 +1698,9 @@ pub struct HelperAgent {
     pub crown_started: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked: Option<String>,
+    /// An answer already in progress. Independent of prompt eligibility.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer_blocked: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queued: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

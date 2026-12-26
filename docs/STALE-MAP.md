@@ -72635,3 +72635,26 @@ detail or no".** A folded `why` is read by `tab`, the page's full screen, as its
 - **Refuted: a written answer counts as something to do.** A decided proposal carries one too,
   so the hand in the report would still open.
 - A detail this computer cannot show is as before: a closed hand goes to the reader.
+
+## Answer a helper from Remote Control (T-2110, T-2104 slice 6, 2026-12-27)
+
+A page opts into `helper_answers_v1` on its connection to the ticket's
+holder. The helper's question, plan or permission takes the session and
+`shown` from that card. The writer checks the seat, grant, viewer status,
+execution policy and T-2106 claim at admission and again before delivery.
+A crown-started helper waits quietly in the Inbox. Its answer controls
+close when the crown starts answering. The primary's legacy replies still
+work. Terminal keys, park, tier, preview, trust and sign-in stay closed
+to helpers.
+
+**Refuted.** Checking only the primary pane dropped a person's helper
+permission on the next tick and again just before Approve. Offer the wait
+to the paired grants even with the phone closed. A Claude renewal keeps
+its audience and card. Sampling the renewing socket twice could see EOF
+between reads and skip its grace. One sample decides that tick.
+
+Two Codex seats can both ask at request 9. Keeping the receipt on the
+session still let a ticket-wide chat line show one helper's approval in
+the other's conversation. The line now follows the answering session
+through placement and display. The phone test switches helpers after
+Approve and also opens a fresh page from the notification link.
