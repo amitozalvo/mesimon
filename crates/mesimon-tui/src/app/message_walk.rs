@@ -98,7 +98,7 @@ impl App {
         let blank =
             |row: &ratatui::text::Line| row.spans.iter().all(|s| s.content.trim().is_empty());
         let words =
-            c.rows[start..end].iter().rposition(|row| !blank(row)).map_or(0, |last| last + 1);
+            c.rows.lines(start..end).rposition(|row| !blank(row)).map_or(0, |last| last + 1);
         let from = self.spliced_row(key, start);
         Some(from..from + words)
     }

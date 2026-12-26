@@ -72112,3 +72112,51 @@ covered this. Without the fix that check fails at any CPU speed.
 them, and the click arrived and was cancelled by the guard. (2) *A longer wait in the test*: the
 person has no such wait. (3) *Letting the press through*: the second tap of a double tap on Jump to
 latest would go Back.
+
+## A crown's ticket page costs what a key changes (T-2092, 2026-12-26)
+
+Typing and stepping on a crown's ticket page lagged. A crown's conversation is the longest on a
+board: the largest measured has 10,600 messages and 45,900 rows, beside 160 to 256 closed hands and
+5,000 to 7,000 recorded acts.
+
+**What cost it.** Two things, each paid whole for a change to one message.
+- `place_acts` scanned every message for every act and inserted into the middle of the list. It ran
+  when an act landed, and also whenever the crown's own words did.
+- `conversation_body` made every message's head, checks and row copies again on a rail or link step,
+  and an open hand copied the whole document on every key typed in its note.
+
+**What changed.**
+- `place_acts` indexes the messages once by their words and times (`Among`) and joins the acts in
+  one pass. A prompt's keys are kept per row (`row_keys`).
+- A document is runs of shared rows (`doc_rows::Rows`). The window clones the rows it shows; an open
+  hand and the thinking block are runs laid among the others, not a copy of them.
+- `Composed.pieces` keeps each message as the document has it. A step takes them unasked while
+  nothing about the messages moved (`epoch`), and otherwise keeps those whose rows, links and head
+  are the same (`PieceOf`). Hands and the picked link's message are always made again.
+
+| Median ms a key, debug build | before | after |
+|---|---|---|
+| rail step | 55 | 11.5 |
+| link step | 53 | 12.7 |
+| composer, an act landing before each key | 199–207 | 38 |
+| composer, the crown's words landing | 192 | 32 |
+| hand note, idle / crown thinking | 20 / 29 | 4.9 / 5.3 |
+| composer, idle / crown thinking | 2.8 / 2.7 | 2.7 / 3.4 |
+| the real 45,900 rows: rail step | 66 | 10.6 |
+| the real 45,900 rows: an act landing | 769 | 36 |
+
+The made-up conversation had 7,500 messages before and 8,809 after: the first runs started before
+its earliest pages had landed, so its gains are understated.
+`cargo test -p mesimon-tui --lib time_a_crown_page -- --ignored --nocapture` prints the table.
+
+**Proof.** The old scan is kept in the tests as the oracle for 20,000 made-up conversations. A page
+that keeps its messages is compared, cells and whole document, with one laid out from nothing after
+each step, link, act, reply, tool call and key in a hand. A count of the messages made again holds
+the cost without a clock. No golden moved.
+
+**Refuted.** (1) *The hand list rebuilt and hashed on each key*: 0.3 ms with 256 closed hands.
+(2) *Reading the acts file*: already off the UI thread. (3) *Sharing the rows alone*: a step's time
+was mostly heads made again and layouts checked, not copies.
+
+**Left.** A landing still composes the list and checks every message, about 35 ms, once per landing.
+The first frame of the real conversation is 1.4 s, as it was.

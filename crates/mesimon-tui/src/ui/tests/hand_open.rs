@@ -1280,6 +1280,14 @@ fn no_frame_of_the_unfold_lets_a_key_reach_the_ticket() {
     }
 }
 
+/// The words of each document the open hand was spliced into.
+fn spliced_docs(p: &Page) -> Vec<Vec<String>> {
+    let words =
+        |l: &ratatui::text::Line<'static>| l.spans.iter().map(|s| s.content.as_ref()).collect();
+    let docs = p.app.answers.spliced_doc.borrow();
+    docs.values().map(|d| d.lines(0..d.len()).map(words).collect()).collect()
+}
+
 /// Carbon, round 3: an answered hand opened to read whose own answer is too
 /// tall to dock draws it once.
 #[test]
@@ -1306,16 +1314,16 @@ fn a_tall_answer_on_a_hand_opened_to_read_is_drawn_once() {
             p.app.answers.spliced_doc.borrow_mut().clear();
             let lines = settle(&p, ms);
             if ms == 600 {
-                let docs = p.app.answers.spliced_doc.borrow();
+                let docs = spliced_docs(&p);
                 assert!(
-                    docs.values().any(|d| holds(d, "Reply line 14")),
+                    docs.iter().any(|d| holds(d, "Reply line 14")),
                     "{size:?}: open, its words spliced"
                 );
             }
             // The document the open hand was spliced into, past what the
             // window shows: its answer once at most, its label above its
             // words, never the page's own copy of them under the hand.
-            for doc in p.app.answers.spliced_doc.borrow().values() {
+            for doc in spliced_docs(&p) {
                 let all = doc.join("\n");
                 let last = doc.iter().filter(|l| l.contains("Reply line 14")).count();
                 assert!(last <= 1, "{size:?} {ms}: its words twice\n{all}");

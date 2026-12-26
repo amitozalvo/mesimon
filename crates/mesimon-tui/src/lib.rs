@@ -26,6 +26,7 @@ mod chime;
 pub mod client;
 mod detach_guide;
 mod detect;
+mod doc_rows;
 mod external;
 mod frame_clock;
 mod glide;

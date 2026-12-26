@@ -20,6 +20,7 @@
 //! wants is booked on the frame clock (`frame_clock::after_ms`), and a frame
 //! that changes nothing writes nothing (`quiet.rs`).
 
+use crate::doc_rows::Rows;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -99,11 +100,11 @@ struct Seen {
 /// The conversation's rows with the block under them, built once per
 /// conversation, words and width.
 struct BlockDoc {
-    base: Rc<Vec<Line<'static>>>,
+    base: Rc<Rows>,
     text: String,
     width: usize,
     held: bool,
-    rows: Rc<Vec<Line<'static>>>,
+    rows: Rc<Rows>,
 }
 
 /// Words crossing over in one row of the foot.
@@ -283,20 +284,19 @@ impl Arrive {
     /// conversation, the words or the width changed.
     pub(crate) fn block_doc(
         &mut self,
-        base: &Rc<Vec<Line<'static>>>,
+        base: &Rc<Rows>,
         text: &str,
         width: usize,
         held: bool,
         rows: impl FnOnce() -> Vec<Line<'static>>,
-    ) -> Rc<Vec<Line<'static>>> {
+    ) -> Rc<Rows> {
         if let Some(b) = self.block.as_ref().filter(|b| {
             Rc::ptr_eq(&b.base, base) && b.text == text && b.width == width && b.held == held
         }) {
             return Rc::clone(&b.rows);
         }
-        let mut all = Vec::with_capacity(base.len() + 3);
-        all.extend(base.iter().cloned());
-        all.extend(rows());
+        let mut all = Rows::clone(base);
+        all.push(Rc::new(rows()));
         let rows = Rc::new(all);
         self.block = Some(BlockDoc {
             base: Rc::clone(base),

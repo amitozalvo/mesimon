@@ -244,6 +244,14 @@ pub(crate) struct Spliced {
     pub inserted: usize,
 }
 
+impl Spliced {
+    /// The rows of the document laid out that the open hand's run stands
+    /// in the place of, its head included.
+    pub(crate) fn cut(&self) -> std::ops::Range<usize> {
+        self.head..self.at + self.removed
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Answers {
     /// The hand open on the page.
@@ -267,10 +275,10 @@ pub(crate) struct Answers {
     /// key (T-1884).
     pub framed: std::cell::RefCell<Option<(String, u64)>>,
     pub shown: std::cell::Cell<bool>,
-    /// The words of each document the open hand was spliced into, by its
-    /// key, for tests to read whole, past the window.
+    /// Each document the open hand was spliced into, by its key, for tests
+    /// to read whole, past the window.
     #[cfg(test)]
-    pub spliced_doc: std::cell::RefCell<std::collections::HashMap<u64, Vec<String>>>,
+    pub spliced_doc: std::cell::RefCell<std::collections::HashMap<u64, crate::doc_rows::Rows>>,
     /// The words of each row of the person's own answer under the lit
     /// hand's bar this frame (T-1660): the page's recede keeps the rows the
     /// page drew of them with the hand.

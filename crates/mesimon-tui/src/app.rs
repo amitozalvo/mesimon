@@ -58,6 +58,7 @@ use ratatui::crossterm::event::{
 };
 
 use crate::client::Transport;
+use crate::doc_rows::DocRows;
 
 /// The ticket page's two hand keys (phase 1), page-local picks outside the
 /// ticket scope's table: the footer spells them, `App::on_scoped_key`
@@ -2069,7 +2070,7 @@ pub(crate) struct Composed {
     pub width: usize,
     pub flavor: crate::theme::Flavor,
     pub selected: Option<LinkAt>,
-    pub rows: std::rc::Rc<Vec<ratatui::text::Line<'static>>>,
+    pub rows: std::rc::Rc<crate::doc_rows::Rows>,
     pub doc: PageDoc,
     /// Each hand's rows among `rows`, by the hand's id (phase 1): from its
     /// head, where the page reads a hand, open or lowered, to the foot of
@@ -2078,6 +2079,13 @@ pub(crate) struct Composed {
     /// Each message's first row among `rows`, by its key (T-1633): where a
     /// reader's place is kept across growth and a resize (`return_to`).
     pub starts: std::rc::Rc<Vec<((u64, usize), usize)>>,
+    /// Each message as `rows` has it, in step with `starts` (T-2092); none
+    /// where a hand stands in for the conversation.
+    pub pieces: std::rc::Rc<Vec<std::rc::Rc<Piece>>>,
+    /// What every piece that is kept (`Piece::of`) was last found right
+    /// for, `None` once the messages' links may have moved: the next layout
+    /// for the same takes them unasked.
+    pub epoch: Option<u64>,
     /// The lit hand's answer rows under its bar (`Answers::tail`, T-1660).
     pub lit_tail: std::rc::Rc<Vec<String>>,
     /// The hand whose rows these are while its conversation is read
@@ -2089,6 +2097,41 @@ pub(crate) struct Composed {
     pub loose: Vec<usize>,
     /// How many of `loose`, from its first, are still to lay out.
     pub loose_left: usize,
+}
+
+/// One message as the page's document has it (T-2092): its head, its words
+/// and the blank under them, its links by row, and the tables its ticket
+/// marks read.
+pub(crate) struct Piece {
+    pub rows: std::rc::Rc<Vec<ratatui::text::Line<'static>>>,
+    pub links: Vec<PageLink>,
+    pub head_keys: Option<std::rc::Rc<Vec<crate::rich::MarkedLink>>>,
+    pub keys: std::rc::Rc<Vec<crate::rich::MarkedLink>>,
+    /// What it was made of, where that is all it depends on. A raised hand,
+    /// the message of a picked link and one laid out at another width are
+    /// made again each time.
+    pub of: Option<PieceOf>,
+}
+
+/// What a kept `Piece` was made of: the message's rows and links as
+/// `PageMessage` holds them, and what its head says besides.
+#[derive(PartialEq)]
+pub(crate) struct PieceOf {
+    pub body: Same<Vec<ratatui::text::Line<'static>>>,
+    pub links: Same<TranscriptLinks>,
+    pub ms: Option<u64>,
+    pub steps: usize,
+    pub tools: Vec<String>,
+    pub minute: u64,
+}
+
+/// Equal when it is the very same one.
+pub(crate) struct Same<T>(pub std::rc::Rc<T>);
+
+impl<T> PartialEq for Same<T> {
+    fn eq(&self, other: &Self) -> bool {
+        std::rc::Rc::ptr_eq(&self.0, &other.0)
+    }
 }
 
 /// What a conversation's first read came to on the page (T-1837).
@@ -2152,9 +2195,9 @@ impl Composed {
         if into == 0 {
             return Some(start);
         }
-        let mut before: usize = previous.rows[row + 1 - into..row].iter().map(chars).sum();
+        let mut before: usize = previous.rows.lines(row + 1 - into..row).map(chars).sum();
         let end = self.row((message, usize::MAX))?;
-        for (i, line) in self.rows[start + 1..=end].iter().enumerate() {
+        for (i, line) in self.rows.lines(start + 1..end + 1).enumerate() {
             let n = chars(line);
             if before < n {
                 return Some(start + 1 + i);
@@ -12388,6 +12431,7 @@ impl App {
     fn links_relaid(&self) {
         for c in self.page_composed.borrow_mut().values_mut() {
             c.stamp = 0;
+            c.epoch = None;
         }
         if let Mode::Editor(ed) = &self.mode {
             if let Some(r) = ed.reader.as_ref() {

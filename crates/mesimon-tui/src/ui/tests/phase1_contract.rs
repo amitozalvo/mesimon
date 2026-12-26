@@ -302,6 +302,8 @@ mod hand_detail;
 #[path = "hand_open.rs"]
 mod hand_open;
 
+#[path = "crown_page_speed.rs"]
+mod crown_page_speed;
 #[path = "full_page.rs"]
 mod full_page;
 #[path = "full_page_speed.rs"]

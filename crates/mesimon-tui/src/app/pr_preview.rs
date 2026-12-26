@@ -399,6 +399,12 @@ impl App {
         changed
     }
 
+    /// The message of `session` whose link waits to be picked again.
+    pub(crate) fn page_pr_pick_waits(&self, session: uuid::Uuid) -> Option<(u64, usize)> {
+        let pending = self.page_link_restore.borrow();
+        pending.as_ref().filter(|(id, ..)| *id == session).map(|(_, at, _)| at.0)
+    }
+
     pub(crate) fn restore_page_pr_pick(
         &self,
         session: uuid::Uuid,

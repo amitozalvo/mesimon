@@ -10,6 +10,7 @@
 use super::*;
 use crate::app::hand_answers::{Act, Drawn, DrawnLine, Row, Sheet, Spliced, Step};
 use crate::app::hand_open::{CopyRow, Folding, ScreenRow};
+use crate::doc_rows::DocRows;
 use mesimon_core::person_hand::{HandStatus, OpenHand};
 use unicode_width::UnicodeWidthStr;
 
@@ -1201,27 +1202,22 @@ fn active_line(lines: &[Built], caret: Option<(usize, u16)>, cursor: usize) -> u
 /// structure is the hand's own. A run taller than the room the page last
 /// gave it keeps its head and shows the rest as a window around the active
 /// line, a cue row at each cut edge. `None` where no hand is open in it.
+/// The answer is the hand's rows, for the caller to lay in the place of
+/// `Spliced::cut`: the conversation around them is not copied (T-2092).
 ///
 /// `heads` is each hand's run of `rows` by its id (T-1884): the open hand is
 /// found by its id, never by which bar is lit.
 pub(super) fn splice(
     app: &App,
     key: u64,
-    rows: &[Line<'static>],
+    rows: &impl DocRows,
     heads: &[(String, std::ops::Range<usize>)],
     width: usize,
 ) -> Option<(Vec<Line<'static>>, Spliced)> {
-    let (mut doc, sp) = splice_rows(app, key, rows, heads, width)?;
+    let (mut run, sp) = splice_rows(app, key, rows, heads, width)?;
     // Whatever `^n` picked in the open hand is drawn picked (T-1884).
-    let run = sp.head.min(doc.len())..(sp.head + sp.run).min(doc.len());
-    mark_pick(app, &mut doc[run]);
-    #[cfg(test)]
-    {
-        let words =
-            |l: &Line<'static>| l.spans.iter().map(|s| s.content.as_ref()).collect::<String>();
-        app.answers.spliced_doc.borrow_mut().insert(key, doc.iter().map(words).collect());
-    }
-    Some((doc, sp))
+    mark_pick(app, &mut run);
+    Some((run, sp))
 }
 
 /// The open hand's picked stop marked where its words are drawn in `lines`:
@@ -1296,7 +1292,7 @@ fn marked(line: Line<'static>, ranges: &[std::ops::Range<usize>]) -> Line<'stati
 fn splice_rows(
     app: &App,
     key: u64,
-    rows: &[Line<'static>],
+    rows: &impl DocRows,
     heads: &[(String, std::ops::Range<usize>)],
     width: usize,
 ) -> Option<(Vec<Line<'static>>, Spliced)> {
@@ -1315,9 +1311,9 @@ fn splice_rows(
     // latest).
     let run_of = |id: &str| -> Option<(usize, usize, usize)> {
         let runs: Vec<_> = heads.iter().filter(|(h, r)| h == id && r.start < rows.len()).collect();
-        let (_, run) = runs.iter().find(|(_, r)| is_bar(&rows[r.start])).or(runs.last())?;
+        let (_, run) = runs.iter().find(|(_, r)| is_bar(rows.line(r.start))).or(runs.last())?;
         let stop = run.end.clamp(run.start + 1, rows.len());
-        let n = rows[run.start..stop].iter().take_while(|l| is_bar(l)).count();
+        let n = (run.start..stop).take_while(|&i| is_bar(rows.line(i))).count();
         Some((run.start, run.start + n.max(1), stop))
     };
     app.answers.spliced_id.borrow_mut().take();
@@ -1326,7 +1322,7 @@ fn splice_rows(
         let (id, f) = app.hand_folding()?;
         let folding = app.answers.open.folding.borrow().clone().filter(|k| k.id == id)?;
         let (head, end, _) = run_of(&id)?;
-        let anchor = usize::from(end > head + 1 && is_anchor(&rows[end - 1]));
+        let anchor = usize::from(end > head + 1 && is_anchor(rows.line(end - 1)));
         let mid = folding.detail.into_iter().map(|l| Built::bare(l, None)).collect();
         // Lit only while its hand still needs the person: an answered hand's
         // fold has nothing saturated (T-1884), its docked rows re-inked when
@@ -1343,7 +1339,7 @@ fn splice_rows(
             .collect();
         let rule = Built::of(super::detail_rows::rule(theme, lit, f, width));
         let (lines, _) = reveal(vec![rule], mid, dock, None, f, usize::MAX);
-        return Some(put(app, key, rows, head, end - anchor, anchor, lines, None));
+        return Some(put(app, key, head, rows.part(head..end - anchor), anchor, lines, None));
     };
     let (head, mut end, run_end) = run_of(&s.id)?;
     *app.answers.spliced_id.borrow_mut() = Some(s.id.clone());
@@ -1354,7 +1350,7 @@ fn splice_rows(
     // `+ detail` row's place, its detail under it, its answer rows under that.
     let mut cut = 0;
     let detailed = crate::app::hand_texts::has_detail(h);
-    if detailed && end > head + 1 && is_anchor(&rows[end - 1]) {
+    if detailed && end > head + 1 && is_anchor(rows.line(end - 1)) {
         end -= 1;
         cut = 1;
     }
@@ -1362,7 +1358,7 @@ fn splice_rows(
     // of its run) where a live hand's answer rows stand, in view (T-1884).
     let tail = if s.read { run_end.saturating_sub(end + cut) } else { 0 };
     if tail > 0 {
-        lines.extend(rows[end + cut..end + cut + tail].iter().cloned().map(Built::of));
+        lines.extend(rows.part(end + cut..end + cut + tail).into_iter().map(Built::of));
     }
     // A typed ask opens whole (T-1884): its why and any detail scroll under
     // its head where the room is short, its answer rows docked under them.
@@ -1418,25 +1414,33 @@ fn splice_rows(
             }
             // On the whole screen its words come with it, barless, to copy.
             let mut pre =
-                if full { full_words(theme, &rows[head + 1..end], h) } else { Vec::new() };
+                if full { full_words(theme, &rows.part(head + 1..end), h) } else { Vec::new() };
             if detailed {
                 pre.push(rule());
             }
             if full {
                 let (lines, caret) = reveal(pre, mid, lines, caret, f, room_now.saturating_sub(1));
-                return Some(put(app, key, rows, head, head + 1, body + cut + tail, lines, caret));
+                return Some(put(
+                    app,
+                    key,
+                    head,
+                    rows.part(head..head + 1),
+                    body + cut + tail,
+                    lines,
+                    caret,
+                ));
             }
             let cap = room_now.saturating_sub(1 + body);
             let (lines, caret) = reveal(pre, mid, lines, caret, f, cap);
-            return Some(put(app, key, rows, head, end, cut + tail, lines, caret));
+            return Some(put(app, key, head, rows.part(head..end), cut + tail, lines, caret));
         }
         {
             // Longer than the room: the head stays, the why, rule and detail
             // scroll under it (`j`/`k`), the answer rows stay docked.
             let mut flow: Vec<Built> = if full {
-                full_words(theme, &rows[head + 1..end], h)
+                full_words(theme, &rows.part(head + 1..end), h)
             } else {
-                rows[head + 1..end].iter().cloned().map(Built::of).collect()
+                rows.part(head + 1..end).into_iter().map(Built::of).collect()
             };
             if detailed {
                 flow.push(rule());
@@ -1467,9 +1471,8 @@ fn splice_rows(
             return Some(put(
                 app,
                 key,
-                rows,
                 head,
-                head + 1,
+                rows.part(head..head + 1),
                 end - head - 1 + cut + tail,
                 lines,
                 caret,
@@ -1490,17 +1493,13 @@ fn splice_rows(
     }
     let body = end - head - 1;
     // On the whole screen its words wear no bar here either (T-1931).
-    let unbarred: Vec<Line<'static>>;
-    let rows = if full {
-        let glyph = format!("{} ", bar_char(theme));
-        unbarred = rows
-            .iter()
-            .enumerate()
-            .map(|(i, l)| if (head + 1..end).contains(&i) { unbar(l, &glyph) } else { l.clone() })
-            .collect();
-        &unbarred[..]
-    } else {
-        rows
+    let words = || {
+        let mut words = rows.part(head + 1..end);
+        if full {
+            let glyph = format!("{} ", bar_char(theme));
+            words.iter_mut().for_each(|l| *l = unbar(l, &glyph));
+        }
+        words
     };
     let mut drawn = Drawn::default();
     app.answers.diff_more.set(false);
@@ -1511,7 +1510,7 @@ fn splice_rows(
         (lines.into_iter().map(|b| b.line).collect::<Vec<_>>(), 0)
     } else {
         // The head stays; the ask's words and the rows scroll under it.
-        let mut all: Vec<Built> = rows[head + 1..end].iter().cloned().map(Built::of).collect();
+        let mut all: Vec<Built> = words().into_iter().map(Built::of).collect();
         let off = all.len();
         all.extend(lines);
         // The cursor's item, its last line kept in, its first too where
@@ -1540,8 +1539,9 @@ fn splice_rows(
                 let keep = room - dock - 1;
                 let mut visible = all.split_off(off);
                 visible[0] = Built::of(cue(off - keep + 1, true));
-                let at = head + 1 + keep;
-                return Some(put(app, key, rows, head, at, off - keep, visible, caret));
+                let mut kept = rows.part(head..head + 1);
+                kept.extend(words().into_iter().take(keep));
+                return Some(put(app, key, head, kept, off - keep, visible, caret));
             }
         }
         // The window under the head, a cue row taking each cut edge's place,
@@ -1598,14 +1598,13 @@ fn splice_rows(
         drawn.lines = meta;
         (out, body)
     };
-    let mut doc: Vec<Line<'static>> = Vec::with_capacity(rows.len() + insert.len());
-    doc.extend(rows[..end - removed].iter().cloned());
+    let mut doc = rows.part(head..head + 1);
+    doc.extend(words().into_iter().take(end - removed - head - 1));
     let inserted = insert.len();
     doc.extend(insert);
     // The anchor row, and a read hand's own answer rows where it docked
     // them (T-1884), are the hand's lines now: drawn once.
     let cut = cut + tail;
-    doc.extend(rows[end + cut..].iter().cloned());
     *app.answers.drawn.borrow_mut() = Some(drawn);
     let removed = removed + cut;
     let run = end + cut - removed - head + inserted;
@@ -1794,25 +1793,23 @@ fn reveal(
     (out, caret)
 }
 
-/// `lines` put into `rows` at `at` in place of `removed` rows, the open
-/// hand's run starting at `head`: the document and where it went.
-#[allow(clippy::too_many_arguments)]
+/// `lines` put after the rows `kept` of the open hand's run, which starts
+/// at `head`, in place of the `removed` rows that follow them: that run and
+/// where it goes.
 fn put(
     app: &App,
     key: u64,
-    rows: &[Line<'static>],
     head: usize,
-    at: usize,
+    kept: Vec<Line<'static>>,
     removed: usize,
     lines: Vec<Built>,
     caret: Option<(usize, u16)>,
 ) -> (Vec<Line<'static>>, Spliced) {
     let drawn = Drawn { lines: lines.iter().map(Built::drawn).collect(), caret };
     let inserted = lines.len();
-    let mut doc: Vec<Line<'static>> = Vec::with_capacity(rows.len() + inserted);
-    doc.extend(rows[..at].iter().cloned());
+    let at = head + kept.len();
+    let mut doc = kept;
     doc.extend(lines.into_iter().map(|b| b.line));
-    doc.extend(rows[at + removed..].iter().cloned());
     *app.answers.drawn.borrow_mut() = Some(drawn);
     let run = at - head + inserted;
     let spliced = Spliced { key, head, run, at, removed, inserted };

@@ -14,6 +14,7 @@
 //! so a row's `at` is its place for good and a page joins where the held
 //! part begins.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -893,6 +894,12 @@ pub(crate) struct Transcript {
     /// same bytes at the same places.
     generation: u64,
     messages: Vec<Message>,
+    /// Moves each time `messages` are composed again: while it stands, a
+    /// message is what it was (T-2092).
+    revision: u64,
+    /// The keys of each row's words (`prompt_keys`), in step with `rows`:
+    /// a row never changes, and every rebuild asks each prompt's (T-2092).
+    row_keys: RefCell<Vec<Option<Rc<PromptKeys>>>>,
     earlier: Option<Receiver<Page>>,
     /// The tail read in flight, one at a time; `again` when the file moved
     /// meanwhile, so another follows it.
@@ -1020,6 +1027,8 @@ impl Transcript {
             acts_stamp: stamp_acts(&[], true),
             acts_seen: None,
             messages: Vec::new(),
+            revision: 0,
+            row_keys: RefCell::default(),
             earlier: None,
             tail: None,
             again: false,
@@ -1035,6 +1044,11 @@ impl Transcript {
     /// Which conversation the rows are: another after a start over.
     pub(crate) fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// Which composing of its messages these are.
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// The session's conversation as the board names it now is the one
@@ -1053,10 +1067,10 @@ impl Transcript {
         }
         self.conversation = page.conversation;
         self.rows = page.rows;
+        self.row_keys.borrow_mut().clear();
         self.end = page.end;
         self.floor = page.next_before;
-        self.messages = self.composed();
-        self.answered = self.place_answers();
+        self.rebuild();
         self.read_earlier();
     }
 
@@ -1155,25 +1169,41 @@ impl Transcript {
     /// first unclaimed prompt whose words are the dispatched words, dated
     /// near their dispatch. Each shows the person's words in their place.
     fn place_answers(&self) -> HashMap<(u64, usize), usize> {
-        use mesimon_core::crownact::words_key;
         let mut out = HashMap::new();
+        if self.delivered.is_empty() {
+            return out;
+        }
+        let mut by_words: HashMap<u64, Vec<&Message>> = HashMap::new();
+        for m in self.messages.iter().filter(|m| may_carry(m)) {
+            by_words.entry(self.prompt_keys(m).whole).or_default().push(m);
+        }
         for (i, d) in self.delivered.iter().enumerate() {
-            let found = self.messages.iter().find(|m| {
-                m.kind == RowKind::Prompt
-                    && m.crown.is_none()
-                    && m.hand.is_none()
-                    && !out.contains_key(&m.key)
+            let found = by_words.get(&d.key).into_iter().flatten().find(|m| {
+                !out.contains_key(&m.key)
                     && m.ms.is_none_or(|ms| {
                         ms + DELIVERED_BEFORE_MS >= d.sent_ms
                             && ms <= d.sent_ms.saturating_add(DELIVERED_AFTER_MS)
                     })
-                    && words_key(self.row_slice(m)) == d.key
             });
             if let Some(m) = found {
                 out.insert(m.key, i);
             }
         }
         out
+    }
+
+    /// The keys of a prompt's words, kept with its row; a piece of a row is
+    /// read as asked.
+    fn prompt_keys(&self, m: &Message) -> Rc<PromptKeys> {
+        let read = || Rc::new(PromptKeys::of(self.row_slice(m), self.kind == SessionKind::Agy));
+        if m.slice.is_some() {
+            return read();
+        }
+        let mut kept = self.row_keys.borrow_mut();
+        if kept.len() < self.rows.len() {
+            kept.resize(self.rows.len(), None);
+        }
+        Rc::clone(kept[m.row].get_or_insert_with(read))
     }
 
     /// The rows' messages with the board's hand and the crown's acts.
@@ -1189,17 +1219,16 @@ impl Transcript {
     /// the last message written by its time. An act before the first
     /// message is placed only once the file's start is held, and one after
     /// the last only in the ticket's newest conversation.
+    ///
+    /// A crown's thousands of acts are placed among as many messages each
+    /// time either grows, on the UI thread (T-2092): an act finds its prompt
+    /// by its words and its place by its time, and the rows are joined once.
     fn place_acts(&self, out: &mut Vec<Message>) {
-        use mesimon_core::crownact::{parse_wake, parse_wake_detail, words_key};
+        use mesimon_core::crownact::{parse_wake, parse_wake_detail};
         let Some(first) = out.first().map(|m| m.key) else { return };
-        if out.iter().all(|m| m.ms.is_none()) {
-            return;
-        }
-        let first_ms = out.iter().find_map(|m| m.ms).unwrap_or(0);
+        let Some(first_ms) = out.iter().find_map(|m| m.ms) else { return };
         let last_ms = out.iter().rev().find_map(|m| m.ms).unwrap_or(0);
-        // A prompt's key by its row and slice, hashed the first time an act
-        // asks: an act whose words no prompt holds asks every later one.
-        let mut keys: HashMap<(usize, Option<std::ops::Range<usize>>), u64> = HashMap::new();
+        let mut among = Among::new(self, std::mem::take(out));
         for (i, a) in self.acts.iter().enumerate() {
             // Before what is held, while the earlier pages are still
             // landing: its prompt may be among them, and a later prompt of
@@ -1218,145 +1247,38 @@ impl Transcript {
                 wake,
             };
             if let Some(w) = a.words {
-                let slack = if self.kind == SessionKind::Agy && a.wake_detail.is_some() {
-                    AGY_WAKE_SLACK_MS
-                } else {
-                    ACT_SLACK_MS
-                };
-                let carried = out.iter().position(|m| {
-                    m.kind == RowKind::Prompt
-                        && m.crown.is_none()
-                        && m.hand.is_none()
-                        && m.ms.is_none_or(|ms| ms + slack >= a.ms)
-                        && *keys
-                            .entry((m.row, m.slice.clone()))
-                            .or_insert_with(|| words_key(self.row_slice(m)))
-                            == w
-                });
-                if let Some(j) = carried {
-                    let wake = a.wake_detail.as_ref().and_then(|_| {
-                        parse_wake(self.row_slice(&out[j]), a.crown_key.as_deref()).map(Rc::new)
-                    });
-                    out[j].crown = Some(crowned(&a.head, None, wake));
-                    continue;
-                }
                 // `agy` coalesces multiple `<USER_REQUEST>` blocks sent before a
                 // turn starts into one `\n`-joined `Prompt`. Split out a line
                 // only when a recorded `WOKE_CROWN` act proves its exact
                 // `words_key`, outside fences and blockquotes.
-                if self.kind == SessionKind::Agy && a.wake_detail.is_some() {
-                    let coalesced = out.iter().enumerate().find_map(|(j, m)| {
-                        if m.kind != RowKind::Prompt
-                            || m.crown.is_some()
-                            || m.hand.is_some()
-                            || !m.ms.is_none_or(|ms| ms + slack >= a.ms)
-                        {
-                            return None;
-                        }
-                        let sub = self.row_slice(m);
-                        if !sub.contains('\n') {
-                            return None;
-                        }
-                        find_coalesced_wake_line(sub, w).map(|rel| (j, rel))
+                let agy_wake = self.kind == SessionKind::Agy && a.wake_detail.is_some();
+                let slack = if agy_wake { AGY_WAKE_SLACK_MS } else { ACT_SLACK_MS };
+                let since = a.ms.saturating_sub(slack);
+                let mut carried = among.carrying(w, since);
+                if carried.is_none() && agy_wake {
+                    carried = among.split_out(w, since);
+                }
+                if let Some((at, n)) = carried {
+                    let m = among.piece(at, n);
+                    let wake = a.wake_detail.as_ref().and_then(|_| {
+                        parse_wake(self.row_slice(m), a.crown_key.as_deref()).map(Rc::new)
                     });
-                    if let Some((j, rel)) = coalesced {
-                        let full_len = self.rows[out[j].row].text.len();
-                        let base = out[j].slice.clone().unwrap_or(0..full_len);
-                        let sub = &self.rows[out[j].row].text[base.clone()];
-                        let before_trimmed = sub[..rel.start].trim_end_matches(['\r', '\n']);
-                        let after_raw = &sub[rel.end..];
-                        let after_lead =
-                            after_raw.len() - after_raw.trim_start_matches(['\r', '\n']).len();
-                        let after_trimmed = &after_raw[after_lead..];
-
-                        let orig = out.remove(j);
-                        let (rec, nth) = orig.key;
-                        let wake_range = (base.start + rel.start)..(base.start + rel.end);
-                        let wake_line = &self.rows[orig.row].text[wake_range.clone()];
-                        let wake = parse_wake(wake_line, a.crown_key.as_deref()).map(Rc::new);
-
-                        // One prompt per piece, numbered on from the row's.
-                        let part = |n: usize, slice, crown| Message {
-                            key: (rec, nth + n),
-                            kind: RowKind::Prompt,
-                            row: orig.row,
-                            slice: Some(slice),
-                            ms: orig.ms,
-                            steps: 0,
-                            tools: Vec::new(),
-                            hand: None,
-                            person: None,
-                            crown,
-                        };
-                        let mut parts: Vec<Message> = Vec::with_capacity(3);
-                        if !before_trimmed.trim().is_empty() {
-                            let slice = base.start..(base.start + before_trimmed.len());
-                            parts.push(part(0, slice, None));
-                        }
-                        let crown = Some(crowned(&a.head, None, wake));
-                        parts.push(part(parts.len(), wake_range, crown));
-                        if !after_trimmed.trim().is_empty() {
-                            let slice = (base.start + rel.end + after_lead)..base.end;
-                            parts.push(part(parts.len(), slice, None));
-                        }
-                        if let Some(last_part) = parts.last_mut() {
-                            last_part.steps = orig.steps;
-                            last_part.tools = orig.tools;
-                        }
-                        let shift = parts.len().saturating_sub(1);
-                        if shift > 0 {
-                            for later in &mut out[j..] {
-                                if later.key.0 != rec || later.key.1 >= usize::MAX / 2 {
-                                    break;
-                                }
-                                later.key.1 += shift;
-                            }
-                        }
-                        out.splice(j..j, parts);
-                        continue;
-                    }
+                    m.crown = Some(crowned(&a.head, None, wake));
+                    continue;
                 }
             }
             if (a.ms < first_ms && unheld) || (a.ms > last_ms && !self.newest) {
                 continue;
             }
-            let at = out.iter().rposition(|m| m.ms.is_some_and(|ms| ms <= a.ms));
-            let (index, key, row) = match at {
-                Some(mut at) => {
-                    // After the record's own rows, before its hand: the
-                    // keys stay in order.
-                    let (rec, nth) = (out[at].key.0, usize::MAX / 2 + i);
-                    while out.get(at + 1).is_some_and(|m| m.key.0 == rec && m.key.1 < nth) {
-                        at += 1;
-                    }
-                    (at + 1, (rec, nth), out[at].row)
-                }
-                // Before every message: under the first one's record,
-                // which no other message's key reaches.
-                None => (0, (first.0.saturating_sub(1), i), out[0].row),
-            };
             let wake = a
                 .wake_detail
                 .as_deref()
                 .and_then(|d| parse_wake_detail(d, a.crown_key.as_deref()).map(Rc::new));
-            out.insert(
-                index,
-                Message {
-                    key,
-                    kind: RowKind::Reply,
-                    row,
-                    slice: None,
-                    ms: Some(a.ms),
-                    steps: 0,
-                    tools: Vec::new(),
-                    hand: None,
-                    person: None,
-                    // No prompt held its words: the act's sentence, not
-                    // a head over nothing (T-1289).
-                    crown: Some(crowned(&a.alone, Some(i), wake)),
-                },
-            );
+            // No prompt held its words: the act's sentence, not a head over
+            // nothing (T-1289).
+            among.add(first, i, a.ms, crowned(&a.alone, Some(i), wake));
         }
+        *out = among.joined();
     }
 
     /// The crown's acts for this conversation, as each poll reads them:
@@ -1440,6 +1362,7 @@ impl Transcript {
     /// The messages again from the rows, once per poll however many pages
     /// landed.
     fn rebuild(&mut self) {
+        self.revision += 1;
         self.messages = self.composed();
         self.answered = self.place_answers();
     }
@@ -1509,6 +1432,7 @@ impl Transcript {
         }
         self.floor = page.next_before;
         let mut rows = page.rows;
+        self.row_keys.borrow_mut().splice(0..0, std::iter::repeat_n(None, rows.len()));
         rows.append(&mut self.rows);
         self.rows = rows;
         true
@@ -1521,8 +1445,25 @@ impl Transcript {
         let rest = self.rows.split_off(self.messages[m].row);
         let earlier = std::mem::replace(&mut self.rows, rest);
         self.floor = self.rows.first().map(|r| r.at);
+        self.row_keys.borrow_mut().clear();
         self.rebuild();
         earlier
+    }
+
+    /// For a test: every page before the first read has landed.
+    #[cfg(test)]
+    pub(crate) fn all_held(&self) -> bool {
+        self.floor.is_none()
+    }
+
+    /// For a test: what was written since is read and waits for the next
+    /// `poll` to land it.
+    #[cfg(test)]
+    pub(crate) fn read_now(&mut self) {
+        let tail = read_tail(self.kind, &self.record, &self.path, &self.conversation, self.end);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _ = tx.send(tail);
+        self.tail = Some(rx);
     }
 
     /// For a test: `rows` arrive as the earlier pages' reader sends a page,
@@ -1544,6 +1485,7 @@ impl Transcript {
             return false;
         }
         self.rows.retain(|r| r.at < page.from);
+        self.row_keys.borrow_mut().truncate(self.rows.len());
         self.rows.extend(page.rows);
         self.end = page.end;
         true
@@ -1605,9 +1547,234 @@ pub(crate) fn message_scoped_links(t: &Transcript, m: &Message) -> Vec<ScopedLin
     out
 }
 
-fn find_coalesced_wake_line(sub: &str, want_words: u64) -> Option<std::ops::Range<usize>> {
-    use mesimon_core::crownact::words_key;
+/// A conversation's messages while the crown's acts find their places in
+/// them (`Transcript::place_acts`): the messages stay where they are, and
+/// what is split out of one or goes after one is kept beside it.
+struct Among<'a> {
+    t: &'a Transcript,
+    messages: Vec<Message>,
+    /// The earliest time from each message to the end: the last message
+    /// written by a time is the last whose entry is no later.
+    earliest: Vec<u64>,
+    /// The prompts an act may have carried, by the key of their words, in
+    /// order; and by the key of each line `split_out` may take. A prompt
+    /// already marked stays listed and is passed over.
+    words: HashMap<u64, Vec<usize>>,
+    lines: Option<HashMap<u64, Vec<usize>>>,
+    /// What a message was split into, in its place.
+    pieces: HashMap<usize, Vec<Message>>,
+    /// The acts' own rows: before every message, and each after a message.
+    before: std::collections::VecDeque<Message>,
+    after: Vec<(usize, Message)>,
+}
+
+/// A key's place past every row of a record: the acts' own rows and the
+/// hands' are keyed from here.
+const PAST_ROWS: usize = usize::MAX / 2;
+
+fn may_carry(m: &Message) -> bool {
+    m.kind == RowKind::Prompt && m.crown.is_none() && m.hand.is_none()
+}
+
+/// Lists `i` under `key`, in order, once.
+fn list(index: &mut HashMap<u64, Vec<usize>>, key: u64, i: usize) {
+    let at = index.entry(key).or_default();
+    if let Err(place) = at.binary_search(&i) {
+        at.insert(place, i);
+    }
+}
+
+impl<'a> Among<'a> {
+    fn new(t: &'a Transcript, messages: Vec<Message>) -> Self {
+        let mut earliest = vec![u64::MAX; messages.len()];
+        let mut least = u64::MAX;
+        for (at, m) in earliest.iter_mut().zip(&messages).rev() {
+            least = least.min(m.ms.unwrap_or(u64::MAX));
+            *at = least;
+        }
+        let mut words = HashMap::new();
+        if t.acts.iter().any(|a| a.words.is_some()) {
+            for (i, m) in messages.iter().enumerate().filter(|(_, m)| may_carry(m)) {
+                list(&mut words, t.prompt_keys(m).whole, i);
+            }
+        }
+        let (pieces, before, after) = Default::default();
+        Among { t, messages, earliest, words, lines: None, pieces, before, after }
+    }
+
+    /// The first prompt not yet marked, dated `since` or later, whose words
+    /// have the key `w`: a message, and which of its pieces.
+    fn carrying(&self, w: u64, since: u64) -> Option<(usize, usize)> {
+        let fits = |m: &Message| may_carry(m) && m.ms.is_none_or(|ms| ms >= since);
+        self.words.get(&w)?.iter().find_map(|&i| match self.pieces.get(&i) {
+            None => fits(&self.messages[i]).then_some((i, 0)),
+            Some(pieces) => {
+                let holds = |m: &Message| fits(m) && self.t.prompt_keys(m).whole == w;
+                Some((i, pieces.iter().position(holds)?))
+            }
+        })
+    }
+
+    fn piece(&mut self, i: usize, n: usize) -> &mut Message {
+        match self.pieces.get_mut(&i) {
+            Some(pieces) => &mut pieces[n],
+            None => &mut self.messages[i],
+        }
+    }
+
+    /// The line with the key `w` taken out of the first prompt that may
+    /// carry it, dated `since` or later: the prompt becomes one per piece,
+    /// and the line's is the answer.
+    fn split_out(&mut self, w: u64, since: u64) -> Option<(usize, usize)> {
+        let t = self.t;
+        let messages = &self.messages;
+        let lines = self.lines.get_or_insert_with(|| {
+            let mut lines = HashMap::new();
+            for (i, m) in messages.iter().enumerate().filter(|(_, m)| may_carry(m)) {
+                t.prompt_keys(m).lines.iter().for_each(|key| list(&mut lines, *key, i));
+            }
+            lines
+        });
+        let (i, n, rel) = lines.get(&w)?.iter().find_map(|&i| {
+            let one = std::slice::from_ref(&messages[i]);
+            let pieces = self.pieces.get(&i).map_or(one, |p| &p[..]);
+            pieces.iter().enumerate().find_map(|(n, m)| {
+                if !may_carry(m) || m.ms.is_some_and(|ms| ms < since) {
+                    return None;
+                }
+                let sub = t.row_slice(m);
+                let rel = sub.contains('\n').then(|| find_coalesced_wake_line(sub, w))??;
+                Some((i, n, rel))
+            })
+        })?;
+        let orig = self.piece(i, n).clone();
+        let base = orig.slice.clone().unwrap_or(0..t.rows[orig.row].text.len());
+        let sub = &t.rows[orig.row].text[base.clone()];
+        let before = sub[..rel.start].trim_end_matches(['\r', '\n']);
+        let after = &sub[rel.end..];
+        let lead = after.len() - after.trim_start_matches(['\r', '\n']).len();
+        let blank = |r: &std::ops::Range<usize>| t.rows[orig.row].text[r.clone()].trim().is_empty();
+        let line = base.start + rel.start..base.start + rel.end;
+        let mut slices = vec![base.start..base.start + before.len(), line.clone()];
+        slices.push(line.end + lead..base.end);
+        slices.retain(|r| *r == line || !blank(r));
+        // One prompt per piece, numbered on from the row's; its steps are
+        // the last one's.
+        let (rec, nth) = orig.key;
+        let last = slices.len() - 1;
+        let parts: Vec<Message> = slices
+            .iter()
+            .enumerate()
+            .map(|(n, slice)| Message {
+                key: (rec, nth + n),
+                slice: Some(slice.clone()),
+                steps: if n == last { orig.steps } else { 0 },
+                tools: if n == last { orig.tools.clone() } else { Vec::new() },
+                ..orig.clone()
+            })
+            .collect();
+        for m in &parts {
+            let keys = t.prompt_keys(m);
+            list(&mut self.words, keys.whole, i);
+            for key in &keys.lines {
+                list(self.lines.get_or_insert_default(), *key, i);
+            }
+        }
+        let taken = n + slices.iter().position(|r| *r == line)?;
+        let one = &self.messages[i];
+        let pieces = self.pieces.entry(i).or_insert_with(|| vec![one.clone()]);
+        pieces.splice(n..=n, parts);
+        // The record's later rows are numbered on from the pieces.
+        let own = |m: &&mut Message| m.key.0 == rec && m.key.1 < PAST_ROWS;
+        pieces[n + last + 1..].iter_mut().for_each(|m| m.key.1 += last);
+        for (j, m) in self.messages.iter_mut().enumerate().skip(i + 1) {
+            if !own(&m) {
+                break;
+            }
+            m.key.1 += last;
+            self.pieces.get_mut(&j).into_iter().flatten().for_each(|m| m.key.1 += last);
+        }
+        Some((i, taken))
+    }
+
+    /// Act `i`'s own row, dated `ms`: after the last message written by then
+    /// and that message's record's own rows, before the record's hand, so
+    /// the keys stay in order; or before every message, under the first
+    /// one's record (`first`), which no other message's key reaches.
+    fn add(&mut self, first: (u64, usize), i: usize, ms: u64, crown: Crowned) {
+        let row = |key, row| Message {
+            key,
+            kind: RowKind::Reply,
+            row,
+            slice: None,
+            ms: Some(ms),
+            steps: 0,
+            tools: Vec::new(),
+            hand: None,
+            person: None,
+            crown: Some(crown),
+        };
+        let nth = PAST_ROWS + i;
+        let Some(mut at) = self.earliest.partition_point(|least| *least <= ms).checked_sub(1)
+        else {
+            let rec = first.0.saturating_sub(1);
+            let top = self.messages[0].row;
+            if self.before.iter().any(|m| m.ms.is_some_and(|at| at <= ms)) {
+                self.before.push_back(row((rec, nth), top));
+            } else {
+                self.before.push_front(row((rec, i), top));
+            }
+            return;
+        };
+        let rec = self.messages[at].key.0;
+        while self.messages.get(at + 1).is_some_and(|m| m.key.0 == rec && m.key.1 < nth) {
+            at += 1;
+        }
+        self.after.push((at, row((rec, nth), self.messages[at].row)));
+    }
+
+    /// The messages with the acts' rows in their places.
+    fn joined(mut self) -> Vec<Message> {
+        // By message, and in the acts' own order after one.
+        self.after.sort_by_key(|(at, _)| *at);
+        let mut out = Vec::with_capacity(self.messages.len() + self.after.len() + 8);
+        out.extend(self.before);
+        let mut after = self.after.into_iter().peekable();
+        for (i, m) in self.messages.into_iter().enumerate() {
+            match self.pieces.remove(&i) {
+                Some(pieces) => out.extend(pieces),
+                None => out.push(m),
+            }
+            while let Some((_, act)) = after.next_if(|(at, _)| *at == i) {
+                out.push(act);
+            }
+        }
+        out
+    }
+}
+
+/// The keys of a prompt's words (`crownact::words_key`): of all of them,
+/// and of each line an act may have carried where `agy` joined several
+/// sends into the one prompt.
+struct PromptKeys {
+    whole: u64,
+    lines: Vec<u64>,
+}
+
+impl PromptKeys {
+    fn of(text: &str, joined: bool) -> Self {
+        use mesimon_core::crownact::words_key;
+        let lines = if joined && text.contains('\n') { wake_lines(text) } else { Vec::new() };
+        let lines = lines.into_iter().map(|line| words_key(&text[line])).collect();
+        PromptKeys { whole: words_key(text), lines }
+    }
+}
+
+/// The lines of a prompt an act's words may be: outside fences and
+/// blockquotes, not blank.
+fn wake_lines(sub: &str) -> Vec<std::ops::Range<usize>> {
     use mesimon_core::links::{fence_closes, fence_open};
+    let mut out = Vec::new();
     let mut fence: Option<(char, usize)> = None;
     let mut pos = 0;
     for raw_line in sub.split('\n') {
@@ -1626,19 +1793,304 @@ fn find_coalesced_wake_line(sub: &str, want_words: u64) -> Option<std::ops::Rang
             continue;
         }
         let trimmed = line.trim_start();
-        if trimmed.is_empty() || trimmed.starts_with('>') {
-            continue;
-        }
-        if words_key(trimmed) == want_words {
-            return Some(start..end);
+        if !trimmed.is_empty() && !trimmed.starts_with('>') {
+            out.push(start..end);
         }
     }
-    None
+    out
+}
+
+fn find_coalesced_wake_line(sub: &str, want_words: u64) -> Option<std::ops::Range<usize>> {
+    use mesimon_core::crownact::words_key;
+    wake_lines(sub).into_iter().find(|line| words_key(&sub[line.clone()]) == want_words)
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    impl Transcript {
+        /// `place_acts` as it was until T-2092: a scan of the messages for
+        /// each act, and each row put in among them as it comes. What the
+        /// quick way is checked against.
+        fn place_acts_by_scan(&self, out: &mut Vec<Message>) {
+            use mesimon_core::crownact::{parse_wake, parse_wake_detail, words_key};
+            let Some(first) = out.first().map(|m| m.key) else { return };
+            if out.iter().all(|m| m.ms.is_none()) {
+                return;
+            }
+            let first_ms = out.iter().find_map(|m| m.ms).unwrap_or(0);
+            let last_ms = out.iter().rev().find_map(|m| m.ms).unwrap_or(0);
+            // A prompt's key by its row and slice, hashed the first time an act
+            // asks: an act whose words no prompt holds asks every later one.
+            let mut keys: HashMap<(usize, Option<std::ops::Range<usize>>), u64> = HashMap::new();
+            for (i, a) in self.acts.iter().enumerate() {
+                // Before what is held, while the earlier pages are still
+                // landing: its prompt may be among them, and a later prompt of
+                // the same words is another act's (T-1289: the same wake twice).
+                let unheld = self.floor.is_some();
+                if unheld && a.ms + ACT_SLACK_MS < first_ms {
+                    continue;
+                }
+                let crowned = |head: &String, act, wake| Crowned {
+                    head: head.clone(),
+                    title: a.title.clone(),
+                    target_key: a.target_key.clone(),
+                    road: a.road,
+                    act,
+                    cause: a.cause.clone(),
+                    wake,
+                };
+                if let Some(w) = a.words {
+                    let slack = if self.kind == SessionKind::Agy && a.wake_detail.is_some() {
+                        AGY_WAKE_SLACK_MS
+                    } else {
+                        ACT_SLACK_MS
+                    };
+                    let carried = out.iter().position(|m| {
+                        m.kind == RowKind::Prompt
+                            && m.crown.is_none()
+                            && m.hand.is_none()
+                            && m.ms.is_none_or(|ms| ms + slack >= a.ms)
+                            && *keys
+                                .entry((m.row, m.slice.clone()))
+                                .or_insert_with(|| words_key(self.row_slice(m)))
+                                == w
+                    });
+                    if let Some(j) = carried {
+                        let wake = a.wake_detail.as_ref().and_then(|_| {
+                            parse_wake(self.row_slice(&out[j]), a.crown_key.as_deref()).map(Rc::new)
+                        });
+                        out[j].crown = Some(crowned(&a.head, None, wake));
+                        continue;
+                    }
+                    // `agy` coalesces multiple `<USER_REQUEST>` blocks sent before a
+                    // turn starts into one `\n`-joined `Prompt`. Split out a line
+                    // only when a recorded `WOKE_CROWN` act proves its exact
+                    // `words_key`, outside fences and blockquotes.
+                    if self.kind == SessionKind::Agy && a.wake_detail.is_some() {
+                        let coalesced = out.iter().enumerate().find_map(|(j, m)| {
+                            if m.kind != RowKind::Prompt
+                                || m.crown.is_some()
+                                || m.hand.is_some()
+                                || !m.ms.is_none_or(|ms| ms + slack >= a.ms)
+                            {
+                                return None;
+                            }
+                            let sub = self.row_slice(m);
+                            if !sub.contains('\n') {
+                                return None;
+                            }
+                            find_coalesced_wake_line(sub, w).map(|rel| (j, rel))
+                        });
+                        if let Some((j, rel)) = coalesced {
+                            let full_len = self.rows[out[j].row].text.len();
+                            let base = out[j].slice.clone().unwrap_or(0..full_len);
+                            let sub = &self.rows[out[j].row].text[base.clone()];
+                            let before_trimmed = sub[..rel.start].trim_end_matches(['\r', '\n']);
+                            let after_raw = &sub[rel.end..];
+                            let after_lead =
+                                after_raw.len() - after_raw.trim_start_matches(['\r', '\n']).len();
+                            let after_trimmed = &after_raw[after_lead..];
+
+                            let orig = out.remove(j);
+                            let (rec, nth) = orig.key;
+                            let wake_range = (base.start + rel.start)..(base.start + rel.end);
+                            let wake_line = &self.rows[orig.row].text[wake_range.clone()];
+                            let wake = parse_wake(wake_line, a.crown_key.as_deref()).map(Rc::new);
+
+                            // One prompt per piece, numbered on from the row's.
+                            let part = |n: usize, slice, crown| Message {
+                                key: (rec, nth + n),
+                                kind: RowKind::Prompt,
+                                row: orig.row,
+                                slice: Some(slice),
+                                ms: orig.ms,
+                                steps: 0,
+                                tools: Vec::new(),
+                                hand: None,
+                                person: None,
+                                crown,
+                            };
+                            let mut parts: Vec<Message> = Vec::with_capacity(3);
+                            if !before_trimmed.trim().is_empty() {
+                                let slice = base.start..(base.start + before_trimmed.len());
+                                parts.push(part(0, slice, None));
+                            }
+                            let crown = Some(crowned(&a.head, None, wake));
+                            parts.push(part(parts.len(), wake_range, crown));
+                            if !after_trimmed.trim().is_empty() {
+                                let slice = (base.start + rel.end + after_lead)..base.end;
+                                parts.push(part(parts.len(), slice, None));
+                            }
+                            if let Some(last_part) = parts.last_mut() {
+                                last_part.steps = orig.steps;
+                                last_part.tools = orig.tools;
+                            }
+                            let shift = parts.len().saturating_sub(1);
+                            if shift > 0 {
+                                for later in &mut out[j..] {
+                                    if later.key.0 != rec || later.key.1 >= usize::MAX / 2 {
+                                        break;
+                                    }
+                                    later.key.1 += shift;
+                                }
+                            }
+                            out.splice(j..j, parts);
+                            continue;
+                        }
+                    }
+                }
+                if (a.ms < first_ms && unheld) || (a.ms > last_ms && !self.newest) {
+                    continue;
+                }
+                let at = out.iter().rposition(|m| m.ms.is_some_and(|ms| ms <= a.ms));
+                let (index, key, row) = match at {
+                    Some(mut at) => {
+                        // After the record's own rows, before its hand: the
+                        // keys stay in order.
+                        let (rec, nth) = (out[at].key.0, usize::MAX / 2 + i);
+                        while out.get(at + 1).is_some_and(|m| m.key.0 == rec && m.key.1 < nth) {
+                            at += 1;
+                        }
+                        (at + 1, (rec, nth), out[at].row)
+                    }
+                    // Before every message: under the first one's record,
+                    // which no other message's key reaches.
+                    None => (0, (first.0.saturating_sub(1), i), out[0].row),
+                };
+                let wake = a
+                    .wake_detail
+                    .as_deref()
+                    .and_then(|d| parse_wake_detail(d, a.crown_key.as_deref()).map(Rc::new));
+                out.insert(
+                    index,
+                    Message {
+                        key,
+                        kind: RowKind::Reply,
+                        row,
+                        slice: None,
+                        ms: Some(a.ms),
+                        steps: 0,
+                        tools: Vec::new(),
+                        hand: None,
+                        person: None,
+                        // No prompt held its words: the act's sentence, not
+                        // a head over nothing (T-1289).
+                        crown: Some(crowned(&a.alone, Some(i), wake)),
+                    },
+                );
+            }
+        }
+    }
+
+    /// A small deterministic generator: the cases are the same every run.
+    struct Dice(u64);
+    impl Dice {
+        fn roll(&mut self, n: u64) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0 % n
+        }
+    }
+
+    fn any_transcript(d: &mut Dice) -> Transcript {
+        let words = ["wake one", "wake two", "wake three", "wake four", "fix it", "> wake one"];
+        let said = |d: &mut Dice, n: u64| {
+            let lines = (0..=d.roll(n)).map(|_| match d.roll(9) {
+                0 => "```",
+                1 => "",
+                _ => words[d.roll(words.len() as u64) as usize],
+            });
+            lines.collect::<Vec<_>>().join(if d.roll(5) == 0 { "\r\n" } else { "\n" })
+        };
+        let n = 1 + d.roll(14);
+        let mut rows = Vec::new();
+        let (mut at, mut ms) = (d.roll(2) * 50, 100_000);
+        for _ in 0..n {
+            if d.roll(3) > 0 {
+                at += 10;
+            }
+            ms = (ms + d.roll(9) * 1_000).saturating_sub(d.roll(6) * 800);
+            let kind = [RowKind::Prompt, RowKind::Prompt, RowKind::Reply, RowKind::Tool];
+            let kind = kind[d.roll(4) as usize];
+            let ms = (d.roll(12) > 0).then_some(ms);
+            rows.push(TranscriptRow { at, kind, text: said(d, 4), ms });
+        }
+        let hands: Vec<PersonHand> = (0..d.roll(4))
+            .map(|i| PersonHand {
+                id: format!("h{i}"),
+                ms: 95_000 + d.roll(40) * 1_000,
+                reason: "Which?".into(),
+                closed: (d.roll(2) == 0).then(|| "answered".into()),
+                typed: false,
+                latest: None,
+                parts: None,
+            })
+            .collect();
+        let kind = [SessionKind::Agy, SessionKind::Claude][d.roll(3) as usize / 2];
+        let page = Page { rows, next_before: (d.roll(4) == 0).then_some(1), ..Page::default() };
+        let (record, path) = (PathBuf::new(), PathBuf::new());
+        let first = FirstRead { kind, record, path, stat: (0, 0), ident: None, page };
+        let hand = (d.roll(4) == 0)
+            .then(|| Hand { reason: "Look?".into(), ms: 95_000 + d.roll(40) * 1_000 });
+        let mut t = Transcript::from_first(first, hand, hands);
+        t.newest = d.roll(3) > 0;
+        t.acts = (0..d.roll(24))
+            .map(|i| {
+                let mut act = ActLine {
+                    ms: 88_000 + d.roll(60) * 1_000,
+                    head: format!("act {i}"),
+                    alone: format!("act {i} alone"),
+                    title: String::new(),
+                    target_key: None,
+                    crown_key: None,
+                    wake_detail: None,
+                    road: false,
+                    body: String::new(),
+                    rename: false,
+                    cause: None,
+                    words: None,
+                };
+                if d.roll(3) > 0 {
+                    act.words = Some(mesimon_core::crownact::words_key(&said(d, 1)));
+                    act.wake_detail = (d.roll(4) > 0).then(|| "T-1 delivered".into());
+                }
+                act
+            })
+            .collect();
+        t
+    }
+
+    /// Acts placed by their words and their time are where a scan of the
+    /// whole conversation puts them (T-2092): the same rows, keys, pieces
+    /// and marks, whatever order the acts and the messages are dated in.
+    #[test]
+    fn acts_are_placed_as_a_scan_of_every_message_places_them() {
+        let mut d = Dice(0x2092);
+        let (mut marked, mut split, mut alone, mut before) = (0, 0, 0, 0);
+        for case in 0..20_000 {
+            let t = any_transcript(&mut d);
+            let (mut quick, mut scanned) = (t.with_hand(), t.with_hand());
+            let base = quick.len();
+            t.place_acts(&mut quick);
+            t.place_acts_by_scan(&mut scanned);
+            assert_eq!(quick, scanned, "case {case}: {:#?}\n{:#?}", t.rows, t.acts);
+            let own = |m: &&Message| m.crown.as_ref().is_some_and(|c| c.act.is_some());
+            let acts = quick.iter().filter(own).count();
+            marked += quick.iter().filter(|m| m.crown.is_some()).count() - acts;
+            alone += acts;
+            split += usize::from(quick.len() - acts > base);
+            before += usize::from(quick.first().as_ref().is_some_and(own));
+        }
+        // Every road was taken, many times.
+        for (road, n) in
+            [("marked", marked), ("split", split), ("alone", alone), ("before", before)]
+        {
+            assert!(n > 1_000, "{road}: {n}");
+        }
+    }
 
     fn row(at: u64, kind: RowKind, text: &str) -> TranscriptRow {
         TranscriptRow { at, kind, text: text.into(), ms: None }
