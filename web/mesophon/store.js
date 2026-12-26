@@ -6968,6 +6968,47 @@ export class Store {
     this._pushLastWrite = write;
     return write;
   }
+  // Whether an Off still waits for the relay, by what is saved and not only by
+  // what this page remembers: another open page may have turned it On since.
+  async pushClearWanted(waits) {
+    if (!waits(this.push)) return false;
+    if (typeof this.storage?.readPush !== "function") return true;
+    try {
+      await this._pushLastWrite;
+      if (waits(this.parseSavedPush(await this.storage.readPush()))) return waits(this.push);
+    } catch {
+      return waits(this.push);
+    }
+    await this.restorePush();
+    return false;
+  }
+  // Records that the relay took an Off, unless it was taken back meanwhile.
+  async settlePushClear(waits, settle) {
+    if (typeof this.storage?.changePush !== "function") {
+      if (waits(this.push)) settle(this.push);
+      return this.persistPush();
+    }
+    await this._pushLastWrite;
+    const seq = ++this._pushWriteSeq;
+    ++this._pushWriting;
+    let next;
+    const write = this.storage
+      .changePush((saved) => {
+        next = this.parseSavedPush(saved);
+        if (!waits(next)) return undefined;
+        settle(next);
+        return next;
+      })
+      .catch(() => {
+        next = undefined;
+      })
+      .finally(() => {
+        --this._pushWriting;
+      });
+    this._pushLastWrite = write;
+    await write;
+    if (next && this._pushWriteSeq === seq && waits(this.push)) this.push = next;
+  }
   get browserSupportsPush() {
     return (
       typeof Notification !== "undefined" &&
@@ -7133,12 +7174,27 @@ export class Store {
     if (this.pushClearFailed()) return true;
     return this.push.enabled && [...this.pushFails.keys()].some((key) => this.boardPushEnabled(key));
   }
+  // Try again is offered only beside a row that says what failed. A board that
+  // is On stays On through a failed refresh, which the page retries by itself.
+  get pushRetryOffered() {
+    if (!this.pushNeedsRetry) return false;
+    if (this.pushClearFailed()) return true;
+    if (this.pushRelayState !== "unknown")
+      return [...this.pushFails.keys()].some((key) => this.boardPushEnabled(key) && !this.macPushAcknowledged(key));
+    return this.boardRows.some(
+      (row) =>
+        !row.revoked &&
+        this.boardPushEnabled(row.pin.board) &&
+        !this.logicalBoardMembers(row).some((m) => this.macPushAcknowledged(m.key)),
+    );
+  }
   async retryPush() {
     if (this.pushRetrying || this.pushBusy || this.kept || !this.online) return;
     this.pushRetrying = true;
     this._lastPushRetryAt = Date.now();
     this.emit();
     try {
+      await this.restorePush();
       if (this.pushRelayState === "unknown") await this.probePushInfo({ activeOpen: true });
       else if (this.push.enabled) await this.syncPush({ activeOpen: true });
       else await this.replayPendingClears();
@@ -7508,17 +7564,22 @@ export class Store {
     if (this.push.pendingClearAll) {
       const board = this.defaultPushBoardId();
       try {
-        const { result } = await this.pushControl.mutate(board, () => ({ kind: "push_clear_all" }));
-        if (result?.outcome === "ok") {
-          this.push.pendingClearAll = false;
-          this.push.pendingClears = [];
+        const waits = (push) => push.pendingClearAll;
+        // Asked again for every revision the relay gives: `mutate` retries.
+        const { result, skipped } = await this.pushControl.mutate(board, async () =>
+          (await this.pushClearWanted(waits)) ? { kind: "push_clear_all" } : undefined,
+        );
+        if (skipped) this.pushClearFails.delete("all");
+        else if (result?.outcome === "ok") {
           this.pushClearFails.clear();
-          if (!this.push.enabled) {
-            this.push.subscriptionId = "";
-            this.push.vapidKeyId = "";
-            this.push.keyDigest = "";
-          }
-          await this.persistPush();
+          await this.settlePushClear(waits, (push) => {
+            push.pendingClearAll = false;
+            push.pendingClears = [];
+            if (push.enabled) return;
+            push.subscriptionId = "";
+            push.vapidKeyId = "";
+            push.keyDigest = "";
+          });
           this.emit();
         } else failed("all", result?.outcome);
       } catch (error) {
@@ -7529,14 +7590,16 @@ export class Store {
     for (const item of [...this.push.pendingClears]) {
       const board = item.board || this.defaultPushBoardId();
       try {
-        const { result } = await this.pushControl.mutate(board, () => ({
-          kind: "push_clear",
-          group: item.group,
-        }));
-        if (result?.outcome === "ok") {
-          this.push.pendingClears = this.push.pendingClears.filter((c) => c.group !== item.group);
+        const waits = (push) => push.pendingClears.some((c) => c.group === item.group);
+        const { result, skipped } = await this.pushControl.mutate(board, async () =>
+          (await this.pushClearWanted(waits)) ? { kind: "push_clear", group: item.group } : undefined,
+        );
+        if (skipped) this.pushClearFails.delete(item.group);
+        else if (result?.outcome === "ok") {
           this.pushClearFails.delete(item.group);
-          await this.persistPush();
+          await this.settlePushClear(waits, (push) => {
+            push.pendingClears = push.pendingClears.filter((c) => c.group !== item.group);
+          });
           this.emit();
         } else failed(item.group, result?.outcome);
       } catch (error) {
@@ -7698,6 +7761,7 @@ export class Store {
         return;
       }
       this.push.enabled = true;
+      this.push.pendingClearAll = false;
       ++this._pushEpoch;
       for (const row of this.boardRows) if (!row.revoked) this.ensureLogicalBoardPush(row);
       await this.persistPush();

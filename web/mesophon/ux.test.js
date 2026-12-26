@@ -21811,8 +21811,8 @@ async function pushFlow(browser, engineName, size, viewport) {
     await openSettings(page);
     await settings.locator(".push-board-toggle").first().click();
     await until(page, () => document.querySelector(".push-board-state")?.textContent === "Off");
-    assert.equal(await page.evaluate(() => Object.keys(fixture.relayPush.rows).length), 0, "board-off sent PushClear");
-    assert.equal(await page.evaluate(() => fixture.macPush.status), "off", "board-off sent push_disable");
+    // The row says Off at once; the relay and the computer hear it a moment later.
+    await until(page, () => Object.keys(fixture.relayPush.rows).length === 0 && fixture.macPush.status === "off");
 
     await settings.locator(".push-board-toggle").first().click();
     await until(page, () => document.querySelector(".push-board-state")?.textContent === "On");

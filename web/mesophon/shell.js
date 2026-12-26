@@ -334,7 +334,7 @@ function Notifications({ store }) {
                     onChange=${(e) => store.setBoardPush(b.pin.board, e.currentTarget.checked)} />
                 </label>`;
               })}
-              ${(store.pushNeedsRetry || store.pushRetrying) && html`<button id="notify-retry" type="button" class="set-row"
+              ${(store.pushRetryOffered || store.pushRetrying) && html`<button id="notify-retry" type="button" class="set-row"
                   disabled=${store.pushRetrying || store.pushBusy}
                   onClick=${() => store.retryPush()}>
                   <span class="set-icon"><${Icon} name="refresh" size=${16} /></span>

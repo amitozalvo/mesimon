@@ -13628,7 +13628,7 @@ test("a push failure names who refused, offers a retry and clears itself once it
   assert.equal(words(), "The relay refused this phone");
   assert.equal(store.pushTestNote, "The relay refused this phone");
   assert.equal(store.canSendPushTest, false);
-  assert.equal(store.pushNeedsRetry, true);
+  assert.equal(store.pushRetryOffered, true);
   assert.equal(env.macFrames.some((f) => f.request.op === "push_configure"), false, "nothing reached the computer");
 
   // Try again, once the relay takes it.
@@ -13637,6 +13637,17 @@ test("a push failure names who refused, offers a retry and clears itself once it
   assert.equal(words(), "On");
   assert.equal(store.pushNeedsRetry, false);
   assert.equal(store.pushFails.size, 0);
+
+  // A refresh that fails once leaves it On, with no Try again nobody can explain; the page still retries.
+  env.relayState.nextOutcome = "unavailable";
+  await again();
+  assert.equal(words(), "On");
+  assert.equal(store.pushNeedsRetry, true);
+  assert.equal(store.pushRetryOffered, false);
+  store._lastPushRetryAt = Date.now() - 60000;
+  store.pollPushTick();
+  await flushPushTasks(20);
+  assert.equal(store.pushNeedsRetry, false);
 
   // Refused later, a board that was on is not On: the relay sends nothing.
   env.relayState.getOutcome = "denied";
@@ -14057,6 +14068,10 @@ function setupPushEnv(t, { pushInfo = { version: 1, public_key: TEST_VAPID_KEY, 
     savePeers: async (b, v) => { db.peers.set(b, structuredClone(v)); },
     readPush: async () => structuredClone(db.push),
     savePush: async (v) => { db.push = structuredClone(v); },
+    changePush: async (change) => {
+      const next = change(structuredClone(db.push));
+      if (next) db.push = structuredClone(next);
+    },
     dropPush: async () => { db.push = null; },
     dropBoards: async () => {},
   };
@@ -14511,6 +14526,106 @@ test("two open pages share IndexedDB push state without undoing each other's opt
     s.base.stop();
     s.mailbox.stop();
     clearTimeout(s.calmTimer);
+  }
+});
+
+test("an old page's failed Off never undoes a newer On from another page (T-2117)", async (t) => {
+  const tick = (store) => { store._lastPushRetryAt = Date.now() - 60000; store.pollPushTick(); };
+  const press = (store) => store.retryPush();
+  const whole = { off: (s) => s.setNotifyPhone(false), on: (s) => s.setNotifyPhone(true), clear: "push_clear_all" };
+  const board = { off: (s) => s.setBoardPush("board-a", false), on: (s) => s.setBoardPush("board-a", true), clear: "push_clear" };
+  for (const [name, { off, on, clear }, again] of [
+    ["whole phone, by itself", whole, tick],
+    ["whole phone, Try again", whole, press],
+    ["one board, by itself", board, tick],
+    ["one board, Try again", board, press],
+  ]) {
+    await t.test(name, async (t) => {
+      const env = setupPushEnv(t);
+      const open = async () => {
+        const store = new Store(env.PushBrowser);
+        await store.boot(env.storage, {
+          seed: "s", credential: "cred-1",
+          boards: [{ pin: { board: "board-a", grant: "grant-board-a" }, title: "Alpha" }],
+        });
+        await flushPushTasks(20);
+        return store;
+      };
+      const stores = [await open()];
+      const [a] = stores;
+      const clears = () => env.relayFrames.filter((f) => f.kind === clear).length;
+      const onEverywhere = (why) => {
+        assert(env.relayState.rows.has("board-a"), `${why}: the registration stays`);
+        assert.equal(env.db.push.enabled, true, why);
+        assert.equal(env.db.push.boards["board-a"].enabled, true, why);
+        assert.equal(env.db.push.pendingClearAll, false, why);
+        assert.deepEqual(env.db.push.pendingClears, [], why);
+      };
+      await a.setNotifyPhone(true);
+      await flushPushTasks(20);
+
+      // A's Off fails; B opens and turns it On; A's retry comes after.
+      env.relayState.nextOutcome = "unavailable";
+      await off(a);
+      await flushPushTasks(20);
+      assert.equal(a.pushRetryOffered, true);
+      stores.push(await open());
+      const b = stores[1];
+      await on(b);
+      await flushPushTasks(25);
+      onEverywhere("B turned it on");
+      const before = clears();
+      again(a);
+      await flushPushTasks(25);
+      onEverywhere("A retried");
+      assert.equal(clears(), before, "A sent no clear");
+      assert.equal(a.pushEnabled && a.boardPushEnabled("board-a"), true, "A shows what B chose");
+      assert.equal(a.pushRetryOffered, false);
+      const newer = structuredClone(env.db.push);
+
+      // The On is saved while A's clear is under way: before the relay's next
+      // revision, and between the relay's ok and A's own save.
+      for (const when of ["stale", "ok"]) {
+        env.relayState.nextOutcome = "unavailable";
+        await off(a);
+        await flushPushTasks(20);
+        const real = a.pushControl.sendRaw.bind(a.pushControl);
+        let sent = 0;
+        a.pushControl.sendRaw = async (frame, ...rest) => {
+          if (frame.kind === clear && !sent++ && when === "stale") env.relayState.staleNext = true;
+          const reply = await real(frame, ...rest);
+          if (frame.kind === clear && reply.outcome === when) env.db.push = structuredClone(newer);
+          return reply;
+        };
+        await a.replayPendingClears();
+        delete a.pushControl.sendRaw;
+        assert.equal(sent, 1, `${when}: never sent again after the On`);
+        assert.equal(env.db.push.enabled, true, `${when}: the newer On is still saved`);
+        assert.deepEqual(env.db.push.pendingClears, [], when);
+        assert.equal(a.pushEnabled, true, when);
+        await a.syncPush({ activeOpen: true });
+        await flushPushTasks(25);
+        onEverywhere(`${when}: registered again`);
+      }
+
+      // Nobody took this one back, so it does go.
+      env.relayState.nextOutcome = "unavailable";
+      await off(a);
+      await flushPushTasks(20);
+      again(a);
+      await flushPushTasks(25);
+      assert.equal(env.relayState.rows.size, 0);
+      assert.equal(env.db.push.pendingClearAll, false);
+      assert.deepEqual(env.db.push.pendingClears, []);
+
+      for (const s of stores) {
+        s.pushControl.stop();
+        s.cluster.stop(s.base);
+        s.base.stop();
+        s.mailbox.stop();
+        clearTimeout(s.calmTimer);
+      }
+    });
   }
 });
 

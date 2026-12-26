@@ -72465,6 +72465,12 @@ A definite refusal takes "On" away, since the relay then sends nothing.
 Failures live in the page, not in IndexedDB. A reload asks again at once, and one more write of
 the push record could undo an opt-out another open page had just saved.
 
+An Off the relay has not taken is replayed by what is saved, never by what the page remembers. The
+first cut let an old page's retry clear every registration after another page had turned On
+(found in review). `pushClearWanted` reads the record again for each revision the relay gives, and
+`changePush` settles it in one transaction. **Try again** shows only beside a row that names a
+failure: a board that is On stays On through a failed refresh, which the page retries by itself.
+
 **Send a test never showed, though the push service accepted it.** `clearSettledNotifications`
 closed any notification of the open board that named no ticket, within 2 s. Only a test names
 none, and it can only be sent with its board open. A unit test asserted the closing; it now

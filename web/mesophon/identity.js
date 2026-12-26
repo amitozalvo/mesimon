@@ -251,6 +251,16 @@ export async function openIdentity() {
       }).then(() => `peers:${board}`),
     readPush: () => run("readonly", (s) => s.get("push")),
     savePush: (value) => run("readwrite", (s) => s.put(value, "push")),
+    // One transaction, so another open page's save cannot fall between the
+    // read and the write (T-2117). `change` returns nothing to leave it alone.
+    changePush: (change) => run("readwrite", (s) => {
+      const read = s.get("push");
+      read.onsuccess = () => {
+        const next = change(read.result);
+        if (next) s.put(next, "push");
+      };
+      return read;
+    }),
     dropPush: () => run("readwrite", (s) => s.delete("push")),
     // One board's memory, or every board's when none is named.
     dropBoards: (board) => {
