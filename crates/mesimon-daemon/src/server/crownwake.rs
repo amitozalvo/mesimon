@@ -2453,11 +2453,11 @@ impl Daemon {
     /// predicate, which the person's banners read too (T-678).
     pub(super) fn started_by_crown(&self, worker: impl Into<SeatKey>, crown: ulid::Ulid) -> bool {
         let worker = worker.into();
-        self.board.crown_holder().is_some_and(|t| t.id == crown)
-            && match worker.helper {
-                None => self.board.started_by_crown(worker.ticket),
-                Some(id) => self.board.session(id).is_some_and(|s| s.started_by.is_some()),
-            }
+        let session = match worker.helper {
+            None => self.board.live_agent(worker.ticket),
+            Some(id) => self.board.session(id).filter(|s| s.seat_key() == worker),
+        };
+        self.board.is_crowned(crown) && session.is_some_and(|s| self.board.crown_owns_session(s))
     }
 
     /// THIS crown watches the ticket (T-712): `watch_ticket` put it on the

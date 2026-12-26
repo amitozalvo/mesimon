@@ -49,7 +49,7 @@ use std::time::{Duration, Instant};
 
 use mesimon_core::board::Board;
 use mesimon_core::command::{Command, Response};
-use mesimon_core::notify::{Coalescer, Detail, Differ, Hush, Post, Presence, Sound, Voice};
+use mesimon_core::notify::{Coalescer, Detail, Differ, Event, Hush, Post, Presence, Sound, Voice};
 
 use crate::client::{Client, Transport};
 use crate::notify::{Channels, Console, Delivery};
@@ -78,7 +78,7 @@ pub struct NotifyPrefs {
     pub done: bool,
     /// Show the banner even while somebody is looking at the board.
     pub focused: bool,
-    /// Say it even about the ticket whose agent pane the user is attached to
+    /// Say it even about the session whose agent pane the user is attached to
     /// (T-292) — the one row that governs the sound as well.
     pub in_pane: bool,
     /// May a banner quote the agent's own words, or only name the ticket
@@ -240,10 +240,10 @@ impl Notifier {
     }
 
     /// The board gave its terminal away (a handover), or took it back — and
-    /// `watching` names the ticket whose agent pane took its place, when one
+    /// `watching` names the session whose agent pane took its place, when one
     /// did. Both halves move together: the presence rule stops believing
     /// focus, and the escape rungs stop writing.
-    pub fn saw_board(&self, on_screen: bool, watching: Option<ulid::Ulid>) {
+    pub fn saw_board(&self, on_screen: bool, watching: Option<uuid::Uuid>) {
         self.shared.presence().saw_board(on_screen, watching);
         self.console.set_held(on_screen);
     }
@@ -287,11 +287,14 @@ impl Notifier {
 /// holds no reply — right for a card, wrong here: a banner that quotes the
 /// prompt back at the person who typed it says nothing, and says it as
 /// though the agent had.
-fn detail_for(board: &Board, ticket: ulid::Ulid, words: bool) -> Option<Detail> {
-    let title = crate::text::one_line(&crate::rich::plain_inline(&board.ticket(ticket)?.title));
-    let said = words
-        .then(|| board.pane_target(ticket))
-        .flatten()
+fn detail_for(board: &Board, event: &Event, words: bool) -> Option<Detail> {
+    let title =
+        crate::text::one_line(&crate::rich::plain_inline(&board.ticket(event.ticket)?.title));
+    let said = event
+        .session
+        .filter(|_| words && event.kind == mesimon_core::notify::Kind::TurnDone)
+        .and_then(|id| board.session(id))
+        .filter(|s| s.ticket == event.ticket)
         .and_then(|session| {
             let path = crate::peek::preview_path(session)?;
             mesimon_daemon::agents::read_preview(session.kind, Path::new(path))
@@ -447,7 +450,7 @@ impl Worker {
             }
             self.board = Some(board);
         }
-        // The ticket whose agent pane is on the terminal has nothing to say
+        // The session whose agent pane is on the terminal has nothing to say
         // to a person already reading it (T-292): the permission prompt IS
         // the pane and the finished turn IS its last line, so the banner
         // points at nothing and the chime is for something already watched.
@@ -503,7 +506,7 @@ impl Worker {
     /// `Presence` as the keystrokes that never reached us.
     ///
     /// Asked only when the answer can change what happens: there is an
-    /// attach, and something is held ABOUT that ticket. Everything else
+    /// attach, and something is held ABOUT that session. Everything else
     /// pays nothing, which matters because this is a `list-clients` fork on
     /// the daemon's writer thread. A connection we do not have, or an answer
     /// that does not come, leaves the memory to age out on its own — and
@@ -1111,16 +1114,16 @@ mod tests {
         assert_eq!(post.body, "needs you", "the agent's own sentence is");
     }
 
-    /// T-292: inside a ticket's own agent pane, that ticket says nothing —
+    /// T-292: inside an agent pane, that agent says nothing —
     /// banner AND sound, because the pane already showed you and there is
     /// nowhere to go look. The other nineteen agents are still invisible
     /// from in there, so they are not touched.
     #[test]
-    fn the_watched_tickets_own_news_is_dropped_and_nobody_elses() {
+    fn the_watched_sessions_own_news_is_dropped_and_nobody_elses() {
         let mut r = rig(on());
         r.change(|b| b.tickets.push(ticket(2)));
         r.someone_is_typing();
-        r.shared.presence().saw_board(false, Some(ulid::Ulid(1)));
+        r.shared.presence().saw_board(false, Some(uuid::Uuid::from_u128(1)));
         r.change(|b| {
             block(b);
             b.tickets[1].woke_at = Some("@1000".into());
@@ -1133,7 +1136,7 @@ mod tests {
         // focus rule would have left a chime.
         let mut r = rig(on());
         r.someone_is_typing();
-        r.shared.presence().saw_board(false, Some(ulid::Ulid(1)));
+        r.shared.presence().saw_board(false, Some(uuid::Uuid::from_u128(1)));
         r.change(block);
         assert!(r.said().is_empty());
         // Detaching says nothing about what was seen in there — the differ
@@ -1157,7 +1160,7 @@ mod tests {
         r.change(block);
         assert!(r.said().is_empty(), "held, inside the window");
         r.someone_is_typing();
-        r.shared.presence().saw_board(false, Some(ulid::Ulid(1)));
+        r.shared.presence().saw_board(false, Some(uuid::Uuid::from_u128(1)));
         r.past_the_window();
         r.beat();
         assert!(r.said().is_empty(), "and the wait ended inside the pane it was about");
@@ -1168,7 +1171,7 @@ mod tests {
     fn the_row_that_says_it_inside_the_pane_anyway() {
         let mut r = rig(NotifyPrefs { in_pane: true, ..on() });
         r.someone_is_typing();
-        r.shared.presence().saw_board(false, Some(ulid::Ulid(1)));
+        r.shared.presence().saw_board(false, Some(uuid::Uuid::from_u128(1)));
         r.change(block);
         assert_eq!(r.took().expect("a banner").body, "needs you ∙ PERMISSION");
         // And the row spares the fork as well as the suppression: nothing
@@ -1189,7 +1192,7 @@ mod tests {
     fn a_watched_pane_behind_another_window_speaks_after_all() {
         let mut r = rig(on());
         r.shared.presence().saw_focus(true, 0);
-        r.shared.presence().saw_board(false, Some(ulid::Ulid(1)));
+        r.shared.presence().saw_board(false, Some(uuid::Uuid::from_u128(1)));
         r.change(block);
         let post = r.took().expect("a banner");
         assert_eq!(post.body, "needs you ∙ PERMISSION", "the ticket says it anyway");
@@ -1202,7 +1205,7 @@ mod tests {
     fn the_same_pane_with_somebody_in_it_stays_quiet() {
         let mut r = rig(on());
         r.shared.presence().saw_focus(true, 0);
-        r.shared.presence().saw_board(false, Some(ulid::Ulid(1)));
+        r.shared.presence().saw_board(false, Some(uuid::Uuid::from_u128(1)));
         r.someone_is_typing();
         r.change(block);
         assert!(r.said().is_empty(), "the pane in front of them said it already");
@@ -1259,6 +1262,46 @@ mod tests {
         assert_eq!(title_of(Path::new("/home/a/code/mesimon")), "mesimon - mesimon");
         assert_eq!(title_of(Path::new("/")), "mesimon", "a root with no name is not a hyphen");
     }
+
+    fn done_event(board: &Board) -> Event {
+        Event::turn_done(board.tickets[0].id, "T-1").for_session(&board.sessions[0])
+    }
+
+    #[test]
+    fn watching_the_primary_leaves_the_helpers_own_finish_and_reply() {
+        let path =
+            std::env::temp_dir().join(format!("msmn-notify-helper-{}.json", uuid::Uuid::new_v4()));
+        let preview = mesimon_daemon::agents::AgentPreview {
+            text: Some("Review complete".into()),
+            activity: None,
+            reply_key: Some(7),
+            said_ms: None,
+            step: None,
+            thought: false,
+            activity_row: None,
+        };
+        std::fs::write(&path, serde_json::to_vec(&preview).unwrap()).unwrap();
+        let mut r = rig(on());
+        r.someone_is_typing();
+        r.shared.presence().saw_board(false, Some(uuid::Uuid::from_u128(1)));
+        r.change(|b| {
+            let mut helper = b.sessions[0].clone();
+            helper.id = uuid::Uuid::from_u128(2);
+            helper.role = Some("Review".into());
+            helper.kind = SessionKind::Codex;
+            helper.agent_preview_path = Some(path.display().to_string());
+            b.sessions.push(helper);
+            for s in &mut b.sessions {
+                s.state = SessionState::Idle { stop_reason: StopReason::EndTurn };
+                s.confidence = Confidence::High;
+            }
+        });
+        let post = r.took().unwrap();
+        assert_eq!(post.subtitle, "T-1 · Review ∙ t");
+        assert_eq!(post.body, "finished ∙ Review complete");
+        std::fs::remove_file(path).unwrap();
+    }
+
     #[test]
     fn agy_thoughts_never_post_a_banner_or_supply_its_reply_text() {
         let path =
@@ -1282,7 +1325,7 @@ mod tests {
         assert!(r.said().is_empty(), "thought changes have no notification edge");
         {
             let board = r.board.lock().unwrap();
-            assert!(detail_for(&board, board.tickets[0].id, true).unwrap().said.is_empty());
+            assert!(detail_for(&board, &done_event(&board), true).unwrap().said.is_empty());
         }
         r.change(|b| {
             let seat = &mut b.sessions[0];
@@ -1315,9 +1358,11 @@ mod tests {
         board.sessions[0].kind = SessionKind::Codex;
         board.sessions[0].agent_preview_path = Some(path.display().to_string());
         board.sessions[0].transcript_path = Some("/unused/native/codex/history.jsonl".into());
-        let ticket = board.tickets[0].id;
-        assert_eq!(detail_for(&board, ticket, true).unwrap().said, "Codex completed the change");
-        assert!(detail_for(&board, ticket, false).unwrap().said.is_empty());
+        assert_eq!(
+            detail_for(&board, &done_event(&board), true).unwrap().said,
+            "Codex completed the change"
+        );
+        assert!(detail_for(&board, &done_event(&board), false).unwrap().said.is_empty());
         std::fs::remove_file(path).unwrap();
     }
 
@@ -1355,9 +1400,8 @@ mod tests {
         board.sessions[0].kind = SessionKind::Codex;
         board.sessions[0].agent_preview_path = Some(path.display().to_string());
         board.sessions[0].transcript_path = Some("/unused/native/codex/history.jsonl".into());
-        let ticket = board.tickets[0].id;
         assert_eq!(
-            detail_for(&board, ticket, true).unwrap().said,
+            detail_for(&board, &done_event(&board), true).unwrap().said,
             "Done: all green let x = 1; see x"
         );
         std::fs::remove_file(path).unwrap();

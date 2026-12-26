@@ -650,6 +650,48 @@ fn payload(
 mod tests {
     use super::*;
     use mesimon_core::person_hand::OpenHand;
+
+    #[test]
+    fn a_crown_helpers_person_hand_names_the_helper_only_with_details() {
+        let mut data = mesimon_core::board::Board::default();
+        let ticket = ulid::Ulid(1);
+        let id = Uuid::from_u128(2);
+        let mut t = bare_ticket(ticket, "T-1", "Title");
+        t.open_hands.push(OpenHand {
+            id: "h".into(),
+            by: mesimon_core::person_hand::author(id),
+            reason: "Which rows?".into(),
+            ..Default::default()
+        });
+        data.tickets.push(t);
+        data.crown = Some(ticket);
+        let mut helper = SessionRecord::new(
+            id,
+            SessionKind::Claude,
+            ticket,
+            vec![],
+            "/".into(),
+            SessionState::Sleeping,
+        );
+        helper.role = Some("Review".into());
+        helper.started_by = data.crown;
+        data.sessions.push(helper);
+        let levels = Levels::read(&data, &[]);
+        let mut tracker = Tracker::default();
+        tracker.observe(&levels, false, false, &Default::default());
+        let items = tracker.pending(&levels).into_values().collect::<Vec<_>>();
+        assert_eq!(items.len(), 1);
+        let body = |hidden| {
+            let bytes =
+                payload("https://remote.example", BoardId::random(), &data, &items, hidden, false)
+                    .unwrap();
+            let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            value["notification"]["body"].clone()
+        };
+        assert_eq!(body(false), "Hand raised: Review · Which rows?");
+        assert_eq!(body(true), "Your board needs you");
+    }
+
     #[test]
     fn only_scrubbed_title_and_reason_reach_the_declarative_notification() {
         let board = BoardId::random();

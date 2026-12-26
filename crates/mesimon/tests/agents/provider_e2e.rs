@@ -1063,7 +1063,8 @@ fn worktree_trust_calls_for_the_person_before_delivering_the_queued_prompt() {
             ticket,
             &board.ticket(ticket).unwrap().short_key,
             "TRUST"
-        )]
+        )
+        .for_session(board.session(id).unwrap())]
     );
     let held = session(&mut c, id);
     assert_eq!(held.detail.as_deref(), Some("Codex asks to trust this folder"));

@@ -1,5 +1,5 @@
-//! A phone reads and prompts a ticket's primary agent alone; a helper reaches
-//! it through its raised hands (T-2033).
+//! A phone reads and prompts a ticket's primary agent alone. Helpers reach
+//! it through their raised hands and named alerts.
 
 use super::*;
 
@@ -91,19 +91,93 @@ fn a_mailed_prompt_never_reaches_a_helper() {
     assert_eq!(seats, [SeatKey::primary(ulid::Ulid::from_string(&ticket).unwrap())]);
 }
 
-/// A phone's alert is about the primary's state, and a ticket with only a
-/// helper has none.
 #[test]
-fn a_helpers_state_pushes_no_alert() {
+fn each_session_alerts_its_own_starter_on_all_three_surfaces() {
+    use mesimon_core::board::{Confidence, StopReason};
+    use mesimon_core::notify::{
+        push::{Levels, Tracker},
+        Differ, Hush,
+    };
+
     let dir = tempfile::tempdir().unwrap();
     let (mut d, _, ticket) = helped(dir.path());
-    d.control_awareness();
-    let primary = api::Phase::of(&d.board.sessions[1].state);
-    assert_eq!(d.control.phases.get(&ticket), Some(&primary));
+    let crown = ulid::Ulid(2105);
+    d.board
+        .tickets
+        .push(super::super::super::queued_person_push_tests::worker_ticket(crown, "TODO", "b"));
+    d.board.crown = Some(crown);
+    for primary in [false, true] {
+        for helper in [false, true] {
+            d.board.sessions[0].started_by = helper.then_some(crown);
+            d.board.sessions[1].started_by = primary.then_some(crown);
+            for (index, owned) in [helper, primary].into_iter().enumerate() {
+                for state in [
+                    SessionState::RequiresAction { reason: Reason::Question },
+                    SessionState::RequiresAction { reason: Reason::Plan },
+                    SessionState::RequiresAction { reason: Reason::Permission },
+                    SessionState::Idle { stop_reason: StopReason::EndTurn },
+                ] {
+                    for s in &mut d.board.sessions {
+                        s.set_state(SessionState::Running);
+                        s.confidence = Confidence::High;
+                    }
+                    let mut desktop = Differ::default();
+                    desktop.scan(&d.board, true, Hush::default());
+                    let mut phone = Tracker::default();
+                    phone.observe(&Levels::read(&d.board, &[]), true, false, &Default::default());
+                    d.control.phases.clear();
+                    assert!(d.awareness_changes().is_empty());
+
+                    let expected = !owned
+                        || matches!(
+                            state,
+                            SessionState::RequiresAction { reason: Reason::Permission }
+                        );
+                    let case = format!("primary={primary} helper={helper} index={index} {state:?}");
+                    let id = d.board.sessions[index].id;
+                    d.board.sessions[index].set_state(state.clone());
+                    let events = desktop.scan(&d.board, true, Hush::default());
+                    assert_eq!(events.len(), usize::from(expected), "desktop {case}");
+                    if let Some(e) = events.first() {
+                        assert_eq!(e.session, Some(id));
+                        assert_eq!(e.key.contains("Review"), id == HELPER);
+                    }
+                    let levels = Levels::read(&d.board, &[]);
+                    phone.observe(&levels, true, false, &Default::default());
+                    let pending = phone.pending(&levels);
+                    assert_eq!(pending.len(), usize::from(expected), "push {case}");
+                    if let Some(item) = pending.values().next() {
+                        assert_eq!(item.reason.contains("Review"), id == HELPER);
+                    }
+                    let changes = d.awareness_changes();
+                    let [(key, notice, alert)] = &changes[..] else {
+                        panic!("{case}: {changes:?}")
+                    };
+                    assert_eq!(*key, ticket.to_string());
+                    assert_eq!(notice.phase, api::Phase::of(&state));
+                    assert_eq!(notice.headline.contains("Review"), id == HELPER);
+                    assert_eq!(*alert, expected, "in-page {case}");
+                    assert!(d.awareness_changes().is_empty());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_lone_helpers_permission_after_a_silent_plan_is_news() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut d, _, ticket) = helped(dir.path());
     d.board.sessions.truncate(1);
-    d.control.phases.clear();
-    d.control_awareness();
-    assert!(!d.control.phases.contains_key(&ticket));
+    d.board.crown = Some(ticket);
+    d.board.sessions[0].started_by = Some(ticket);
+    assert!(d.awareness_changes().is_empty());
+    d.board.sessions[0].set_state(SessionState::RequiresAction { reason: Reason::Permission });
+    d.board.sessions[0].detail = Some("terminal only".into());
+    let changes = d.awareness_changes();
+    let [(_, notice, true)] = &changes[..] else { panic!("{changes:?}") };
+    assert!(notice.headline.contains("Review"));
+    assert!(notice.detail.is_none());
 }
 
 /// A helper's hand is in the Inbox and answered from the phone, with no

@@ -72287,3 +72287,18 @@ each sync pass and connect check re-reads IndexedDB `"push"` first. *Caching
 late `restoreNotes`/`restorePrompts`/single-host `restorePeers`*: delaying
 board startup let the mailbox socket open ahead of IndexedDB reads in WebKit
 and peek the offline shelf four times.
+
+## Alerts follow the session that spoke (T-2105, 2026-12-26)
+
+A ticket's primary cannot stand in for a helper. Either can be the only
+worker a crown started. Desktop banners, Web Push, in-page alerts and crown
+wakes now share `Board::crown_owns_session`. Questions, plans and finishes
+follow that starter while a crown is worn. Permissions and hands addressed
+to the person stay theirs. A silent plan can turn straight into a permission
+even though both read as waiting for approval.
+
+Banners batch, quote and mute by session. Helper alerts name the helper
+unless push details are hidden. The phone still opens the ticket and gains
+no access to a helper's conversation. A person's queued wake takes effect
+when accepted, with or without words. Waiting for the checkout to clear
+could let the next crown inherit a helper the person woke between crowns.

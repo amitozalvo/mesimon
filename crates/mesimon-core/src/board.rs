@@ -5162,26 +5162,19 @@ impl Board {
         self.crown_holder().is_some_and(|t| t.id == ticket)
     }
 
-    /// Is `ticket`'s agent the worn crown's? The claim every crown wake makes
-    /// on a worker (T-414): an agent a crown started, while a crown is worn,
-    /// and never the crown's own ticket. The seat, not the ticket that wore
-    /// it, owns what a crown started (T-927): a worker an earlier crown
-    /// started is the crown's now, as `ask_agent`, `sleep_agent`,
-    /// `answer_agent` and the spawn budget already took it, so a crown
-    /// moved to another ticket hears its workers. A crown can take a sleeping
-    /// person-owned seat by waking it. The daemon's wakes and the person's
-    /// banners (T-678) ask this one predicate, so a worker's news
-    /// goes to exactly one of the two. The ticket's
-    /// primary alone answers: a helper is its own starter's (T-2032).
+    /// The crown worn now inherits workers started by any earlier crown
+    /// (T-927). Its own primary is never a worker, but a helper there
+    /// answers to its own starter just like a helper anywhere else.
+    pub fn crown_owns_session(&self, session: &SessionRecord) -> bool {
+        session.kind.is_agent()
+            && session.started_by.is_some()
+            && self.crown_holder().is_some_and(|c| c.id != session.ticket || session.role.is_some())
+    }
+
+    /// A ticket alone names its primary. Callers with a session in hand
+    /// must ask about that session, including for the person's alerts.
     pub fn started_by_crown(&self, ticket: ulid::Ulid) -> bool {
-        let Some(crown) = self.crown_holder().map(|t| t.id) else { return false };
-        ticket != crown
-            && self.sessions.iter().any(|s| {
-                s.ticket == ticket
-                    && s.role.is_none()
-                    && s.holds_agent_seat()
-                    && s.started_by.is_some()
-            })
+        self.live_agent(ticket).is_some_and(|s| self.crown_owns_session(s))
     }
 
     /// The vocabulary of axis `group`, in registry order — which is creation

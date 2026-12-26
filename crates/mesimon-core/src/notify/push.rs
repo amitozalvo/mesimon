@@ -20,6 +20,13 @@ pub struct Levels {
     running: BTreeSet<Uuid>,
 }
 
+fn named(role: Option<&str>, reason: &str) -> String {
+    match role {
+        Some(role) => format!("{} · {reason}", crate::text::scrub_text(role)),
+        None => reason.into(),
+    }
+}
+
 impl Levels {
     pub fn read(board: &Board, train: &[Ulid]) -> Self {
         let mut levels = Self::default();
@@ -33,10 +40,14 @@ impl Levels {
                 );
             };
             for h in t.open_hands.iter().filter(|h| h.needs_person()) {
-                add(format!("hand/{}", h.id), format!("Hand raised: {}", h.reason));
+                let author = super::hand_session(board, t.id, &h.by);
+                let reason = named(author.and_then(|s| s.role.as_deref()), &h.reason);
+                add(format!("hand/{}", h.id), format!("Hand raised: {reason}"));
             }
             if let Some(r) = &t.raised {
-                if !r.for_crown && !board.started_by_crown(t.id) {
+                let agent =
+                    super::hand_session(board, t.id, &r.by).or_else(|| board.live_agent(t.id));
+                if !r.for_crown && !agent.is_some_and(|s| board.crown_owns_session(s)) {
                     add(format!("raised/{}", r.at), format!("Hand raised: {}", r.reason));
                 }
             }
@@ -51,11 +62,11 @@ impl Levels {
             if !s.kind.is_agent() || !tickets.contains(&s.ticket) {
                 continue;
             }
-            let crown = board.started_by_crown(s.ticket);
+            let crown = board.crown_owns_session(s);
             let mut add = |key: &str, reason: &str, finished| {
                 levels.items.insert(
                     format!("{}/{key}/{}", s.ticket, s.id),
-                    Item { ticket: s.ticket, reason: reason.into(), finished },
+                    Item { ticket: s.ticket, reason: named(s.role.as_deref(), reason), finished },
                 );
             };
             if s.unsent_words().is_some() {

@@ -328,6 +328,23 @@ fn an_idle_helpers_follow_up_waits_for_the_main_checkout() {
     assert!(!b.d.waits_for_root(REVIEW));
 }
 
+#[test]
+fn a_queued_helper_wake_takes_ownership_between_crowns_only() {
+    for worn in [false, true] {
+        for text in ["the lexer too", ""] {
+            let mut b = beside_root("queued-owner", SessionKind::Claude, SessionState::Sleeping);
+            b.d.board.crown = worn.then_some(b.crown);
+            let reply = start_as(&mut b, "Review", Some("fable"), text);
+            assert!(matches!(reply, Response::Queued { .. }), "{reply:?}");
+            waits_behind(&b, text);
+            assert!(matches!(b.d.queued[0].seat, QueuedSeat::Wake(REVIEW)));
+            b.d.board.crown = Some(b.crown);
+            assert_eq!(b.d.started_by_crown(SeatKey::helper(b.worker, REVIEW), b.crown), worn);
+            assert!(b.d.board.started_by_crown(b.worker));
+        }
+    }
+}
+
 /// A wake with no words waits there too, on every road that asks for one, and
 /// never takes the place of words already queued.
 #[test]

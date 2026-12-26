@@ -30,7 +30,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use ulid::Ulid;
 
-use crate::text::clip_words;
+use crate::board::{Board, SessionRecord};
+use crate::text::{clip_words, scrub_text};
+use uuid::Uuid;
+
+fn hand_session<'a>(board: &'a Board, ticket: Ulid, by: &str) -> Option<&'a SessionRecord> {
+    let id = by.strip_prefix("agent:")?.parse().ok()?;
+    board.session(id).filter(|s| s.ticket == ticket)
+}
 
 /// The coalescing window: one notification per 5 s, carrying everything that
 /// arrived inside it (06 §, "coalesced to at most one per 5 s rolling window
@@ -76,6 +83,8 @@ pub enum Kind {
 pub struct Event {
     pub kind: Kind,
     pub ticket: Ulid,
+    /// Absent for ticket reminders and hands whose agent is gone.
+    pub session: Option<Uuid>,
     pub key: String,
     pub why: String,
     /// Whether `why` is the AGENT'S own sentence rather than mesimon's word
@@ -90,10 +99,21 @@ pub struct Event {
 }
 
 impl Event {
+    /// Keep the helper's name with the edge even if its pane disappears
+    /// before the batch is posted.
+    pub fn for_session(mut self, s: &SessionRecord) -> Self {
+        self.session = Some(s.id);
+        if let Some(role) = &s.role {
+            self.key = format!("{} · {}", self.key, scrub_text(role));
+        }
+        self
+    }
+
     pub fn needs_you(ticket: Ulid, key: impl Into<String>, why: impl Into<String>) -> Event {
         Event {
             kind: Kind::NeedsYou,
             ticket,
+            session: None,
             key: key.into(),
             why: why.into(),
             quoted: false,
@@ -121,6 +141,7 @@ impl Event {
         Event {
             kind: Kind::TurnDone,
             ticket,
+            session: None,
             key: key.into(),
             why: String::new(),
             quoted: false,
@@ -413,17 +434,15 @@ pub struct Coalescer {
 }
 
 impl Coalescer {
-    /// Take one event. Same ticket and kind twice inside a window is one
+    /// Take one event. Same session and kind twice inside a window is one
     /// event: a session that flickers back into the attention set must not
     /// buy a second line in the aggregate.
     pub fn offer(&mut self, e: Event, _now: u64) {
         // A person hand is its own news (phase 1): two hands on one ticket
         // are two lines, whatever their words; the same hand twice is one.
-        if let Some(h) = self
-            .held
-            .iter_mut()
-            .find(|h| h.kind == e.kind && h.ticket == e.ticket && h.hand == e.hand)
-        {
+        if let Some(h) = self.held.iter_mut().find(|h| {
+            h.kind == e.kind && h.ticket == e.ticket && h.session == e.session && h.hand == e.hand
+        }) {
             // The same hand offered again (a snooze's return) says its
             // current words, not the ones it was first held with.
             if !e.hand.is_empty() {
@@ -439,12 +458,12 @@ impl Coalescer {
         !self.held.is_empty()
     }
 
-    /// Whether anything waiting is about THIS ticket. The notification
+    /// Whether anything waiting is about THIS session. The notification
     /// thread asks before it forks tmux (T-299): the only thing that answer
-    /// can change is whether this ticket's line is swallowed, so a board
+    /// can change is whether this session's line is swallowed, so a board
     /// with nothing held about it pays nothing.
-    pub fn holds(&self, ticket: Ulid) -> bool {
-        self.held.iter().any(|e| e.ticket == ticket)
+    pub fn holds(&self, session: Uuid) -> bool {
+        self.held.iter().any(|e| e.session == Some(session))
     }
 
     /// The batch, if the window is up.
@@ -458,7 +477,7 @@ impl Coalescer {
         &mut self,
         now: u64,
         v: &Voice<'_>,
-        look: &dyn Fn(Ulid) -> Option<Detail>,
+        look: &dyn Fn(&Event) -> Option<Detail>,
     ) -> Option<Post> {
         if self.held.is_empty() {
             return None;
@@ -486,7 +505,7 @@ impl Coalescer {
         };
         let (subtitle, body) = match held.as_slice() {
             [one] => {
-                let d = look(one.ticket);
+                let d = look(one);
                 (names(one, d.as_ref()), said(one, d.as_ref(), v.words))
             }
             many => (String::new(), body(many, v.words)),
@@ -506,14 +525,10 @@ impl Coalescer {
         self.held.clear();
     }
 
-    /// Drop what is held about ONE ticket. The user walked into that
-    /// ticket's own pane while the window was still running, so the line
-    /// waiting to be said is about the screen they are now looking at
-    /// (T-292). Called every beat rather than on the edge, because "is this
-    /// ticket being watched" is a state and not an event — and because a
-    /// batch offered in the same beat is caught by the same call.
-    pub fn forget(&mut self, ticket: Ulid) {
-        self.held.retain(|e| e.ticket != ticket);
+    /// A person in this pane has seen its news, including anything
+    /// already waiting when they attached. Other sessions still speak.
+    pub fn forget(&mut self, session: Uuid) {
+        self.held.retain(|e| e.session != Some(session));
     }
 }
 
@@ -641,14 +656,15 @@ pub struct Differ {
     /// Every open hand by ticket and id (phase 1: each newly opened id is
     /// news, in its own words); the crown's single worker mark is id "".
     raised: std::collections::HashSet<(Ulid, String)>,
-    /// Tickets whose agent never got its first prompt (T-570).
-    unsent: std::collections::HashSet<Ulid>,
+    /// Sessions that never got their first prompt (T-570).
+    unsent: std::collections::HashSet<Uuid>,
     primed: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mark {
     NeedsYou,
+    CrownStop,
     Done,
     Other,
 }
@@ -682,16 +698,21 @@ impl Differ {
     pub fn scan(&mut self, next: &crate::board::Board, done_too: bool, hush: Hush) -> Vec<Event> {
         use crate::board::{Confidence, SessionState, StopReason};
 
-        let crowns = |ticket: Ulid| !hush.crown_too && next.started_by_crown(ticket);
+        let crowns = |s: &SessionRecord| !hush.crown_too && next.crown_owns_session(s);
 
         let mut marks: std::collections::HashMap<uuid::Uuid, Mark> = Default::default();
         let mut events: Vec<Event> = Vec::new();
         for rec in crate::attention::attention_queue(next) {
-            marks.insert(rec.id, Mark::NeedsYou);
-            if self.seen.get(&rec.id) == Some(&Mark::NeedsYou) {
-                continue;
-            }
-            if crowns(rec.ticket) && crate::board::crown_owns_stop(rec.kind, &rec.state) {
+            // A permission can follow a silent plan without an intervening
+            // running snapshot. It is the person's first edge.
+            let answerable = crate::board::crown_owns_stop(rec.kind, &rec.state);
+            let quiet = answerable && crowns(rec);
+            marks.insert(rec.id, if quiet { Mark::CrownStop } else { Mark::NeedsYou });
+            let previous = self.seen.get(&rec.id);
+            if quiet
+                || previous == Some(&Mark::NeedsYou)
+                || (answerable && previous == Some(&Mark::CrownStop))
+            {
                 continue;
             }
             // The reason the card prints, so the banner says the same word.
@@ -700,7 +721,7 @@ impl Differ {
                 _ => "",
             };
             if let Some(t) = next.ticket(rec.ticket) {
-                events.push(Event::needs_you(t.id, t.short_key.clone(), word));
+                events.push(Event::needs_you(t.id, t.short_key.clone(), word).for_session(rec));
             }
         }
         for rec in &next.sessions {
@@ -711,14 +732,14 @@ impl Differ {
                 && matches!(rec.confidence, Confidence::High | Confidence::Medium)
                 && !hush.train.contains(&rec.ticket);
             marks.insert(rec.id, if done { Mark::Done } else { Mark::Other });
-            if !done || !done_too || crowns(rec.ticket) {
+            if !done || !done_too || crowns(rec) {
                 continue;
             }
             if self.seen.get(&rec.id) == Some(&Mark::Done) {
                 continue;
             }
             if let Some(t) = next.ticket(rec.ticket) {
-                events.push(Event::turn_done(t.id, t.short_key.clone()));
+                events.push(Event::turn_done(t.id, t.short_key.clone()).for_session(rec));
             }
         }
         let mut woke: std::collections::HashSet<Ulid> = Default::default();
@@ -742,32 +763,39 @@ impl Differ {
             // the crown now, so a re-crown cannot swallow it.
             if let Some(r) = &t.raised {
                 let key = (t.id, String::new());
-                if !self.raised.contains(&key) && !crowns(t.id) {
-                    events.push(Event::raised(t.id, t.short_key.clone(), r.reason.clone()));
+                let agent = hand_session(next, t.id, &r.by).or_else(|| next.live_agent(t.id));
+                if !self.raised.contains(&key) && !agent.is_some_and(crowns) {
+                    let mut event = Event::raised(t.id, t.short_key.clone(), r.reason.clone());
+                    if let Some(s) = agent {
+                        event = event.for_session(s);
+                    }
+                    events.push(event);
                 }
                 raised.insert(key);
             }
             for h in t.open_hands.iter().filter(|h| h.needs_person()) {
                 let key = (t.id, h.id.clone());
                 if !self.raised.contains(&key) {
-                    events.push(Event::person_hand(t.id, t.short_key.clone(), &h.id, &h.reason));
+                    let mut event = Event::person_hand(t.id, t.short_key.clone(), &h.id, &h.reason);
+                    if let Some(s) = hand_session(next, t.id, &h.by) {
+                        event = event.for_session(s);
+                    }
+                    events.push(event);
                 }
                 raised.insert(key);
             }
         }
         // A launch whose words never reached the agent (T-570): mesimon's
         // own words, the ones the card prints, never the person's.
-        let mut unsent: std::collections::HashSet<Ulid> = Default::default();
-        for t in next.unsent_tickets() {
-            unsent.insert(t.id);
-            if !self.unsent.contains(&t.id) {
-                let why = next
-                    .sessions
-                    .iter()
-                    .filter(|s| s.ticket == t.id)
-                    .find_map(|s| s.unsent_words())
-                    .map_or("", |u| u.word());
-                events.push(Event::needs_you(t.id, t.short_key.clone(), why));
+        let mut unsent = std::collections::HashSet::new();
+        for rec in &next.sessions {
+            let Some(words) = rec.unsent_words() else { continue };
+            let Some(t) = next.ticket(rec.ticket).filter(|t| !t.is_archived()) else { continue };
+            unsent.insert(rec.id);
+            if !self.unsent.contains(&rec.id) {
+                events.push(
+                    Event::needs_you(t.id, t.short_key.clone(), words.word()).for_session(rec),
+                );
             }
         }
         self.seen = marks;
@@ -819,11 +847,11 @@ pub struct Presence {
     /// Is the board what the terminal shows? True until a handover says
     /// otherwise — a board that has never given its terminal away is on it.
     on_screen: bool,
-    /// The ticket whose AGENT PANE is on the terminal instead (T-292). Set
-    /// only for an attach to that ticket's claude — see [`watching`].
+    /// The session whose AGENT PANE is on the terminal instead (T-292). Set
+    /// only for an attach to an agent — see [`watching`].
     ///
     /// [`watching`]: Presence::watching
-    watching: Option<Ulid>,
+    watching: Option<Uuid>,
     /// When the person inside that pane last typed, on this clock — tmux's
     /// answer, and the only source of presence there is while the board is
     /// off screen (T-299). Held as a moment rather than as the silence tmux
@@ -872,14 +900,14 @@ impl Presence {
     }
 
     /// The board took the terminal back, or gave it away — and, when it gave
-    /// it away to an agent's pane, whose ticket that pane belongs to.
+    /// it away to an agent's pane, which session it shows.
     ///
     /// Set around every handover: while `on_screen` is false nothing on the
     /// terminal is ours, and a keystroke reaches tmux or the editor rather
     /// than us — so neither source below is evidence that anybody is looking
     /// at the BOARD. `watching` is normalised away when the board is back,
     /// because the two always move together and one of them is derived.
-    pub fn saw_board(&mut self, on_screen: bool, watching: Option<Ulid>) {
+    pub fn saw_board(&mut self, on_screen: bool, watching: Option<Uuid>) {
         self.on_screen = on_screen;
         self.watching = if on_screen { None } else { watching };
         // Whoever was typing in the pane is not evidence about the board:
@@ -890,11 +918,11 @@ impl Presence {
         }
     }
 
-    /// The ticket whose pane took the terminal, whether or not anybody is
+    /// The session whose pane took the terminal, whether or not anybody is
     /// still in front of it — [`watching`](Presence::watching) before the
     /// question of presence is put. The notification thread asks this to
     /// decide whether tmux is worth a fork, and nothing else should.
-    pub fn attached(&self) -> Option<Ulid> {
+    pub fn attached(&self) -> Option<Uuid> {
         self.watching
     }
 
@@ -902,7 +930,7 @@ impl Presence {
         self.on_screen
     }
 
-    /// The ticket whose claude the user is attached to AND looking at, if
+    /// The session whose pane the user is attached to AND looking at, if
     /// they are.
     ///
     /// This is [`looking`](Presence::looking) one level finer, and it is a
@@ -915,7 +943,7 @@ impl Presence {
     ///
     /// **Which is why it asks whether anybody is in there** (T-299). This
     /// was the attach and nothing else, so a pane left open behind a browser
-    /// silenced its own ticket completely — no banner, no chime — for as
+    /// silenced its own session completely — no banner, no chime — for as
     /// long as the user stayed away, in the case the feature exists for.
     /// [`attached`](Presence::attached) is that bare fact;
     /// [`focused`](Presence::focused) is the person, answered off screen by
@@ -924,12 +952,8 @@ impl Presence {
     /// applies, and since the board is off screen wherever this can be
     /// `Some`, that rule is a banner AND a sound.
     ///
-    /// Only an attach to that ticket's CLAUDE counts. A shell on the same
-    /// ticket, the `!` terminal in its worktree and a `^g` editor all show
-    /// the user's own words, not the agent's turn, so an agent's news there
-    /// is news. A ticket holds one claude (2026-09-02), which is why one
-    /// ticket id says all of this.
-    pub fn watching(&self, now: u64) -> Option<Ulid> {
+    /// A shell or editor on the same ticket watches no agent.
+    pub fn watching(&self, now: u64) -> Option<Uuid> {
         self.watching.filter(|_| self.focused(now))
     }
 
@@ -986,7 +1010,7 @@ mod tests {
     /// A board that knows nothing about any ticket: the shape a lookup takes
     /// when there is no transcript and no title, which is what every test
     /// written before T-292 was implicitly asserting against.
-    fn blind(_: Ulid) -> Option<Detail> {
+    fn blind(_: &Event) -> Option<Detail> {
         None
     }
 
@@ -999,9 +1023,9 @@ mod tests {
     /// find without a transcript, a board or a thread.
     fn knowing<'a>(
         rows: &'a [(Ulid, &'static str, &'static str)],
-    ) -> impl Fn(Ulid) -> Option<Detail> + 'a {
-        move |id| {
-            rows.iter().find(|(t, _, _)| *t == id).map(|(_, title, said)| Detail {
+    ) -> impl Fn(&Event) -> Option<Detail> + 'a {
+        move |event| {
+            rows.iter().find(|(t, _, _)| *t == event.ticket).map(|(_, title, said)| Detail {
                 title: (*title).to_string(),
                 said: (*said).to_string(),
             })
@@ -1124,7 +1148,7 @@ mod tests {
     #[test]
     fn an_aggregate_asks_nothing_of_the_lookup() {
         let asked = std::cell::Cell::new(0usize);
-        let count = |_: Ulid| {
+        let count = |_: &Event| {
             asked.set(asked.get() + 1);
             None
         };
@@ -1340,15 +1364,15 @@ mod tests {
     /// pane, that ticket's news is on the screen already — and only that
     /// ticket's, because the other nineteen agents are still invisible.
     #[test]
-    fn the_watched_ticket_is_the_one_whose_pane_is_on_the_terminal() {
+    fn the_watched_session_is_the_one_whose_pane_is_on_the_terminal() {
         let mut p = Presence::default();
         p.saw_focus(true, 0);
         assert_eq!(p.watching(0), None, "a board on screen is watching no pane");
-        p.saw_board(false, Some(t(5)));
-        assert_eq!(p.attached(), Some(t(5)), "the attach is a fact of its own");
+        p.saw_board(false, Some(Uuid::from_u128(5)));
+        assert_eq!(p.attached(), Some(Uuid::from_u128(5)), "the attach is a fact of its own");
         // Somebody is in there — tmux says they typed a moment ago.
         p.saw_pane_quiet(0, Some(0));
-        assert_eq!(p.watching(0), Some(t(5)));
+        assert_eq!(p.watching(0), Some(Uuid::from_u128(5)));
         assert!(!p.looking(0), "and it is still not the board");
         // The return clears it: the two always move together, and leaving one
         // set would silence a ticket for the rest of the session.
@@ -1360,7 +1384,7 @@ mod tests {
         assert_eq!(p.watching(0), None);
         // And a caller that names one while the board is BACK is normalised:
         // the invariant lives here rather than at every call site.
-        p.saw_board(true, Some(t(5)));
+        p.saw_board(true, Some(Uuid::from_u128(5)));
         assert_eq!(p.watching(0), None);
     }
 
@@ -1375,9 +1399,9 @@ mod tests {
         // Attached, and focused right up to the handover — which is the
         // state that used to silence the ticket for the whole attach.
         p.saw_focus(true, 0);
-        p.saw_board(false, Some(t(5)));
+        p.saw_board(false, Some(Uuid::from_u128(5)));
         p.saw_pane_quiet(0, Some(2_000));
-        assert_eq!(p.watching(0), Some(t(5)), "typing at the agent two seconds ago");
+        assert_eq!(p.watching(0), Some(Uuid::from_u128(5)), "typing at the agent two seconds ago");
         // Still nothing but that same answer, a window later: it ages.
         assert_eq!(p.watching(KEY_PRESENCE_MS), None, "and an answer ages like a keypress");
         // Walked away: tmux reports a long silence, which is stored as
@@ -1386,7 +1410,7 @@ mod tests {
         assert_eq!(p.watching(0), None, "behind another window, the ticket speaks");
         // Back at the keyboard.
         p.saw_pane_quiet(0, Some(0));
-        assert_eq!(p.watching(0), Some(t(5)), "coming back is coming back");
+        assert_eq!(p.watching(0), Some(Uuid::from_u128(5)), "coming back is coming back");
         // Nobody attached at all, or tmux could not say: no evidence reads
         // as away, which is the direction that keeps silence from being the
         // failure mode.
@@ -1400,7 +1424,7 @@ mod tests {
     #[test]
     fn the_pane_answer_does_not_outlive_the_attach() {
         let mut p = Presence::default();
-        p.saw_board(false, Some(t(5)));
+        p.saw_board(false, Some(Uuid::from_u128(5)));
         p.saw_pane_quiet(0, Some(0));
         assert!(p.focused(0), "somebody is at the terminal, in the pane");
         p.saw_board(true, None);
@@ -1413,24 +1437,34 @@ mod tests {
     #[test]
     fn a_long_silence_on_a_young_clock_is_absence_not_a_keypress() {
         let mut p = Presence::default();
-        p.saw_board(false, Some(t(5)));
+        p.saw_board(false, Some(Uuid::from_u128(5)));
         p.saw_pane_quiet(5_000, Some(3_600_000));
         assert_eq!(p.watching(5_000), None);
     }
 
     #[test]
-    fn forgetting_one_ticket_leaves_the_rest_of_the_batch() {
+    fn forgetting_one_session_leaves_the_rest_of_the_batch() {
         let mut c = Coalescer::default();
-        c.offer(Event::needs_you(t(1), "T-1", "PERMISSION"), 0);
+        c.offer(
+            Event::needs_you(t(1), "T-1", "PERMISSION").for_session(&claude(
+                1,
+                blocked(),
+                Confidence::High,
+            )),
+            0,
+        );
         c.offer(Event::turn_done(t(2), "T-2"), 0);
-        c.forget(t(1));
+        c.forget(Uuid::from_u128(1));
         assert_eq!(post(&mut c, 0).expect("a post").body, "finished a turn");
         // The whole batch going leaves nothing to say, and nothing is said.
-        c.offer(Event::turn_done(t(3), "T-3"), 0);
-        c.forget(t(3));
+        c.offer(
+            Event::turn_done(t(3), "T-3").for_session(&claude(3, finished(), Confidence::High)),
+            0,
+        );
+        c.forget(Uuid::from_u128(3));
         assert!(!c.holding());
         assert!(post(&mut c, WINDOW_MS).is_none());
-        c.forget(t(9));
+        c.forget(Uuid::from_u128(9));
         assert!(!c.holding(), "forgetting what was never held is not an error");
     }
 
@@ -1445,7 +1479,8 @@ mod tests {
     #[test]
     fn attention_presentation_follows_events_not_words_or_sound() {
         let voice = Voice { board: "board", needs_you: Sound::Off, done: Sound::Off, words: true };
-        let detail = |_: Ulid| Some(Detail { title: "needs you".into(), said: "needs you".into() });
+        let detail =
+            |_: &Event| Some(Detail { title: "needs you".into(), said: "needs you".into() });
         let mut c = Coalescer::default();
         c.offer(Event::turn_done(t(1), "T-1"), 0);
         assert!(!c.due(0, &voice, &detail).unwrap().needs_you);
@@ -1552,7 +1587,10 @@ mod tests {
         let b = moved(&b, blocked(), Confidence::High);
         let events = d.scan(&b, true, Hush::default());
         assert_eq!(events.len(), 1);
-        assert_eq!(events[0], Event::needs_you(Ulid(1), "T-1", "PERMISSION"));
+        assert_eq!(
+            events[0],
+            Event::needs_you(Ulid(1), "T-1", "PERMISSION").for_session(&b.sessions[0])
+        );
         // Still blocked is not news again — the ticket already needs you.
         let b =
             moved(&b, SessionState::RequiresAction { reason: Reason::Question }, Confidence::High);
@@ -1563,7 +1601,10 @@ mod tests {
     fn a_finished_turn_is_announced_and_the_row_turns_it_off() {
         let (mut d, b) = seeded(SessionState::Running);
         let done = moved(&b, finished(), Confidence::High);
-        assert_eq!(d.scan(&done, true, Hush::default()), vec![Event::turn_done(Ulid(1), "T-1")]);
+        assert_eq!(
+            d.scan(&done, true, Hush::default()),
+            vec![Event::turn_done(Ulid(1), "T-1").for_session(&b.sessions[0])]
+        );
 
         // With the row off the turn is MARKED and not announced, so turning
         // it back on does not then say what it missed.
@@ -1596,7 +1637,10 @@ mod tests {
         let running = moved(&b, SessionState::Running, Confidence::High);
         assert!(d.scan(&running, true, Hush::default()).is_empty());
         let high = moved(&b, finished(), Confidence::High);
-        assert_eq!(d.scan(&high, true, Hush::default()), vec![Event::turn_done(Ulid(1), "T-1")]);
+        assert_eq!(
+            d.scan(&high, true, Hush::default()),
+            vec![Event::turn_done(Ulid(1), "T-1").for_session(&b.sessions[0])]
+        );
     }
 
     /// T-74's session-less half: a snooze that woke a ticket lit, which has
@@ -1630,7 +1674,8 @@ mod tests {
                 Ulid(1),
                 "T-1",
                 "cannot proceed until somebody picks an auth provider"
-            )],
+            )
+            .for_session(&b.sessions[0])],
             "the agent's own sentence, marked as quoted"
         );
         assert!(d.scan(&b, true, Hush::default()).is_empty(), "still up is not up again");
@@ -1640,7 +1685,8 @@ mod tests {
         b.tickets[0].raised = raise("the migration needs a decision");
         assert_eq!(
             d.scan(&b, true, Hush::default()),
-            vec![Event::raised(Ulid(1), "T-1", "the migration needs a decision")]
+            vec![Event::raised(Ulid(1), "T-1", "the migration needs a decision")
+                .for_session(&b.sessions[0])]
         );
     }
 
@@ -1657,7 +1703,10 @@ mod tests {
         assert!(d.scan(&done, true, train).is_empty(), "the train will rebase or merge it");
         assert!(d.scan(&done, true, train).is_empty(), "still the train's");
         // Merged, told and its notice turn over: off the list, and said.
-        assert_eq!(d.scan(&done, true, Hush::default()), vec![Event::turn_done(Ulid(1), "T-1")]);
+        assert_eq!(
+            d.scan(&done, true, Hush::default()),
+            vec![Event::turn_done(Ulid(1), "T-1").for_session(&b.sessions[0])]
+        );
         assert!(d.scan(&done, true, Hush::default()).is_empty(), "said once");
         // Another ticket held says nothing about this one.
         let other = [Ulid(2)];
@@ -1665,12 +1714,58 @@ mod tests {
         assert!(d.scan(&running, true, Hush::default()).is_empty());
         assert_eq!(
             d.scan(&done, true, Hush { train: &other, crown_too: false }),
-            vec![Event::turn_done(Ulid(1), "T-1")]
+            vec![Event::turn_done(Ulid(1), "T-1").for_session(&b.sessions[0])]
         );
         // The train holds a finished turn only: a permission is the person's.
         let (mut d, b) = seeded(SessionState::Running);
         let asks = moved(&b, blocked(), Confidence::High);
         assert_eq!(d.scan(&asks, true, train).len(), 1);
+    }
+
+    #[test]
+    fn a_window_counts_each_session_once_and_keeps_person_hands_separate() {
+        let (mut d, mut b) = seeded(SessionState::Running);
+        let mut helper = b.sessions[0].clone();
+        helper.id = Uuid::from_u128(2);
+        helper.role = Some("Review".into());
+        b.sessions.push(helper);
+        for s in &mut b.sessions {
+            s.state = finished();
+        }
+        let mut batch = Coalescer::default();
+        for e in d.scan(&b, true, Hush::default()) {
+            batch.offer(e.clone(), 0);
+            batch.offer(e, 0);
+        }
+        assert_eq!(post(&mut batch, 0).unwrap().body, "2 agents finished ∙ T-1 T-1 · Review");
+
+        b.crown = Some(Ulid(3));
+        b.sessions[1].started_by = b.crown;
+        b.sessions[1].state = SessionState::RequiresAction { reason: Reason::Plan };
+        assert!(d.scan(&b, true, Hush::default()).is_empty());
+        b.sessions[1].state = blocked();
+        for id in ["a", "b"] {
+            b.tickets[0].open_hands.push(crate::person_hand::OpenHand {
+                id: id.into(),
+                by: crate::person_hand::author(b.sessions[1].id),
+                reason: id.into(),
+                ..Default::default()
+            });
+        }
+        let events = d.scan(&b, true, Hush::default());
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[0].why, "PERMISSION");
+        for e in events {
+            assert_eq!(e.session, Some(b.sessions[1].id));
+            assert_eq!(e.key, "T-1 · Review");
+            batch.offer(e, 0);
+        }
+        for (i, reason) in ["PERMISSION", "a", "b"].into_iter().enumerate() {
+            assert_eq!(
+                post(&mut batch, (i as u64 + 1) * WINDOW_MS).unwrap().body,
+                format!("needs you ∙ {reason}")
+            );
+        }
     }
 
     /// T-678: what wakes the crown on an agent it started is the crown's —
@@ -1689,7 +1784,11 @@ mod tests {
         assert!(d.scan(&b, true, Hush::default()).is_empty(), "the crown hears it");
         let (mut d, b) = crowned(finished());
         let too = Hush { train: &[], crown_too: true };
-        assert_eq!(d.scan(&b, true, too), vec![Event::turn_done(Ulid(1), "T-1")], "the row");
+        assert_eq!(
+            d.scan(&b, true, too),
+            vec![Event::turn_done(Ulid(1), "T-1").for_session(&b.sessions[0])],
+            "the row"
+        );
         let question = SessionState::RequiresAction { reason: Reason::Question };
         let (mut d, b) = crowned(question);
         assert!(d.scan(&b, true, Hush::default()).is_empty(), "the crown answers it");
@@ -1697,7 +1796,7 @@ mod tests {
         let (mut d, b) = crowned(blocked());
         assert_eq!(
             d.scan(&b, true, Hush::default()),
-            vec![Event::needs_you(Ulid(1), "T-1", "PERMISSION")],
+            vec![Event::needs_you(Ulid(1), "T-1", "PERMISSION").for_session(&b.sessions[0])],
             "the crown can refuse a permission and never allow it"
         );
         let (mut d, mut b) = crowned(SessionState::Running);
@@ -1712,7 +1811,10 @@ mod tests {
         let (mut d, mut b) = crowned(SessionState::Running);
         b.crown = None;
         let done = moved(&b, finished(), Confidence::High);
-        assert_eq!(d.scan(&done, true, Hush::default()), vec![Event::turn_done(Ulid(1), "T-1")]);
+        assert_eq!(
+            d.scan(&done, true, Hush::default()),
+            vec![Event::turn_done(Ulid(1), "T-1").for_session(&b.sessions[0])]
+        );
     }
 
     /// T-570's producer: a launch whose words never reached the agent. The
@@ -1724,7 +1826,7 @@ mod tests {
         b.sessions[0].unsent = Some(crate::board::Unsent { brief: true, ..Default::default() });
         assert_eq!(
             d.scan(&b, true, Hush::default()),
-            vec![Event::needs_you(Ulid(1), "T-1", "brief not sent")]
+            vec![Event::needs_you(Ulid(1), "T-1", "brief not sent").for_session(&b.sessions[0])]
         );
         assert!(d.scan(&b, true, Hush::default()).is_empty(), "still unsent is not unsent again");
         assert_eq!(b.needs_you_count(), 1, "the header counts it");

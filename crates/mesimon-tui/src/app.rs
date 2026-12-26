@@ -6192,31 +6192,20 @@ impl App {
             None,
         );
         if let Some(n) = self.notifier.as_ref() {
-            n.saw_board(on_screen, (!on_screen).then(|| self.watched_ticket()).flatten());
+            n.saw_board(on_screen, (!on_screen).then(|| self.watched_session()).flatten());
         }
         if let Some(k) = self.caffeine.as_ref() {
             k.saw_board(on_screen);
         }
     }
 
-    /// The ticket whose AGENT PANE the handover about to start puts on the
-    /// terminal (T-292) — what the notification thread stays quiet about
-    /// while the user is inside it.
-    ///
-    /// Only a session attach counts, and only to that ticket's CLAUDE.
-    /// `FocusTarget::Terminal` (the `!` shell), the `^g` editor and the GATE
-    /// ceremony (which parks its real target in `pending_gate_then` and
-    /// leaves this None until the second attach) all show the user's own
-    /// words rather than the agent's turn, and so does a SHELL session on
-    /// the same ticket — a claude finishing while you are at a prompt beside
-    /// it is news. A ticket holds one claude, which is why the answer is a
-    /// ticket rather than a session.
-    pub(crate) fn watched_ticket(&self) -> Option<ulid::Ulid> {
+    /// Only a handover to an agent shows that agent's news. A shell,
+    /// editor or another agent on the same ticket watches a different pane.
+    pub(crate) fn watched_session(&self) -> Option<uuid::Uuid> {
         let FocusTarget::Session(sid, _) = self.focused_session_hint? else {
             return None;
         };
-        let rec = self.board.sessions.iter().find(|s| s.id == sid)?;
-        rec.kind.is_agent().then_some(rec.ticket)
+        self.board.session(sid)?.kind.is_agent().then_some(sid)
     }
 
     /// What the terminal's tab reads while the board is on screen (T-492):
@@ -33238,7 +33227,7 @@ mod tests {
                 assert_eq!(sent_contains(&sent, "ResumeSession"), state == SessionState::Sleeping);
                 if state == SessionState::Running {
                     assert!(sent_contains(&sent, "FocusStart"));
-                    assert_eq!(app.watched_ticket(), Some(ulid::Ulid(1)));
+                    assert_eq!(app.watched_session(), Some(sid));
                 }
             }
         }
@@ -43049,23 +43038,23 @@ mod tests {
     #[test]
     fn only_an_attach_to_the_tickets_claude_is_watching_it() {
         let (mut app, _, sid) = app_with_claude(SessionState::Running, false);
-        assert_eq!(app.watched_ticket(), None, "no handover is watching nothing");
+        assert_eq!(app.watched_session(), None, "no handover is watching nothing");
         app.focused_session_hint = Some(FocusTarget::Session(sid, FocusOrigin::Board));
-        assert_eq!(app.watched_ticket(), Some(ulid::Ulid(1)));
+        assert_eq!(app.watched_session(), Some(sid));
         // The `!` terminal is a place to stand, not the agent's pane.
         app.focused_session_hint = Some(FocusTarget::Terminal);
-        assert_eq!(app.watched_ticket(), None);
+        assert_eq!(app.watched_session(), None);
         // A session that is no longer on the board answers nothing rather
         // than silencing a ticket by guess.
         app.focused_session_hint =
             Some(FocusTarget::Session(uuid::Uuid::from_u128(999), FocusOrigin::Board));
-        assert_eq!(app.watched_ticket(), None);
+        assert_eq!(app.watched_session(), None);
 
         // The second seat is a shell: a claude finishing while you are at a
         // prompt beside it is news.
         let (mut app, _, sid) = app_with_shell(SessionState::Running);
         app.focused_session_hint = Some(FocusTarget::Session(sid, FocusOrigin::Ticket));
-        assert_eq!(app.watched_ticket(), None);
+        assert_eq!(app.watched_session(), None);
     }
 
     /// The row is a toggle over `prefs`, like every other one in the list.

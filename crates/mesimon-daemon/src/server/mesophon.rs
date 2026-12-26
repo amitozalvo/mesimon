@@ -577,7 +577,9 @@ pub(super) struct Control {
     /// (T-1235), offered as a permission card once `tool_confirmation_pending`
     /// puts the seat on a confirmation dialog.
     agy_calls: HashMap<uuid::Uuid, AgyCall>,
-    phases: HashMap<ulid::Ulid, api::Phase>,
+    /// A plan and a permission share a phase. Remember a silent crown
+    /// stop so that a permission immediately after it still rings.
+    phases: HashMap<uuid::Uuid, (api::Phase, bool)>,
     suppress_awareness: bool,
     dialogs: HashMap<uuid::Uuid, api::Dialog>,
     dialog_deliveries: HashMap<uuid::Uuid, DialogDelivery>,
@@ -5115,45 +5117,64 @@ impl Daemon {
     pub(super) fn control_prompt_edge(&mut self, prompt: bool) {
         self.control.suppress_awareness = prompt;
     }
-    fn control_awareness(&mut self) {
-        let Some(stored) = &self.control.stored else { return };
+
+    fn awareness_changes(&mut self) -> Vec<(String, api::Awareness, bool)> {
+        let Some(stored) = &self.control.stored else { return Vec::new() };
         let board = stored.board.to_hex();
-        // Each ticket's most urgent primary agent, the first of its rank as
-        // `min_by_key` keeps it: one pass over the records, not one per
-        // ticket (T-840).
-        let mut urgent: HashMap<ulid::Ulid, &SessionRecord> = HashMap::new();
-        for s in self.board.sessions.iter().filter(|s| s.kind.is_agent() && s.role.is_none()) {
-            let held = urgent.entry(s.ticket).or_insert(s);
-            if attention::rank(&s.state) < attention::rank(&held.state) {
-                *held = s;
-            }
-        }
+        let tickets: HashMap<_, _> =
+            self.board.tickets.iter().filter(|t| !t.is_archived()).map(|t| (t.id, t)).collect();
         let mut changes = Vec::new();
-        for ticket in self.board.tickets.iter().filter(|t| !t.is_archived()) {
-            let Some(&session) = urgent.get(&ticket.id) else {
-                continue;
-            };
+        let mut phases = HashMap::new();
+        for session in self.board.sessions.iter().filter(|s| s.kind.is_agent()) {
+            let Some(ticket) = tickets.get(&session.ticket) else { continue };
             let phase = api::Phase::of(&session.state);
-            let previous = self.control.phases.insert(ticket.id, phase);
-            // Initial observation is a baseline, never a completion alert.
-            // A prompt send does not alter the attention state: the old terminal
-            // phase is already cached, so that edge cannot announce Done.
-            if self.control.suppress_awareness || previous.is_none() || previous == Some(phase) {
+            let owned = self.board.crown_owns_session(session);
+            let answerable = mesimon_core::board::crown_owns_stop(session.kind, &session.state);
+            phases.insert(session.id, (phase, owned && answerable));
+            // First observation seeds this session. A prompt send updates
+            // the baseline too, without announcing the old terminal phase.
+            let Some(&(previous, silent)) = self.control.phases.get(&session.id) else { continue };
+            if self.control.suppress_awareness || (previous == phase && (!silent || answerable)) {
                 continue;
             }
+            let alert = match phase {
+                api::Phase::WaitingForApproval | api::Phase::WaitingForInput => {
+                    !(owned && answerable)
+                }
+                api::Phase::Completed => !owned,
+                api::Phase::Failed => true,
+                _ => false,
+            };
+            let role = session.role.as_deref().map(|s| format!(" · {s}")).unwrap_or_default();
+            let headline = format!(
+                "{}{role} · {}",
+                ticket.short_key,
+                ticket.title.chars().take(120).collect::<String>()
+            );
             changes.push((
                 ticket.id.to_string(),
                 api::Awareness {
                     phase,
-                    headline: format!(
-                        "{} · {}",
-                        ticket.short_key,
-                        ticket.title.chars().take(120).collect::<String>()
-                    ),
-                    detail: session.detail.clone(),
+                    headline: mesimon_core::text::scrub_text(&headline),
+                    // Helper conversations remain terminal-only.
+                    detail: session
+                        .detail
+                        .as_ref()
+                        .filter(|_| session.role.is_none())
+                        .map(|s| mesimon_core::text::scrub_text(s)),
                     deep_link: format!("#board={board}&ticket={}", ticket.id),
                 },
+                alert,
             ));
+        }
+        self.control.phases = phases;
+        changes
+    }
+
+    fn control_awareness(&mut self) {
+        let changes = self.awareness_changes();
+        if changes.is_empty() {
+            return;
         }
         let peers: Vec<_> = self
             .control
@@ -5162,28 +5183,20 @@ impl Daemon {
             .filter(|(_, p)| p.hand_decision_v1.is_some())
             .map(|(id, p)| (id.clone(), p.foreground.clone()))
             .collect();
-        for (ticket, awareness) in changes {
+        for (ticket, awareness, alert) in changes {
             let visible = peers.iter().any(|(_, foreground)| {
                 foreground.as_ref().is_some_and(|(id, stamp)| {
                     id == &ticket && stamp.elapsed() < Duration::from_secs(15)
                 })
             });
             for (peer, _) in &peers {
-                let alert = !visible
-                    && matches!(
-                        awareness.phase,
-                        api::Phase::WaitingForApproval
-                            | api::Phase::WaitingForInput
-                            | api::Phase::Completed
-                            | api::Phase::Failed
-                    );
                 self.control.answer(
                     peer,
                     0,
                     Reply::Awareness {
                         ticket: ticket.clone(),
                         awareness: awareness.clone(),
-                        alert,
+                        alert: alert && !visible,
                     },
                 );
             }

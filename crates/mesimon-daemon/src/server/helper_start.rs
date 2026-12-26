@@ -298,20 +298,22 @@ impl Daemon {
             if paned {
                 return Ok(Response::Spawned { id, fresh: false });
             }
-            if let Some(waits) = self.bare_wake_waits(id) {
-                return Ok(waits);
-            }
-            let reply = self.resume_session_for(id, false, false, self.resume_cause(id));
+            let reply = self.bare_wake_waits(id).unwrap_or_else(|| {
+                self.resume_session_for(id, false, false, self.resume_cause(id))
+            });
             self.person_woke(Some(id), &reply);
             return Ok(reply);
         };
         let seat = if paned { QueuedSeat::Pane(id) } else { QueuedSeat::Wake(id) };
-        if self.helper_words_wait(id) {
-            return Ok(self.enqueue_ask(key, seat, text, false, false));
-        }
-        let reply = self.ahead_of_queue(key, "queued_ask_dropped", "local", |d| {
-            d.deliver(key, seat, text, Ack::PROMPT, false, false)
-        });
+        let reply = if self.helper_words_wait(id) {
+            self.enqueue_ask(key, seat, text, false, false)
+        } else {
+            self.ahead_of_queue(key, "queued_ask_dropped", "local", |d| {
+                d.deliver(key, seat, text, Ack::PROMPT, false, false)
+            })
+        };
+        // Ownership follows the person's wake even when the checkout
+        // won't be free until another crown is worn.
         if !paned {
             self.person_woke(Some(id), &reply);
         }
