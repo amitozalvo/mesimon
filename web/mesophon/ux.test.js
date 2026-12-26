@@ -1448,7 +1448,7 @@ async function ticketFlow(browser, engineName, size, viewport) {
     );
     // The relay answers and the terminal does not: the line says so (T-1219),
     // to a screen reader; the pill alone draws how the link stands (T-1656).
-    assert.deepEqual(strip, ["Terminal away · waiting for mesimon|sr-only"]);
+    assert.deepEqual(strip, ["Computer away · waiting for mesimon|sr-only"]);
     assert.notEqual(await page.locator("#link-pill .pill-word").textContent(), "Live");
     await page.locator("#quick-more").click();
     await sheet.waitFor({ state: "visible" });
@@ -7494,7 +7494,9 @@ async function shelfFlow(browser, engineName, size, viewport) {
     assert.equal(await offline.getAttribute("aria-checked"), "true");
     await page.locator("#pane-name").click();
     await until(page, () => document.querySelector("#chat")?.textContent.includes("Shelf reply canary"));
-    assert.match(await page.locator("#chat-as-of").textContent(), /As of/);
+    // A phone's chip says the board's time, so the chat does not (T-2122).
+    if (size === "phone") assert.equal(await page.locator("#chat-as-of").count(), 0);
+    else assert.match(await page.locator("#chat-as-of").textContent(), /As of/);
     assert.match(await page.locator("#chat").textContent(), /Earlier parts need your terminal/);
     assert(await page.locator("#send").isDisabled(), "nothing on the shelf is answered");
     assert(await page.locator("#tab-terminal").isDisabled(), "no screen to switch to while away");
@@ -7746,6 +7748,12 @@ async function mailPromptFlow(browser, engineName, size, viewport) {
     // through the sidebar's own button, which such a screen does not draw.
     await page.evaluate((name) => document.querySelector(`.side-nav button[data-mode="${name}"]`).click(), name);
   };
+  // A phone's chip has said the outage (T-2122): no sheet, no line in the box.
+  const phone = size === "phone";
+  const atRelay = () => until(page, () => document.querySelector("#letter-row").dataset.status === "relay");
+  const queuesLater = async () => phone
+    ? assert.equal(await page.locator("#away-what").count(), 0)
+    : assert.equal(await page.locator("#away-what").textContent(), "Queues when your terminal is back");
   const sheet = page.locator("#away-sheet");
   const letter = page.locator("#letter-row");
   // Wider than the bubble, with a run that has no space to wrap at.
@@ -7768,25 +7776,29 @@ async function mailPromptFlow(browser, engineName, size, viewport) {
     assert.equal(await page.evaluate(() => fixture.deposits.length), 0);
     assert(await sheet.isHidden());
     await page.locator("#prompt").fill(words);
-    assert.match(await page.locator("#away-what").textContent(), /Queues when your terminal is back/);
-
-    // The first send explains, and Cancel sends nothing.
-    await page.locator("#send").click();
-    await sheet.waitFor({ state: "visible" });
-    assert.match(await sheet.textContent(), /Your terminal is out of reach/);
-    assert.match(await sheet.textContent(), /queued for claude on T-0/);
-    await shot("away-sheet");
-    await sheet.getByRole("button", { name: "Cancel" }).click();
-    await sheet.waitFor({ state: "hidden" });
-    assert.equal(await page.evaluate(() => fixture.deposits.length), 0);
-    assert.equal(await page.locator("#prompt").inputValue(), words);
-    await page.locator("#send").click();
-    await sheet.waitFor({ state: "visible" });
-    await page.waitForTimeout(510);
-    await page.locator("#away-send").click();
-    await sheet.waitFor({ state: "hidden" });
+    await queuesLater();
+    if (phone) {
+      await page.locator("#send").click();
+    } else {
+      // The first send explains, and Cancel sends nothing.
+      await page.locator("#send").click();
+      await sheet.waitFor({ state: "visible" });
+      assert.match(await sheet.textContent(), /Your terminal is out of reach/);
+      assert.match(await sheet.textContent(), /queued for claude on T-0/);
+      await shot("away-sheet");
+      await sheet.getByRole("button", { name: "Cancel" }).click();
+      await sheet.waitFor({ state: "hidden" });
+      assert.equal(await page.evaluate(() => fixture.deposits.length), 0);
+      assert.equal(await page.locator("#prompt").inputValue(), words);
+      await page.locator("#send").click();
+      await sheet.waitFor({ state: "visible" });
+      await page.waitForTimeout(510);
+      await page.locator("#away-send").click();
+      await sheet.waitFor({ state: "hidden" });
+    }
+    assert(!phone || await sheet.isHidden());
     await letter.waitFor({ state: "visible" });
-    await until(page, () => /at the relay/.test(document.querySelector("#letter-meta").textContent));
+    await atRelay();
     const sealed = await page.evaluate(() => fixture.deposits.at(-1));
     assert.deepEqual([sealed.kind, sealed.ticket, sealed.session, sealed.text],
       ["prompt", "ticket-0", "session-0", words]);
@@ -7837,7 +7849,7 @@ async function mailPromptFlow(browser, engineName, size, viewport) {
     await page.waitForTimeout(510);
     await open("ticket-0");
     await letter.waitFor({ state: "visible" });
-    await until(page, () => /at the relay/.test(document.querySelector("#letter-meta").textContent));
+    await atRelay();
 
     // The terminal is back. This first host predates delivery outcomes.
     await page.evaluate(() => {
@@ -8011,7 +8023,7 @@ async function mailPromptFlow(browser, engineName, size, viewport) {
     await page.getByRole("button", { name: "Remove Image #1" }).click();
     assert.equal(await page.locator(".composer-pics").count(), 0);
     assert.equal(await page.locator("#prompt").inputValue(), "While asleep");
-    assert.equal(await page.locator("#away-what").textContent(), "Queues when your terminal is back");
+    await queuesLater();
     await page.waitForTimeout(510);
     await page.locator("#send").click();
     await letter.waitFor({ state: "visible" });
@@ -8074,33 +8086,37 @@ async function mailPromptFlow(browser, engineName, size, viewport) {
     await page.locator(".composer-pics .note-pic").first().waitFor();
     assert.equal(await page.locator("#prompt").inputValue(), "On s2 [Image #1]");
 
-    await page.evaluate(() => {
-      localStorage.removeItem("mesophon-away-explained");
-      fixture.tickets[0].agent.session = "session-0b";
-      fixture.update();
-    });
-    await until(page, () => document.querySelector(".composer-area")?.dataset.session === "session-0b");
-    await away();
-    await until(page, () => document.querySelector("#shell").dataset.link === "asleep");
-    await page.locator("#prompt").fill("Plain words on s1");
-    await page.waitForTimeout(510);
-    await page.locator("#send").click();
-    await sheet.waitFor({ state: "visible" });
-    const depositsBeforeConfirm = await page.evaluate(() => fixture.deposits.length);
+    // Only a wide page asks before queueing, so only there can a sheet be
+    // left open over a changed session.
+    if (!phone) {
+      await page.evaluate(() => {
+        localStorage.removeItem("mesophon-away-explained");
+        fixture.tickets[0].agent.session = "session-0b";
+        fixture.update();
+      });
+      await until(page, () => document.querySelector(".composer-area")?.dataset.session === "session-0b");
+      await away();
+      await until(page, () => document.querySelector("#shell").dataset.link === "asleep");
+      await page.locator("#prompt").fill("Plain words on s1");
+      await page.waitForTimeout(510);
+      await page.locator("#send").click();
+      await sheet.waitFor({ state: "visible" });
+      const depositsBeforeConfirm = await page.evaluate(() => fixture.deposits.length);
 
-    await page.evaluate(() => {
-      fixture.tickets[0].agent.session = "session-0-s2";
-      fixture.refuse = false;
-    });
-    await until(page, () => document.querySelector("#connection").textContent === "Connected" &&
-      document.querySelector(".composer-area")?.dataset.session === "session-0-s2");
-    await sheet.waitFor({ state: "hidden" });
-    assert(!/Not sent: WSL is live now/.test(await page.locator("#chat").textContent()), "s1's sheet cannot touch s2");
-    assert(!/newer mesimon|press U/i.test(await page.locator("#chat").textContent()));
-    assert.equal(await page.evaluate(() => fixture.deposits.length), depositsBeforeConfirm);
-    assert.equal(await page.locator("#prompt").inputValue(), "On s2 [Image #1]");
-    assert.equal(await page.locator(".composer-pics .note-pic").count(), 1);
-    await shot("away-confirm-session-changed");
+      await page.evaluate(() => {
+        fixture.tickets[0].agent.session = "session-0-s2";
+        fixture.refuse = false;
+      });
+      await until(page, () => document.querySelector("#connection").textContent === "Connected" &&
+        document.querySelector(".composer-area")?.dataset.session === "session-0-s2");
+      await sheet.waitFor({ state: "hidden" });
+      assert(!/Not sent: WSL is live now/.test(await page.locator("#chat").textContent()), "s1's sheet cannot touch s2");
+      assert(!/newer mesimon|press U/i.test(await page.locator("#chat").textContent()));
+      assert.equal(await page.evaluate(() => fixture.deposits.length), depositsBeforeConfirm);
+      assert.equal(await page.locator("#prompt").inputValue(), "On s2 [Image #1]");
+      assert.equal(await page.locator(".composer-pics .note-pic").count(), 1);
+      await shot("away-confirm-session-changed");
+    }
     // Neighbour: fresh Send on live capable WSL uploads the picture and sends.
     const promptsBeforeFresh = await page.evaluate(() => fixture.prompts.length);
     await page.waitForTimeout(510);
@@ -8123,7 +8139,7 @@ async function mailPromptFlow(browser, engineName, size, viewport) {
     await until(page, () => document.querySelector("#shell").dataset.link === "asleep");
     await page.locator("#prompt").fill("Keep through restart");
     await page.locator("#send").click();
-    await until(page, () => /at the relay/.test(document.querySelector("#letter-meta").textContent));
+    await atRelay();
     const operation = await page.evaluate(() => {
       fixture.receipt = "queued";
       fixture.refuse = false;
@@ -8294,7 +8310,7 @@ async function resumeFlow(browser, engineName, size, viewport) {
     await page.waitForTimeout(520);
     await page.locator("#send").click();
     await until(page, () => fixture.deposits.length === 2, undefined, 3000);
-    await until(page, () => /at the relay/i.test(document.querySelector("#letter-meta").textContent), undefined, 3000);
+    await until(page, () => document.querySelector("#letter-row").dataset.status === "relay", undefined, 3000);
     await page.evaluate(() => {
       fixture.refuse = false;
       fixture.collect();
@@ -9419,7 +9435,7 @@ async function refusedFlow(browser, engineName, size, viewport) {
     await page.evaluate(() => localStorage.setItem("fixture-refuse", "1"));
     await page.reload();
     await until(page, () => fixture.auths.length > 0 && fixture.sockets.some((s) => s.readyState === 3));
-    await until(page, () => /Reconnecting|Connecting|Terminal away/.test(document.querySelector("#connection").textContent));
+    await until(page, () => /Reconnecting|Connecting|Computer away/.test(document.querySelector("#connection").textContent));
     identity = await stored();
     assert.equal(identity.credential, "fixture-2");
     assert.deepEqual(identity.boards.map((b) => b.pin.board), ["board-a"]);
@@ -9876,7 +9892,13 @@ async function keptFlow(browser, engineName, size, viewport) {
       await page.setViewportSize(viewport);
     }
     assert.equal(await page.locator("#connection").getAttribute("class"), "sr-only");
-    assert(await page.locator(".chip.chip-quiet", { hasText: /^As of / }).first().isVisible(), "the Inbox still says when it was read");
+    // A phone says it in the header's chip, and only there (T-2122).
+    if (size === "phone") {
+      assert.match(await page.locator("#link-pill .pill-seen").textContent(), /^as of /);
+      assert.equal(await page.locator(".chip.chip-quiet", { hasText: /^As of / }).count(), 0);
+    } else {
+      assert(await page.locator(".chip.chip-quiet", { hasText: /^As of / }).first().isVisible(), "the Inbox still says when it was read");
+    }
     assert.equal(await page.evaluate(() => fixture.sockets.length), 0, "the kept page opens no socket");
     // The kept page can show a scanned code, but needs the network to pair.
     await page.evaluate(() => { location.hash = "pair=fixture-pair-code"; });
@@ -10321,7 +10343,7 @@ async function emptyBootFlow(browser, engineName, size, viewport) {
       fixture.channel().close();
     });
     await until(page, () => document.querySelector("#shell").dataset.link === "relay");
-    assert.equal(await pill.innerText(), "Relay unreachable");
+    assert.match(await pill.innerText(), size === "phone" ? /^Relay unreachable(\s+as of .*)?$/ : /^Relay unreachable$/);
     assert.equal(await page.locator("#away-note:visible, .hero:visible").count(), 0);
     await shot("relay-unreachable");
   } finally {
@@ -12517,7 +12539,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
       // The relay answered and the terminal fell silent: the retry's
       // line says the terminal is away (T-1219).
       await until(page, () =>
-        /Reconnecting|Terminal away/.test(document.querySelector("#connection").textContent),
+        /Reconnecting|Computer away/.test(document.querySelector("#connection").textContent),
       );
       assert(await page.locator("#send").isDisabled());
       await page.evaluate(() => {
@@ -14144,7 +14166,8 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
             localStorage.setItem("fixture-refuse", "1");
           });
           await tp.reload();
-          await tp.locator(".chip-quiet").waitFor({ state: "visible" });
+          // A phone's header chip says when the board was read (T-2122).
+          await tp.locator("#link-pill .pill-seen").waitFor({ state: "visible" });
           assert.equal(await tp.locator(".inbox-sentence").count(), 0, "cached board does not claim Nothing needs you");
         });
       } finally {
@@ -17205,7 +17228,7 @@ async function layoutBatch1Flow(browser, engineName) {
     assert.equal(await page.locator("#tab-terminal").isDisabled(), true, "tab-terminal disabled away");
     assert.equal(await page.locator("#tab-terminal").evaluate((el) => el.classList.contains("on")), false);
     assert.equal(await page.locator("#tab-chat").isVisible(), true, "KEPT_FEATURES.transcript keeps Chat tab away");
-    assert.equal(await page.locator("#chat .chat-empty").textContent(), "Conversation needs your terminal.");
+    assert.equal(await page.locator("#chat .chat-empty").textContent(), "Conversation needs a connection.");
     assert.equal(await page.locator("#tab-notes .tab-count").textContent(), "3", "unread collapsed notes badge shows 3");
 
     await context.setOffline(false);
@@ -22050,6 +22073,62 @@ async function inboxAlignFlow(browser, engineName, size, viewport) {
   }
 }
 
+// The phone's own outage (T-2122, T-1906): said once, in the chip, and no
+// visible word blames the computer for it.
+async function offlineFlow(browser, engineName, size, viewport) {
+  const context = await browser.newContext({ viewport, colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block" });
+  await context.addInitScript(fixture);
+  await context.addInitScript(() => window.fixture.features.push("mail_prompts", "transcript"));
+  const { page, errors } = await fixturePage(context);
+  const drop = () => page.evaluate(() => { for (const s of fixture.sockets) if (s.readyState === 1) s.close(); });
+  const link = (want) => until(page, (w) => document.querySelector("#shell").dataset.link === w, want);
+  const seen = () => page.evaluate(() => document.body.innerText);
+  try {
+    await page.goto(origin);
+    await pairPage(page);
+    await page.locator('.ticket[data-id="ticket-0"]').waitFor();
+    await page.evaluate(() => {
+      fixture.tickets[1].agent.permission = { request: "p1", tool: "Bash", input: { command: "ls" }, expires_at: Date.now() + 600000 };
+      fixture.update();
+    });
+    await page.locator('.need [data-press="allow"]').waitFor();
+    await context.setOffline(true);
+    await drop();
+    await link("nonet");
+    const chip = page.locator("#link-pill");
+    assert.match(await chip.innerText(), /^Offline\s+as of /);
+    assert(await page.locator('.need [data-press="allow"]').isDisabled(), "the button stands, off");
+    assert.equal(await page.locator(".need-note", { hasText: "is back" }).count(), 0, "no note on the card");
+    assert.doesNotMatch(await seen(), /terminal/i);
+    await page.locator('.ticket[data-id="ticket-0"]').locator("visible=true").first().click();
+    assert.match(await page.locator("#detail-link").innerText(), /^Offline\s+as of /);
+    await page.locator("#prompt").fill("Written with no signal");
+    await page.locator("#send").click();
+    await page.locator("#letter-row").waitFor();
+    assert(await page.locator("#away-sheet").isHidden(), "no sheet: it waits, with Take back");
+    assert.equal(await page.locator("#letter-meta").textContent(), "Waiting to send");
+    assert.equal(await page.locator("#letter-back").textContent(), "Take back");
+    assert.equal(await page.locator("#away-what").count(), 0, "no line in the box");
+    // The ticket's own tab is named Terminal; nothing else says the word.
+    assert.doesNotMatch((await seen()).replace(/^Terminal$/m, ""), /terminal|out of reach/i);
+    await page.screenshot({ path: path.join(output, `${engineName}-${size}-offline.png`) });
+    await context.setOffline(false);
+    await link("live");
+    await until(page, () => document.querySelector("#detail-link")?.textContent.trim() === "Live");
+    // The computer away is another word, said the same one place.
+    await page.locator("#back").click();
+    await page.evaluate(() => { fixture.refuse = true; });
+    await drop();
+    await link("asleep");
+    assert.match(await chip.innerText(), /^Computer away\s+as of /);
+    assert.doesNotMatch(await seen(), /when your terminal|out of reach/i);
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.evaluate(() => localStorage.clear()).catch(() => {});
+    await context.close();
+  }
+}
+
 const flows = {
   "chat-edge": chatEdgeFlow,
   decision: decisionFlow,
@@ -22063,7 +22142,7 @@ const pairFlows = { "pair-pending": pendingPairFlow, "pair-link": pairLinkFlow, 
 const phoneFlows = {
   ...pairFlows, "legacy-summary": legacySummaryFlow, "pair-form": pairFormFlow, back: backFlow, kept: keptFlow, release: releaseFlow,
   "big-board": bigBoardFlow, "hand-keys": handKeysFlow, "layout-batch1": layoutBatch1Flow,
-  "composer-row": composerRowFlow, "inbox-align": inboxAlignFlow,
+  "composer-row": composerRowFlow, "inbox-align": inboxAlignFlow, offline: offlineFlow,
 };
 const bySize = {
   desktop: { ...flows, ...pairFlows, kept: keptFlow },

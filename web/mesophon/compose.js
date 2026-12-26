@@ -28,8 +28,8 @@ function destination(store, pictured) {
       note: "It lands on your board in a moment." };
   if (pictured && store.canSend)
     return { link: "held", icon: "moon",
-      text: "Your terminal is out of reach. Pictures go up only while it is live, so this ticket waits in this page.",
-      note: "Keep this page open. It goes out when your terminal is back." };
+      text: `${store.noSignal ? "No connection" : "Your terminal is out of reach"}. Pictures go up only while ${store.noSignal ? "this page is connected" : "it is live"}, so this ticket waits in this page.`,
+      note: `Keep this page open. It goes out ${store.whenBack}.` };
   if (store.collects && (store.link === "nonet" || store.link === "relay"))
     return { link: "held", icon: "wifiOff",
       text: store.link === "nonet"
@@ -170,7 +170,7 @@ export function NewTicket({ store }) {
       </div>
       <footer class="compose-foot">
         ${draft.sending && html`<p class="note-sending" role="status"><${Tick} state="clock" /><span>${draft.sending}</span></p>`}
-        ${draft.waiting && html`<p id="ticket-waiting" class="note-sending" role="status"><${Tick} state="clock" /><span>Waiting for your terminal.</span></p>`}
+        ${draft.waiting && html`<p id="ticket-waiting" class="note-sending" role="status"><${Tick} state="clock" /><span>${store.noSignal ? "Waiting to send." : "Waiting for your terminal."}</span></p>`}
         ${draft.error && html`<p class="compose-error" role="alert">${draft.error}</p>`}
         <button id="send-ticket" data-press="send-ticket" type="submit" class="btn btn-pri compose-send" disabled=${!ready}>
           <${Icon} name="send" size=${18} /><span>Send ticket</span></button>
@@ -206,7 +206,7 @@ export function QuickNew({ store }) {
     <button id="quick-send" type="submit" class="send" aria-label="Send ticket" disabled=${!ready}>
       <${Icon} name="up" size=${20} width=${2.2} /></button>
     ${draft.error && !draft.open && html`<p class="quick-error" role="alert">${draft.error}</p>`}
-    ${draft.waiting && !draft.open && html`<p class="quick-waiting" role="status">Waiting for your terminal: it goes out when the terminal is back.</p>`}
+    ${draft.waiting && !draft.open && html`<p class="quick-waiting" role="status">${store.noSignal ? `Waiting to send: it goes out ${store.whenBack}.` : "Waiting for your terminal: it goes out when the terminal is back."}</p>`}
   </form>`;
 }
 
@@ -321,7 +321,7 @@ export function AwaySheet({ store }) {
     }}>
       <header class="compose-head">
         <button type="button" class="btn btn-quiet" onClick=${() => store.closeAway()}>Cancel</button>
-        <h2 id="away-heading">Your terminal is out of reach</h2>
+        <h2 id="away-heading">${store.noSignal ? "You’re offline" : "Your terminal is out of reach"}</h2>
         <span></span>
       </header>
       <div class="compose-body">

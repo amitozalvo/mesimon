@@ -9,6 +9,7 @@ import { Shin } from "./shin.js";
 import { CodeBox, DIALOG_OMITTED, RequestFields, SandboxNote, TEXT_LEFT, TrustAccept, actsOn, answerable, optionButton, requestFields } from "./dialogs.js";
 import { startWaiting } from "./starts.js";
 import { letterWords, trackingLetter, waitingLetter } from "./letters.js";
+import { onPhone } from "./viewport.js";
 import { copyText } from "./markdown.js";
 import { answerBusy, forCard, cardKey, permissionClosed, receiptTick } from "./sessions.js";
 import { RECENT_MS, omittedWords, needsYou } from "./board.js";
@@ -356,7 +357,8 @@ function NeedCard({ store, ticket, board, live, inbox = false }) {
   const off = !live || answerBusy(entry);
   // While the connection is remade the card stands as it was, its buttons
   // off (T-2087); it says the terminal is gone once that is known.
-  const drawn = live || store.steady;
+  // A phone draws them off at an outage the chip has said, and leaves the words to it.
+  const drawn = live || store.steady || (onPhone() && store.outSaid);
   const wakeOnly = ticket.crown_wake_notice && !ticket.hand && agent.state !== "needs attention";
   const send = (body) => store.sendInteraction({ ...body, ticket: ticket.id, session }, entry);
   const held = !!(dialog && agent.text_left);
@@ -409,7 +411,7 @@ function NeedCard({ store, ticket, board, live, inbox = false }) {
     ${agent.dialog_omitted && html`<div class="need-body"><p class="need-note">${store.canLoadTicketDetail
       ? "Open the ticket to review this dialog." : DIALOG_OMITTED}</p></div>`}
     ${!drawn
-      ? !wakeOnly && html`<p class="need-note"><${Icon} name="moon" size=${14} /><span>Answer this when your terminal is back.</span></p>`
+      ? !wakeOnly && html`<p class="need-note"><${Icon} name="moon" size=${14} /><span>Answer this ${store.whenBack}.</span></p>`
       : permission
         ? html`<div class="need-actions" data-acts-on=${actsOn("permission", ticket, permission)}>
             <button data-press="deny" type="button" class="btn" disabled=${off || closed}
@@ -661,7 +663,7 @@ function SentItem({ store, board, item }) {
         ? store.link === "nonet"
           ? "In this browser. It goes out when you’re back online."
           : "In this browser. It goes out when the relay answers."
-        : "Sealed at the relay. It lands when your terminal is back."}</p>
+        : store.noSignal ? "Sealed at the relay." : "Sealed at the relay. It lands when your terminal is back."}</p>
       <div class="sent-actions">
         <button data-press="unsend" type="button" class="btn btn-quiet" onClick=${() => store.unsendSent(item.id)}>Unsend</button>
         <button data-press="edit" type="button" class="btn btn-quiet" onClick=${() => store.editSent(item.id)}>Edit</button>

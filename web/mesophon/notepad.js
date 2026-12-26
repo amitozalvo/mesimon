@@ -57,7 +57,7 @@ function PendingStrip({ store, item }) {
   if (!item) return null;
   if (waitTick[item.status])
     return html`<div class="note-strip" data-acts-on=${JSON.stringify(["pending-note", item.id])} role="status">
-      <${Tick} state=${waitTick[item.status]} /><span>${item.status === "relay" ? "Waits for your terminal" : "Saving…"}</span>
+      <${Tick} state=${waitTick[item.status]} /><span>${item.status === "relay" ? (store.noSignal ? "Waits at the relay" : "Waits for your terminal") : "Saving…"}</span>
       ${["local", "relay"].includes(item.status) &&
         html`<button type="button" class="btn btn-quiet" onClick=${() => store.retractNote(item.id)} data-press="unsend">Unsend</button>`}
     </div>`;
@@ -94,7 +94,7 @@ export function NotePane({ store, ticket, pane, shown }) {
     return html`<div class="note-pane" data-fresh="true" data-acts-on=${JSON.stringify(["fresh-note", ticket.id, item.id])}>
       <p class="note-pane-meta"><${PendingMark} item=${item} /><span>${item.status === "stale" || item.status === "rejected" || item.status === "unknown"
         ? item.message || "Not saved"
-        : unsent ? "On its way · waits for your terminal" : "Saving…"}</span></p>
+        : unsent ? store.noSignal ? "On its way · waits for a connection" : "On its way · waits for your terminal" : "Saving…"}</span></p>
       <div class="note-pane-body"><${Markdown} text=${item.text} breaks=${true}
         summary=${summaryLines(store, ticket, undefined, item.text, item)} /></div>
       <div class="note-pane-foot">
@@ -106,7 +106,7 @@ export function NotePane({ store, ticket, pane, shown }) {
     </div>`;
   }
   if (pane.kind === "unread")
-    return html`<div class="note-pane"><p class="notes-empty">${pane.count} ${pane.count === 1 ? "note" : "notes"} · ${away ? "needs your terminal" : "loading…"}</p></div>`;
+    return html`<div class="note-pane"><p class="notes-empty">${pane.count} ${pane.count === 1 ? "note" : "notes"} · ${away ? `needs ${store.needs}` : "loading…"}</p></div>`;
   const row = pane.row;
   const crown = !!pane.crown || isCrownRow(row);
   const canReadProposals = !!ticket?.crown && store.canReadProposal(ticket);
@@ -129,7 +129,7 @@ export function NotePane({ store, ticket, pane, shown }) {
     ${body !== undefined
       ? html`<div class="note-pane-body"><${Markdown} text=${body} breaks=${byPerson(row)}
           summary=${!crown ? summaryLines(store, ticket, row, body, pending) : undefined} /></div>`
-      : html`<p class="notes-empty">${away ? "Needs your terminal." : "Loading…"}</p>`}
+      : html`<p class="notes-empty">${away ? `Needs ${store.needs}.` : "Loading…"}</p>`}
     ${writes && html`<div class="note-pane-foot">
       ${!crown && html`<button id=${shown ? "edit-note" : undefined} type="button" class="btn" disabled=${!editable}
         onClick=${() => store.editNote(ticket.id, row.id)}><${Icon} name="pencil" size=${16} /><span>Edit</span></button>`}
@@ -212,7 +212,7 @@ export function NotesList({ store, ticket, panes }) {
     </section>`}
     <div class="note-rows">${rows.map(({ pane, at, pending, body, children }) => {
       if (pane.kind === "unread")
-        return html`<p class="notes-empty" key="unread">${pane.count} ${pane.count === 1 ? "note" : "notes"} · ${away ? "needs your terminal" : "loading…"}</p>`;
+        return html`<p class="notes-empty" key="unread">${pane.count} ${pane.count === 1 ? "note" : "notes"} · ${away ? `needs ${store.needs}` : "loading…"}</p>`;
       const fresh = pane.kind === "fresh";
       const crown = !fresh && (!!pane.crown || isCrownRow(pane.row));
       const proposed = crown && store.isCrownDocProposed(ticket, pane.row);
@@ -224,7 +224,7 @@ export function NotesList({ store, ticket, panes }) {
           ? html`<${PendingMark} item=${pane.item} /><span>on its way</span>`
           : html`${pending && html`<${PendingMark} item=${pending} />`}<span>${pane.row.by} · ${ago(pane.row.at)}${proposed ? " · change proposed" : ""}</span>`}</span></span>
         ${said === undefined
-          ? html`<span class="note-row-words">${away ? "Needs your terminal." : "Loading…"}</span>`
+          ? html`<span class="note-row-words">${away ? `Needs ${store.needs}.` : "Loading…"}</span>`
           : html`${said.words && html`<span class="note-row-words" dir="auto">${said.words}</span>`}
             ${said.pictures > 0 && html`<span class="note-row-pics"><${Icon} name="image" size=${13} /><span>${said.pictures} ${said.pictures === 1 ? "picture" : "pictures"}</span></span>`}`}
       </button>`;
@@ -377,7 +377,7 @@ export function NoteSheet({ store }) {
           disabled=${!draft.text.trim() || !!draft.sending || draft.reading > 0}>Save</button>
       </header>
       <div class="compose-body note-sheet-body">
-        ${away && html`<p class="compose-dest"><${Icon} name="moon" size=${16} /><span>Saves when your terminal is back.</span></p>`}
+        ${away && html`<p class="compose-dest"><${Icon} name="moon" size=${16} /><span>Saves ${store.whenBack}.</span></p>`}
         <label class="field note-field"><span class="sr-only">Note</span><textarea id="note-text" dir="auto" autofocus
           readOnly=${!!draft.sending} onClick=${mark} onKeyUp=${mark} onSelect=${mark}
           aria-invalid=${String(bytes > NOTE_MAX_BYTES)} placeholder="Markdown works."

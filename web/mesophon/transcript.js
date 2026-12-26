@@ -6,7 +6,7 @@ import { Fragment, html, useLayoutEffect, useRef, useState } from "./html.js";
 import { Icon, Tick } from "./icons.js";
 import { awaitingRows, ghostsOf, receiptTick } from "./sessions.js";
 import { Linked, Markdown, tapCopy, copyText } from "./markdown.js";
-import { chatGeometry, chatScrollStep } from "./viewport.js";
+import { onPhone, chatGeometry, chatScrollStep } from "./viewport.js";
 import { startLine } from "./lists.js";
 import { drawsAttention } from "./dialogs.js";
 import { ANSWER_MAX_BYTES, ByteCount, answerLines, noteLimit, LineField, oneLine, overBytes } from "./fields.js";
@@ -1455,6 +1455,11 @@ function Row({ row, rk, running, inRun = false }) {
   return html`<p class="chat-row chat-notice" dir="auto" data-row-key=${rk}><span>${row.text}</span></p>`;
 }
 
+// A phone's chip already says "as of" the board's time (T-2122): a
+// conversation about as fresh does not say it again; an older one does.
+const saidByChip = (at, store) =>
+  onPhone() && store.outSaid && Math.abs((store.board?.receivedAt || 0) - at) < 10 * 60 * 1000;
+
 // Keep several rows in case one folds away. The pinned hand comes first.
 // Their reference edge follows the keyboard but stays fixed on screen
 // when the prompt, hand bar, mascot or header changes height.
@@ -1996,7 +2001,7 @@ export function Chat({ store, entry, agent, tail, agentRow }) {
     : lastItem.row.kind === "tool" && !lastItem.row.board ? rowKey(rows, lastItem.i, chat?.conversation) : undefined;
   const runningKey = named && named === lastKey && !entry?.chatPendingTail && !ghosts.length && !live && !drawsAttention(agent) ? named : undefined;
   const empty = !chat
-    ? entry?.chatError || (away ? "Conversation needs your terminal." : "Reading the conversation…")
+    ? entry?.chatError || (away ? `Conversation needs ${store.needs}.` : "Reading the conversation…")
     : held.length || chat.floor != null || split.thinking
       ? ""
       : "Nothing said yet.";
@@ -2028,7 +2033,7 @@ export function Chat({ store, entry, agent, tail, agentRow }) {
         owner.reconcile(owner.sample());
         markMore(owner.node, entry, store.phase);
       }}><div class="chat-rows">
-    ${chat?.floor != null && html`<p class="chat-edge" aria-live="polite">${away ? "Earlier parts need your terminal" : entry.chatOlder ? "Reading earlier…" : "Scroll up for earlier"}</p>`}
+    ${chat?.floor != null && html`<p class="chat-edge" aria-live="polite">${away ? `Earlier parts need ${store.needs}` : entry.chatOlder ? "Reading earlier…" : "Scroll up for earlier"}</p>`}
     ${chat && chat.floor == null && held.length > 0 && html`<p class="chat-edge">Start of the conversation</p>`}
     ${empty && html`<p class="chat-empty">${empty}</p>`}
     ${items.map((item) => {
@@ -2062,6 +2067,6 @@ export function Chat({ store, entry, agent, tail, agentRow }) {
     ${live && !away && html`<div class="chat-row chat-reply chat-live" aria-label="Writing now"><${Markdown} text=${live} /></div>`}
     ${tail}
     ${(!agentRow || composerHidden) && agent && html`<${Doing} doing=${doing} said=${now?.words} scope=${key} given=${active && runningKey != null} held=${!active} />`}
-    ${away && chat && entry.chatAt && html`<p id="chat-as-of" class="chat-edge">As of ${clock(entry.chatAt)}</p>`}
+    ${away && chat && entry.chatAt && !saidByChip(entry.chatAt, store) && html`<p id="chat-as-of" class="chat-edge">As of ${clock(entry.chatAt)}</p>`}
   </div></div>`;
 }

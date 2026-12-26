@@ -102,7 +102,12 @@ cannot distinguish a sleeping host from a removed grant.
 While the host is out of reach the page says which hop failed (this browser,
 the relay, or the terminal) and keeps showing the last board, marked as not
 live, with actions disabled. A cold start shows the board remembered from the
-last live snapshot.
+last live snapshot. The header's chip says the outage once: Offline (this
+phone has no network), Computer away or Relay unreachable, and on a phone
+"as of" when the board was last heard; Catching up on the way back. A phone
+draws no note, sheet or line about it beside the chip: a card's buttons stand
+off, and a message sent meanwhile says Waiting to send, with Take back. No
+words blame the computer while the phone is the one offline (T-1906).
 
 Physical-phone acceptance still requires a reachable relay with browser-trusted
 HTTPS. Check pairing, software keyboard open, rotation, background/resume, reading
@@ -265,7 +270,7 @@ so (T-1218). The host holds a pane's next key for 500 ms after an Escape, and
 takes none while it is still typing input of its own there. Chat and the
 screen stay on their newest line when the viewport shrinks (the keyboard
 opening). While the page retries and its last attempt got past the relay, the
-pill says Terminal away and the strip that the relay answers and the terminal
+pill says Computer away and the strip that the relay answers and the terminal
 does not. A ticket's shells are the terminal's: the page draws no shell mark
 and opens none. Settings picks the page's theme: by default it follows the
 terminal's (the board reply's `theme`, which the TUI tells its daemon; the

@@ -4,22 +4,27 @@
 // page, which hides the header, a compact one while the link is not live.
 import { html } from "./html.js";
 import { Icon } from "./icons.js";
+import { lastSeen } from "./lists.js";
+import { onPhone } from "./viewport.js";
 
 export const linkLabel = {
   live: "Live",
   connecting: "Connecting",
-  asleep: "Offline",
+  asleep: "Computer away",
   relay: "Relay unreachable",
-  nonet: "No connection",
+  nonet: "Offline",
 };
 
 // The pill's word (T-1219): how the link stands, which the page draws
-// nowhere else (T-1656).
+// nowhere else (T-1656). On the way back from an outage it has said, it is
+// catching up (T-2122).
 const linkWord = (store) =>
   store.calm
     ? linkLabel.live
     : store.link === "connecting" && store.terminalAway
-    ? "Terminal away"
+    ? linkLabel.asleep
+    : store.link === "connecting" && store.outSaid && store.board
+    ? "Catching up…"
     : store.link === "connecting" && store.phase === "reconnecting"
     ? "Reconnecting"
     : store.link === "connecting" && store.phase === "checking"
@@ -50,19 +55,24 @@ function AgentCounts({ board }) {
   return html`<span class="pips" aria-hidden="true">${pips.map((p) => html`<span class=${`pip-count pip-count-${p}`} key=${p}><i class=${`pip pip-${p}`}></i>${counts[p]}</span>`)}</span>`;
 }
 
-export function Pill({ store, compact = false, home = false, id }) {
+export function Pill({ store, compact = false, home = false, gear = home, id }) {
   // A connection just lost and likely back at once keeps its word (T-2087).
   const link = store.calm ? "live" : store.link;
   const word = linkWord(store);
+  // A phone's chip says once how old the page under it is (T-2122).
+  const seen = !compact && link !== "live" && store.outSaid && onPhone() ? lastSeen(store.board) : "";
+  const said = seen ? `${word}, as of ${seen}` : word;
   return html`<button id=${id} type="button" class=${compact ? "pill-button pill-compact" : "pill-button"}
-    aria-label=${home ? `${word}. Settings` : `Connection: ${word}`} title=${compact ? word : undefined}
+    aria-label=${home ? `${said}. Settings` : `Connection: ${said}`} title=${compact ? word : undefined}
     aria-haspopup="dialog" onClick=${() => store.openSettings(true)}>
     <span class="pill" data-link=${link}>
       ${home || compact || link !== "live"
         ? html`<${LinkIcon} link=${link} />`
         : html`<${AgentCounts} board=${store.board} />`}
-      <span class=${compact ? "pill-word sr-only" : "pill-word"}>${word}</span>
-      ${home && html`<${Icon} name="settings" size=${17} />`}
+      ${seen
+        ? html`<span class="pill-text"><span class="pill-word">${word}</span><span class="pill-seen">as of ${seen}</span></span>`
+        : html`<span class=${compact ? "pill-word sr-only" : "pill-word"}>${word}</span>`}
+      ${gear && html`<${Icon} name="settings" size=${17} />`}
     </span>
   </button>`;
 }

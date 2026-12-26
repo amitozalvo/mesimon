@@ -16,7 +16,7 @@ import { DetailsPane, ShellNote, editScope, useTapPause } from "./compose.js";
 import { letterWords, waitingLetter, trackingLetter } from "./letters.js";
 import { KEYS_TEXT_MAX_BYTES, hostState } from "./store.js";
 import { swipeAway, swipePanes } from "./swipe.js";
-import { enterSends, keepAtEnd } from "./viewport.js";
+import { enterSends, keepAtEnd, onPhone } from "./viewport.js";
 import { Pill } from "./pill.js";
 
 // The pane's width in cells, for drawing its lines as the screen they came
@@ -133,7 +133,7 @@ function KeyBar({ store, ticket }) {
           entry.keysLine = e.currentTarget.value;
           if (!!entry.keysLine !== hadText) store.emit();
         }}
-        placeholder=${live || store.steady && !card ? "Type a line, then ⏎" : card ? "The agent waits on you: answer it above" : "The agent's terminal is out of reach"} />
+        placeholder=${live || (store.steady || onPhone() && store.outSaid) && !card ? "Type a line, then ⏎" : card ? "The agent waits on you: answer it above" : store.noSignal ? "Needs a connection" : "The agent's terminal is out of reach"} />
       <button id="keys-send" data-press=${entry?.keysLine ? "line" : "enter"} type="submit" class="send" disabled=${!live || typing} aria-label="Send the line and Enter, or Enter alone"><${Icon} name="enter" size=${18} width=${2.2} /></button>
     </form>
   </footer>`;
@@ -160,7 +160,7 @@ function StoppedLine({ store, ticket }) {
       <button id="fresh-agent" data-press="fresh" type="button" class="btn" disabled=${!store.canStart || waiting}
         onClick=${() => store.openStart(ticket.id)}>Start fresh</button>
     </div>
-    ${!store.steady && html`<p class="stopped-why">Resuming needs your terminal back.</p>`}
+    ${!store.steady && !(onPhone() && store.outSaid) && html`<p class="stopped-why">Resuming needs ${store.noSignal ? "a connection" : "your terminal back"}.</p>`}
   </div>`;
 }
 
@@ -221,7 +221,10 @@ function Output({ store, ticket, entry, live, agentRow }) {
 // words: the press starts or wakes, and why it cannot when it cannot.
 function startPlaceholder(store, ticket, asleep) {
   const who = asleep ? ticket.agent.provider : "an agent";
-  if (!store.steady) return `Needs your terminal connected to ${asleep ? "wake" : "start"} ${who}`;
+  if (!store.steady) {
+    const verb = asleep ? "wake" : "start";
+    return store.noSignal ? `Needs a connection to ${verb} ${who}` : `Needs your terminal connected to ${verb} ${who}`;
+  }
   if (startWaiting(store.startOf(ticket))) return `${asleep ? "Waking" : "Starting"} ${who}…`;
   return asleep ? `Wake ${who} with these words…` : "Start an agent with these words…";
 }
@@ -382,6 +385,10 @@ function Composer({ store, ticket, entry, live, agentRow }) {
   // Pressed while the connection is remade, Send waits for it (T-2087).
   const holds = !starts && !entry?.pictures.length && store.holdsSend(ticket);
   const mails = !starts && !holds && store.mailsPrompt(ticket);
+  // On a phone the chip says the outage and the bubble says it waits, so the
+  // box says nothing of its own (T-2122). One computer asleep under a live
+  // board is not the chip's to say.
+  const phoneWaits = mails && !store.live && onPhone();
   const kept = store.letterOf(ticket);
   const letter = kept?.status === "queued" && !kept.unconfirmed && ticket?.queued === kept.text ? undefined : kept;
   const acting = entry?.receipt?.waiting && entry.receipt.status !== "queued";
@@ -499,10 +506,10 @@ function Composer({ store, ticket, entry, live, agentRow }) {
         <p class="bubble-meta">Sending… <${Tick} state="clock" /></p>
       </div>
     </section>`}
-    <section id="letter-row" class="bubble-row" aria-label="Message waiting for your terminal" hidden=${!letter}>
+    <section id="letter-row" class="bubble-row" aria-label="Message waiting for your terminal" data-status=${letter?.status} hidden=${!letter}>
       <div class="bubble">
         <pre id="letter-text" dir="auto">${letter?.text || ""}</pre>
-        <p class="bubble-meta"><${Icon} name=${letter?.status === "unknown" ? "shield" : "moon"} size=${13} /><span id="letter-meta">${letter ? letterWords(letter) : ""}</span>${letter
+        <p class="bubble-meta">${!(letter && waitingLetter(letter) && onPhone()) && html`<${Icon} name=${letter?.status === "unknown" ? "shield" : "moon"} size=${13} />`}<span id="letter-meta">${!letter ? "" : waitingLetter(letter) && onPhone() ? "Waiting to send" : letterWords(letter)}</span>${letter && !onPhone()
           && html`<${Tick} state=${letter.status === "local" ? "clock" : letter.status === "relay" ? "one" : ""} />`}</p>
       </div>
       <div class="bubble-actions" hidden=${trackingLetter(letter)} data-acts-on=${letter ? JSON.stringify(["letter", letter.id, letter.status]) : undefined}>
@@ -584,10 +591,12 @@ function Composer({ store, ticket, entry, live, agentRow }) {
         <div class="composer-bar">
           ${attaches && html`<button id="attach" type="button" class="attach-press" aria-label="Attach" aria-expanded=${String(!!attach)}
             aria-controls="attach-menu" onClick=${() => setAttach(attach ? "" : "menu")}><${Icon} name=${attach ? "x" : "plus"} size=${17} /></button>`}
-          ${mails || waitStatus
+          ${phoneWaits && !waitStatus && (!kept || waitingLetter(kept))
+            ? null
+            : mails || waitStatus
             ? html`<p id="away-what" class="start-what"><${Icon} name="moon" size=${13} /><span>${mails && kept && !waitingLetter(kept) ? letterWords(kept) : mails && letter
                 ? "One message waits for this ticket · take it back to change it."
-                : waitStatus || "Queues when your terminal is back"}</span></p>`
+                : waitStatus || `Queues ${store.whenBack}`}</span></p>`
             : starts
             ? null
             : html`<label class="chip-pick mode-pick"><span class="sr-only">Delivery</span>
@@ -605,7 +614,7 @@ function Composer({ store, ticket, entry, live, agentRow }) {
           <button key=${agent?.session} id="stop" type="button" class="send send-stop" hidden=${!stops} aria-label="Stop the turn"
             onClick=${() => store.stopTurn()}><${Icon} name="stop" size=${16} /></button>
           <button id="send" type="submit" class="send" hidden=${stops} disabled=${sendOff}
-            aria-label=${starts ? startLabel(store, ticket, asleep, stopped, !!draft.trim()) : mails ? "Queue for when your terminal is back" : shell ? (mode === "steer" ? "Run shell command" : "Queue shell command") : mode === "steer" ? "Send prompt" : "Queue prompt"}>${starts
+            aria-label=${starts ? startLabel(store, ticket, asleep, stopped, !!draft.trim()) : mails ? `Queue for ${store.whenBack}` : shell ? (mode === "steer" ? "Run shell command" : "Queue shell command") : mode === "steer" ? "Send prompt" : "Queue prompt"}>${starts
             ? html`<${Icon} name="play" size=${16} />`
             : html`<${Icon} name="up" size=${18} width=${2.2} />`}</button>
         </div>
@@ -928,7 +937,7 @@ export function Detail({ store, bp }) {
       ${phone && (store.link === "live" || store.calm
         ? html`<button id="detail-link" type="button" class="pill-button" aria-label="Live. Settings" aria-haspopup="dialog"
             onClick=${() => store.openSettings(true)}><span class="pill"><span class="dot"></span>Live<${Icon} name="settings" size=${17} /></span></button>`
-        : html`<${Pill} store=${store} id="detail-link" compact=${true} />`)}
+        : html`<${Pill} store=${store} id="detail-link" compact=${!phone} gear=${phone} />`)}
       ${ticket && html`<${NeedsMark} store=${store} />`}
       ${!phone && store.opensCardSheet(ticket) && html`<button id="ticket-more" type="button" class="icon-btn" aria-haspopup="dialog"
         aria-label=${`Actions for ${ticket.key}`} onClick=${() => store.openCardSheet(ticket.id)}><${Icon} name="more" size=${22} width=${3} /></button>`}

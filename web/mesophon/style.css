@@ -8134,6 +8134,71 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
 /* ---- end slice 6 ---------------------------------------------------------- */
 
 /* ==== T-1890 slice 7: Phone offline: said once, in the chip ================ */
+@media (max-width: 700px) {
+  /* The outage and its age, two lines in the one chip (T-2122). */
+  .pill-text {
+    display: grid;
+    justify-items: start;
+    line-height: 16px;
+    text-align: start;
+  }
+  .pill-text .pill-word {
+    white-space: nowrap;
+  }
+  .pill-seen {
+    color: var(--ink2);
+    font-family: var(--mono);
+    font-size: 0.6875rem;
+    white-space: nowrap;
+  }
+  .pill:has(.pill-seen) {
+    height: auto;
+    min-height: 44px;
+  }
+  .detail-head #detail-link .pill {
+    font-size: 0.875rem;
+    font-weight: 400;
+  }
+}
+@media (max-width: 360px) {
+  /* A narrow phone keeps the words and the gear, not the glyph before them. */
+  .pill:has(.pill-seen) {
+    gap: 5px;
+    padding-inline: 9px;
+  }
+  .pill:has(.pill-seen) > :first-child:not(.pill-text) {
+    display: none;
+  }
+  #board-header .pill .pill-text .pill-word {
+    width: auto;
+    white-space: nowrap;
+  }
+  .pill-text .pill-word {
+    font-size: 0.8125rem;
+  }
+  .pill-seen {
+    font-size: 0.625rem;
+  }
+  /* The ticket's title needs the room more than a second gear does: the
+     whole chip still opens Settings. */
+  .detail-head #detail-link .pill:has(.pill-seen) > .icon {
+    display: none;
+  }
+}
+@media (max-width: 319px) {
+  /* The narrowest screens keep the board's name and the whole outage word. */
+  .pill-seen {
+    display: none;
+  }
+  /* WebKit keeps a grid as wide as its word on one line. */
+  .pill-text {
+    display: contents;
+  }
+  #board-header .pill .pill-text .pill-word {
+    width: min-content;
+    white-space: normal;
+  }
+}
 
 /* ---- end slice 7 ---------------------------------------------------------- */
 

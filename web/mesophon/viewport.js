@@ -14,6 +14,10 @@ export function viewportVars(visual, fallbackHeight) {
   return { "--viewport-height": `${height}px`, "--viewport-top": `${top}px` };
 }
 
+// The phone layout's breakpoint, for what a phone says differently (T-2122).
+export const PHONE_QUERY = "(max-width: 700px)";
+export const onPhone = () => typeof matchMedia === "function" && matchMedia(PHONE_QUERY).matches;
+
 // A keyboard is at least this much shorter than the window; a collapsed
 // address bar changes both heights together and a pinch-zoom is the one
 // other thing that parts them, where a dropped inset costs nothing.

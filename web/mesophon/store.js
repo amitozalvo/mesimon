@@ -16,6 +16,7 @@ import { fileLabel, promptFile, promptMarkers, insertToken, linked, nextNumber, 
 import { handDone, handDraftContent, handSource, land, landTail, mergePage, newestOpen, nextVisit, tailAsk, walkFrom } from "./transcript.js";
 import { ANSWER_MAX_BYTES, answerLines, byteCount, noteLimit, oneLine } from "./fields.js";
 import { Peeks, shelfItem } from "./shelf.js";
+import { onPhone } from "./viewport.js";
 import { Cluster, TIES, claimsOf, groupBoards, isMoment, joinRosters, ledgerOf, membersOf, mergeBoards, mergePeers, mergeShelves, ownSeats, pairingsOf, peerSeenAt, peersOf, reroutes, withClaims } from "./cluster.js";
 import { PromptMail, waitingLetter, trackingLetter } from "./letters.js";
 import { paintBar, wornTheme } from "./themes.js";
@@ -467,6 +468,18 @@ export class Store {
   get steady() {
     return this.live || (!!this.gap && this.link === "connecting" && !this.terminalAway && !this.board?.cached);
   }
+  // Whether what is out of reach is this phone's side, the network or the
+  // relay, so no words blame the computer (T-1906).
+  get noSignal() {
+    return !this.online || ["nonet", "relay"].includes(this.link);
+  }
+  // What an unread part of the page needs, and when what waits goes on.
+  get needs() {
+    return this.noSignal ? "a connection" : "your terminal";
+  }
+  get whenBack() {
+    return !this.noSignal ? "when your terminal is back" : this.link === "relay" ? "when the relay is back" : "when you’re back online";
+  }
   // A connection just lost and not yet worth a word: most are back within
   // the second, and a header that says so only flickers.
   get calm() {
@@ -497,6 +510,9 @@ export class Store {
     return wornTheme(this.theme, this.board?.terminalTheme || this.lastWorn);
   }
   emit() {
+    // The chip said an outage, until the board is live again (T-2122).
+    if (this.live) this.outSaid = false;
+    else if (this.terminalAway || ["nonet", "relay", "asleep"].includes(this.link)) this.outSaid = true;
     const worn = this.worn;
     if (document.documentElement.dataset.theme !== worn) document.documentElement.dataset.theme = worn;
     // The browser's bar wears it too (T-1208).
@@ -515,7 +531,8 @@ export class Store {
       this.board && this.active
         ? this.sessions.get(this.active.pin.board, this.board.current)
         : undefined;
-    if (this.awayAsk && this.awayAsk.entry !== this.entry) this.awayAsk = undefined;
+    // Back to live, there is nothing left to queue for later (T-1906).
+    if (this.awayAsk && (this.live || this.awayAsk.entry !== this.entry)) this.awayAsk = undefined;
     this.visitHands();
     this.emit();
   }
@@ -1612,7 +1629,7 @@ export class Store {
       conn,
       op: "start",
       kind: wakes ? "wake" : "start",
-      dropped: "Not started: the connection dropped. Try again when your terminal is back.",
+      dropped: `Not started: the connection dropped. Try again ${this.whenBack}.`,
       saying: wakes ? `Waking the agent on ${ticket.key}…` : `Starting an agent on ${ticket.key}…`,
     });
   }
@@ -1813,7 +1830,7 @@ export class Store {
       op: "resume",
       extra: { session: ticket.agent.session },
       kind: "resume",
-      dropped: "Not resumed: the connection dropped. Try again when your terminal is back.",
+      dropped: `Not resumed: the connection dropped. Try again ${this.whenBack}.`,
       saying: `Resuming the agent on ${ticket.key}…`,
     });
   }
@@ -2875,7 +2892,7 @@ export class Store {
     const sent = this.write(c, { op, ticket: ticket.id, ...body }, "edit");
     const command = sent === undefined ? undefined : this.editTag(this.keyOf(c), sent);
     if (command === undefined) {
-      this.editError = "Not sent: the connection dropped. Try again when your terminal is back.";
+      this.editError = `Not sent: the connection dropped. Try again ${this.whenBack}.`;
       this.say(this.editError, undefined, undefined, { ticket: ticket.id, err: true });
       this.emit();
       return false;
@@ -3224,7 +3241,7 @@ export class Store {
     if (id === undefined) {
       // Nothing left this browser: the draft stays, nothing is listed.
       this.sent.remove(item.id);
-      draft.error = "Not sent: the connection dropped. Send it again when the terminal is back.";
+      draft.error = `Not sent: the connection dropped. Send it again ${this.whenBack}.`;
       this.emit();
       return;
     }
@@ -4665,7 +4682,7 @@ export class Store {
     const c = this.via(ticket);
     const session = this.board?.tickets.find(t => t.id === ticket)?.agent?.session;
     if (!this.live || !c.online || this.write(c, { op: "tell_agent", ticket, note }, `tell:${ticket}`, undefined, session) === undefined)
-      this.say("Not sent: your terminal is out of reach.");
+      this.say(this.noSignal ? "Not sent: there is no connection." : "Not sent: your terminal is out of reach.");
     this.emit();
   }
   onTold(reply) {
@@ -5652,7 +5669,7 @@ export class Store {
     // The relay answered and the terminal did not (T-1219): say that the
     // terminal is away while the page keeps trying, not only "Reconnecting".
     if (state === "reconnecting" && this.terminalAway)
-      this.status = "Terminal away · waiting for mesimon";
+      this.status = "Computer away · waiting for mesimon";
     if (["connecting", "reconnecting", "loading"].includes(state)) this.linkStatus = this.status;
     let revocationSaved;
     if (state === "revoked") {
@@ -6536,7 +6553,7 @@ export class Store {
     this.sessions.retain(entry, text);
     const shown = this.entry === entry && this.pinned(entry, this.board?.current);
     if (!why && shown && !edited && this.mailsPrompt(this.board.current)) return this.mailPrompt(entry);
-    const words = `Not sent: ${why || "your terminal did not answer"}. Your words are kept in the box.`;
+    const words = `Not sent: ${why || (this.noSignal ? "there is no connection" : "your terminal did not answer")}. Your words are kept in the box.`;
     this.sync();
     if (shown || (this.entry?.board === entry.board && this.entry.ticket === entry.ticket &&
         this.entry.review && this.entry.draft === text)) this.refuse(this.entry, words);
@@ -6583,7 +6600,8 @@ export class Store {
       return;
     }
     // The first one says where the words go, and when, before they go.
-    if (!awayExplained()) {
+    // A phone's chip has said the outage: the words wait, with Take back.
+    if (!awayExplained() && (this.live || !onPhone())) {
       this.awayAsk = { ticket: ticket.id, entry, text: entry.draft };
       this.emit();
       return;
@@ -6680,7 +6698,7 @@ export class Store {
     entry.draft = "";
     entry.delivery = "";
     this.persistPrompt(item);
-    if (!this.deposit(item))
+    if (!this.deposit(item) && (this.live || !onPhone()))
       this.say(
         this.link === "nonet"
           ? "Saved in this browser. It goes out when you’re back online."
@@ -6742,7 +6760,7 @@ export class Store {
       this.promptMail.deposited(item);
       if (before !== item.status) {
         this.persistPrompt(item);
-        if (!this.live) this.say("Waits at the relay for your terminal.", "one", undefined, this.aboutMail(item));
+        if (!this.live && !onPhone()) this.say("Waits at the relay for your terminal.", "one", undefined, this.aboutMail(item));
       }
     } else if (wire.kind === "refused") {
       this.depositing.delete(item.id);
@@ -8538,7 +8556,7 @@ export class Store {
     }, {});
     if (sent === undefined) {
       this.restartAsked = undefined;
-      this.sayRestart("Not sent: your terminal is out of reach.");
+      this.sayRestart(this.noSignal ? "Not sent: there is no connection." : "Not sent: your terminal is out of reach.");
     }
     // A press its terminal never answered: the row stops waiting, and says
     // only that, since a lost answer may hide a restart that happened.

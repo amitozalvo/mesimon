@@ -706,7 +706,7 @@ function WorkList({ store, bp }) {
       <div class="list-heading">
         <h2 id="list-title">${{ agents: "Inbox", board: "Board", sent: "Sent", find: "Find" }[mode]}</h2>
         <span id="count">${count}</span>
-        ${board?.cached && html`<span class="chip chip-quiet">As of ${lastSeen(board)}</span>`}
+        ${board?.cached && !(bp === "phone" && store.outSaid && !store.calm) && html`<span class="chip chip-quiet">As of ${lastSeen(board)}</span>`}
         ${bp === "desktop" && html`<${NewTicketButton} store=${store} board=${board} id="new-ticket" cls="btn btn-pri new-ticket" />`}
       </div>
       <${HostChips} store=${store} />

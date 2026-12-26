@@ -72513,3 +72513,22 @@ Pre-bump Clippy found eight arguments on `push_job`. A separate batch could
 only be the phone's current one, so the sender takes it from the phone. The
 delivery checks and the wire are unchanged. Relay tests and lock, see the
 matching ticket in mesimon-relay.
+
+## A phone says it is offline once, in the chip (T-2122, T-2119 slice 7, closes T-1906, 2026-12-26)
+
+The approved slice 7 of the T-1890 redesign, built as the gap from the live page.
+
+- The chip's words are Offline (no network), Computer away (the relay answered, the computer did
+  not; was "Offline" and "Terminal away") and Relay unreachable. A phone adds "as of HH:MM", on the
+  ticket page too, and says Catching up… on the way back from an outage it had said (`outSaid`).
+- A phone (`onPhone`, 700 px) draws no other outage notice: cards keep their buttons, off; the box
+  has no "Queues when…" line; the away sheet is not asked; the chat gets no "Saved in this
+  browser" line; a waiting message reads "Waiting to send · Take back"; the chat's "As of" shows
+  only when the conversation is over ten minutes from the board's. Desktop and tablet keep theirs.
+- Every size: no words name the terminal while the phone or the relay is the side out of reach
+  (`noSignal`, `needs`, `whenBack`), and the away sheet closes once the board is live again.
+- Not here: the mascot row's away state and "Last seen …" are T-2108's.
+
+**Refuted.** (1) *Hide the notices with CSS alone*: a card drew its note in place of its buttons,
+so it takes the script to know the width. (2) *Mark the board not live on the browser's `offline`
+event*: the chip still changes when the socket drops, as before; T-2087's transport is untouched.
