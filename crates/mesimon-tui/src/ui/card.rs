@@ -1006,7 +1006,7 @@ pub(super) fn render(
     summary_underline: bool,
     fresh: Option<(&str, u64, bool)>,
     prs: &[(String, Register)],
-    pr_words: Option<(&str, bool)>,
+    pr_words: Option<(&str, Option<u64>)>,
     links: bool,
     wake: bool,
     moved: bool,
@@ -1473,7 +1473,7 @@ pub(super) fn render(
     // Where no reply holds the line (T-794), the room left of the marks
     // says what the newest PR is at — the running job, the failing one, a
     // conflict, a review — in the marks' quiet ink, a running pipeline's
-    // words under a slow shimmer. Cut against the marks like a reply.
+    // words under a shimmer. Cut against the marks like a reply.
     // `lead` is what the merge train owes the card (T-829), said first and
     // a step brighter: it is the next thing to happen to the branch.
     let words_row = |row: &mut Vec<Span<'static>>, lead: Option<&str>| {
@@ -1497,21 +1497,12 @@ pub(super) fn render(
             row.push(Span::styled(" ∙ ", Style::default().fg(ramp.dim2)));
             room -= 3;
         }
-        let Some((words, running)) = pr_words else { return };
+        let Some((words, shimmer)) = pr_words else { return };
         let words = truncate(words, room);
-        if !running {
+        if let Some(now) = shimmer {
+            super::shimmer_words(row, theme, ramp, now, &words);
+        } else {
             row.push(Span::styled(words, Style::default().fg(ramp.dim2)));
-            return;
-        }
-        use unicode_segmentation::UnicodeSegmentation;
-        let cells = words.width();
-        let mut at = 0;
-        for g in words.graphemes(true) {
-            row.push(Span::styled(
-                g.to_string(),
-                theme.pr_shimmer(ctx.now_ms, cells, at, ramp.dim2, ramp.base),
-            ));
-            at += g.width();
         }
     };
     let brief_row = |brief: Vec<Span<'static>>| {

@@ -12081,6 +12081,100 @@ fn pr_on(ticket: ulid::Ulid) -> mesimon_core::command::PrItem {
     }
 }
 
+/// No session spinner to supply frames. The pipeline glyph has its own
+/// one-second clock, held at frame zero by App::for_test.
+#[test]
+fn pipeline_shimmer_wakes_only_the_running_card_and_header() {
+    use std::time::Duration;
+    let mut b = fixture(false);
+    b.sessions.clear();
+    let mut app = app_graphite(b);
+    let id = ulid_n(5);
+    let mut pr = pr_on(id);
+    pr.pipeline = "running".into();
+    pr.job = Some("build-linux".into());
+    app.prs = vec![pr];
+    let clocks = |app: &App| {
+        let (board, card) = crate::frame_clock::collect(|| render(app, 120, 30));
+        assert!(board.iter().any(|l| l.contains("!7")));
+        let (_, header) =
+            crate::frame_clock::collect(|| super::ticket::pr_rows(app, id, &app.theme.rest, 100));
+        [card, header]
+    };
+    let both = |ms| [Some(Duration::from_millis(ms)); 2];
+    app.now = || 800;
+    assert_eq!(clocks(&app), both(50));
+    app.now = || 2_400;
+    assert_eq!(clocks(&app), both(50), "return sweep");
+    app.now = || 3_500;
+    assert_eq!(clocks(&app), both(500), "sleep to the start of the next sweep");
+    app.now = || 800;
+    app.focused = false;
+    assert!(clocks(&app).iter().all(|d| d.is_none_or(|d| d.as_millis() > 50)));
+    app.focused = true;
+    app.seed_pref(|p| p.card_moves = false);
+    assert_eq!(clocks(&app), both(1_000), "only the glyph moves");
+    app.seed_pref(|p| p.card_moves = true);
+    app.theme = Theme::new(Flavor::Graphite, Profile::Mono);
+    assert_eq!(clocks(&app), both(1_000), "mono");
+    app.theme = Theme::new(Flavor::Graphite, Profile::TrueColor);
+    for (state, pipeline) in [
+        ("open", "passed"),
+        ("open", "failed"),
+        ("open", "waiting"),
+        ("open", "cancelled"),
+        ("closed", "running"),
+    ] {
+        app.prs[0].state = state.into();
+        app.prs[0].pipeline = pipeline.into();
+        assert_eq!(clocks(&app), [None; 2], "{state} {pipeline}");
+    }
+}
+
+#[test]
+fn pipeline_shimmer_stays_inside_the_visible_header_clause() {
+    let mut app = app_graphite(fixture(false));
+    let id = ulid_n(5);
+    let mut pr = pr_on(id);
+    pr.pipeline = "running".into();
+    pr.job = Some("build-東京".into());
+    pr.set_aside = true;
+    pr.review = "approved".into();
+    app.prs = vec![pr];
+    let header = |app: &App, room| {
+        crate::frame_clock::collect(|| {
+            super::ticket::pr_rows(app, id, &app.theme.rest, room).remove(0)
+        })
+    };
+    app.now = || 800;
+    let (line, _) = header(&app, 100);
+    let text = line.to_string();
+    let clause = "pipeline running: build-東京";
+    assert!(text.contains(&format!("set aside ∙ {clause} ∙ approved")), "{text}");
+    let start = text.find(clause).unwrap();
+    let mut at = 0;
+    let mut lit = false;
+    for span in &line.spans {
+        if span.style.fg != Some(app.theme.rest.dim2) {
+            assert!(at >= start && at + span.content.len() <= start + clause.len());
+            lit = true;
+        }
+        at += span.content.len();
+    }
+    assert!(lit);
+    // Leave one cell for the first double-width character before the marker.
+    let (partial, next) = header(&app, text[..start].width() + clause.width() - 3);
+    assert!(partial.to_string().ends_with("build-~"), "{partial}");
+    assert_eq!(next, Some(std::time::Duration::from_millis(50)));
+    let (cut, next) = header(&app, 20);
+    assert!(cut.to_string().ends_with('~'));
+    assert_eq!(next, Some(std::time::Duration::from_secs(1)), "clipped before the clause");
+    app.now = || 3_500;
+    let (rest, _) = header(&app, 100);
+    assert_eq!(rest.to_string(), text);
+    assert!(rest.spans.iter().all(|s| s.style.fg == Some(app.theme.rest.dim2)));
+}
+
 /// T-794: where no reply holds it, the pull-request line says what the
 /// newest open PR is at in the room left of its marks — a running
 /// pipeline's job by name, a failure's, a conflict, a review — and the

@@ -56,6 +56,28 @@ pub(crate) fn spans_width(spans: &[ratatui::text::Span<'_>]) -> usize {
     spans.iter().map(|s| s.content.width()).sum()
 }
 
+/// Paint the visible words on the pipeline clock. Advance by display cells
+/// so a wide job name moves at the same pace as the rest of the line.
+fn shimmer_words(
+    spans: &mut Vec<ratatui::text::Span<'static>>,
+    theme: &crate::theme::Theme,
+    ramp: &crate::theme::Ramp,
+    now: u64,
+    words: &str,
+) {
+    use ratatui::text::Span;
+    use unicode_segmentation::UnicodeSegmentation;
+    use unicode_width::UnicodeWidthStr;
+
+    let cells = words.width();
+    let mut at = 0;
+    for g in words.graphemes(true) {
+        let style = theme.pr_shimmer(now, cells, at, ramp.dim2, ramp.base);
+        spans.push(Span::styled(g.to_string(), style));
+        at += g.width();
+    }
+}
+
 /// The queued ask's two keys, `^y` and `^u`, as the scope the keys are read
 /// in right now binds them — the cursor card's row under a held ask (T-551)
 /// and the ticket page's owed row both spell these and nothing else — or,

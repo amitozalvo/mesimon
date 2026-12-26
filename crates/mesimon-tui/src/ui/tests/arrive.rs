@@ -774,10 +774,13 @@ fn the_block_shimmers_grey_on_grey_and_holds_still_without_motion() {
     for ms in (0..crate::theme::PR_SHIMMER_MS).step_by(200) {
         let (fg, next) = words_fg(&mut app, ms);
         assert!(fg.iter().all(|c| Some(*c) != attn), "never the needs-you ink");
-        assert!(next.is_some(), "the crest books its next frame");
+        assert_eq!(next, Some(std::time::Duration::from_millis(50)));
         lifted |= fg.iter().any(|c| *c != dim2);
     }
     assert!(lifted, "a crest crosses the words");
+    let (fg, next) = words_fg(&mut app, 3_500);
+    assert!(fg.iter().all(|c| *c == dim2));
+    assert_eq!(next, Some(std::time::Duration::from_millis(500)), "sleep through the rest");
     assert!(!app.animating());
     // agy's pane shows its live thinking and the file lags it (T-1658):
     // its words hold still in dim ink and book no frame of their own.

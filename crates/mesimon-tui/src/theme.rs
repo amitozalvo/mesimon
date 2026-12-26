@@ -1377,15 +1377,19 @@ pub(crate) fn mix(a: Color, b: Color, k: f32) -> Color {
 /// `at_ms` into its clock (T-794): a soft crest crosses the cells right to
 /// left in `PR_SHIMMER_MS`, back left to right in as long (T-858), then
 /// rests for `PR_SHIMMER_REST_MS`, again. 0 off the crest,
-/// `PR_SHIMMER_PEAK` on it.
+/// `PR_SHIMMER_PEAK` on it. Book the next sweep frame independently
+/// of the pipeline glyph, sleeping through the rest.
 fn shimmer_crest(at_ms: u64, cells: usize, cell: usize) -> f32 {
     if cells == 0 {
         return 0.0;
     }
-    let at = at_ms % (2 * PR_SHIMMER_MS + PR_SHIMMER_REST_MS);
+    let cycle = 2 * PR_SHIMMER_MS + PR_SHIMMER_REST_MS;
+    let at = at_ms % cycle;
     if at >= 2 * PR_SHIMMER_MS {
+        crate::frame_clock::after_ms(cycle - at);
         return 0.0;
     }
+    crate::frame_clock::after_ms(50);
     let t = (at % PR_SHIMMER_MS) as f32 / PR_SHIMMER_MS as f32;
     let span = cells as f32 + 2.0 * PR_SHIMMER_BAND;
     let front = if at < PR_SHIMMER_MS {
@@ -1524,21 +1528,19 @@ const SUMMARY_REVEAL_FADE: f32 = 12.0;
 pub(crate) const REPLY_REVEAL_MS: u64 = 1_400;
 /// Cells over which the reply's front fades a cell in.
 const REPLY_REVEAL_FADE: f32 = 10.0;
-/// A running pipeline's words on a card (T-794) wear a slow shimmer: a soft
+/// A running pipeline's words on a card or ticket page wear a shimmer: a soft
 /// lift crosses them right to left in this long and back left to right in
 /// as long (T-858), then rests for `PR_SHIMMER_REST_MS`, again for as long
 /// as the pipeline runs.
-pub(crate) const PR_SHIMMER_MS: u64 = 2_400;
-const PR_SHIMMER_REST_MS: u64 = 1_600;
+pub(crate) const PR_SHIMMER_MS: u64 = 1_600;
+const PR_SHIMMER_REST_MS: u64 = 800;
 /// How much of its own colour a cell keeps when the board recedes behind
 /// a card's dialog (T-817).
 const RECEDE: f32 = 0.4;
 /// Cells either side of the shimmer's crest that it lifts.
 const PR_SHIMMER_BAND: f32 = 5.0;
-/// How much of `lift` the crest takes over the words' own ink. The card
-/// lifts toward the ramp's base (T-858: "a little more highlighted"), so
-/// the crest stops short of the title's ink.
-const PR_SHIMMER_PEAK: f32 = 0.7;
+/// The crest reaches the ramp's base ink, still neutral.
+const PR_SHIMMER_PEAK: f32 = 1.0;
 /// How much of the crown's tint a crown message's line keeps over the
 /// ground (T-783): the colour reads as the crown's, the weight as a note's.
 const CROWN_QUIET: f32 = 0.7;
@@ -2702,7 +2704,7 @@ impl Theme {
         lift: Color,
     ) -> Style {
         let still = Style::default().fg(ink);
-        if !self.has_colour() {
+        if !self.has_colour() || ink == lift {
             return still;
         }
         match shimmer_crest(now_ms, cells, cell) {
@@ -4089,6 +4091,7 @@ mod tests {
                 (0..N).filter(|&c| t.pr_shimmer(ms, N, c, ink, lift).fg != Some(ink)).collect()
             };
             assert!(lit(0).is_empty(), "{flavor:?}: the first frame lights nothing");
+            assert_eq!(t.pr_shimmer(PR_SHIMMER_MS / 2, 15, 7, ink, lift).fg, Some(lift));
             let early = lit(PR_SHIMMER_MS / 3);
             let late = lit(PR_SHIMMER_MS * 2 / 3);
             assert!(!early.is_empty() && !late.is_empty(), "{flavor:?}: the crest is on");
@@ -4104,10 +4107,12 @@ mod tests {
                 lit(2 * PR_SHIMMER_MS + PR_SHIMMER_REST_MS / 2).is_empty(),
                 "{flavor:?}: rests"
             );
-            for ms in (0..2 * PR_SHIMMER_MS).step_by(100) {
+            for ms in (0..2 * PR_SHIMMER_MS).step_by(50) {
                 for c in 0..N {
                     let fg = t.pr_shimmer(ms, N, c, ink, lift).fg.expect("an ink");
                     assert_ne!(fg, t.attn, "{flavor:?}: never the needs-you colour");
+                    let selected = t.pr_shimmer(ms, N, c, t.sel.dim2, t.sel.base);
+                    assert_ne!(selected.fg, Some(t.attn), "{flavor:?}: selected card");
                     if let (Color::Rgb(a, ..), Color::Rgb(i, ..), Color::Rgb(l, ..)) =
                         (fg, ink, lift)
                     {
@@ -4116,8 +4121,12 @@ mod tests {
                 }
             }
             let mono = Theme::new(flavor, Profile::Mono);
-            for ms in (0..2 * PR_SHIMMER_MS).step_by(100) {
-                assert!((0..N).all(|c| mono.pr_shimmer(ms, N, c, ink, lift).fg == Some(ink)));
+            for ms in (0..2 * PR_SHIMMER_MS).step_by(50) {
+                let (still, next) = crate::frame_clock::collect(|| {
+                    (0..N).all(|c| mono.pr_shimmer(ms, N, c, ink, lift).fg == Some(ink))
+                });
+                assert!(still);
+                assert_eq!(next, None);
             }
         }
     }

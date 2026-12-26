@@ -520,7 +520,10 @@ fn column_groups(app: &App, ci: usize, name: &str, width: u16, row: bool) -> (Ve
                 app.prefs.summary == crate::prefs::SummaryShow::Full,
                 fresh.as_ref().map(|(words, ago, crown)| (words.as_str(), *ago, *crown)),
                 &brief,
-                pr_words.as_ref().map(|(w, running)| (w.as_str(), *running)),
+                pr_words.as_ref().map(|(w, running)| {
+                    let shimmer = (*running && app.page_motion()).then(app.now);
+                    (w.as_str(), shimmer)
+                }),
                 app.ticket_note_links(t.id),
                 wake,
                 !left && app.moved_unseen(t.id),

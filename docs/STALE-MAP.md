@@ -72160,3 +72160,13 @@ was mostly heads made again and layouts checked, not copies.
 
 **Left.** A landing still composes the list and checks every message, about 35 ms, once per landing.
 The first frame of the real conversation is 1.4 s, as it was.
+
+## Running pipelines book their own shimmer frames (T-2094, 2026-12-26)
+
+T-794 assumed a spare redraw tick. With no agent spinner, both the card and the ticket header
+booked only the pipeline glyph’s one-second step. The neutral crest now asks for 50 ms frames
+over two 1.6 s passes, reaches the ramp’s base ink and sleeps through the 800 ms rest. The
+header lifts only the visible running clause. The thinking block shares the clock without a
+second timer and keeps agy still. Only the shimmer takes the animation timestamp. Using it
+for the whole card changed ticket ages in three crown goldens. The `pipeline_shimmer_` tests
+isolate the clocks and clipping. A no-agent walk showed both sweeps beside a steady passed PR.

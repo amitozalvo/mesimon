@@ -237,7 +237,7 @@ pub(super) fn pr_state_clauses(p: &mesimon_core::command::PrItem, card: bool) ->
 /// repository's path is the forge's word and crosses `scrub_cells` here;
 /// the rest is `pr_clauses`. Past `PR_ROWS` the rest fold into a count,
 /// which `^h` unfolds (T-759).
-fn pr_rows(
+pub(super) fn pr_rows(
     app: &App,
     ticket: ulid::Ulid,
     ink: &crate::theme::Ramp,
@@ -260,16 +260,35 @@ fn pr_rows(
             glyphs::Register::Calm => theme.calm_text(),
             _ => d2,
         };
-        let mut words = vec![format!("{} {} {}", p.forge_kind().noun(), p.label(), p.state)];
+        let mut text = format!("{} {} {}", p.forge_kind().noun(), p.label(), p.state);
         if p.repo != own_repo {
-            words.push(scrub_cells(&p.repo, false));
+            text.push_str(" ∙ ");
+            text.push_str(&scrub_cells(&p.repo, false));
         }
-        words.extend(pr_clauses(p));
-        let text = truncate(&words.join(" ∙ "), room.saturating_sub(4));
-        rows.push(Line::from(vec![
-            Span::styled(format!("   {mark}"), mark_style),
-            Span::styled(format!(" {text}"), d2),
-        ]));
+        // Only "set aside" can precede the pipeline in pr_clauses. Keep
+        // its byte range as we join: a job or repo can itself contain " ∙ ".
+        let mut running = None;
+        for (index, clause) in pr_clauses(p).into_iter().enumerate() {
+            text.push_str(" ∙ ");
+            let start = text.len();
+            text.push_str(&clause);
+            if index == usize::from(p.set_aside) && p.pipeline == "running" && app.page_motion() {
+                running = Some(start..text.len());
+            }
+        }
+        let visible = truncate(&text, room.saturating_sub(4));
+        // The truncation marker stays dim even when the job is cut.
+        let end = visible.len().saturating_sub(usize::from(visible != text));
+        let mut spans = vec![Span::styled(format!("   {mark}"), mark_style)];
+        if let Some(range) = running.filter(|r| r.start < end) {
+            let end = range.end.min(end);
+            spans.push(Span::styled(format!(" {}", &visible[..range.start]), d2));
+            super::shimmer_words(&mut spans, theme, ink, (app.now)(), &visible[range.start..end]);
+            spans.push(Span::styled(visible[end..].to_owned(), d2));
+        } else {
+            spans.push(Span::styled(format!(" {visible}"), d2));
+        }
+        rows.push(Line::from(spans));
     }
     rows
 }
@@ -6583,24 +6602,14 @@ pub(super) fn block_words(
         return;
     }
     let theme = &app.theme;
-    let (ink, lift) = (theme.rest.dim2, theme.rest.base);
+    let ink = theme.rest.dim2;
     let mut spans = vec![Span::raw(GUTTER)];
     match wipe {
         Some((old, ms)) => {
             spans.extend(crate::arrive::wipe_spans(theme, &old, &words, ms, ink));
             crate::frame_clock::after_ms(crate::arrive::WIPE_STEP_MS);
         }
-        None => {
-            use unicode_segmentation::UnicodeSegmentation;
-            let cells = words.width();
-            let mut at = 0;
-            for g in words.graphemes(true) {
-                spans
-                    .push(Span::styled(g.to_string(), theme.pr_shimmer(now, cells, at, ink, lift)));
-                at += g.width();
-            }
-            crate::frame_clock::after_ms(crate::frame_clock::step_ms());
-        }
+        None => super::shimmer_words(&mut spans, theme, &theme.rest, now, &words),
     }
     *line = Line::from(spans);
 }
