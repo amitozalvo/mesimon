@@ -5,11 +5,13 @@ loopback that writes its answers byte by byte, so each failure is on the wire.
 No network and no Docker: the real build is `ci/build-remote-page.sh HEAD out`.
 """
 import hashlib
+import http.server
 import io
 import os
 from pathlib import Path
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
 import tarfile
@@ -224,6 +226,21 @@ class Checker(Fixture):
         self.assertNotIn("match the published fingerprint", ran.stdout)
         self.refused(1, "not to the fingerprint", args=("--manifest", str(given), "--root", "0" * 64), records=False)
 
+    def test_an_empty_pin_is_a_mistake_and_not_an_absent_one(self):
+        # A script's unset variable. Each of these addresses serves a page that
+        # matches, so dropping the pin would answer 0.
+        given = str(self.index / (self.root + ".sha256"))
+        cases = [
+            ("--root", ("--root", "")), ("--root", ("--root=",)), ("--manifest", ("--manifest", "")),
+            ("--root", ("--manifest", given, "--root", "")), ("--manifest", ("--manifest", "", "--root", self.root)),
+            ("--index", ("--index", "")), ("--source", ("--source", "")),
+        ]
+        for name, args in cases:
+            with self.subTest(args):
+                ran = self.refused(2, name + " is empty", args=args)
+                self.assertEqual(ran.stdout, "")
+                self.assertEqual(self.relay.requests, [], "refused before anything is read")
+
     # --- the bytes ---
 
     def test_a_changed_byte(self):
@@ -376,19 +393,110 @@ class Checker(Fixture):
         self.git(self.source, "tag", "-a", "-m", "page", tag, self.at)
         self.assertEqual(self.check().returncode, 0)
 
-    def test_records_it_cannot_trust(self):
+    def test_records_it_cannot_read(self):
         rows = self.index / "published.tsv"
         good = rows.read_text()
-        rows.write_text(good.replace("remote-page-", "v"))
-        self.refused(1, "the tag")
-        rows.write_text(good + good.splitlines()[-1].replace(self.at, "0" * 40) + "\n")
-        self.refused(1, "two commits")
-        rows.write_text(good + "half a row\n")
-        self.refused(2, "cannot read")
-        rows.write_text("when\troot\tcommit\ttag\n")
+        header, row = good.splitlines()
+        when = row.split("\t")[0]
+        lines = {
+            "another tag": row.replace("remote-page-", "v"),
+            "another root's tag": row.replace("remote-page-", "remote-page-0"),
+            "half a row": "half a row", "a blank line": "", "a second header": header,
+            "a row like a header": row.replace(when, "when"), "five cells": row + "\tmore",
+            "a short commit": row.replace(self.at, self.at[:12]),
+        }
+        for bad in ("2026-12-26", "2026-12-26T12:00:00+02:00", "2026-12-26 12:00:00Z", "2026-13-26T12:00:00Z",
+                    "2026-12-26T25:00:00Z", ""):
+            lines["the time %r" % bad] = row.replace(when, bad)
+        for name, line in lines.items():
+            # Last, where passing over it would leave the good row the newest.
+            with self.subTest(name):
+                rows.write_text(good + line + "\n")
+                self.refused(2, "a line this checker cannot read")
+        for name, text in {"no header": row + "\n", "a header with more": good.replace("\ttag", "\ttag\tx", 1),
+                           "no newline": good[:-1], "nothing": ""}.items():
+            with self.subTest(name):
+                rows.write_text(text)
+                self.refused(2, "does not start with its header")
+        for name, again in {"the same row": row, "another commit": row.replace(self.at, "0" * 40)}.items():
+            with self.subTest(name):
+                rows.write_text(good + again + "\n")
+                self.refused(2, "twice")
+        rows.write_text(header + "\n")
         self.refused(2, "no page is published")
         rows.unlink()
         self.refused(2, "could not read")
+        self.refused(2, "over https", args=("--index", "http://127.0.0.1:1"))
+
+    def test_an_older_page_that_cannot_be_compared_leaves_no_answer(self):
+        files = {name: body for name, (body, _) in PAGE.items()}
+        old = self.index / (self.root + ".sha256")
+        new = self.publish(dict(files, **{"app.js": b"new\n"}), self.commit(self.source))
+        # The address serves neither page, and says so while both can be read.
+        other = dict(files, **{"app.js": b"other\n"})
+        self.refused(1, "/app.js: not the published bytes", files=other)
+        old.unlink()
+        self.refused(2, "could not be compared", files=other)
+        old.write_bytes(b"not a manifest\n")
+        self.refused(2, "could not be compared", files=other)
+        # Held to the newest, the older one is not in question.
+        self.refused(1, "/app.js: not the published bytes", files=other, args=("--root", new))
+        # A file only the older page has, on a connection that drops.
+        self.git(self.source, "tag", "-d", "remote-page-" + new[:16])
+        (self.index / "published.tsv").write_text("when\troot\tcommit\ttag\n")
+        PAGE["old.js"] = (b"old\n", b"text/javascript")
+        self.addCleanup(PAGE.pop, "old.js", None)
+        self.publish(dict(files, **{"old.js": b"old\n"}), self.at)
+        self.publish(dict(files, **{"app.js": b"new\n"}), self.at)
+        served = dict(files, **{"old.js": b"old\n"})
+        self.assertEqual(self.check(files=served).returncode, 0)
+        self.refused(2, "/old.js", files=served, change=self.on("old.js", lambda h, b: b""))
+
+    def test_records_behind_a_redirect_are_not_followed(self):
+        if not shutil.which("openssl"):
+            self.skipTest("openssl makes the certificate")
+        cert, key = self.dir / "cert.pem", self.dir / "key.pem"
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=localhost",
+                        "-addext", "subjectAltName=DNS:localhost", "-keyout", str(key), "-out", str(cert)],
+                       check=True, capture_output=True)
+        index, asked = self.index, []
+
+        class Records(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                asked.append(self.path)
+                kind, name = self.path.strip("/").split("/", 1)
+                if kind == "moved" or kind == "manifest-moved" and name.endswith(".sha256"):
+                    self.send_response(302)
+                    self.send_header("Location", "/real/" + name)
+                    self.end_headers()
+                    return
+                data = (index / name).read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *_):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Records)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(cert, key)
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        at = "https://localhost:%d/" % server.server_port
+        self.refused(2, "could not read", args=("--index", at + "real"))  # a certificate nobody vouches for
+        self.env["SSL_CERT_FILE"] = str(cert)
+        ran = self.check("--index", at + "real")
+        if "CERTIFICATE_VERIFY_FAILED" in ran.stderr:
+            self.skipTest("this Python takes no certificate from SSL_CERT_FILE (Apple's does not)")
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        del asked[:]
+        self.refused(2, "published.tsv", "302", args=("--index", at + "moved"))
+        self.refused(2, ".sha256", "302", args=("--index", at + "manifest-moved"))
+        self.assertFalse([path for path in asked if path.startswith("/real/")])
 
     def test_a_source_that_does_not_answer(self):
         shutil.rmtree(self.source)
@@ -396,24 +504,79 @@ class Checker(Fixture):
 
     # --- the rebuild ---
 
-    def test_a_rebuild(self):
-        # The checker rebuilds with the clone it stands in; this one's build
-        # writes the manifest the test left beside it.
-        for name in ("check-remote-page.py", "build-remote-page.sh"):
-            (self.source / "ci").mkdir(exist_ok=True)
+    def rebuilder(self):
+        """The checker in a clone whose build copies `built`; returns that folder, holding the published page."""
+        (self.source / "ci").mkdir()
         shutil.copy(CHECK, self.source / "ci")
         self.checker = self.source / "ci/check-remote-page.py"
         built = self.dir / "built"
-        script = self.source / "ci/build-remote-page.sh"
-        script.write_text('[ "$1" = %s ] || exit 9\nmkdir "$2"\ncp "%s" "$2/manifest.sha256"\n' % (self.at, built))
-        shutil.copy(self.index / (self.root + ".sha256"), built)
+        for name, (body, _) in PAGE.items():
+            (built / "page" / name).parent.mkdir(parents=True, exist_ok=True)
+            (built / "page" / name).write_bytes(body)
+        shutil.copy(self.index / (self.root + ".sha256"), built / "manifest.sha256")
+        (self.source / "ci/build-remote-page.sh").write_text(
+            '[ "$1" = %s ] || exit 9\ncp -R "%s" "$2"\n' % (self.at, built))
+        return built
+
+    def test_a_rebuild(self):
+        built = self.rebuilder()
         ran = self.check("--rebuild")
         self.assertEqual(ran.returncode, 0, ran.stderr)
         self.assertIn("rebuilt from that commit here", ran.stdout)
-        built.write_bytes(b"another\n")
-        self.refused(1, "rebuilds to", args=("--rebuild",))
-        script.write_text("exit 1\n")
+        (built / "manifest.sha256").write_bytes(b"another\n")
+        self.refused(1, "its manifest hashes to", args=("--rebuild",))
+        (built / "manifest.sha256").unlink()
+        self.refused(2, "wrote no manifest", args=("--rebuild",))
+        (self.source / "ci/build-remote-page.sh").write_text("exit 1\n")
         self.refused(2, "the rebuild did not finish", args=("--rebuild",))
+
+    def test_a_rebuild_is_judged_by_its_files_and_not_its_manifest(self):
+        # The manifest it hands over is the published one throughout.
+        built = self.rebuilder()
+        page, app, whole = built / "page", built / "page/app.js", self.dir / "whole"
+        page.rename(whole)
+
+        def linked_page():
+            page.symlink_to(whole)
+
+        def linked_file():
+            app.unlink()
+            app.symlink_to(whole / "app.js")
+
+        def linked_folder():
+            shutil.rmtree(page / "fonts")
+            (page / "fonts").symlink_to(whole / "fonts")
+
+        cases = {
+            "no page": (None, "made no page"), "a file for a page": (lambda: page.write_text("x"), "made no page"),
+            "an empty page": (page.mkdir, "missing: app.js"), "a linked page": (linked_page, "made no page"),
+            "other bytes": (lambda: app.write_bytes(b"other\n"), "other bytes: app.js"),
+            "a missing file": (app.unlink, "missing: app.js"),
+            "an extra file": (lambda: (page / "pkg/x.js").write_text("x"), "not listed: pkg/x.js"),
+            "a linked file": (linked_file, "app.js is not a regular file"),
+            "a linked folder": (linked_folder, "fonts is not a regular file"),
+            "a pipe": (lambda: os.mkfifo(page / "pipe"), "pipe is not a regular file"),
+        }
+        bare = ("no page", "a file for a page", "an empty page", "a linked page")
+        for name, (edit, said) in cases.items():
+            with self.subTest(name):
+                if page.is_symlink() or page.is_file():
+                    page.unlink()
+                shutil.rmtree(page, ignore_errors=True)
+                if name not in bare:
+                    shutil.copytree(whole, page)
+                if edit:
+                    edit()
+                # The build copies links as links.
+                script = self.source / "ci/build-remote-page.sh"
+                script.write_text('cp -RP "%s" "$2"\n' % built if name != "a pipe" else
+                                  'cp -RP "%s" "$2"\nmkfifo "$2/page/pipe"\n' % self.piped(built, page))
+                self.refused(1, said, args=("--rebuild",))
+
+    def piped(self, built, page):
+        # `cp` would wait on a pipe, so the build makes its own.
+        (page / "pipe").unlink()
+        return built
 
     def test_a_rebuild_without_the_commit(self):
         away = self.dir / "elsewhere"
@@ -494,33 +657,89 @@ class Recipe(Fixture):
         self.assertNotEqual(ran.returncode, 0)
         self.assertIn("Cargo.lock locks wasm-bindgen 9", ran.stderr)
 
-    def docker(self):
-        """A docker that keeps its arguments and its input, and answers one page."""
+    BUILT = {"page/index.html": b"page\n", "page/pkg/a.js": b"a\n"}
+
+    def docker(self, *odd, **changed):
+        """A docker that keeps its arguments and its input, and answers one page.
+        `odd` are further tar members; `changed` replaces manifest or root."""
+        page = {name[5:]: body for name, body in self.BUILT.items()}
+        listed = changed.get("manifest", manifest(page))
+        files = dict(self.BUILT, **{"manifest.sha256": listed,
+                                    "root": changed.get("root", (sha256(listed) + "\n").encode())})
         answer = self.dir / "answer.tar"
         with tarfile.open(answer, "w") as tar:
-            for name, data in (("./page/index.html", b"page\n"), ("./manifest.sha256", b"m\n"), ("./root", b"r00t\n")):
+            for name in (".", "./page", "./page/pkg"):
                 info = tarfile.TarInfo(name)
+                info.type, info.mode = tarfile.DIRTYPE, 0o755
+                tar.addfile(info)
+            for name, data in files.items():
+                info = tarfile.TarInfo("./" + name)
                 info.size = len(data)
                 tar.addfile(info, io.BytesIO(data))
+            for info in odd:
+                tar.addfile(info, io.BytesIO(b"x" * info.size))
         stub = self.dir / "bin/docker"
-        stub.parent.mkdir()
+        stub.parent.mkdir(exist_ok=True)
         stub.write_text('#!/bin/sh\nprintf "%%s\\n" "$@" > "%s/args"\ncat > "%s/in.tar"\ncat "%s"\n'
                         % (self.dir, self.dir, answer))
         stub.chmod(0o755)
-        self.env["PATH"] = "%s:%s" % (stub.parent, self.env["PATH"])
+        if not self.env["PATH"].startswith(str(stub.parent)):
+            self.env["PATH"] = "%s:%s" % (stub.parent, self.env["PATH"])
+        return sha256(listed)
+
+    def buildable(self, **more):
+        return self.repo(dict({
+            "ci/build-remote-page.sh": (CI / "build-remote-page.sh").read_text(),
+            "ci/remote-page/manifest.sh": (CI / "remote-page/manifest.sh").read_text(),
+            "ci/remote-page/recipe.env": "IMAGE=%s\n" % self.IMAGE,
+        }, **more))
+
+    def test_the_build_checks_what_the_container_hands_back(self):
+        repo, _ = self.buildable()
+        outside = self.dir / "outside"
+
+        def member(name, kind=tarfile.REGTYPE, link="", size=0):
+            info = tarfile.TarInfo(name)
+            info.type, info.linkname, info.size = kind, link, size
+            return info
+
+        cases = {
+            "a link": ([member("./page/x.js", tarfile.SYMTYPE, "/etc/hosts")], {}),
+            "a hard link": ([member("./page/x.js", tarfile.LNKTYPE, "./page/index.html")], {}),
+            "a file through a link": ([member("./page/d", tarfile.SYMTYPE, str(self.dir)),
+                                       member("./page/d/outside", size=1)], {}),
+            "a way out": ([member("./page/../../../outside", size=1)], {}),
+            "an absolute name": ([member(str(outside), size=1)], {}),
+            "a pipe": ([member("./page/x", tarfile.FIFOTYPE)], {}),
+            "a fourth thing": ([member("./notes", size=1)], {}),
+            "a hidden name": ([member("./page/.x", size=1)], {}),
+            "a file its manifest does not name": ([member("./page/x.js", size=1)], {}),
+            "another manifest": ([], {"manifest": manifest({"index.html": b"other\n", "pkg/a.js": b"a\n"})}),
+            "another root": ([], {"root": b"0" * 64 + b"\n"}),
+        }
+        for name, (odd, changed) in cases.items():
+            with self.subTest(name):
+                self.docker(*odd, **changed)
+                ran = self.run_sh(repo / "ci/build-remote-page.sh", "HEAD", self.dir / "out")
+                self.assertNotEqual(ran.returncode, 0)
+                self.assertIn("the build's", ran.stderr)
+                self.assertEqual(ran.stdout, "")
+                self.assertFalse((self.dir / "out").exists())
+                self.assertFalse(outside.exists())
+        # And the same archive with nothing odd in it is taken.
+        root = self.docker()
+        ran = self.run_sh(repo / "ci/build-remote-page.sh", "HEAD", self.dir / "out")
+        self.assertEqual((ran.returncode, ran.stdout), (0, root + "\n"), ran.stderr)
 
     def test_the_build_takes_the_commit_and_not_the_checkout(self):
-        self.docker()
-        repo, commit = self.repo({
-            "ci/build-remote-page.sh": (CI / "build-remote-page.sh").read_text(),
-            "ci/remote-page/recipe.env": "IMAGE=%s\n" % self.IMAGE, "app.js": "committed\n", ".gitignore": "/pkg/\n",
-        })
+        root = self.docker()
+        repo, commit = self.buildable(**{"app.js": "committed\n", ".gitignore": "/pkg/\n"})
         (repo / "app.js").write_text("edited\n")
         (repo / "ci/remote-page/recipe.env").write_text("IMAGE=rust:latest\n")
         (repo / "pkg").mkdir()
         (repo / "pkg/stale.js").write_text("stale\n")
         ran = self.run_sh(repo / "ci/build-remote-page.sh", "HEAD", "made/out", cwd=self.dir)
-        self.assertEqual((ran.returncode, ran.stdout), (0, "r00t\n"), ran.stderr)
+        self.assertEqual((ran.returncode, ran.stdout), (0, root + "\n"), ran.stderr)
         self.assertIn(commit, ran.stderr)
         self.assertEqual((self.dir / "made/out/page/index.html").read_text(), "page\n")
         args = (self.dir / "args").read_text().splitlines()

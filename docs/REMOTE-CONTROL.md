@@ -468,13 +468,15 @@ A match prints this, with the commit in place of X:
 
 > The check cannot tell what your phone ran, what it cached, or what other pages on that site serve.
 
-So it finds a page that was changed for everyone. It cannot find a page changed for one person.
+So it finds a changed page when the relay serves that page to the check too. It cannot find one
+that the relay serves only to somebody else.
 
 - `--rebuild` builds the page from that commit on your machine and compares it. It needs Docker.
 - `--root` holds the relay to a fingerprint you got from someone you trust.
-- Your own relay’s address works in place of `https://remote.mesimon.dev`. An older version matches
-  its own published page, and the answer says it is older. A proxy that adds or changes headers fails
-  the check.
+- Your own relay’s address works in place of `https://remote.mesimon.dev`. A relay on an older version
+  matches its own published page, and the answer says it is older. Without `--root` that covers the 50
+  newest pages, and only versions served with the headers this checker expects. A proxy that adds or
+  changes headers fails the check.
 
 It exits 0 for a match, 1 for a mismatch and 2 when the check could not finish. The published
 fingerprints are in `remote-page/` of the `mesimon-releases` repository.

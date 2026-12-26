@@ -72217,3 +72217,5 @@ wasm-bindgen and the release archive's stamp the file differently. A version bum
 a false page can show the right one. *`http.client`*: it settles a doubled `Content-Length` by its
 own rule, so the checker reads the wire itself. *Refusing every page but the newest*: a self-hosted
 relay on an older version serves an honest page, so it matches its own and is called older.
+*A rebuild's own manifest as proof*: it is the build's word, so the checker hashes the files it made.
+*An empty `--root` as no pin*: a script's unset variable would drop the check it asked for.

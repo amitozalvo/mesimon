@@ -24,10 +24,12 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import datetime
 import hashlib
+import os
 from pathlib import Path
 import re
 import socket
 import ssl
+import stat
 import subprocess
 import sys
 import tempfile
@@ -112,7 +114,16 @@ def sha256(data):
     return hashlib.sha256(data).hexdigest()
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """The records come from the address named, never from one it points at."""
+
+    def redirect_request(self, *_):
+        return None
+
+
 def read_index(place, name):
+    if "://" in place and not place.startswith("https://"):
+        raise Incomplete("the published records are read over https, not from %s" % place)
     if not place.startswith("https://"):
         try:
             return (Path(place) / name).read_bytes()
@@ -120,7 +131,7 @@ def read_index(place, name):
             raise Incomplete("could not read %s: %s" % (Path(place) / name, error.strerror))
     url = "%s/%s" % (place.rstrip("/"), name)
     try:
-        with urllib.request.urlopen(url, timeout=TIMEOUT) as answer:
+        with urllib.request.build_opener(NoRedirect).open(url, timeout=TIMEOUT) as answer:
             data = answer.read(MAX_BODY + 1)
     except (OSError, urllib.error.URLError) as error:
         raise Incomplete("could not read %s: %s" % (url, error))
@@ -130,27 +141,41 @@ def read_index(place, name):
 
 
 def published(place):
-    """published.tsv's rows, oldest first: (root, commit, tag)."""
+    """published.tsv's rows, oldest first: (root, commit, tag).
+
+    One line it cannot read refuses them all. Passing over a row would hide
+    the newest page, or the one asked for.
+    """
+    lines = read_index(place, "published.tsv").decode("utf-8", "replace").split("\n")
+    if lines[0] != "when\troot\tcommit\ttag" or lines.pop() != "":
+        raise Incomplete("published.tsv does not start with its header and end in a newline")
     rows = {}
-    for line in read_index(place, "published.tsv").decode("utf-8", "replace").splitlines():
-        if not line or line.startswith("when\t"):
-            continue
-        cells = line.split("\t")
-        if len(cells) != 4 or not HEX.fullmatch(cells[1]) or not COMMIT.fullmatch(cells[2]):
+    for line in lines[1:]:
+        when, root, commit, tag = (line.split("\t") + [""] * 4)[:4]
+        if (line.count("\t") != 3 or not is_utc(when) or not HEX.fullmatch(root) or not COMMIT.fullmatch(commit)
+                or tag != "remote-page-" + root[:16]):
             raise Incomplete("published.tsv has a line this checker cannot read: %r" % line)
-        _, root, commit, tag = cells
-        if tag != "remote-page-" + root[:16]:
-            raise Mismatch("published.tsv gives %s the tag %r" % (root, tag))
-        if rows.setdefault(root, (root, commit, tag)) != (root, commit, tag):
-            raise Mismatch("published.tsv names two commits for %s" % root)
+        if root in rows:
+            raise Incomplete("published.tsv names the fingerprint %s twice" % root)
+        rows[root] = (root, commit, tag)
     if not rows:
         raise Incomplete("no page is published at %s" % place)
     return list(rows.values())
 
 
+def is_utc(text):
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", text):
+        return False
+    try:
+        datetime.datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return False
+    return True
+
+
 def parse_manifest(data, root=None):
     """{path: sha256}. A manifest that is not canonical, or not `root`'s, is refused."""
-    if root and sha256(data) != root:
+    if root is not None and sha256(data) != root:
         raise Mismatch("the manifest hashes to %s, not to the fingerprint %s" % (sha256(data), root))
     files = {}
     lines = data.decode("utf-8", "replace").split("\n")
@@ -201,7 +226,9 @@ def parse_origin(text):
         raise Incomplete("%r is not an address like https://remote.example" % text)
     if parts.scheme == "http" and parts.hostname not in ("localhost", "127.0.0.1", "::1"):
         raise Incomplete("plain http is only for a relay on this machine")
-    return parts.scheme, parts.hostname, port or (443 if parts.scheme == "https" else 80), parts.netloc
+    if port is None:
+        port = 443 if parts.scheme == "https" else 80
+    return parts.scheme, parts.hostname, port, parts.netloc
 
 
 class Reply:
@@ -299,8 +326,8 @@ def read_reply(sock, lines, until):
     if size > MAX_BODY:
         reply.wrong.append("%d bytes is too large for a page's file" % size)
         return reply
-    # On to the end of the connection, which was asked to close: bytes past
-    # Content-Length would be another answer.
+    # On to the end of the connection, which was asked to close, or three quiet
+    # seconds: bytes seen past Content-Length would be another answer.
     parts, have = [body], len(body)
     while have <= size:
         if have == size:
@@ -393,7 +420,29 @@ class Site:
 # --- the check ----------------------------------------------------------------
 
 
-def rebuild(commit, root):
+def hash_tree(top):
+    """{path: sha256} of a directory of regular files. A link or anything else is refused."""
+    found = {}
+
+    def walk(folder, prefix):
+        for entry in sorted(os.listdir(folder)):
+            path, name = os.path.join(folder, entry), prefix + entry
+            mode = os.lstat(path).st_mode
+            if stat.S_ISDIR(mode):
+                walk(path, name + "/")
+            elif stat.S_ISREG(mode):
+                found[name] = sha256(Path(path).read_bytes())
+            else:
+                raise Mismatch("the rebuild's %s is not a regular file" % name)
+
+    if not os.path.lexists(top) or not stat.S_ISDIR(os.lstat(top).st_mode):
+        raise Mismatch("the rebuild made no page")
+    walk(top, "")
+    return found
+
+
+def rebuild(commit, root, files):
+    """Build `commit` here and hold the files it makes, not its word for them, to `files`."""
     repo = Path(__file__).resolve().parent.parent
     have = subprocess.run(["git", "-C", str(repo), "cat-file", "-e", commit + "^{commit}"],
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -405,9 +454,19 @@ def rebuild(commit, root):
                                stdin=subprocess.DEVNULL, stdout=sys.stderr)
         if built.returncode:
             raise Incomplete("the rebuild did not finish")
-        got = sha256((out / "manifest.sha256").read_bytes())
+        made = hash_tree(out / "page")
+        try:
+            got = sha256((out / "manifest.sha256").read_bytes())
+        except OSError as error:
+            raise Incomplete("the rebuild wrote no manifest: %s" % error.strerror)
+    wrong = (["missing: " + name for name in sorted(files.keys() - made.keys())]
+             + ["not listed: " + name for name in sorted(made.keys() - files.keys())]
+             + ["other bytes: " + name for name in sorted(files.keys() & made.keys()) if files[name] != made[name]])
     if got != root:
-        raise Mismatch("commit %s rebuilds to %s here, not to %s" % (commit, got, root))
+        wrong.append("its manifest hashes to %s" % got)
+    if wrong:
+        raise Mismatch("commit %s does not rebuild to %s here\n%s"
+                       % (commit, root, "\n".join("  " + line for line in wrong)))
 
 
 def report(differs, serving, failed):
@@ -422,15 +481,51 @@ def report(differs, serving, failed):
         raise Incomplete("some files could not be read\n" + "\n".join("  " + line for line in failed))
 
 
+def find_page(site, index, rows):
+    """The newest of `rows` whose page `site` serves, and its files.
+
+    A row that could not be compared is not a row that differs: with no match,
+    one of those leaves the question open.
+    """
+    first = unread = None
+    for row in reversed(rows[-OLDER:]):
+        try:
+            files = parse_manifest(read_index(index, row[0] + ".sha256"), row[0])
+        except (Incomplete, Mismatch) as error:
+            if first is None:
+                raise
+            unread = unread or error
+            continue
+        found = differs, serving, failed = site.compare(files)
+        if not any(found):
+            return row, files
+        first = first or found
+        if failed and not differs and not serving:
+            unread = unread or Incomplete("; ".join(failed))
+        # Every version has `/`, so one served wrongly is no version's.
+        if any(line.startswith("/: ") for line in serving):
+            report(*found)
+    if unread:
+        raise Incomplete("a page that may be the one served could not be compared: %s" % unread)
+    if len(rows) > OLDER:
+        first[0].append("(compared with the newest %d published pages; name an older one with --root)" % OLDER)
+    report(*first)
+
+
 def check(args, say):
-    if args.root and not HEX.fullmatch(args.root):
+    # An empty value is a mistake, such as a script's unset variable. Taken as
+    # an absent one it would drop the very pin that was asked for.
+    for name in ("origin", "root", "manifest", "index", "source"):
+        if getattr(args, name) == "":
+            raise Incomplete("%s is empty" % (name if name == "origin" else "--" + name))
+    if args.root is not None and not HEX.fullmatch(args.root):
         raise Incomplete("--root takes the whole fingerprint, 64 lowercase hex digits")
-    if args.manifest and args.rebuild:
+    if args.manifest is not None and args.rebuild:
         raise Incomplete("--rebuild needs a published commit; --manifest names none")
     site = Site(parse_origin(args.origin))
     at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
-    if args.manifest:
+    if args.manifest is not None:
         try:
             data = Path(args.manifest).read_bytes()
         except OSError as error:
@@ -445,27 +540,15 @@ def check(args, say):
 
     rows = published(args.index)
     newest = rows[-1]
-    if args.root:
+    if args.root is not None:
         rows = [row for row in rows if row[0] == args.root]
         if not rows:
             raise Mismatch("%s is not a published fingerprint" % args.root)
-    first = None
-    for row in reversed(rows[-OLDER:]):
-        files = parse_manifest(read_index(args.index, row[0] + ".sha256"), row[0])
-        found = site.compare(files)
-        if not any(found):
-            break
-        first = first or found
-        # An older version differs in its bytes alone. Anything else is the answer.
-        if found[1] or found[2]:
-            report(*first)
-            report(*found)
-    else:
-        report(*first)
+    row, files = find_page(site, args.index, rows)
     root, commit, tag = row
     check_tag(args.source, tag, commit)
     if args.rebuild:
-        rebuild(commit, root)
+        rebuild(commit, root, files)
 
     say("%s at %s: %d files match" % (args.origin, at, len(files)))
     say("fingerprint %s" % root)

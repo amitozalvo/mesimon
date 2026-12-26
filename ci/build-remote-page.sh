@@ -36,8 +36,20 @@ docker run --rm -i --platform linux/amd64 "$image" sh -ec '
     sh /tmp/source/ci/remote-page/build.sh /tmp/source /tmp/out >&2
     tar -cf - -C /tmp/out .
 ' < "$work/source.tar" > "$work/out.tar" || die "the build failed"
+
+# What came back is only an archive until it is checked here: files and folders
+# alone, under the three names, so nothing is unpacked through a link or out
+# of the folder. Then the page itself, against the manifest it came with.
+tar -tvf "$work/out.tar" > "$work/kinds" && tar -tf "$work/out.tar" > "$work/names" || die "the build's output is not an archive"
+! grep -qv '^[-d]' "$work/kinds" || die "the build's output holds something other than files"
+part='[A-Za-z0-9_][A-Za-z0-9._-]*'
+! grep -Eqvx "\\./|\\./root|\\./manifest\\.sha256|\\./page/($part/)*($part)?" "$work/names" ||
+    die "the build's output holds an unexpected name"
 mkdir "$work/out"
 tar -xf "$work/out.tar" -C "$work/out"
+root=$(sh ci/remote-page/manifest.sh "$work/out/page" "$work/manifest" -) || die "the build's page cannot be listed"
+cmp -s "$work/manifest" "$work/out/manifest.sha256" && [ "$root" = "$(cat "$work/out/root")" ] ||
+    die "the build's page is not the one its manifest names"
 mkdir -p "$(dirname "$out")"
 mv "$work/out" "$out"
-cat "$out/root"
+echo "$root"

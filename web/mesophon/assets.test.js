@@ -41,7 +41,7 @@ test("the deployable browser package contains every referenced file and no test 
     // any other set, so a new or removed file changes the list with it.
     const staged = (await fs.readdir(output, { recursive: true, withFileTypes: true }))
       .filter((entry) => !entry.isDirectory())
-      .map((entry) => path.relative(output, path.join(entry.parentPath, entry.name)))
+      .map((entry) => path.relative(output, path.join(entry.parentPath ?? entry.path, entry.name)))
       .sort();
     assert.deepEqual(staged, (await fs.readFile(listed, "utf8")).trimEnd().split("\n"), "ci/remote-page/files.txt");
     const visited = new Set();
