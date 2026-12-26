@@ -4961,9 +4961,19 @@ impl App {
                 _ => None,
             },
             Mode::Summary { ticket, idx } => {
+                // A subtask row's key cells are a target of their own, over
+                // the row's.
+                if let Some((crate::mouse::Target::Subtask(id), _)) = self.hover.get() {
+                    return (id != *ticket).then_some(id);
+                }
                 let last = self.summary_rows(*ticket).count().checked_sub(1)?;
-                let text = &self.summary_rows(*ticket).nth(row(*idx).min(last))?.text;
-                mesimon_core::links::extract(text).iter().find_map(|l| match &l.target {
+                let found = self.summary_rows(*ticket).nth(row(*idx).min(last))?;
+                // Its child is resolved already, a provisional key's too,
+                // which `extract` does not read.
+                if let Some(SummaryChild::Linked { id, .. }) = found.child {
+                    return (id != *ticket).then_some(id);
+                }
+                mesimon_core::links::extract(&found.text).iter().find_map(|l| match &l.target {
                     mesimon_core::links::Found::Ticket(key) => {
                         self.key_ticket(key).filter(|other| other != ticket)
                     }

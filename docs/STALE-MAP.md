@@ -72317,5 +72317,6 @@ and stays. T-1132's and T-1589's blocks describing the card mark are history.
 recede pass and the pick painter flash the card with no code of their own. The row is the
 pointer's, else the cursor's. A row naming several tickets flashes the first that resolves,
 read by `links::extract` and `key_ticket` as `^k` reads a note; the summary's own ticket is
-skipped. As under `^k`, a card scrolled out of its column is not scrolled to and nothing marks
+skipped. A whole-key subtask row names its resolved child, a provisional key's too, and the
+pointer on its key cells (`Target::Subtask`, not `Target::Row`) wins. As under `^k`, a card scrolled out of its column is not scrolled to and nothing marks
 it. No flash under the dialog on the ticket page, which has no board.

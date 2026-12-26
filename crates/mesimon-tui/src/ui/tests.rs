@@ -9367,6 +9367,51 @@ fn a_summary_row_naming_a_ticket_flashes_its_card_on_the_board() {
     assert_eq!(app.link_hovered(), None);
 }
 
+/// A subtask row's key cells are their own pointer target (T-2113): the
+/// pointer on them names that key's ticket over the cursor's row, and a
+/// provisional key's row names the ticket its child resolved.
+#[test]
+fn a_pointed_subtask_key_in_the_summary_names_its_own_ticket() {
+    use ratatui::crossterm::event::MouseEventKind;
+    let provisional = mesimon_core::team::provisional_key(ulid_n(4));
+    let note =
+        format!("## Summary\n- [ ] no key here\n- [ ] T-1\n- [ ] T-2\n- [ ] {provisional}\n");
+    let mut board = fixture(false);
+    for t in &mut board.tickets {
+        if t.id == ulid_n(3) {
+            t.notes.push(note_meta(90, "Story", "local"));
+        } else if t.id == ulid_n(4) {
+            t.short_key = provisional.clone();
+        }
+    }
+    let mut app = app_graphite(board);
+    app.remember_note(ulid_n(90), 1, Some(crate::peek::sanitize(&note)));
+    app.summary_pulses.clear();
+    // The open card lists the same boxes: keep it closed, so the rows found
+    // are the dialog's.
+    app.peek = false;
+    app.cursor_col = 1;
+    app.cursor_row = Some(0);
+    for (idx, hovered, want) in [(0, "T-1", ulid_n(1)), (1, "T-2", ulid_n(2))] {
+        app.mode = Mode::Summary { ticket: ulid_n(3), idx };
+        // Off the dialog first, so the last key's tip covers no row.
+        render(&app, 120, 30);
+        mouse(&mut app, MouseEventKind::Moved, (0, 0));
+        let lines = render(&app, 120, 30);
+        let (x, y) = spot_of(&lines, &format!("] {hovered}"));
+        mouse(&mut app, MouseEventKind::Moved, (x + 2, y));
+        assert!(
+            matches!(app.hover.get(), Some((crate::mouse::Target::Subtask(id), _)) if id == want),
+            "the pointer is on {hovered}'s key: {:?}",
+            app.hover.get()
+        );
+        assert_eq!(app.link_hovered(), Some(want), "cursor on row {idx}, pointer on {hovered}");
+    }
+    app.hover.set(None);
+    app.mode = Mode::Summary { ticket: ulid_n(3), idx: 3 };
+    assert_eq!(app.link_hovered(), Some(ulid_n(4)), "the provisional key's child");
+}
+
 /// A named card its column has scrolled away is left there, by a summary
 /// row (T-2113) as by a links row: no scroll and no card to flash.
 #[test]
