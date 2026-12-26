@@ -624,19 +624,25 @@ fn payload(
         (name.to_string(), "Phone notifications are on".to_string())
     } else {
         let first = *items.first()?;
-        let item = items
-            .iter()
-            .copied()
-            .find(|i| i.reason.starts_with("Hand raised: ") && i.session.is_some())
-            .or_else(|| items.iter().copied().find(|i| i.reason.starts_with("Hand raised: ")))
-            .or_else(|| items.iter().copied().find(|i| i.session.is_some()))
-            .unwrap_or(first);
+        let ticket_count = items.iter().map(|i| i.ticket).collect::<BTreeSet<_>>().len();
+        let agent_sessions: BTreeSet<Uuid> =
+            items.iter().filter_map(|i| i.session).collect();
+        let multi_agent = ticket_count == 1 && agent_sessions.len() > 1;
+        let item = if multi_agent {
+            items.iter().copied().find(|i| i.session.is_some()).unwrap_or(first)
+        } else {
+            items
+                .iter()
+                .copied()
+                .find(|i| i.reason.starts_with("Hand raised: "))
+                .or_else(|| items.iter().copied().find(|i| i.session.is_some()))
+                .unwrap_or(first)
+        };
         let t = data.ticket(item.ticket)?;
         navigate.push_str(&format!("&ticket={}", item.ticket));
         if let Some(session) = item.session {
             navigate.push_str(&format!("&session={session}"));
         }
-        let ticket_count = items.iter().map(|i| i.ticket).collect::<BTreeSet<_>>().len();
         if hidden {
             (
                 name.into(),
@@ -651,29 +657,25 @@ fn payload(
                     format!("{ticket_count} tickets need you")
                 },
             )
-        } else {
-            let agent_sessions: BTreeSet<Uuid> =
-                items.iter().filter_map(|i| i.session).collect();
-            if agent_sessions.len() > 1 {
-                let who = item
-                    .helper
-                    .as_deref()
-                    .or_else(|| {
-                        item.session
-                            .and_then(|id| data.session(id))
-                            .map(|s| s.kind.word())
-                    })
-                    .unwrap_or("agent");
-                let more = agent_sessions.len() - 1;
-                let body = if item.finished {
-                    format!("{name} · {who} and {more} more finished a turn")
-                } else {
-                    format!("{name} · {who} and {more} more need you")
-                };
-                (t.title.clone(), body)
+        } else if multi_agent {
+            let who = item
+                .helper
+                .as_deref()
+                .or_else(|| {
+                    item.session
+                        .and_then(|id| data.session(id))
+                        .map(|s| s.kind.word())
+                })
+                .unwrap_or("agent");
+            let more = agent_sessions.len() - 1;
+            let body = if item.finished {
+                format!("{name} · {who} and {more} more finished a turn")
             } else {
-                (t.title.clone(), format!("{name} · {}", item.reason))
-            }
+                format!("{name} · {who} and {more} more need you")
+            };
+            (t.title.clone(), body)
+        } else {
+            (t.title.clone(), format!("{name} · {}", item.reason))
         }
     };
     let plain = serde_json::to_vec(&serde_json::json!({"web_push":8030,"notification":{
@@ -968,7 +970,9 @@ mod tests {
             format!("{page}/#board={board}&ticket={ticket}&session={h_astra_id}")
         );
 
-        // Add a raised hand authored by Fable: ONE item (Fable's hand) is picked for both name and link.
+        // 4. Ticket-level items (hands, snooze, crown) are grouped by ticket (`session: None`)
+        // and covered when watching ANY session of that ticket (including a helper!).
+        t.woke_at = Some("@99".into());
         t.open_hands.push(OpenHand {
             id: "h-fable".into(),
             by: mesimon_core::person_hand::author(h_fable_id),
@@ -976,25 +980,67 @@ mod tests {
             ..Default::default()
         });
         data.tickets[0] = t;
-        let levels_hand = Levels::read(&data, &[]);
-        let mut hand_tracker = Tracker::default();
-        hand_tracker.observe(
-            &levels_hand,
+        data.crown = Some(ticket);
+        data.crown_wake_notice = Some(mesimon_core::board::CrownWakeNotice::Draft);
+        let levels_grouped = Levels::read(&data, &[]);
+        let mut all_tracker = Tracker::default();
+        all_tracker.observe(&levels_grouped, false, false, &BTreeSet::new());
+        let all_items: Vec<_> = all_tracker.pending(&levels_grouped).into_values().collect();
+        for expected_prefix in ["Hand raised: ", "Snooze ended", "Your crown needs you"] {
+            assert!(
+                all_items.iter().any(|i| {
+                    i.ticket == ticket && i.session.is_none() && i.reason.starts_with(expected_prefix)
+                }),
+                "expected ticket-level item (session: None) starting with {expected_prefix:?}"
+            );
+        }
+        let mut helper_view_tracker = Tracker::default();
+        helper_view_tracker.observe(
+            &levels_grouped,
+            false,
+            false,
+            &BTreeSet::from([Visible::Helper(ticket, h_astra_id)]),
+        );
+        let helper_view_pending: Vec<_> =
+            helper_view_tracker.pending(&levels_grouped).into_values().collect();
+        assert_eq!(
+            helper_view_pending.iter().map(|i| i.session).collect::<BTreeSet<_>>(),
+            BTreeSet::from([Some(main_id), Some(h_fable_id)]),
+            "watching helper Astra covers Astra + ticket hands/snooze/crown, leaving only main and Fable"
+        );
+        assert_eq!(helper_view_pending.len(), 2);
+
+        // When Fable stopped before Astra in arrival order, multi-agent digest picks Fable for BOTH name and link.
+        let mut fable_first_tracker = Tracker::default();
+        data.sessions[1].state = SessionState::Running; // Astra still running first
+        let levels_fable_first = Levels::read(&data, &[]);
+        fable_first_tracker.observe(
+            &levels_fable_first,
             false,
             false,
             &BTreeSet::from([Visible::Ticket(ticket)]),
         );
-        let hand_pending: Vec<_> = hand_tracker.pending(&levels_hand).into_values().collect();
-        let hand_digest: serde_json::Value = serde_json::from_slice(
-            &payload(page, board, "Simbly", &data, &hand_pending, false, None).unwrap(),
+        data.sessions[1].state =
+            SessionState::RequiresAction { reason: mesimon_core::board::Reason::Permission };
+        let levels_both = Levels::read(&data, &[]);
+        fable_first_tracker.observe(
+            &levels_both,
+            false,
+            false,
+            &BTreeSet::from([Visible::Ticket(ticket)]),
+        );
+        let fable_first_pending: Vec<_> =
+            fable_first_tracker.pending(&levels_both).into_values().collect();
+        let fable_digest: serde_json::Value = serde_json::from_slice(
+            &payload(page, board, "Simbly", &data, &fable_first_pending, false, None).unwrap(),
         )
         .unwrap();
         assert_eq!(
-            hand_digest["notification"]["body"],
+            fable_digest["notification"]["body"],
             "Simbly · reviewer · Fable and 1 more need you"
         );
         assert_eq!(
-            hand_digest["notification"]["navigate"],
+            fable_digest["notification"]["navigate"],
             format!("{page}/#board={board}&ticket={ticket}&session={h_fable_id}"),
             "name and deep-link must come from the exact same picked item"
         );

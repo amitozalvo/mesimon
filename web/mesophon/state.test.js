@@ -13722,6 +13722,7 @@ test("a push failure names who refused, offers a retry and clears itself once it
   store.base.stop();
   store.mailbox.stop();
   clearTimeout(store.calmTimer);
+  await flushPushTasks(5);
 });
 
 test("sw.js notificationclick focuses and navigates existing window, or opens a new window (T-2097)", async () => {
@@ -14160,6 +14161,7 @@ test("missing or unsupported /push-info disables Web Push and never trusts PushS
   store.base.stop();
   store.mailbox.stop();
   clearTimeout(store.calmTimer);
+  await flushPushTasks(5);
 });
 
 test("PushSet registers at relay before push_configure, retries stale revisions, refreshes on active open, and suppresses duplicate alerts (T-2097)", async (t) => {
@@ -14260,6 +14262,7 @@ test("PushSet registers at relay before push_configure, retries stale revisions,
   store.base.stop();
   store.mailbox.stop();
   clearTimeout(store.calmTimer);
+  await flushPushTasks(5);
 });
 
 test("multi-Mac peerPin shares one logical board group, resolves cold deep links, and replaces subscription on needs_resubscribe (T-2097)", async (t) => {
@@ -14356,6 +14359,7 @@ test("multi-Mac peerPin shares one logical board group, resolves cold deep links
   store.base.stop();
   store.mailbox.stop();
   clearTimeout(store.calmTimer);
+  await flushPushTasks(5);
 });
 
 test("offline board-off and forget-board clears persist and replay on clear-only relay, and forget() clears relay before erasing identity (T-2097)", async (t) => {
@@ -14415,6 +14419,7 @@ test("offline board-off and forget-board clears persist and replay on clear-only
   store.base.stop();
   store.mailbox.stop();
   clearTimeout(store.calmTimer);
+  await flushPushTasks(5);
 });
 
 test("Mac available:false recovery, concurrent Hide details toggle serialization, VAPID rotation re-probe, socket drop safety, and reload forget push_disable revision (T-2097)", async (t) => {
@@ -14482,6 +14487,7 @@ test("Mac available:false recovery, concurrent Hide details toggle serialization
   store.base.stop();
   store.mailbox.stop();
   clearTimeout(store.calmTimer);
+  await flushPushTasks(5);
 });
 
 test("two open pages share IndexedDB push state without undoing each other's opt-out or opt-in (T-2097 Fable P1 #1)", async (t) => {
@@ -14768,6 +14774,7 @@ test("merged pairings clear displaced relay group before PushSet and honor expli
   store.base.stop();
   store.mailbox.stop();
   clearTimeout(store.calmTimer);
+  await flushPushTasks(5);
 });
 
 // A queued letter knows its operation but never the host's command number.
@@ -16017,4 +16024,383 @@ test("Foreground.session, cold and live #board&ticket&session deep links, and pe
   store.base.stop();
   store.mailbox.stop();
   clearTimeout(store.calmTimer);
+  await flushPushTasks(5);
+});
+
+test("Hide details redacts native fallback alerts and hands when push refresh is refused, sibling hands never clobber, and completion/main/digest close rules hold (T-2111 review)", async (t) => {
+  const { clearAlerts } = await import("./awareness.js");
+  const ticket = {
+    id: "01TICKET1",
+    key: "T-42",
+    title: "Secret payroll export",
+    column: "IN PROGRESS",
+    agent: { session: "main-1", provider: "claude", state: "working", promptable: true, since: 10 },
+    helpers: [
+      { name: "reviewer", tier: "Astra", crown_started: true, session: "h-astra", provider: "claude", state: "working", promptable: false, since: 20 },
+      { name: "reviewer", tier: "Fable", crown_started: false, session: "h-fable", provider: "codex", state: "working", promptable: false, since: 30 },
+    ],
+    person_hands: [],
+  };
+  const env = setupPushEnv(t, {
+    features: ["awareness", "write_operations_v1", "web_push_v1", "helper_agents_v1", "helper_alerts_v1"],
+    tickets: [ticket],
+  });
+  const notices = [];
+  const origWindow = globalThis.window;
+  globalThis.window = { focus() {} };
+  globalThis.Notification = class {
+    static permission = "granted";
+    static async requestPermission() { return "granted"; }
+    constructor(title, options) {
+      this.title = title;
+      this.body = options?.body;
+      this.tag = options?.tag;
+      this.closed = false;
+      notices.push(this);
+    }
+    close() {
+      this.closed = true;
+    }
+  };
+  t.after(() => {
+    clearAlerts();
+    globalThis.window = origWindow;
+  });
+  const store = new Store(env.PushBrowser);
+  await store.boot(env.storage, {
+    seed: "s",
+    credential: "cred-1",
+    boards: [{ pin: { board: "board-a", grant: "grant-board-a" }, title: "Alpha" }],
+  });
+  await flushPushTasks(25);
+
+  // 1. Enable push + Hide details, then simulate a relay refresh refusal (`denied`):
+  // macPushAcknowledged drops to false while push.hideDetails stays true!
+  await store.setNotifyPhone(true);
+  await flushPushTasks(20);
+  await store.setPushHideDetails(true);
+  await flushPushTasks(20);
+  assert.equal(store.push.hideDetails, true);
+  assert.equal(store.macPushAcknowledged("board-a"), true);
+
+  store.relayPushFailed("board-a", "denied");
+  assert.equal(store.macPushAcknowledged("board-a"), false, "refused relay refresh drops acknowledgement");
+  assert.equal(store.push.hideDetails, true, "Hide details preference remains enabled");
+
+  // Page hidden: both helper awareness fallback (question + completed) and raised hand fallback must stay redacted!
+  globalThis.document.hidden = true;
+  store.onReply({
+    result: "awareness",
+    ticket: "01TICKET1",
+    session: "h-fable",
+    helper: "reviewer · Fable",
+    alert: true,
+    awareness: {
+      phase: "waiting_for_input",
+      headline: "T-42 · reviewer · Fable · Secret payroll export · Which account?",
+      deepLink: "#board=board-a&ticket=01TICKET1&session=h-fable",
+    },
+  });
+  store.onReply({
+    result: "awareness",
+    ticket: "01TICKET1",
+    session: "h-astra",
+    helper: "reviewer · Astra",
+    alert: true,
+    awareness: {
+      phase: "completed",
+      headline: "T-42 · reviewer · Astra · Secret payroll export",
+      deepLink: "#board=board-a&ticket=01TICKET1&session=h-astra",
+    },
+  });
+  store.onReply({
+    result: "board",
+    title: "Alpha",
+    columns: ["TODO", "IN PROGRESS"],
+    tickets: [
+      {
+        ...ticket,
+        hand: { reason: "Approve secret schema?", more: 0 },
+        person_hands: [
+          { id: "hand-fable-1", session: "h-fable", asker: "codex", reason: "Approve secret schema?", waits: true },
+        ],
+      },
+    ],
+  });
+
+  assert.equal(notices.length, 3);
+  assert.deepEqual(
+    notices.map((n) => [n.title, n.body]),
+    [
+      ["Mesimon", "Your board needs you"],
+      ["Mesimon", "A turn finished"],
+      ["Mesimon", "Your board needs you"],
+    ],
+    "Hide details redacts helper question, completed turn, and raised hand on native fallback",
+  );
+  for (const n of notices) {
+    for (const secret of ["Alpha", "T-42", "Secret", "payroll", "reviewer", "Astra", "Fable", "Which account", "Approve secret"]) {
+      assert.ok(!n.title.includes(secret) && !n.body.includes(secret), `leaked ${secret} in ${n.title} / ${n.body}`);
+    }
+  }
+  // Tapping the redacted hand alert still navigates to exact helper session!
+  globalThis.document.hidden = false;
+  notices[2].onclick();
+  assert.equal(store.detailOpen, true);
+  assert.equal(store.viewingHelper(), true);
+  assert.equal(store.activeAgent()?.session, "h-fable");
+
+  // 2. Turn Hide details off and return to the phone list (`detail(false)`):
+  // Sibling helpers A and B raising hands while on the list (or hidden) get distinct per-session tags,
+  // neither clobbers the other, both name their helper, and tapping B opens B (not main)!
+  store.push.hideDetails = false;
+  store.detail(false);
+  store.sync();
+  clearAlerts();
+  notices.length = 0;
+  // Reset baseline to 0 open hands on list view
+  store.onReply({
+    result: "board",
+    title: "Alpha",
+    columns: ["TODO", "IN PROGRESS"],
+    tickets: [{ ...ticket, person_hands: [] }],
+  });
+  // Now both helper A and helper B raise hands while no chat is visible (`detailOpen === false`)
+  store.onReply({
+    result: "board",
+    title: "Alpha",
+    columns: ["TODO", "IN PROGRESS"],
+    tickets: [
+      {
+        ...ticket,
+        hand: { reason: "Check index?", more: 1 },
+        person_hands: [
+          { id: "hand-a", session: "h-astra", asker: "claude", reason: "Check index?", waits: true },
+          { id: "hand-b", session: "h-fable", asker: "codex", reason: "Check migration?", waits: true },
+        ],
+      },
+    ],
+  });
+  assert.equal(notices.length, 2, "both sibling hands produce separate notifications");
+  assert.equal(notices[0].tag, "hand:01TICKET1:h-astra");
+  assert.equal(notices[1].tag, "hand:01TICKET1:h-fable");
+  assert.equal(notices[0].closed, false, "helper B hand must not close helper A hand");
+  assert.equal(notices[1].closed, false);
+  assert.match(notices[0].body, /reviewer · Astra.*Check index\?/);
+  assert.match(notices[1].body, /reviewer · Fable.*Check migration\?/);
+  notices[1].onclick();
+  assert.equal(store.detailOpen, true);
+  assert.equal(store.viewingHelper(), true);
+  assert.equal(store.activeAgent()?.session, "h-fable", "tapping helper B hand opens helper B, not main");
+
+  // 3. P2 notification close rules:
+  // (a) Helper B completion notice survives the immediate board refresh (where B is idle), and closes when B works again;
+  // (b) Main notice settles and closes even while helper A still needs attention on the same card;
+  // (c) Viewing helper A does NOT close an "Astra and 1 more need you" SW digest while helper B still needs attention.
+  store.detail(false);
+  store.sync();
+  clearAlerts();
+  notices.length = 0;
+  // Main needs attention + Helper B finishes a turn while on list view
+  store.onReply({
+    result: "awareness",
+    ticket: "01TICKET1",
+    session: "main-1",
+    alert: true,
+    awareness: {
+      phase: "waiting_for_approval",
+      headline: "T-42 · Secret payroll export",
+      deepLink: "#board=board-a&ticket=01TICKET1&session=main-1",
+    },
+  });
+  store.onReply({
+    result: "awareness",
+    ticket: "01TICKET1",
+    session: "h-fable",
+    helper: "reviewer · Fable",
+    alert: true,
+    awareness: {
+      phase: "completed",
+      headline: "T-42 · Secret payroll export",
+      deepLink: "#board=board-a&ticket=01TICKET1&session=h-fable",
+    },
+  });
+  assert.equal(notices.length, 2);
+  const mainAlert = notices[0];
+  const fableDoneAlert = notices[1];
+
+  // Refresh lands: main settled ("working"), helper A still "needs attention", helper B is "idle" (just completed!)
+  store.onReply({
+    result: "board",
+    title: "Alpha",
+    columns: ["TODO", "IN PROGRESS"],
+    tickets: [
+      {
+        ...ticket,
+        agent: { ...ticket.agent, state: "working" },
+        helpers: [
+          { ...ticket.helpers[0], state: "needs attention" },
+          { ...ticket.helpers[1], state: "idle" },
+        ],
+        person_hands: [],
+      },
+    ],
+  });
+  assert.equal(mainAlert.closed, true, "settled main notice closes even while helper A still needs attention");
+  assert.equal(fableDoneAlert.closed, false, "helper B Turn completed notice survives the refresh while idle");
+
+  // Once helper B starts working again, B's Turn completed notice closes!
+  store.onReply({
+    result: "board",
+    title: "Alpha",
+    columns: ["TODO", "IN PROGRESS"],
+    tickets: [
+      {
+        ...ticket,
+        agent: { ...ticket.agent, state: "working" },
+        helpers: [
+          { ...ticket.helpers[0], state: "needs attention" },
+          { ...ticket.helpers[1], state: "working" },
+        ],
+        person_hands: [],
+      },
+    ],
+  });
+  assert.equal(fableDoneAlert.closed, true, "helper B Turn completed notice closes once B starts a new turn");
+
+  // Both A and B need attention; user views A: A's single push closes, but A+B digest stays open because B still waits!
+  await flushPushTasks();
+  ticket.helpers[0] = { ...ticket.helpers[0], state: "needs attention" };
+  ticket.helpers[1] = { ...ticket.helpers[1], state: "needs attention" };
+  store.onReply({
+    result: "board",
+    title: "Alpha",
+    columns: ["TODO", "IN PROGRESS"],
+    tickets: [ticket],
+  });
+  const closedSw = new Set();
+  env.setSwNotifications([
+    { body: "Alpha · reviewer · Astra · Permission", data: { navigate: "https://example.test/#board=board-a&ticket=01TICKET1&session=h-astra" }, close() { closedSw.add("astra-single"); } },
+    { body: "Alpha · reviewer · Astra and 1 more need you", data: { navigate: "https://example.test/#board=board-a&ticket=01TICKET1&session=h-astra" }, close() { closedSw.add("ab-digest"); } },
+  ]);
+  store.navigateTicket("board-a", "01TICKET1", { session: "h-astra" });
+  await flushPushTasks();
+  assert.deepEqual([...closedSw], ["astra-single"], "viewing A closes A's single push without clearing A+B digest while B still waits");
+
+  store.pushControl.stop();
+  store.cluster.stop(store.base);
+  store.base.stop();
+  store.mailbox.stop();
+  clearTimeout(store.calmTimer);
+  await flushPushTasks(5);
+});
+
+test("deep links keep (board, ticket, session) across pre-refresh live cards and stale cold-boot cached boards (T-2111 review)", async (t) => {
+  const oldCard = {
+    id: "01OLD",
+    key: "T-1",
+    title: "Older cached ticket",
+    column: "IN PROGRESS",
+    agent: { session: "main-old", provider: "claude", state: "idle", promptable: true, since: 5 },
+    helpers: [],
+  };
+  const cardOnlyA = {
+    id: "01NEW",
+    key: "T-2",
+    title: "Fresh ticket",
+    column: "IN PROGRESS",
+    agent: { session: "main-new", provider: "claude", state: "working", promptable: true, since: 10 },
+    helpers: [
+      { name: "reviewer", tier: "Astra", crown_started: true, session: "h-astra", provider: "claude", state: "working", promptable: false, since: 20 },
+    ],
+  };
+  const cardWithAB = {
+    ...cardOnlyA,
+    helpers: [
+      ...cardOnlyA.helpers,
+      { name: "reviewer", tier: "Fable", crown_started: false, session: "h-fable", provider: "codex", state: "needs attention", promptable: false, since: 30 },
+    ],
+  };
+
+  // Part 1: Cold boot `#board=board-a&ticket=01NEW&session=h-fable` when saved IndexedDB board predates `01NEW`!
+  const hostTickets = [oldCard, cardWithAB];
+  const env1 = setupPushEnv(t, {
+    features: ["awareness", "write_operations_v1", "web_push_v1", "helper_agents_v1", "helper_alerts_v1"],
+    tickets: hostTickets,
+  });
+  // Pre-seed IndexedDB with a cached board containing ONLY `01OLD`, and hold `base.connect` until `restoreBoard` hydrates `[01OLD]` first!
+  env1.storage.readBoard = async () => ({
+    snapshot: { title: "Alpha", columns: ["TODO", "IN PROGRESS"], tickets: [oldCard] },
+    savedAt: 100,
+  });
+
+  const coldStore = new Store(env1.PushBrowser);
+  let deferredChosen = null;
+  const origConnect = Connection.prototype.connect;
+  t.mock.method(Connection.prototype, "connect", function (chosen, code) {
+    if (!deferredChosen && chosen) {
+      deferredChosen = [this, chosen, code];
+      return;
+    }
+    return origConnect.call(this, chosen, code);
+  });
+
+  await coldStore.boot(
+    env1.storage,
+    {
+      seed: "s",
+      credential: "cred-1",
+      boards: [{ pin: { board: "board-a", grant: "grant-board-a" }, title: "Alpha" }],
+    },
+    new URLSearchParams("board=board-a&ticket=01NEW&session=h-fable"),
+  );
+  await flushPushTasks(15);
+  // While still offline on the stale cached snapshot, only 01OLD exists, yet pendingLink must remain armed!
+  assert.equal(coldStore.board?.cached, true);
+  assert.equal(coldStore.board?.selected, "01OLD");
+  assert.equal(coldStore.pendingLink?.ticket, "01NEW");
+  assert.equal(coldStore.pendingLink?.session, "h-fable");
+
+  // Now let the live host connect so `[01OLD, 01NEW(with h-fable)]` arrives!
+  origConnect.call(deferredChosen[0], deferredChosen[1], deferredChosen[2]);
+  await flushPushTasks(25);
+  assert.equal(coldStore.live, true);
+  assert.equal(coldStore.board?.selected, "01NEW", "live hydration restores linked ticket after stale cached board");
+  assert.equal(coldStore.detailOpen, true);
+  assert.equal(coldStore.viewingHelper(), true);
+  assert.equal(coldStore.activeAgent()?.session, "h-fable", "live hydration selects linked helper session");
+  assert.equal(coldStore.pendingLink, undefined);
+
+  // Part 2: Live card currently lists only helper A (`h-astra`) when user taps deep link for newly-spawned helper B (`h-fable`)!
+  coldStore.back();
+  hostTickets.splice(0, hostTickets.length, oldCard, cardOnlyA);
+  coldStore.onReply({
+    result: "board",
+    title: "Alpha",
+    columns: ["TODO", "IN PROGRESS"],
+    tickets: [oldCard, cardOnlyA],
+  });
+  await flushPushTasks();
+  assert.equal(coldStore.board?.tickets.find((x) => x.id === "01NEW")?.helpers.length, 1);
+
+  const snapsBefore = env1.macFrames.filter((f) => f.board === "board-a" && f.request.op === "snapshot").length;
+  // Stage `cardWithAB` on the host before tapping the link so the triggered refresh returns helper B!
+  hostTickets.splice(0, hostTickets.length, oldCard, cardWithAB);
+  coldStore.navigateTicket("board-a", "01NEW", { fromLink: true, wasDetail: false, session: "h-fable" });
+  await flushPushTasks(20);
+  const snapsAfter = env1.macFrames.filter((f) => f.board === "board-a" && f.request.op === "snapshot").length;
+  assert.ok(snapsAfter > snapsBefore, "missing helper session on live card triggers a snapshot refresh");
+
+  assert.equal(coldStore.board?.selected, "01NEW");
+  assert.equal(coldStore.detailOpen, true);
+  assert.equal(coldStore.viewingHelper(), true);
+  assert.equal(coldStore.activeAgent()?.session, "h-fable", "helper B selected once post-link snapshot arrives");
+  assert.equal(coldStore.pendingLink, undefined);
+
+  coldStore.pushControl.stop();
+  coldStore.cluster.stop(coldStore.base);
+  coldStore.base.stop();
+  coldStore.mailbox.stop();
+  clearTimeout(coldStore.calmTimer);
+  await flushPushTasks(5);
 });

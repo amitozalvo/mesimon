@@ -25,19 +25,26 @@ pub enum Visible {
     /// A `helper_alerts_v1` page watching the primary agent: covers that primary
     /// session and ticket-level items, never helpers.
     Primary(Ulid, Uuid),
-    /// A `helper_alerts_v1` page watching a specific helper: covers only that
-    /// helper session.
+    /// A `helper_alerts_v1` page watching a specific helper: covers that helper
+    /// session and ticket-level items, never the primary agent or other helpers.
     Helper(Ulid, Uuid),
 }
 
 impl Visible {
-    pub fn covers(&self, item: &Item) -> bool {
+    pub fn ticket(&self) -> Ulid {
         match *self {
-            Self::Ticket(t) => item.ticket == t && item.helper.is_none(),
-            Self::Primary(t, s) => {
-                item.ticket == t && item.helper.is_none() && item.session.is_none_or(|id| id == s)
-            }
-            Self::Helper(t, s) => item.ticket == t && item.session == Some(s),
+            Self::Ticket(t) | Self::Primary(t, _) | Self::Helper(t, _) => t,
+        }
+    }
+
+    pub fn covers(&self, item: &Item) -> bool {
+        if item.ticket != self.ticket() {
+            return false;
+        }
+        match (*self, item.session) {
+            (_, None) => true,
+            (Self::Ticket(_), Some(_)) => item.helper.is_none(),
+            (Self::Primary(_, s) | Self::Helper(_, s), Some(id)) => id == s,
         }
     }
 
@@ -119,23 +126,17 @@ impl Levels {
         let mut tickets = BTreeSet::new();
         for t in board.tickets.iter().filter(|t| !t.is_archived()) {
             tickets.insert(t.id);
-            let mut add =
-                |key: String, session: Option<Uuid>, helper: Option<String>, reason: String| {
-                    levels.items.insert(
-                        format!("{}/{key}", t.id),
-                        Item { ticket: t.id, session, helper, reason, finished: false },
-                    );
-                };
-            for h in t.open_hands.iter().filter(|h| h.needs_person()) {
-                let author = super::hand_session(board, t.id, &h.by);
-                let helper = author.and_then(|s| helper_label(board, Some(book), s));
-                let reason = named(helper.as_deref(), &h.reason);
-                add(
-                    format!("hand/{}", h.id),
-                    author.map(|s| s.id),
-                    helper,
-                    format!("Hand raised: {reason}"),
+            let mut add = |key: String, reason: String| {
+                levels.items.insert(
+                    format!("{}/{key}", t.id),
+                    Item { ticket: t.id, session: None, helper: None, reason, finished: false },
                 );
+            };
+            for h in t.open_hands.iter().filter(|h| h.needs_person()) {
+                let helper = super::hand_session(board, t.id, &h.by)
+                    .and_then(|s| helper_label(board, Some(book), s));
+                let reason = named(helper.as_deref(), &h.reason);
+                add(format!("hand/{}", h.id), format!("Hand raised: {reason}"));
             }
             if let Some(r) = &t.raised {
                 let agent =
@@ -143,19 +144,14 @@ impl Levels {
                 if !r.for_crown && !agent.is_some_and(|s| board.crown_owns_session(s)) {
                     let helper = agent.and_then(|s| helper_label(board, Some(book), s));
                     let reason = named(helper.as_deref(), &r.reason);
-                    add(
-                        format!("raised/{}", r.at),
-                        agent.map(|s| s.id),
-                        helper,
-                        format!("Hand raised: {reason}"),
-                    );
+                    add(format!("raised/{}", r.at), format!("Hand raised: {reason}"));
                 }
             }
             if let Some(at) = &t.woke_at {
-                add(format!("wake/{at}"), None, None, "Snooze ended".into());
+                add(format!("wake/{at}"), "Snooze ended".into());
             }
             if board.crown == Some(t.id) && board.crown_wake_notice.is_some() {
-                add("crown".into(), None, None, "Your crown needs you".into());
+                add("crown".into(), "Your crown needs you".into());
             }
         }
         for s in &board.sessions {

@@ -519,7 +519,7 @@ export function newHands(before, after, shown, shownSession = undefined) {
   const out = [];
   for (const [ticket, now] of after) {
     const was = before.get(ticket) || { n: 0, own: 0 };
-    if (shownSession !== undefined && Array.isArray(now.open)) {
+    if (Array.isArray(now.open) && (ticket !== shown || shownSession !== undefined)) {
       const prevIds = new Set((was.open || []).map((h) => h.id));
       const added = now.open.filter((h) => !prevIds.has(h.id));
       if (!added.length && now.n <= was.n) continue;
