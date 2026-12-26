@@ -20,8 +20,10 @@ cd "$(dirname "$0")/.."
 origin="${MESIMON_RELAY_ORIGIN:-https://remote.mesimon.dev}"
 # What the relay's image is built from, in this repository: the one core crate
 # its binary links (mesimon-team depends on no other), the phone's page and
-# its Wasm crate, and the two scripts that build and stage them.
-inputs="crates/mesimon-team crates/mesimon-web web/mesophon ci/build-mesophon.sh ci/stage-mesophon.sh"
+# its Wasm crate, the scripts and pinned recipe that build and stage them, and
+# the Cargo files that choose their dependencies and flags.
+inputs="crates/mesimon-team crates/mesimon-web web/mesophon ci/build-mesophon.sh ci/stage-mesophon.sh
+  ci/build-remote-page.sh ci/remote-page Cargo.toml Cargo.lock .cargo/config.toml"
 
 die() { echo "error: $1" >&2; [ $# -gt 1 ] && echo "  fix: $2" >&2; exit 1; }
 ship="ship the relay first: deploy/ship.sh all in mesimon-relay (or deploy/ship.sh <host> for the relay alone)"

@@ -8,6 +8,7 @@ import { execFileSync } from "node:child_process";
 
 const source = path.dirname(fileURLToPath(import.meta.url));
 const stage = path.resolve(source, "../../ci/stage-mesophon.sh");
+const listed = path.resolve(source, "../../ci/remote-page/files.txt");
 test("the deployable browser package contains every referenced file and no test harness", async () => {
   const scratch = await fs.mkdtemp(path.join(os.tmpdir(), "mesophon-assets-"));
   try {
@@ -31,9 +32,18 @@ test("the deployable browser package contains every referenced file and no test 
       path.join(fixture, "pkg/mesimon_web_bg.wasm"),
       "wasm fixture",
     );
+    for (const name of ["mesimon_web.d.ts", "mesimon_web_bg.wasm.d.ts"])
+      await fs.writeFile(path.join(fixture, "pkg", name), "export {};\n");
     await fs.mkdir(path.join(fixture, "node_modules"));
     await fs.writeFile(path.join(fixture, "package.json"), "{}");
     execFileSync("sh", [stage, output, fixture]);
+    // The published page is exactly these files (T-2102): its build stops on
+    // any other set, so a new or removed file changes the list with it.
+    const staged = (await fs.readdir(output, { recursive: true, withFileTypes: true }))
+      .filter((entry) => !entry.isDirectory())
+      .map((entry) => path.relative(output, path.join(entry.parentPath, entry.name)))
+      .sort();
+    assert.deepEqual(staged, (await fs.readFile(listed, "utf8")).trimEnd().split("\n"), "ci/remote-page/files.txt");
     const visited = new Set();
     // Follow HTML src/href, JavaScript imports and the service worker's
     // registration, CSS url() references and the manifest's icons.

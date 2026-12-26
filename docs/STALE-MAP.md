@@ -72193,3 +72193,27 @@ Unsupported means “Not available on this relay”. `PushGet` reads `PushState`
 id goes with the keys to each Mac inside the sealed channel. State and result words are
 open strings so a future answer cannot disconnect an older reader. Only `accepted` means
 service acceptance, with delivery still unknown. Relay half in mesimon-relay (T-2099).
+
+## Anyone can check the Remote Control page against its source (T-2102, 2026-12-26)
+
+`ci/build-remote-page.sh COMMIT OUT` builds the page of a commit to the same bytes on any machine,
+and `ci/check-remote-page.py` holds a live address to the published fingerprint. The person chose
+this over a page on a separate host (every phone would pair again), and accepted that a phone ship
+between releases publishes its commit on clean `main` first. The formats are in
+`ci/remote-page/README.md`; the relay's half is T-2103.
+
+**The claim is narrow on purpose**: the listed files, from this address, at this time. A relay can
+answer a phone and a checker differently, so nothing may say the check covers what a phone ran.
+
+**Measured.** The Wasm's bytes depend on the compiler's host: macOS, Linux arm64 and Linux amd64
+gave three results with every path remapped, so the recipe fixes linux/amd64. `cargo install`'s
+wasm-bindgen and the release archive's stamp the file differently. A version bump alone changes it.
+
+**Traps.** `RUSTFLAGS` replaces `.cargo/config.toml`'s array (the getrandom backend), where
+`--config` joins it. Every staged file keeps a new time: `sw.js` tells builds apart by
+`Last-Modified`, so one fixed time would leave phones on their old copy.
+
+**Refuted.** *`curl | sh`*: a changed script can call itself green. *A fingerprint on the phone*:
+a false page can show the right one. *`http.client`*: it settles a doubled `Content-Length` by its
+own rule, so the checker reads the wire itself. *Refusing every page but the newest*: a self-hosted
+relay on an older version serves an honest page, so it matches its own and is called older.

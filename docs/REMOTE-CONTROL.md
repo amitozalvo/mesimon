@@ -449,3 +449,32 @@ sealed, with the board, device and ticket ids, deleted after 30 days; and each p
 browser's copy of the board, its notes and the newest pages of its conversations, sealed
 to that browser and kept by slot, deleted after 7 days without a refresh. Browser assets are served by the relay, so the relay’s web
 deployment is part of the browser client’s trust boundary.
+
+## Check the page
+
+The page a relay serves is public: `web/mesophon` and `crates/mesimon-web` in this repository.
+Each published page has a **fingerprint**, one number for all its files, and the commit it is built
+from. To compare a relay with it, clone this repository at a release tag, read
+`ci/check-remote-page.py`, and run it:
+
+```sh
+python3 -I ci/check-remote-page.py https://remote.mesimon.dev
+```
+
+A match prints this, with the commit in place of X:
+
+> This check downloaded the listed phone files from this address at this time. Their bytes match the
+> published fingerprint. You can independently rebuild it from commit X.
+
+> The check cannot tell what your phone ran, what it cached, or what other pages on that site serve.
+
+So it finds a page that was changed for everyone. It cannot find a page changed for one person.
+
+- `--rebuild` builds the page from that commit on your machine and compares it. It needs Docker.
+- `--root` holds the relay to a fingerprint you got from someone you trust.
+- Your own relay’s address works in place of `https://remote.mesimon.dev`. An older version matches
+  its own published page, and the answer says it is older. A proxy that adds or changes headers fails
+  the check.
+
+It exits 0 for a match, 1 for a mismatch and 2 when the check could not finish. The published
+fingerprints are in `remote-page/` of the `mesimon-releases` repository.
