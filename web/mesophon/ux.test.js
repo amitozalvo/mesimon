@@ -3463,7 +3463,8 @@ async function tagInkFlow(browser, engineName, size, viewport) {
     await page.mouse.move(0, 0);
     await page.locator('#tickets .ticket.card[data-id="ticket-0"][aria-pressed="true"]').waitFor();
     const onBoard = await check('#tickets .ticket.card[data-id="ticket-0"]', "a selected Board card", 2);
-    assert(onBoard.kept > 0 && onBoard.fell > 0, `a selected Board card keeps a passing tint and drops a failing one (${onBoard.kept} kept, ${onBoard.fell} fell)`);
+    if (phone) assert.equal(onBoard.fell, 0, "a phone's selected Board card stays --s1, where every tint clears AA");
+    else assert(onBoard.kept > 0 && onBoard.fell > 0, `a selected Board card keeps a passing tint and drops a failing one (${onBoard.kept} kept, ${onBoard.fell} fell)`);
     const graphiteBug = await page.evaluate(() => {
       const root = document.documentElement, old = root.dataset.theme;
       root.dataset.theme = "graphite";
@@ -3476,7 +3477,7 @@ async function tagInkFlow(browser, engineName, size, viewport) {
     });
     const rgb = (hex) => `rgb(${[1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(", ")})`;
     assert.equal(graphiteBug[0], rgb(graphiteBug[1]), "BUG keeps its red on a selected Graphite Board card (5.06:1)");
-    assert.equal(graphiteBug[2], rgb(graphiteBug[3]), "BUG takes --ink on a selected Nord Board card (3.91:1)");
+    if (!phone) assert.equal(graphiteBug[2], rgb(graphiteBug[3]), "BUG takes --ink on a selected Nord Board card (3.91:1)");
     if (!phone) {
       const id = await other();
       await page.locator(`#tickets .ticket.card[data-id="${id}"]`).hover();
@@ -3564,7 +3565,8 @@ async function tagInkFlow(browser, engineName, size, viewport) {
     await page.evaluate(() => { document.querySelector('.sent-item[data-where="gone"]').dataset.status = "landed"; });
     assert(sending.count >= 2);
     assert.deepEqual(sending.failures, [], "a sending bubble's tags keep full contrast");
-    assert(seen.kept > 0 && seen.fell > 0);
+    // A phone's lists draw no card on --s3 (T-2130), so no tag falls there.
+    assert(seen.kept > 0 && (phone ? seen.fell === 0 : seen.fell > 0), `${seen.kept} kept, ${seen.fell} fell`);
     assert.deepEqual(errors, []);
     console.log(`${engineName} ${size}: tags read as words at AA on every surface (${seen.kept} kept, ${seen.fell} fell back) passed`);
   } catch (error) {
@@ -3854,7 +3856,9 @@ async function editFlow(browser, engineName, size, viewport) {
     await until(page, () => document.querySelector("#crown-line")?.textContent.includes("T-0’s agent moved this ticket · 2m ago"));
     assert.equal(await page.locator('.ticket.card[data-id="ticket-3"] .crown-word').textContent(), "moved · 2m");
     // On the key's line, before the key, never a line of its own (T-886).
-    assert.equal(await page.locator('.ticket.card[data-id="ticket-3"] .ticket-meta').textContent(), "moved · 2m·T-3");
+    const touched = await page.locator('.ticket.card[data-id="ticket-3"] .ticket-meta').textContent();
+    if (size === "phone") assert.match(touched, /^T-3·[A-Z ]+·moved · 2m/);
+    else assert.equal(touched, "moved · 2m·T-3");
     // A phone draws one column at a time, and the crown's is the other one.
     if (size !== "phone")
       // The agent's state glyph leads the title (T-948), the crown after it.
@@ -12328,9 +12332,8 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
       fixture.update();
     });
     await until(page, () => !document.querySelector('.ticket[data-id="ticket-new"]'));
-    // A ticket is one card in Now and on the Board (T-533) on desktop and
-    // tablet; on phone Inbox (T-1939, slice 2) key, column and tag sit in one
-    // bottom line while Board cards await slice 13.
+    // A ticket is one card in Now and on the Board (T-533); a phone's has its
+    // key, column and tag in one bottom line (T-1939, T-2130).
     assert.equal(await page.locator('.ticket[data-id="ticket-0"] .tag').textContent(), "BUG");
     assert.equal(
       await page.locator('.ticket[data-id="ticket-0"] .ticket-meta').textContent(),
@@ -12342,7 +12345,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
     }
     assert.equal(await page.locator('.need .ticket[data-id="ticket-1"] .mark-attn').count(), 1);
     // Needs-you cards have a raised surface with no coloured edge on every
-    // screen size; Board cards keep their tag edge until slice 13 (T-1939).
+    // screen size.
     const needEdge = await page.locator('.need:has(.ticket[data-id="ticket-1"])').evaluate((el) => ({
       after: getComputedStyle(el, "::after").content,
       shadow: getComputedStyle(el).boxShadow,
@@ -12437,7 +12440,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
     await assertTagInk("Board");
     if (size === "phone") {
       assert.deepEqual(inNow, PHONE_INBOX_ANATOMY);
-      assert.deepEqual(onBoard, BOARD_CARD_ANATOMY);
+      assert.deepEqual(onBoard, PHONE_INBOX_ANATOMY);
     } else {
       assert.deepEqual(inNow, BOARD_CARD_ANATOMY);
       assert.deepEqual(onBoard, BOARD_CARD_ANATOMY);
@@ -12501,22 +12504,24 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
         fixture.tickets.splice(0, 2);
         fixture.update();
       });
-    await pair("IN PROGRESS");
-    await page.locator('#tickets .ticket[data-id="glyph-off"]').waitFor();
-    assert.deepEqual(await glyphs("glyph-on"), [[true, "spin"]]);
-    assert.deepEqual(await glyphs("glyph-off"), []);
-    {
-      const [on, off] = await rows(["glyph-on", "glyph-off"]);
-      assert.deepEqual([on.x, on.dy, on.h], [off.x, off.dy, off.h], "the same lines in the same places, glyph or none");
-    }
-    await unpair();
-    if (size === "desktop") {
-      await pair("TODO");
+    if (size !== "phone") {
+      await pair("IN PROGRESS");
       await page.locator('#tickets .ticket[data-id="glyph-off"]').waitFor();
-      const [on, off] = await rows(["glyph-on", "glyph-off"]);
-      assert.notEqual(on.left, off.left, "two columns, side by side");
-      assert.deepEqual([on.card, on.y], [off.card, off.y], "the tags' lines at the same y");
+      assert.deepEqual(await glyphs("glyph-on"), [[true, "spin"]]);
+      assert.deepEqual(await glyphs("glyph-off"), []);
+      {
+        const [on, off] = await rows(["glyph-on", "glyph-off"]);
+        assert.deepEqual([on.x, on.dy, on.h], [off.x, off.dy, off.h], "the same lines in the same places, glyph or none");
+      }
       await unpair();
+      if (size === "desktop") {
+        await pair("TODO");
+        await page.locator('#tickets .ticket[data-id="glyph-off"]').waitFor();
+        const [on, off] = await rows(["glyph-on", "glyph-off"]);
+        assert.notEqual(on.left, off.left, "two columns, side by side");
+        assert.deepEqual([on.card, on.y], [off.card, off.y], "the tags' lines at the same y");
+        await unpair();
+      }
     }
     await until(page, () => !document.querySelector('#tickets .ticket[data-id="glyph-on"]'));
     if (size === "phone") {
@@ -12557,13 +12562,13 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
       assert.equal(await pressed(), "TODO", "no column before the first");
       await swipe(-120);
       await until(page, () => document.querySelector('.column-tab[aria-pressed="true"]')?.dataset.column === "IN PROGRESS");
-      assert.deepEqual(await anatomy(), BOARD_CARD_ANATOMY);
+      assert.deepEqual(await anatomy(), PHONE_INBOX_ANATOMY);
     }
-    assert.equal(await page.locator('.ticket[data-id="ticket-0"] .ticket-meta').textContent(), "T-0");
-    assert.notEqual(
+    assert.equal(await page.locator('.ticket[data-id="ticket-0"] .ticket-meta').textContent(), size === "phone" ? "T-0·IN PROGRESS·BUG" : "T-0");
+    assert.equal(
       await page.locator('.ticket.card[data-id="ticket-0"]').evaluate((el) => getComputedStyle(el, "::after").content),
-      "none",
-      "Board card neighbour keeps its tag edge until slice 13",
+      size === "phone" ? "none" : '""',
+      "a phone's card has no tag edge; a wide screen's has",
     );
     assert.equal(await page.locator('.ticket[data-id="ticket-6"] .mark-idle').count(), 1);
     assert.equal(await page.locator('.ticket[data-id="ticket-6"] .card-age').textContent(), "2h");
@@ -22266,6 +22271,42 @@ async function inboxAlignFlow(browser, engineName, size, viewport) {
       }
       await page.setViewportSize({ width: 390, height: 844 });
     }
+    // The Board and Find draw that card too (T-2130), and word what only
+    // the Inbox's full card said: a dialog, a crash, an end.
+    await page.evaluate(() => {
+      const now = Date.now();
+      const card = (n, title, state, more = {}) => ({ id: `b${n}`, key: `T-${n}`, title, column: "IN PROGRESS", tags: [{ group: 1, name: "BUG", tint: 0 }],
+        agent: state && { session: `s-b${n}`, provider: "claude", state, since: now - 300000, promptable: true, said: "Looking at it.", ...more } });
+      const quiet = { said: undefined };
+      fixture.tickets = [
+        card(1, "Bump the parser", "needs attention", { permission: { request: "perm", tool: "Bash", input: { command: "ls" }, expires_at: now + 600000 } }),
+        card(2, "Pick a width", "needs attention", { dialog: { request: "ask", kind: "questions", expires_at: now + 600000, questions: [{ question: "How wide?", options: [{ label: "Narrow" }] }] } }),
+        card(3, "Export the table", "exited", { exit: { reason: "crashed", at: now - 60000 } }),
+        card(4, "Tidy the settings", "exited", { ...quiet, exit: { reason: "user_quit", at: now - 60000 } }),
+        card(5, "Write the notes", null),
+      ];
+      fixture.channel().close();
+    });
+    await page.evaluate(() => { delete document.documentElement.dataset.theme; });
+    const drawn = () => page.evaluate(() => [...document.querySelectorAll("#tickets .cards .ticket.card")].map((card) => [
+      card.dataset.id,
+      card.querySelector(":scope > .inbox-mark")?.getClientRects().length > 0,
+      card.querySelector(".face > :is(.inbox-sub, .headline)")?.textContent,
+      card.querySelector(".face > .ticket-meta").textContent,
+      getComputedStyle(card, "::after").content,
+      getComputedStyle(card).flexDirection,
+    ]).sort());
+    const row = (n, line) => [`b${n}`, true, line, `T-${n}·IN PROGRESS·BUG`, "none", "row"];
+    const want = [row(1, "Permission · wants to use Bash"), row(2, "How wide?"), row(3, "Crashed 1m ago"), row(4, "Ended"), row(5, "No agent yet")];
+    await page.locator('.mode[data-mode="board"]:visible').click();
+    await page.locator('.column-tab[data-column="IN PROGRESS"]').click();
+    await until(page, () => document.querySelectorAll("#tickets .ticket.card").length === 5);
+    assert.deepEqual(await drawn(), want, "the Board's cards");
+    await page.screenshot({ path: path.join(output, "board-cards.png") });
+    await page.locator('.mode[data-mode="find"]:visible').click();
+    await until(page, () => document.querySelectorAll("#tickets .ticket.card").length === 5);
+    assert.deepEqual(await drawn(), want, "Find's cards");
+    await page.screenshot({ path: path.join(output, "find-cards.png") });
     assert.deepEqual(failures, []);
     assert.deepEqual(errors, []);
     console.log(`${engineName} ${size}: the Inbox's rows share their edges in ${themes.length} themes`);

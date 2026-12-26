@@ -72601,3 +72601,18 @@ Slice 11 of the Remote Control redesign (`T-1890` / `T-2119`), scoped strictly t
 - **"Sent from this phone" under Find (`web/mesophon/lists.js` `FindList` / `SentList`, `web/mesophon/store.js` `setMode` / `sayOfSent`, `web/mesophon/shell.js` `WorkList`).** Folds standalone phone `Sent` into `#find-sent` (`Sent from this phone`) directly beneath `Find`'s results, rendered newest-first on phones (matching the Dec 18 prototype) while wide screens keep oldest-first conversation order. Preserves `Unsend`, `Edit`, `Discard`, `Edit and send again`, `.sent-gone`, `SentLetter` items, desk-pickup ticks, archived/removed cards, and AA tag contrast on `--s1`. On phones (`narrow()`), `setMode("sent", sentId)` (including `.ticket.card.ghost` taps) routes to `"find"`, clears any search filter, and scrolls/focuses the tapped receipt (or `#find-sent`) into view; `sayOfSent` remains audible on phone `Find` because `Sent from this phone` sits below `Recent`.
 
 **Refuted.** *Silencing `sayOfSent` on phone `Find` and keeping oldest-first `SentList` there*: unlike standalone `Sent` on wide screens, `#find-sent` sits beneath `Recent` on `Find` (often below the fold), so silencing `sayOfSent` dropped `Landed` confirmations and hid `Not sent` / `Not created` refusals when filing from `Find`, while oldest-first ordering left 8+ historical receipts pushing a newly tapped `.ticket.card.ghost` receipt off-screen. *Hiding `#modes` on bare `:root[data-keyboard="up"]`*: `keyboardUp` (`web/mesophon/viewport.js`) also triggers during pinch-zoom, so hiding `#modes` requires a focused `#work-list` text field (`:has(#work-list :is(input:not([type="checkbox"]):not([type="radio"]):not([type="file"]), textarea):focus)`). *Dropping a tab press before `store.board` arrives*: `setMode` returned early when `this.board` was still loading after `openBoard`; `Store.pendingMode` now remembers an early tab choice, applies it when `makeBoard` or `restoreBoard` materializes the board, and clears on unpair/forget. *Keeping the prototype sketch's `14 px` fixed bottom padding when `--safe-bottom` is `0 px` at `320×568`*: `79 px` of bottom chrome shortened `#tickets` from `510 px` to `489 px` on short phones and covered the second stopped Inbox card's `Resume` button (`R2_motion_320_resume_toast_overlay`). Using `max(8px, var(--safe-bottom))` (`66 px` total) on tall phones and `max(4px, var(--safe-bottom))` with `44 px` pill tabs and a `50×50` `+` button (`56 px` total) at `max-height: 600px` keeps every target `>= 44×44 px` while preserving `512 px` of list height at `320×568`.
+
+## A phone's Board and Find cards are its Inbox card (T-2130, T-2119 slice 13, 2026-12-27)
+
+The approved slice 13 of the T-1890 redesign, built as the gap from the live page: the column
+names with counts were already there. Under 700 px the Board, Find and Sent under Find draw slice
+2's card (leading mark, title, one line, key · column · tag) with no coloured edge, and a selected
+card stays `--s1`. Tablet and desktop are unchanged.
+
+A card with no buttons words what only the Inbox's full card said: a permission, a question or a
+plan, a crash. An ended agent reads **Ended** with the moon, in the Inbox too, where it read
+**Idle** with a tick.
+
+**Refuted.** (1) *Pass `inbox` and nothing else*: on the Board a crashed agent read "Idle" and a
+permission showed the agent's old words. (2) *Keep `work_notice` and `repeated_asks` as the
+button's children*: the card is a row now, so they stood beside the face; they are inside it.

@@ -239,7 +239,7 @@ function InboxMark({ ticket, board }) {
           ? [" mark-work", "spinner", 15]
           : !agent && !helpers.length
             ? ["", "file"]
-            : (agent ? state === "sleeping" : helpers.every((h) => h.state === "sleeping" || h.state === "exited"))
+            : (agent ? state === "sleeping" || state === "exited" : helpers.every((h) => h.state === "sleeping" || h.state === "exited"))
               ? [" mark-asleep", "moon", 15]
               : [" mark-idle", "check"];
   return html`<span class=${`inbox-mark${tone}`} aria-hidden="true"><${Icon} name=${name} size=${size}
@@ -317,7 +317,20 @@ function helperNeedReason(helper) {
   return "needs attention";
 }
 
-function Face({ store, ticket, board, column, archived, inbox = false, showMeta = true, sub = false }) {
+// What an agent's dialog asks, in the one line a card with no buttons has for
+// it: the words the Inbox's card draws in its body.
+function askLine(agent) {
+  if (agent.permission) return `Permission · wants to use ${agent.permission.tool}`;
+  const question = agent.dialog?.kind === "questions" && agent.dialog.questions?.[0]?.question;
+  if (question) return question;
+  if (!(agent.permission_omitted || agent.permission_refusal || agent.trust || agent.dialog || agent.dialog_omitted)) return "";
+  const words = helperNeedReason(agent);
+  return words[0].toUpperCase() + words.slice(1);
+}
+
+// `sub` is a card whose body says these things under the face; `foot` is what
+// a card adds under its bottom line.
+function Face({ store, ticket, board, column, archived, inbox = false, showMeta = true, sub = false, foot }) {
   const agent = ticket.agent;
   const helpers = ticket.helpers || [];
   const primaryOrFirst = agent || helpers[0];
@@ -325,6 +338,8 @@ function Face({ store, ticket, board, column, archived, inbox = false, showMeta 
   if (inbox) {
     const kind = inboxHandKind(ticket);
     const state = agent?.state;
+    // A dialog or a stop outranks what the agent last said.
+    const news = sub || !agent ? "" : askLine(agent) || (board.stoppedNow(ticket) ? stoppedWhen(board, agent) : "");
     const hasHeadline = !!(state === "stopping" || agent?.startup_notice || agent?.said || agent?.doing);
     const hasNotableHelpers = helpers.some((h) => helperCardState(h, ticket, board.columns, board.now));
     const quietSub = !agent
@@ -334,9 +349,11 @@ function Face({ store, ticket, board, column, archived, inbox = false, showMeta 
       : !hasHeadline && !needsYou(ticket) && !hasNotableHelpers
         ? state === "sleeping"
           ? "Asleep"
-          : state === "idle" || state === "exited"
+          : state === "idle"
             ? "Idle"
-            : ""
+            : state === "exited"
+              ? exitWords(agent)
+              : ""
         : "";
     return html`<span class="face">
       <span class=${`ticket-title${ticket.crown ? " crowned" : ""}`} dir="auto"><${CrownMark} ticket=${ticket} size=${15} />${ticket.title}</span>
@@ -345,9 +362,12 @@ function Face({ store, ticket, board, column, archived, inbox = false, showMeta 
         : html`<${WorktreeMark} ticket=${ticket} />${!sub && since && html`<span class="card-age">${since}</span>`}`}</span>
       ${ticket.hand?.reason && html`<span class="card-hand" dir="auto"><span class="card-hand-text">${ticket.hand.reason}</span></span>`}
       ${!ticket.hand && ticket.crown_wake_notice && html`<span class="card-hand"><span class="card-hand-text">${ticket.crown_wake_notice}</span></span>`}
-      ${!ticket.hand && !ticket.crown_wake_notice && (!sub || (!agent && helpers.length)) && (hasHeadline ? html`<${Headline} agent=${agent} />` : quietSub && html`<span class="inbox-sub">${quietSub}</span>`)}
+      ${!ticket.hand && !ticket.crown_wake_notice && (!sub || (!agent && helpers.length)) && (news
+        ? html`<span class="inbox-sub" dir="auto">${news}</span>`
+        : hasHeadline ? html`<${Headline} agent=${agent} />` : quietSub && html`<span class="inbox-sub">${quietSub}</span>`)}
       <${CardHelpers} ticket=${ticket} board=${board} omitWaiting=${sub} />
       ${showMeta && html`<${InboxMeta} store=${store} ticket=${ticket} board=${board} column=${column} archived=${archived} />`}
+      ${foot}
     </span>`;
   }
   const tagged = ticket.tags?.length > 0;
@@ -370,6 +390,11 @@ function Face({ store, ticket, board, column, archived, inbox = false, showMeta 
 function Card({ store, ticket, board, column, drag, onBoard, inbox = false }) {
   const needs = needsYou(ticket);
   const cls = `ticket card${needs ? " card-attn" : ""}${drag?.before === ticket.id ? " drop-before" : ""}`;
+  const live = onBoard && store.steady && !board.cached;
+  const notice = live && (ticket.work_notice
+    ? html`<span class="work-notice">${ticket.work_notice}</span>`
+    : ticket.repeated_asks && html`
+      <span class="repeated-asks">${ticket.repeated_asks.count} asks<span class="ask-span"> · ${Math.floor(ticket.repeated_asks.minutes / 60)}h</span>${ticket.repeated_asks.cost && html`<span class="ask-cost"> · ~${ticket.repeated_asks.cost}</span>`}</span>`);
   return html`<button data-acts-on=${JSON.stringify(["ticket", ticket.id])} data-press="open" type="button" class=${cls} data-id=${ticket.id} data-tint=${tintOf(ticket)}
     aria-pressed=${String(ticket.id === board.selected)} onClick=${() => store.select(ticket.id)}
     draggable=${drag ? "true" : undefined}
@@ -383,10 +408,8 @@ function Card({ store, ticket, board, column, drag, onBoard, inbox = false }) {
       drag.end();
     })}>
     ${inbox && html`<${InboxMark} ticket=${ticket} board=${board} />`}
-    <${Face} store=${store} ticket=${ticket} board=${board} column=${column} inbox=${inbox} />
-    ${onBoard && store.steady && !board.cached && ticket.work_notice && html`<span class="work-notice">${ticket.work_notice}</span>`}
-    ${onBoard && store.steady && !board.cached && !ticket.work_notice && ticket.repeated_asks && html`
-      <span class="repeated-asks">${ticket.repeated_asks.count} asks<span class="ask-span"> · ${Math.floor(ticket.repeated_asks.minutes / 60)}h</span>${ticket.repeated_asks.cost && html`<span class="ask-cost"> · ~${ticket.repeated_asks.cost}</span>`}</span>`}
+    <${Face} store=${store} ticket=${ticket} board=${board} column=${column} inbox=${inbox} foot=${inbox && notice} />
+    ${!inbox && notice}
   </button>`;
 }
 
@@ -612,6 +635,8 @@ const dropBefore = (column, y) => {
 export function BoardList({ store, board, bp }) {
   const [drop, setDrop] = useState(null);
   const drags = bp === "desktop" && store.canEdit("move");
+  // A phone's Board card is its Inbox card, column and all (T-2130).
+  const phone = bp === "phone";
   const tickets = board.visible();
   const columns = bp === "phone" ? board.columns.filter((c) => c === board.column) : board.columns;
   if (!tickets.length && board.search) return html`<p class="empty">No tickets match your search.</p>`;
@@ -653,7 +678,7 @@ export function BoardList({ store, board, bp }) {
       ${bp === "phone" && about && html`<p class="column-note" dir="auto">${about}</p>`}
       <div class=${`cards${here && here.before === null ? " drop-end" : ""}`}>
         ${ghosts.map((item) => html`<${Ghost} key=${item.id} store=${store} item=${item} />`)}
-        ${group.map((t) => html`<${Card} key=${t.id} store=${store} ticket=${t} board=${board} drag=${drag} onBoard=${true} />`)}
+        ${group.map((t) => html`<${Card} key=${t.id} store=${store} ticket=${t} board=${board} drag=${drag} onBoard=${true} column=${phone} inbox=${phone} />`)}
       </div>
       ${store.filesHere && !board.closedColumns.includes(column) && html`<button data-press=${"add:" + column} type="button" class="add-to-column" data-column=${column}
         onClick=${() => store.openComposer(column)}><${Icon} name="plus" size=${16} /><span>${bp === "phone" ? `New ticket in ${column}` : `Add to ${column}`}</span></button>`}
@@ -689,7 +714,7 @@ const saidOf = {
   withdrawn: "Unsent",
 };
 
-function SentItem({ store, board, item }) {
+function SentItem({ store, board, item, phone }) {
   const said = saidOf[item.status];
   if (item.status === "withdrawn")
     return html`<p class="sent-gone" data-id=${item.id}>You unsent “<span dir="auto">${item.title}</span>”</p>`;
@@ -715,9 +740,9 @@ function SentItem({ store, board, item }) {
     data-where=${landed ? (where.archived ? "archived" : where.ticket ? "board" : "gone") : undefined}
     aria-label=${`${item.title}, ${item.picked ? "picked up" : said}`}>
     ${where.archived
-      ? html`<div class="ticket card card-archived" data-id=${where.ticket.id}><${Face} store=${store} ticket=${where.ticket} board=${board} archived=${true} /></div>`
+      ? html`<div class="ticket card card-archived" data-id=${where.ticket.id}>${phone && html`<${InboxMark} ticket=${where.ticket} board=${board} />`}<${Face} store=${store} ticket=${where.ticket} board=${board} archived=${true} inbox=${phone} /></div>`
       : where.ticket
-        ? html`<${Card} store=${store} ticket=${where.ticket} board=${board} column=${true} />`
+        ? html`<${Card} store=${store} ticket=${where.ticket} board=${board} column=${true} inbox=${phone} />`
         : html`<div class="sent-bubble">${bubble}</div>`}
     ${waiting && html`<div class="sent-waiting" role="group" aria-label=${said}>
       <p>${item.status === "local"
@@ -764,7 +789,7 @@ export function FindList({ store, board, phone = false }) {
   const sentCount = store.sentCount ?? (store.sent?.forBoard?.(store.active?.pin.board)?.length || 0);
   return html`
     ${hits.length > 0 && html`<${Group} label=${query ? "Tickets" : "Recent"} count=${hits.length}>
-      <div class="cards">${hits.map((t) => html`<${Card} key=${t.id} store=${store} ticket=${t} board=${board} column=${true} />`)}</div>
+      <div class="cards">${hits.map((t) => html`<${Card} key=${t.id} store=${store} ticket=${t} board=${board} column=${true} inbox=${true} />`)}</div>
     </${Group}>`}
     ${query && !hits.length && html`<p class="empty">No tickets match your search.</p>`}
     <section id="find-sent" class="group find-sent-section" aria-labelledby="find-sent-heading">
@@ -816,7 +841,7 @@ export function SentList({ store, board, phone = false }) {
       const heading = !phone && label !== day && html`<h3 class="sent-day" key=${`day-${label}`}>${label}</h3>`;
       day = label;
       if (store.promptMail.get(item.id) === item) return [heading, html`<${SentLetter} key=${item.id} store=${store} item=${item} />`];
-      return [heading, html`<${SentItem} key=${item.id} store=${store} board=${board} item=${item} />`];
+      return [heading, html`<${SentItem} key=${item.id} store=${store} board=${board} item=${item} phone=${phone} />`];
     })}
   </div>`;
 }
