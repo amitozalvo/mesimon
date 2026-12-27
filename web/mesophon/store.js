@@ -3,7 +3,7 @@
 // requests and the theme attribute. Transport stays in connection.js.
 import { Connection } from "./connection.js";
 import { BoardState, handCount, handCounts, needsYou, newHands, refusedBoardWords, withTicketDetail } from "./board.js";
-import { LATE_STATUS_MS, LATE_STATUS_LIMIT, Sessions, answerBusy, asPrompt, answerWords, cardKey, nextAnswer, draftPictures, dropPictures, editPrompt, maskedBy, ghostly, receiptTick } from "./sessions.js";
+import { LATE_STATUS_MS, LATE_STATUS_LIMIT, Sessions, answerBusy, asPrompt, answerWords, cardKey, nextAnswer, draftPictures, dropPictures, editPrompt, maskedBy, ghostly, receiptTick, saidByBubble, strandedOf } from "./sessions.js";
 import { picksDelivery, replacedWords, sendRefused, waitsOnYou } from "./queue.js";
 import { Sent } from "./sent.js";
 import { Mailbox, PushControl, extractSubscriptionKeys, parsePushInfo, randomObjectId, subscriptionDigest } from "./mailbox.js";
@@ -205,10 +205,13 @@ const withoutPeerHosts = (board) => {
 };
 // Why nothing went to a ticket's agent on such a computer.
 const awayWords = (verb, route) => `${verb}: ${hostState(route)}. It runs this ticket's agent.`;
+// What a letter's record says it came back for, when the person asked.
+const TAKEN_BACK = "Taken back.";
+const KEPT_IN_CHAT = "Your message is in its chat.";
 const attachmentKind = (items) =>
   items.every((p) => !p.name) ? "Pictures" : items.every((p) => p.name) ? "Files" : "Attachments";
 // Words for an agent on a computer the seat removed (T-1628).
-const REMOVED_WORDS = "Not sent: the computer running the agent was removed from your seat. Your words are back in the box.";
+const REMOVED_WORDS = "the computer running the agent was removed from your seat";
 // The build this browser last loaded from the relay (T-1866), for a page
 // the worker's kept copy opens.
 const BUILD_KEPT = "mesophon-build";
@@ -432,6 +435,7 @@ export class Store {
     // ticket id → lines, oldest first. In this tab only, until a reload.
     this.lines = new Map();
     this.lineId = 0;
+    this.unsentId = 0;
     this.depositing = new Set(); // ids handed to the mailbox socket, unanswered
     // Words for agents sealed while the terminal is away (T-881), and the
     // sheet that says so before the first one goes ({ ticket }).
@@ -719,7 +723,7 @@ export class Store {
   keptHelpers(ticket) {
     return [...this.sessions.entries.values()]
       .filter((e) => e.helper && e.who && e.board === this.active?.pin.board && e.ticket === ticket.id &&
-        !ticket.helpers?.some((h) => h.session === e.session) && (e.draft.trim() || e.returned || e.pictures.length))
+        !ticket.helpers?.some((h) => h.session === e.session) && (e.draft.trim() || e.returned || e.pictures.length || strandedOf(e).length))
       .map((e) => ({ ...e.who, state: "gone", gone: true, promptable: false }));
   }
   // The card as the agent on screen reads it: the ticket itself for its main
@@ -1865,8 +1869,7 @@ export class Store {
     const before = item.status;
     item.unconfirmed = false;
     if (status === "rejected") {
-      this.giveBack(item, reason || "The agent refused the message.", true);
-      this.say(item.status === "returned" ? `${item.reason}. Copy your words in Sent.` : item.reason, undefined, undefined, this.aboutMail(item, true));
+      this.failBack(item, reason || "the agent refused the message", true);
     } else if (status === "submitted") {
       item.submittedAt ??= now;
       item.status = status;
@@ -2065,14 +2068,6 @@ export class Store {
   }
   startOf(ticket) {
     return ticket && this.active ? this.starts.get(this.active.pin.board, ticket.id) : undefined;
-  }
-  // Whether nobody can say what became of the words in this box: a prompt's
-  // receipt says it, or the wake that carried them (T-2109).
-  unsureWords(ticket) {
-    const entry = this.entry;
-    const wake = this.viewingHelper(ticket) && this.seatStart(ticket);
-    return !!entry?.draft && ((entry.receipt?.status === "unknown" && entry.receipt.text === entry.draft) ||
-      (!!wake && wake.status === "unknown" && wake.said === entry.draft));
   }
   // The start or wake of the agent on screen: a helper's wake is its own.
   seatStart(ticket) {
@@ -2421,12 +2416,16 @@ export class Store {
     const before = item.status;
     this.starts.reply(item, reply);
     if (item.sentDraft && !startWaiting(item) && !wakeSettling(item)) {
-      const draft = item.sentDraft;
-      if (item.status === "started") dropPictures(draft);
+      const { entry, words, pictures, tier } = item.sentDraft;
+      if (item.status === "started") dropPictures(item.sentDraft);
+      else if (!words) entry.pictures.push(...pictures);
       else {
-        this.sessions.retain(draft.entry, draft.words);
-        if (draft.entry.draft === draft.words) draft.entry.pinnedDraft = draft.words;
-        draft.entry.pictures.push(...draft.pictures);
+        // The words keep their bubble, which says how they stand (T-2143).
+        this.sessions.fail(entry, { op: "prompt", id: item.command, incarnation: `wake:${item.incarnation}`, text: words,
+          wireText: asPrompt(item.text ?? words), pictures, tier, wakes: true, conversation: item.conversation, from: item.from },
+          item.status === "rejected" ? "rejected" : "unknown", item.message);
+        const line = this.lines.get(item.board)?.get(item.ticket)?.find((l) => l.start === item);
+        if (line) this.dropLine(item.board, item.ticket, line);
       }
       delete item.sentDraft;
     }
@@ -4395,13 +4394,14 @@ export class Store {
   // A receipt keeps one line, which reads on as the receipt moves; what
   // the conversation already shows says nothing: a prompt on its way or
   // in is its ghost, queued words their row, an answer going in its card,
-  // words taken back the field holding them again.
+  // words taken back the field holding them again, and one that did not go,
+  // or may not have, says so under its own bubble (T-2143).
   tell(entry) {
     const receipt = entry?.latest;
     if (!receipt || !this.chatOnScreen(entry.board, entry.ticket)) return;
     const status = receipt.status;
     const shown = status === "awaiting_delivery" || ghostly(receipt) ||
-      (status === "queued" && !receipt.replaced) || receipt.op === "take_back" || receipt.taken;
+      (status === "queued" && !receipt.replaced) || receipt.op === "take_back" || receipt.taken || saidByBubble(receipt);
     if (shown || !entry.delivery) return;
     const err = ["rejected", "unknown"].includes(status);
     const tick = err ? null : receiptTick(status);
@@ -4986,7 +4986,7 @@ export class Store {
         return undefined;
       }
       if (made) {
-        const reserved = [draft.receipt, ...(draft.ghosts || []), draft.wake?.sentDraft].flatMap(r => r?.pictures || []);
+        const reserved = [draft.receipt, ...(draft.ghosts || []), ...(draft.failed || []), draft.wake?.sentDraft].flatMap(r => r?.pictures || []);
         const held = [...draft.pictures, ...reserved];
         const n = nextNumber(draft[field], held.map((p) => p.n));
         if (asFile) made.label = fileLabel(made.name, draft[field], held);
@@ -6181,11 +6181,7 @@ export class Store {
     for (const item of notes) this.noteMail.reply(item, { result: "rejected", message });
     if (notes.length) this.persistNotes(board);
     const prompts = this.promptMail.forBoard(board).filter(gone);
-    for (const item of prompts) {
-      this.giveBack(item, message);
-      this.persistPrompt(item);
-      this.say(REMOVED_WORDS, undefined, undefined, this.aboutMail(item, true));
-    }
+    for (const item of prompts) this.failBack(item, REMOVED_WORDS);
     this.rerouteMail();
   }
   // The computer a start goes to (T-1618): when two or more are awake, the
@@ -6300,9 +6296,7 @@ export class Store {
         ? this.write(c, { op: "prompt", ticket: item.ticket, session: item.session, text: item.text, queued: true }, entry.key)
         : undefined;
       if (id === undefined) {
-        this.giveBack(item, "The computer running the agent changed.");
-        this.say(to ? "Not sent: it could not move to the computer running the agent. Your words are back in the box." : REMOVED_WORDS,
-          undefined, undefined, this.aboutMail(item, true));
+        this.failBack(item, to ? "it could not move to the computer running the agent" : REMOVED_WORDS);
       } else {
         const write = this.pendingWrite(to, c.incarnation, id, entry.key);
         if (write && c.features?.includes("delivery_outcome_v1")) {
@@ -7011,7 +7005,6 @@ export class Store {
     if (this.sendGuard?.board === entry.board && this.sendGuard.ticket === entry.ticket) this.sendGuard = undefined;
     entry.pinnedDraft = undefined;
     const masked = editPrompt(entry);
-    if (entry.receipt?.edited) this.retire(entry.receipt.mailed);
     return masked;
   }
   setDraft(text) {
@@ -7190,13 +7183,90 @@ export class Store {
     const text = promptMarkers(words, pictures, (marker, p) => `${marker}(mesimon-attachment:${ids.get(p.n)})`);
     this.sendPrompt(entry, text, [...ids.values()], starts, conn);
   }
+
+  // ---- a message that did not go (T-2143) ----------------------------------
+  // What its line offers: "retry" sends it again as it was, "wait" is the
+  // same button while nothing can go, "edit" puts it back in the box where
+  // the press would mean something else (another session, a wake), and
+  // "copy" is for an agent that takes no words. One nobody can account for
+  // is never sent or edited from here, whatever asks: it may have arrived.
+  nextFor(entry, message) {
+    if (message.status !== "rejected") return "copy";
+    const ticket = this.board?.current;
+    if (!entry || entry !== this.entry || !ticket) return "wait";
+    if (this.viewingHelper(ticket) && this.helperShut(ticket)) return "copy";
+    if (message.session !== entry.session) return "edit";
+    const agent = this.seatOf(ticket)?.agent;
+    const starts = this.composerStarts(ticket);
+    if (!starts && ["sleeping", "exited"].includes(agent?.state) && this.live) return "edit";
+    if (starts && !message.wakes) return "edit";
+    const ready = starts ? this.canComposeStart
+      : this.live && this.hostLive(ticket) && !!agent?.promptable && !entry.receipt?.waiting && !entry.answer?.waiting;
+    return ready && !entry.sending && !entry.held && !entry.uploadingPrompt && !message.sending &&
+      this.pinned(entry, ticket) ? "retry" : "wait";
+  }
+  async resendMessage(entry, message) {
+    if (Date.now() < entry.sendUntil || !entry.failed.includes(message) || this.nextFor(entry, message) !== "retry") return;
+    const ticket = this.board.current;
+    const starts = this.composerStarts(ticket);
+    const { pictures } = message;
+    let ids = new Map(), conn;
+    if (pictures.length) {
+      conn = this.targetOf(ticket, starts);
+      const refused = (why) => {
+        message.why = why;
+        this.emit();
+      };
+      if (!conn?.online || pictures.some((p) => (p.name ? !this.canAskFiles : !this.canAskPictures)))
+        return refused(this.attachmentRefusal(attachmentKind(pictures), { ticket, onSend: true }));
+      const current = () => entry.failed.includes(message) &&
+        this.pinned(entry, this.board?.tickets.find((t) => t.id === entry.ticket));
+      message.error = "";
+      ids = await this.sendPictures(message, pictures, entry.ticket, current, conn);
+      if (!ids) return refused(message.error || message.why);
+      // The seat can have changed while they went up.
+      if (!current() || entry.receipt?.waiting || entry.held || starts !== this.composerStarts(this.seatTicket(entry))) return this.sync();
+    }
+    const text = promptMarkers(message.text, pictures, (marker, p) => `${marker}(mesimon-attachment:${ids.get(p.n)})`);
+    this.sendPrompt(entry, text, [...ids.values()], starts, conn, undefined, message.text, message);
+  }
+  seatTicket(entry) {
+    return this.board?.tickets.find((t) => t.id === entry.ticket);
+  }
+  // Back to the box, pictures and all. Words begun there since are kept
+  // beside it, as a take back keeps them, so there must be room for them.
+  canEditMessage(entry, message) {
+    return entry === this.entry && message.status === "rejected" && !message.sending && !entry.sending && !entry.held && !entry.reading && !maskedBy(entry) &&
+      (!entry.draft || entry.draft === message.text || !entry.returned);
+  }
+  editMessage(entry, message) {
+    if (!entry.failed.includes(message) || !this.canEditMessage(entry, message)) return;
+    this.sessions.unfail(message);
+    this.editDraft(entry);
+    if (entry.draft && entry.draft !== message.text) entry.returned = { text: entry.draft, session: entry.session };
+    entry.draft = message.text;
+    entry.review ||= message.session !== entry.session;
+    entry.pictures.push(...message.pictures.splice(0));
+    this.focus = "prompt";
+    this.sync();
+  }
+  discardMessage(message) {
+    if (message.sending) return;
+    message.dropped = true;
+    this.sessions.unfail(message);
+    this.sessions.letGo(message.pictures?.splice(0) || []);
+    this.sync();
+  }
   // The words to the agent as the host reads them (`text`, the draft with
   // its pictures linked), with the pictures' ids. The receipt keeps the
   // draft's own words, so a refusal gives them back pictures and all.
   // `conn`, when given, is the computer the pictures already went to.
   // `words` are the composer's own when they are no longer its draft: a
   // held send's, behind which another draft may have begun (T-2087).
-  sendPrompt(entry, text, uploads, starts, conn, began, words = entry.draft) {
+  // `again` is a message sent once more from its own bubble (T-2143), with
+  // the delivery and tier it had: the box and its draft have no part in it.
+  sendPrompt(entry, text, uploads, starts, conn, began, words = entry.draft, again = undefined) {
+    const { mode, tier } = again || entry;
     const target = this.board?.tickets.find(t => t.id === entry.ticket);
     if (!this.pinned(entry, target) || (conn && conn !== this.targetOf(target, starts))) return;
     if (byteCount(text) > PROMPT_MAX_BYTES) {
@@ -7211,22 +7281,25 @@ export class Store {
       const resumes = !wakes && this.resumes && this.stopped(target);
       // The conversation first, so the start's news is said there (T-1245).
       this.showChat(entry.ticket);
-      if (wakes ? this.wakeHelper(entry.ticket, entry.session, text, uploads, conn) : resumes ? this.resumeAgent(entry.ticket, text, entry.tier, uploads, conn, entry.session) : this.startAgent(entry.ticket, text, entry.tier, uploads, conn)) {
+      if (wakes ? this.wakeHelper(entry.ticket, entry.session, text, uploads, conn) : resumes ? this.resumeAgent(entry.ticket, text, tier, uploads, conn, entry.session) : this.startAgent(entry.ticket, text, tier, uploads, conn)) {
         const item = wakes ? this.starts.get(entry.board, entry.ticket, entry.session) : this.startOf(target);
         if (!entry.session && entry.pictures.some(p => p.name)) item.fileDraft = { entry, words };
         else {
           // Pictures the item holds go back whole on a refusal, a main
           // agent's wake too: only those nobody holds are let go.
-          if (entry.session) item.sentDraft = { entry, words, pictures: entry.pictures };
-          else dropPictures(entry);
-          if (wakes) {
+          const pictures = again ? again.pictures : entry.pictures;
+          if (entry.session) {
             const chat = entry.chatPendingTail || entry.chat;
-            Object.assign(item, { said: words, conversation: chat?.conversation, from: chat?.end });
-            entry.wake = item;
+            item.sentDraft = { entry, words, pictures, tier };
+            Object.assign(item, { conversation: chat?.conversation, from: chat?.end });
+          } else dropPictures(entry);
+          if (wakes) entry.wake = item;
+          if (again) this.sessions.unfail(again);
+          else {
+            entry.pictures = [];
+            entry.draft = "";
+            entry.tier = undefined;
           }
-          entry.pictures = [];
-          entry.draft = "";
-          entry.tier = undefined;
           entry.delivery = "";
         }
       }
@@ -7235,26 +7308,35 @@ export class Store {
     }
     const agent = this.seatFor(entry, target).agent;
     // A helper keeps the tier it was started on (T-2109).
-    const pick = entry.helper ? undefined : tierPick(this, target, entry.tier);
+    const pick = entry.helper ? undefined : tierPick(this, target, tier);
     const c = conn || this.via(entry.ticket);
     const id = this.write(c,
       // Steer is off while the agent waits on you (T-568), and while a tier
       // switch waits for the turn's end (T-643): the words queue.
       { op: "prompt", ticket: entry.ticket, session: entry.session, text,
-        queued: (entry.mode === "queue" && picksDelivery(agent)) || (waitsOnYou(agent) && !agent?.pane_review) || (!entry.helper && this.switchesTier(target, entry)),
+        queued: (mode === "queue" && picksDelivery(agent)) || (waitsOnYou(agent) && !agent?.pane_review) || (!entry.helper && this.switchesTier(target, { tier })),
         ...(pick ? { tier: pick } : {}), ...(uploads.length ? { uploads } : {}) },
       entry.key,
     );
     if (id !== undefined) {
       this.sessions.sent(entry, id, c.incarnation, "prompt", words, text, c.entry?.pin);
       // A reviewed retry after loss now has its own live receipt.
-      entry.inheritedFrom = undefined;
-      entry.receipt.composer = true;
+      if (!again) entry.inheritedFrom = undefined;
+      Object.assign(entry.receipt, { composer: true, mode, tier });
       this.trackPrompt(entry, c, id);
       if (!uploads.length) this.guardSend(entry, began);
-      // The pick is the ticket's now; the next board says so.
-      entry.tier = undefined;
-    } else return this.refuse(entry, "Delivery unknown. Check the agent before sending again.");
+      if (again) {
+        // What the box holds now is another draft.
+        Object.assign(entry.receipt, { edited: true, stranded: true, pictures: again.pictures });
+        this.sessions.unfail(again);
+      } else entry.tier = undefined; // The pick is the ticket's now; the next board says so.
+    } else if (again) again.why = "the connection dropped";
+    else {
+      // It never left this page, so it is known not to have gone.
+      const message = { op: "prompt", id: ++this.unsentId, incarnation: "unsent", text: words, mode, tier, edited: entry.draft !== words };
+      this.sessions.strand(entry, message);
+      this.sessions.fail(entry, message, "rejected", "the connection dropped");
+    }
     this.sync();
   }
 
@@ -7294,8 +7376,8 @@ export class Store {
         const { text, edited } = this.release(entry);
         const before = entry.receipt;
         this.sendPrompt(entry, text, [], false, undefined, undefined, text);
-        if (entry.receipt === before) this.sessions.retain(entry, text);
-        else if (edited) entry.receipt.edited = true;
+        if (entry.receipt !== before) entry.receipt.edited ||= edited;
+        else if (!entry.failed.some((m) => m.text === text)) this.sessions.retain(entry, text);
         this.sync();
       }
     }
@@ -7307,22 +7389,28 @@ export class Store {
     this.held.delete(entry);
     return held;
   }
-  // A held Send that did not go: its words are the draft again, or beside
-  // the one begun since. With nothing but time against it, it queues for
-  // later as a press on Send while the terminal is away does.
+  // A held Send that did not go keeps its bubble (T-2143). With nothing but
+  // time against it, it queues for later as a press on Send while the
+  // terminal is away does.
   unhold(entry, why) {
     const { text, key, edited } = this.release(entry);
     if (this.sessions.entries.get(entry.key) !== entry) return;
     entry.sendUntil = undefined;
-    this.sessions.retain(entry, text);
     const shown = this.entry === entry && this.pinned(entry, this.board?.current);
     if (!why && shown && !edited && this.mailsPrompt(this.board.current)) return this.mailPrompt(entry);
-    const words = `Not sent: ${why || (this.noSignal ? "there is no connection" : "your terminal did not answer")}. Your words are kept in the box.`;
+    why ||= this.noSignal ? "there is no connection" : "your terminal did not answer";
+    const message = { op: "prompt", id: ++this.unsentId, incarnation: "unsent", text, mode: entry.mode, tier: entry.tier, edited };
+    this.sessions.strand(entry, message);
+    // The agent that has the seat now was handed a copy to review.
+    const home = this.sessions.homeOf(entry);
+    if (home !== entry && home.review && home.draft === text) {
+      home.draft = "";
+      home.review = false;
+    }
+    this.sessions.fail(entry, message, "rejected", why);
     this.sync();
-    if (shown || (this.entry?.board === entry.board && this.entry.ticket === entry.ticket &&
-        this.entry.review && this.entry.draft === text)) this.refuse(this.entry, words);
-    else {
-      this.say(`${key}: ${words}`);
+    if (!strandedOf(this.entry).includes(message)) {
+      this.say(`${key}: Not sent: ${why}. ${KEPT_IN_CHAT}`);
       this.emit();
     }
   }
@@ -7432,16 +7520,10 @@ export class Store {
       return;
     }
     if (!this.pinned(entry, ticket) || !this.pinned(entry, this.board?.current) || !this.mailsPrompt(ticket)) return;
-    const r = entry.receipt;
-    const live = r?.composer && r.restored && !r.edited && this.pendingWrite(to, r.incarnation, r.id, entry.key);
     let envelope, operation;
     try {
       const pin = this.sealPin(owner);
-      // Mail shares only the destination and words with a live prompt.
-      // Keep the live UUID only for its untouched, restored draft.
-      const letter = live ? { operation: live.operation,
-        signature: JSON.stringify([entry.board, live.host, live.grant, entry.ticket, entry.session, r.text]) } : {};
-      operation = operationFor(letter, JSON.stringify([board, to, pin.grant, ticket.id, session, text]));
+      operation = crypto.randomUUID();
       const body = { kind: "prompt", ticket: ticket.id, session, text, operation, written_at: Date.now() };
       envelope = JSON.parse(this.crypto.mail(JSON.stringify(pin), JSON.stringify(body)));
     } catch {
@@ -7461,9 +7543,6 @@ export class Store {
     const chat = entry.chatPendingTail || entry.chat;
     Object.assign(item, { operation, entry, grant: this.active.pin.grant, hostGrant: this.pinOf(to)?.grant,
       outcomes: this.active.deliveryHosts?.[to], conversation: chat?.conversation, from: chat?.end });
-    // Until deposit, an untouched local take-back can still retry the
-    // live request. Typing into the cleared composer starts a new one.
-    if (live?.operation === operation) r.mailed = operation;
     if (owner && owner !== board) item.host = owner;
     entry.draft = "";
     entry.delivery = "";
@@ -7492,14 +7571,35 @@ export class Store {
   restoreReturned() {
     if (!this.live) return;
     for (const item of this.promptMail.forBoard(this.active.pin.board)) {
-      if (item.status === "returned" && this.giveBack(item, item.reason)) this.persistPrompt(item);
+      if (item.status === "returned" && (item.reason === TAKEN_BACK ? this.giveBack(item) : this.strandLetter(item, item.reason)))
+        this.persistPrompt(item);
     }
   }
-  giveBack(item, reason = "Taken back.", fromHost = false) {
-    item.reason = reason;
+  // A letter nobody took keeps its bubble in its agent's conversation, with
+  // Try again (T-2143). One whose agent is not on the board stays in Sent.
+  failBack(item, why, fromHost = false) {
+    const kept = this.strandLetter(item, why, fromHost);
+    this.persistPrompt(item);
+    if (kept && this.chatOnScreen(item.board, item.ticket) && this.seatShown(item.helper ? item.session : undefined)) return;
+    this.say(`Not sent: ${why}. ${kept ? KEPT_IN_CHAT : "Copy your words in Sent."}`, undefined, undefined, this.aboutMail(item, true));
+  }
+  strandLetter(item, why, fromHost = false) {
+    item.reason = why;
     // A sealed answer can beat the first fresh board. A cached session
     // alone cannot take the only remaining copy out of Sent.
     const entry = (!fromHost || this.live) && this.letterEntry(item);
+    if (!entry) {
+      item.status = "returned";
+      item.envelope = undefined;
+      return false;
+    }
+    this.sessions.fail(entry, { op: "prompt", id: item.id, incarnation: "letter", text: item.text, mode: "queue" }, "rejected", why);
+    this.promptMail.remove(item.id);
+    return true;
+  }
+  giveBack(item, reason = TAKEN_BACK) {
+    item.reason = reason;
+    const entry = this.letterEntry(item);
     if (entry) {
       if (entry.draft && entry.draft !== item.text && entry.returned && entry.returned.text !== item.text) {
         item.status = "returned";
@@ -7515,8 +7615,8 @@ export class Store {
     item.envelope = undefined;
     return false;
   }
-  returnWords(item, reason, fromHost = false) {
-    const back = this.giveBack(item, reason, fromHost);
+  returnWords(item) {
+    const back = this.giveBack(item);
     this.persistPrompt(item);
     return back ? "Your words are back in the box." : "Copy your words in Sent.";
   }
@@ -7538,7 +7638,7 @@ export class Store {
       this.depositing.delete(item.id);
       if (wire.code === "unavailable") return;
       const why = wire.code === "capacity" ? "too much waits at the relay" : "the relay did not keep it";
-      this.say(`Not sent: ${why}. ${this.returnWords(item, why)}`, undefined, undefined, this.aboutMail(item, true));
+      this.failBack(item, why);
     } else if (wire.kind === "withdrawn") {
       if (wire.removed) {
         this.say(`Taken back. ${this.returnWords(item)}`, undefined, undefined, this.aboutMail(item));
@@ -7566,7 +7666,7 @@ export class Store {
       if (this.live) this.refresh();
     } else if (body?.result === "rejected" || body?.result === "revoked") {
       const why = body.result === "revoked" ? "this browser may no longer prompt it" : body.message || "your terminal refused it";
-      this.say(`Not queued: ${why}. ${this.returnWords(item, why, true)}`, undefined, undefined, this.aboutMail(item, true));
+      this.failBack(item, why, true);
     } else this.letterOutcome(item, "unknown", Date.now());
     this.sync();
   }

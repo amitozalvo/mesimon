@@ -1,6 +1,7 @@
 // Drafts, receipts and reading positions never cross board/ticket/session keys.
 import { promptMarkers } from "./pictures.js";
 import { replacedWords } from "./queue.js";
+import { unconfirmed } from "./letters.js";
 
 export const LATE_STATUS_MS = 10_000;
 export const LATE_STATUS_LIMIT = 30;
@@ -95,7 +96,7 @@ export const reasonText = (reason) =>
 // drawn as a ghost under the last row until its own transcript row lands.
 // Queued words are the queued row's; a refused or lost prompt is the delivery line's.
 const GHOSTLY = ["awaiting_delivery", "submitted", "input_sent"];
-export const ghostly = (r) => !!r && !r.taken && ["prompt", "send_now"].includes(r.op) && GHOSTLY.includes(r.status);
+export const ghostly = (r) => !!r && !r.taken && !r.dropped && ["prompt", "send_now"].includes(r.op) && GHOSTLY.includes(r.status);
 export const sentPrompt = (entry) => {
   const r = entry?.receipt;
   return ghostly(r) ? r : undefined;
@@ -104,6 +105,18 @@ export const ghostOf = (entry) => {
   const r = sentPrompt(entry);
   return r && !r.landed ? r : undefined;
 };
+// A message, not an answer or a take back: it has a bubble of its own.
+const isMessage = (r) => r.op === "prompt" || r.op === "send_now";
+// Sent when the connection dropped, and not yet asked after (T-2143): nobody
+// can say whether it arrived, so its bubble says that until the host does.
+export const isLost = (r) => !!r?.lost && !!r.unresolved && !r.landed;
+// The messages whose line says they did not go, or may not have.
+export const strandedOf = (entry) => [
+  ...(entry?.failed || []),
+  ...[...(entry?.ghosts || []), entry?.receipt].filter(r => r && isLost(r) && ghostly(r)),
+];
+// The bubble says it, so no other line does.
+export const saidByBubble = (r) => !!r && (!!r.failed || isLost(r));
 // Every prompt this page sent that the conversation does not hold yet,
 // oldest first (T-1476): one sent while an earlier one still waits keeps
 // that one's ghost, so two quick sends read as two.
@@ -201,10 +214,11 @@ export class Sessions {
     if (!ticket) return undefined;
     const target = JSON.stringify([board, ticket.id]);
     const key = sessionKey(board, ticket.id, session);
+    const was = helper ? undefined : this.entries.get(this.targets.get(target));
     if (!this.entries.has(key)) {
       // Helper entries never inherit from another UUID, same slot included
       // (T-2108, Rev 3 §4.1); `targets` inheritance is the main agent's alone.
-      const last = helper ? undefined : this.entries.get(this.targets.get(target));
+      const last = was;
       const previous = last?.draft && last.draft === last.pinnedDraft ? undefined : last;
       const mask = maskedBy(previous);
       this.entries.set(key, {
@@ -219,6 +233,8 @@ export class Sessions {
         delivery: "",
         mode: "steer",
         returned: undefined,
+        // Messages that did not go, or that nobody can account for (T-2143).
+        failed: [],
         // Pictures picked for the words (T-853), named `[Image #N]` in the
         // draft as a note's are; `reading` while one is decoded, `sending`
         // the words of the piece going up, `error` a picture refused.
@@ -254,8 +270,53 @@ export class Sessions {
         chatPlace: undefined,
       });
     }
-    if (!helper) this.targets.set(target, key);
-    return this.entries.get(key);
+    const entry = this.entries.get(key);
+    if (!helper) {
+      // The ticket's next agent shows what the last one never got, so it is
+      // not lost with the seat; only its own session may be sent it again.
+      if (was && was !== entry) entry.failed.push(...was.failed.splice(0));
+      this.targets.set(target, key);
+    }
+    return entry;
+  }
+  // The entry the ticket's page shows for these words: a main agent's
+  // successor holds what its predecessor was sent (T-2143).
+  homeOf(entry) {
+    return (!entry.helper && this.entries.get(this.targets.get(JSON.stringify([entry.board, entry.ticket])))) || entry;
+  }
+  // A message that did not go (`rejected`), or that nobody can account for
+  // (`unknown`), keeps its bubble where it stood (T-2143).
+  fail(entry, message, status, why = "") {
+    if (message.dropped) return this.letGo(message.pictures?.splice(0) || []);
+    const home = this.homeOf(entry);
+    const chat = home.chatPendingTail || home.chat;
+    // What was sent before it and is still on its way stays above it.
+    Object.assign(message, { failed: true, status, why, session: message.session || entry.session, pictures: message.pictures || [],
+      behind: ghostsOf(entry).filter(r => r !== message),
+      stood: { conversation: chat?.conversation, after: chat?.end } });
+    if (!home.failed.includes(message)) home.failed.push(message);
+  }
+  unfail(message) {
+    for (const entry of this.entries.values())
+      if (entry.failed.includes(message)) entry.failed = entry.failed.filter(m => m !== message);
+    message.failed = false;
+  }
+  // Thumbnails nobody holds any more. A copy carried to the next agent
+  // shares them.
+  letGo(pictures) {
+    const held = new Set([...this.entries.values()].flatMap(e =>
+      [e, e.receipt, ...(e.ghosts || []), ...e.failed].flatMap(h => h?.pictures || [])));
+    for (const p of pictures) if (!held.has(p)) p.thumb?.close?.();
+  }
+  // A sent message leaves the box, pictures and all, for its bubble.
+  strand(entry, receipt) {
+    if (receipt.stranded || receipt.accepted) return;
+    receipt.stranded = true;
+    if (!receipt.edited && entry.draft === receipt.text) entry.draft = "";
+    if (!entry.pictures.length) return;
+    const sent = sentOnly(entry, receipt);
+    entry.pictures = entry.pictures.filter(p => !sent.has(p));
+    receipt.pictures = [...(receipt.pictures || []), ...sent];
   }
   // Every receipt on its way, or with `incarnation` only those sent to that
   // connection (T-1618: one of a board's computers went away).
@@ -268,7 +329,14 @@ export class Sessions {
         if (receipt?.waiting && (!incarnation || receipt.incarnation === incarnation)) {
           receipt.waiting = false;
           if (receipt.operation && receipt.accepted) {
-            entry.delivery = "We could not confirm it got your message.";
+            entry.delivery = unconfirmed;
+            continue;
+          }
+          if (isMessage(receipt)) {
+            this.strand(entry, receipt);
+            receipt.lost = true;
+            entry.latest = receipt;
+            entry.delivery = unconfirmed;
             continue;
           }
           if (receipt.edited && (entry.draft || entry.reading)) {
@@ -278,8 +346,7 @@ export class Sessions {
             receipt.restored = true;
           }
           entry.latest = receipt;
-          entry.delivery =
-            "Delivery unknown. Check the agent before sending again.";
+          entry.delivery = "Delivery unknown. Check the agent before sending again.";
         }
     }
   }
@@ -335,7 +402,7 @@ export class Sessions {
       if (status !== "awaiting_delivery") entry.earlierAnswers = entry.earlierAnswers.filter(r => r !== receipt);
       return true;
     }
-    const prompt = receipt.op === "prompt" || receipt.op === "send_now";
+    const prompt = isMessage(receipt);
     // A submitted prompt has just one remaining delivery transition: its
     // own confirmed drop before its row lands. Status can also miss the
     // host's cache or be refused in its own right.
@@ -364,6 +431,12 @@ export class Sessions {
     }
     receipt.waiting = ["queued", "awaiting_delivery", "starting"].includes(status);
     receipt.unresolved = receipt.waiting;
+    // A Send now the host refused left its words in the queue, where their
+    // own row still shows them.
+    const fails = receipt.op === "prompt" || (receipt.op === "send_now" && (receipt.accepted || status === "unknown"));
+    const failed = fails && ["unknown", "rejected"].includes(status);
+    receipt.lost = false;
+    if (failed) this.strand(entry, receipt);
     if (reply.replaced) receipt.replaced = reply.replaced;
     if (said) entry.delivery = deliveryWords(status, reply, receipt);
     if (receipt.composer && (accepted || !receipt.waiting)) {
@@ -371,7 +444,7 @@ export class Sessions {
       for (const other of this.entries.values()) {
         if (other.inheritedFrom !== receipt) continue;
         other.inheritedFrom = undefined;
-        if (accepted) {
+        if (accepted || failed) {
           other.draft = "";
           other.review = false;
           other.pictures = [];
@@ -380,14 +453,17 @@ export class Sessions {
     }
     if (
       accepted && clearDraft && (receipt.op === "prompt" || receipt.restored) &&
-      (!receipt.edited || receipt.restored) && entry.draft === receipt.text
+      !receipt.stranded && (!receipt.edited || receipt.restored) && entry.draft === receipt.text
     ) {
       entry.draft = "";
       if (!receipt.composer) dropPictures(entry);
     }
-    if (accepted && !receipt.accepted && receipt.composer && entry.pictures.length) {
-      const spent = !receipt.edited && !entry.draft && !entry.returned
+    if (accepted && !receipt.accepted && receipt.composer && (entry.pictures.length || receipt.pictures?.length)) {
+      const spent = receipt.stranded ? new Set() : !receipt.edited && !entry.draft && !entry.returned
         ? new Set(entry.pictures) : sentOnly(entry, receipt);
+      // Those a message took out of the box with it (T-2143).
+      for (const p of receipt.pictures || []) spent.add(p);
+      receipt.pictures = undefined;
       entry.pictures = entry.pictures.filter(p => !spent.has(p));
       // After loss a reviewed copy may already be in use on another seat.
       for (const other of this.entries.values())
@@ -399,7 +475,12 @@ export class Sessions {
       receipt.accepted = true;
       receipt.restored = false;
     }
-    if (["unknown", "rejected"].includes(status)) {
+    if (failed) {
+      entry.ghosts = entry.ghosts?.filter(r => r !== receipt);
+      // Its own row is in the conversation: it arrived, whoever lost count.
+      if (status === "unknown" && receipt.landed) this.letGo(receipt.pictures?.splice(0) || []);
+      else this.fail(entry, receipt, status, status === "rejected" ? reply.message || reply.reason || "" : "");
+    } else if (["unknown", "rejected"].includes(status)) {
       if (receipt.pictures?.length) entry.pictures.push(...receipt.pictures.splice(0));
       if (receipt.edited && entry.reading) entry.returned = { text: receipt.text, session: entry.session };
       else this.retain(entry, receipt.text);
@@ -432,7 +513,7 @@ function deliveryWords(status, reply, receipt) {
         : "Prompt rejected. Check the agent before trying again.",
       unknown: "Delivery unknown. Check the agent before sending again.",
     }[status] || "Delivery unknown. Check the agent before sending again.";
-  if (status === "unknown" && receipt.operation) return "We could not confirm it got your message.";
+  if (status === "unknown" && (receipt.operation || isMessage(receipt))) return unconfirmed;
   if (status === "unknown" && reply.reason)
     words = `Could not answer: ${reasonText(reply.reason)} · try again, or answer at your terminal.`;
   const replaced = replacedWords(receipt.replaced);

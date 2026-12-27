@@ -1,3 +1,4 @@
+import { unconfirmed } from "./letters.js";
 import { LATE_STATUS_LIMIT, LATE_STATUS_MS } from "./sessions.js";
 
 // Agents this browser started (T-498), per board and ticket: a clock while
@@ -27,7 +28,7 @@ export const wakeWords = (item) =>
     rejected: item.woke
       ? `Not sent: ${item.message || "the agent refused the message"}`
       : `Not woken: ${item.message || "the terminal refused it"}`,
-    unknown: item.words ? "We could not confirm it got your message." : "We could not confirm it woke.",
+    unknown: item.words ? unconfirmed : "We could not confirm it woke.",
   })[item.status] || `Waking ${item.who}…`;
 
 export class Starts {

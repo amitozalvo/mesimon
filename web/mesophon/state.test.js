@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import { Sessions, answerBusy, answerWords, ghostOf, ghostsOf, receiptTick, reasonText } from "./sessions.js";
+import { Sessions, answerBusy, answerWords, ghostOf, ghostsOf, receiptTick, reasonText, isLost, strandedOf } from "./sessions.js";
 import { afterWords, harnessName, modeHelp, queueWords, sendRefused, shellLine, waitingWords, waitsOnYou } from "./queue.js";
 import { BoardState, RECENT_MS, omittedWords, refusedBoardWords, stoppedUnasked, withTicketDetail } from "./board.js";
 import { THEMES, barColours, paintBar, wornTheme } from "./themes.js";
@@ -547,13 +547,14 @@ test("disconnect preserves input and queryable receipts without a waiting lock",
   entry.draft = "uncertain";
   sessions.sent(entry, 42, "incarnation");
   sessions.lost();
-  assert.equal(entry.draft, "uncertain");
+  assert.equal(entry.draft, "", "the words are in their bubble (T-2143)");
   assert.equal(entry.receipt.waiting, false);
   assert.equal(entry.receipt.unresolved, true);
-  assert.match(entry.delivery, /Delivery unknown/);
+  assert.deepEqual(strandedOf(entry).map(m => [m.text, isLost(m)]), [["uncertain", true]]);
+  assert.equal(entry.delivery, "Can’t tell if it arrived");
   sessions.reply(entry, { result: "rejected", message: "Session replaced" });
-  assert.equal(entry.draft, "uncertain");
-  assert.match(entry.delivery, /Session replaced/);
+  assert.equal(entry.draft, "");
+  assert.deepEqual(strandedOf(entry).map(m => [m.text, m.status, m.why]), [["uncertain", "rejected", "Session replaced"]]);
 });
 test("revocation purges only the affected board's protected state", () => {
   const sessions = new Sessions();
@@ -889,7 +890,7 @@ test("queued receipts survive reconnect and never clear newer drafts", () => {
   assert.equal(entry.draft, "");
   assert.equal(entry.receipt.waiting, true);
   sessions.lost();
-  assert.equal(entry.draft, "waiting words");
+  assert.equal(entry.draft, "", "the queue still has them");
   assert.equal(entry.receipt.unresolved, true);
   entry.draft = "next words";
   sessions.reply(entry, { result: "delivery", status: "queued" });
@@ -924,7 +925,7 @@ test("late take-back after session replacement returns only to the original entr
   assert.equal(current.draft, "");
   assert.equal(current.review, false);
 });
-test("a queue cancelled by the host returns the unsent words to the draft", () => {
+test("words a host's queue let go keep their bubble, not sent (T-2143)", () => {
   const sessions = new Sessions();
   const entry = sessions.get("board", ticket("one", "session"));
   entry.draft = "not delivered";
@@ -932,7 +933,8 @@ test("a queue cancelled by the host returns the unsent words to the draft", () =
   sessions.reply(entry, { result: "delivery", status: "queued" });
   assert.equal(entry.draft, "");
   sessions.reply(entry, { result: "delivery", status: "rejected" });
-  assert.equal(entry.draft, "not delivered");
+  assert.equal(entry.draft, "");
+  assert.deepEqual(entry.failed.map(m => [m.text, m.status]), [["not delivered", "rejected"]]);
   assert.equal(entry.receipt.waiting, false);
 });
 
@@ -1041,24 +1043,24 @@ test("a queued prompt never locks the answer buttons; the answer keeps its own r
   // The prompt's own receipt moves quietly: the line says what was sent last.
   sessions.reply(entry, { result: "delivery", status: "queued" }, 1);
   assert.equal(entry.delivery, "Answered.");
-  // Cancelled by the host after all: the words come back to the draft.
+  // Cancelled by the host after all: the words keep their bubble.
   sessions.reply(entry, { result: "delivery", status: "rejected" }, 1);
-  assert.equal(entry.draft, "after the question");
+  assert.deepEqual(entry.failed.map(m => m.text), ["after the question"]);
   // A prompt going into the pane is input on its way.
   entry.draft = "steer";
   sessions.sent(entry, 3, "host");
   assert.equal(answerBusy(entry), true);
   sessions.reply(entry, { result: "delivery", status: "submitted" }, 3);
   assert.equal(answerBusy(entry), false);
-  // A drop restores what was waiting, the queued prompt's words included.
+  // A drop leaves the queued prompt's words where they are: in the queue.
   entry.draft = "kept words";
   sessions.sent(entry, 4, "host");
   sessions.reply(entry, { result: "delivery", status: "queued" }, 4);
   sessions.sent(entry, 5, "host", "dialog", "");
   sessions.lost();
   assert.equal(answerBusy(entry), false);
-  assert.equal(entry.draft, "kept words");
-  assert.match(entry.delivery, /Delivery unknown/);
+  assert.equal(entry.draft, "");
+  assert.match(entry.delivery, /Can’t tell/);
 });
 
 test("a receipt says whose queued words the prompt replaced (T-568)", () => {
@@ -1920,7 +1922,7 @@ test("words for an away terminal wait one per ticket, keep their seal only while
   mail.deposited(lost);
   mail.gone(lost);
   assert.equal(lost.status, "unknown");
-  assert.match(letterWords(lost), /could not confirm/);
+  assert.equal(letterWords(lost), "Can’t tell if it arrived");
   const reloaded = new PromptMail();
   reloaded.restore("board", [
     ...JSON.parse(JSON.stringify(mail.stored("board"))),
@@ -3092,12 +3094,13 @@ test("a replayed submission never clears newly typed or returned words and pictu
   entry.draft = "";
   sessions.reply(entry, { result: "delivery", status: "rejected" }, 1, "inc");
   submit();
-  assert.equal(entry.draft, "same words");
+  assert.equal(entry.draft, "");
+  assert.deepEqual(entry.failed.map(m => m.text), ["same words"]);
   assert.equal(entry.receipt.status, "rejected");
   assert.equal(entry.pictures.length, 1);
 });
 
-test("a confirmed late drop after a second send returns only the original words once", () => {
+test("a confirmed late drop after a second send marks only the original message, once", () => {
   const sessions = new Sessions();
   const entry = sessions.get("board", ticket("one", "session"));
   for (const [id, words] of [[1, "first"], [2, "second"]]) {
@@ -3109,10 +3112,11 @@ test("a confirmed late drop after a second send returns only the original words 
   const reject = () => sessions.reply(entry, { result: "delivery", status: "rejected" }, 1, "inc");
   reject();
   assert.equal(entry.draft, "third draft");
-  assert.deepEqual(entry.returned, { text: "first", session: "session" });
-  entry.returned = undefined; // the person used or discarded the returned words
-  reject();
   assert.equal(entry.returned, undefined);
+  assert.deepEqual(entry.failed.map(m => m.text), ["first"]);
+  sessions.unfail(entry.failed[0]); // the person discarded it
+  reject();
+  assert.deepEqual(entry.failed, []);
   assert.deepEqual(ghostsOf(entry).map(r => r.text), ["second"]);
 });
 
@@ -3300,7 +3304,7 @@ test("match the sent attachment link, command notice and shell rendering", () =>
   }
 });
 
-test("a host failure returns the earlier bubble's words even when the new host reuses its command id", () => {
+test("a host failure marks the earlier bubble even when the new host reuses its command id", () => {
   const sessions = new Sessions();
   const entry = sessions.get("board", ticket("one", "session"));
   sessions.sent(entry, 1, "first host", "prompt", "First");
@@ -3308,10 +3312,10 @@ test("a host failure returns the earlier bubble's words even when the new host r
   sessions.sent(entry, 1, "new host", "prompt", "Second");
   sessions.reply(entry, { result: "delivery", status: "unknown" }, 1, "first host");
   assert.deepEqual(ghostsOf(entry).map(r => r.text), ["Second"]);
-  assert.equal(entry.draft, "First");
+  assert.deepEqual(entry.failed.map(m => [m.text, m.status]), [["First", "unknown"]]);
   sessions.reply(entry, { result: "taken_back", text: "Second" }, 1, "new host");
   assert.deepEqual(ghostsOf(entry), []);
-  assert.equal(entry.returned.text, "Second");
+  assert.equal(entry.draft, "Second");
 });
 
 // T-1515: CROWN.md rows arrive in additive `reply.crown_docs`, lead read-only
@@ -4841,7 +4845,7 @@ test("unmatched submitted prompts poll slowly on their original grant with one r
   tick();
   assert.equal(asks(), 3);
   assert.equal(entry.draft, "newer draft");
-  assert.equal(entry.returned.text, "first");
+  assert.deepEqual(entry.failed.map(m => [m.text, m.status]), [["second", "unknown"], ["first", "rejected"]]);
 });
 
 test("a stale Status from a removed computer cannot reject the paired computer's same command", t => {
@@ -5246,13 +5250,17 @@ test("live Send stays out of mail during a connection check, then allows fresh t
   assert.equal(mail.at(-1).envelope.body.text, "Next");
 });
 
-test("live Send blocks even an outstanding mail confirmation while masked, a failed write leaves the draft", t => {
+test("live Send blocks even an outstanding mail confirmation while masked, a failed write says so", t => {
   const { store, base, e, mail } = liveBox(t);
   store.setDraft("only once");
   base.online = false;
   store.submitPrompt(100);
-  assert.equal(e.draft, "only once");
+  assert.equal(e.draft, "");
+  assert.deepEqual(e.failed.map(m => [m.text, m.status, m.why]), [["only once", "rejected", "the connection dropped"]]);
   assert.equal(store.sendGuard, undefined);
+  store.editMessage(e, e.failed[0]);
+  assert.equal(e.draft, "only once");
+  assert.deepEqual(e.failed, []);
   base.online = true;
   store.submitPrompt(200);
   store.live = false;
@@ -5322,6 +5330,9 @@ test("live Send never launches hidden words if the same seat stops or sleeps", t
   reply("rejected");
   store.submitPrompt();
   assert.equal(base.sent.filter(r => r.op === "resume").length, 0);
+  // Over a stopped agent the bubble does not resume it by itself (T-2143).
+  assert.equal(store.nextFor(store.entry, store.entry.failed[0]), "edit");
+  store.editMessage(store.entry, store.entry.failed[0]);
   store.submitPrompt(undefined, { resume: true });
   assert.equal(base.sent.find(r => r.op === "resume").prompt, "one");
 });
@@ -5334,7 +5345,8 @@ for (const status of ["submitted", "queued", "reconnect"]) {
     store.setDraft("yes");
     if (status === "reconnect") {
       store.sessions.lost();
-      assert.equal(e.returned?.text, "yes");
+      assert.equal(e.returned, undefined);
+      assert.equal(e.draft, "yes");
     }
     reply(status === "queued" ? "queued" : "submitted");
     assert.equal(e.draft, "yes");
@@ -5380,10 +5392,10 @@ test("live Send detaches a pick before decoding, even if a refusal arrives insid
   release(new ArrayBuffer(0));
   await picked;
   assert.equal(e.draft.trim(), "[report]");
-  assert.equal(e.returned?.text, "old");
-  store.swapReturned();
+  assert.deepEqual(e.failed.map(m => m.text), ["old"]);
+  store.editMessage(e, e.failed[0]);
   assert.equal(e.draft, "old");
-  assert.equal(e.returned.text.trim(), "[report]");
+  assert.equal(e.returned.text.trim(), "[report]", "the words begun since are kept beside it");
 });
 
 test("live Send refuses Swap during upload and swaps only visible text after dispatch", async t => {
@@ -5432,11 +5444,22 @@ for (const result of ["submitted", "queued", "unknown", "rejected", "lost", "edi
     }
     if (result === "lost") store.sessions.lost();
     else reply(result === "edited" ? "submitted" : result);
-    if (["rejected", "unknown", "lost"].includes(result)) {
+    if (result === "lost") {
       assert.equal(next.draft, "old [Image #1]");
       assert(next.review);
       assert.equal(next.pictures.length, 1);
       assert.deepEqual(closed, []);
+    } else if (["rejected", "unknown"].includes(result)) {
+      // Shown to the agent that has the seat now, and never sent to it
+      // without a look (T-2143).
+      assert.deepEqual([next.draft, next.review, next.pictures.length], ["", false, 0]);
+      assert.deepEqual(next.failed.map(m => [m.text, m.status, m.session, m.pictures.length]), [["old [Image #1]", result, "s1", 1]]);
+      assert.deepEqual(e.failed, []);
+      assert.deepEqual(closed, []);
+      store.onReply(boardOf([card("u1", working("s2"))]));
+      store.editMessage(next, next.failed[0]);
+      assert.deepEqual([next.draft, next.review, next.pictures.length],
+        result === "rejected" ? ["old [Image #1]", true, 1] : ["", false, 0], "one that may have arrived is only copied");
     } else {
       assert.equal(next.draft, result === "edited" ? "new words" : "");
       assert(!next.review);
@@ -5730,11 +5753,12 @@ function seat(t, opts) {
 }
 
 test("a seat's word that the paired computer was removed cuts it off, and the board goes on (T-1628 FABLE-M2)", (t) => {
-  const { store, base, b, entry, mail } = seat(t, { mailPrompts: true });
+  const { store, base, b, entry, mail, said } = seat(t, { mailPrompts: true });
   // A letter already waits at MacBook's mailbox; another still in this browser.
   const waiting = store.sent.add("ctl-a", { title: "At relay", description: "", column: "TODO", tags: [] }, Date.now(), { sealed: 1 });
   waiting.status = "relay";
   const local = store.sent.add("ctl-a", { title: "Here", description: "", column: "TODO", tags: [] }, Date.now(), { sealed: 2 });
+  const letter = store.promptMail.add("ctl-a", { ticket: "u1", key: "T-u1", session: "s1", provider: "claude", text: "hi" }, { id: "words" });
   mail.length = 0;
   store.onReply(boardOf([card("u1", null), card("u2", working("s2"))], { host_device: HEX("b"), host_name: "Studio",
     revoked_hosts: [HEX("a").toUpperCase()] }), undefined, undefined, HEX("c"));
@@ -5752,6 +5776,8 @@ test("a seat's word that the paired computer was removed cuts it off, and the bo
   assert.deepEqual(mail.filter((f) => f.kind === "withdraw").map((f) => [f.board, f.id]), [["ctl-a", waiting.id]]);
   assert.equal(local.status, "rejected");
   assert.match(local.message, /removed from your seat/);
+  assert.equal(said.at(-1), "Not sent: the computer running the agent was removed from your seat. Copy your words in Sent.");
+  assert.deepEqual([letter.status, letter.text], ["returned", "hi"]);
   store.onMail({ kind: "withdrawn", id: waiting.id, removed: true });
   assert.equal(b.sent.at(-1).op, "create", "the withdrawn ticket goes live to Studio");
   // Everything asleep: new mail is sealed for Studio, never MacBook.
@@ -7703,7 +7729,7 @@ test("H8: a prompt moved off an asleep computer goes live only to the computer s
   const before = b.sent.length;
   moved("u1", "s1");
   assert.equal(b.sent.length, before, "nothing sent live to Studio");
-  assert.match(said.at(-1), /could not move/);
+  assert.match(store.sessions.get("ctl-a", store.board.tickets.find((x) => x.id === "u1"), "s1").failed[0].why, /could not move/);
   // Studio's own s2 goes to Studio.
   moved("u2", "s2");
   assert.deepEqual([b.sent.at(-1).op, b.sent.at(-1).session, b.sent.at(-1).queued], ["prompt", "s2", true]);
@@ -11074,21 +11100,23 @@ for (const op of ["prompt", "take_back", "send_now", "permission", "dialog"]) {
   });
 }
 
-for (const edit of [false, true]) test(`write operation crosses to mail only on restored words (edit=${edit})`, t => {
-  const advance = submissionClock(t);
+test("words typed again for an away terminal are a letter of their own (T-2143)", t => {
   const { store, base, entry, last, mail, lost, target } = phoneWrites(t);
-  target.draft = "continue";
+  store.setDraft("continue");
   store.submitPrompt();
   const live = last("prompt");
   lost();
   base.online = store.live = false;
   entry.collects = true;
-  if (edit) store.setDraft("different");
-  else advance(500);
+  // Nobody can tell whether it arrived, so an empty box sends nothing.
+  store.submitPrompt();
+  assert.equal(mail.filter(m => m.kind === "deposit").length, 0);
+  assert.deepEqual(strandedOf(target).map(m => m.text), ["continue"]);
+  store.setDraft("continue");
   store.submitPrompt();
   const letter = mail.at(-1).envelope;
   assert.ok(letter.body.operation);
-  assert.equal(letter.body.operation === live.operation, !edit);
+  assert.notEqual(letter.body.operation, live.operation);
   store.clearMailRequests();
   assert.ok(store.deposit(store.letterOf(store.board.current)), "the new socket deposits again");
   assert.deepEqual(mail.at(-1).envelope, letter);
@@ -11153,12 +11181,14 @@ test("write operations for keys, typed lines and delayed Enter are independent",
 });
 
 test("write operations re-stage a PNG after refusal, including the last chunk", async t => {
-  const { store, target, last } = phoneWrites(t);
+  const { store, target, last, base } = phoneWrites(t);
+  base.features.push("ask_pictures");
   target.draft = "Look [Image #1]";
   target.pictures = [{ n: 1, bytes: new Uint8Array(82_000) }];
   const ids = new Set();
   for (const upload of ["up1", "up2"]) {
-    const sent = store.sendPicturedPrompt(target, target.pictures, false);
+    const sent = target.failed.length
+      ? store.resendMessage(target, target.failed[0]) : store.sendPicturedPrompt(target, target.pictures, false);
     for (const complete of [false, true]) {
       const piece = last("upload");
       assert.ok(piece.operation);
@@ -11173,6 +11203,8 @@ test("write operations re-stage a PNG after refusal, including the last chunk", 
     assert.deepEqual(prompt.body.uploads, [upload]);
     ids.add(prompt.operation);
     prompt.reply({ result: "rejected" });
+    target.sendUntil = undefined;
+    assert.deepEqual(target.failed.map(m => m.pictures.length), [1]);
   }
   assert.equal(ids.size, 6);
 });
@@ -11606,46 +11638,6 @@ test("lost peer write: switching back keeps Studio's Tell while readPeers is pen
   assert.deepEqual([...store.operations.values()], [write]);
 });
 
-for (const event of ["deposited", "dismissed", "edited", "local take-back"]) {
-  test(`lost write: steer to mail, ${event}, then continue live`, t => {
-    const advance = submissionClock(t);
-    const { store, base, last, entry, lost, target } = phoneWrites(t);
-    store.setDraft("continue");
-    store.submitPrompt();
-    const live = last("prompt");
-    assert.equal(live.body.queued, false);
-    lost();
-    base.online = store.live = false;
-    entry.collects = true;
-    advance(500);
-    store.submitPrompt();
-    const item = store.letterOf(store.board.current);
-    assert.equal(item.envelope.body.operation, live.operation);
-    assert.equal(target.draft, "");
-    if (event === "deposited") {
-      // The host can collect the letter before the phone hears its receipt.
-      store.onMail({ kind: "deposited", id: item.id });
-      assert.equal(item.status, "relay");
-      assert.equal(store.operations.size, 0);
-    } else if (event === "dismissed") {
-      item.status = "unknown";
-      store.retractPrompt(item.id);
-      assert.equal(store.operations.size, 0);
-    } else if (event === "local take-back") {
-      store.retractPrompt(item.id);
-      assert.equal(target.draft, "continue");
-    }
-    base.online = store.live = true;
-    store.receipts();
-    if (event !== "local take-back") store.setDraft("continue");
-    else advance(500);
-    store.submitPrompt();
-    const next = last("prompt");
-    assert.deepEqual(next.body, live.body);
-    assert.equal(next.operation === live.operation, event === "local take-back");
-  });
-}
-
 test("lost write: a pending status covers a retry and cannot retire a newer edit", t => {
   const { store, ticket, base, last } = phoneWrites(t);
   const rename = title => {
@@ -11863,34 +11855,48 @@ test("submission: equivalent batches stay confirmed, changed text sends", t => {
   assert.equal(count(), 2);
 });
 
-for (const route of ["live", "mail", "refusal"]) test("submission: double Send after " + route + " waits for 500 ms or an edit", t => {
+for (const route of ["live", "mail"]) test("submission: the same words typed after a lost Send, " + route, t => {
   const advance = submissionClock(t);
   const { store, base, last, lost, entry, mail } = phoneWrites(t);
   store.setDraft("continue");
   store.submitPrompt();
   const first = last("prompt");
-  if (route === "refusal") first.reply({ result: "rejected" });
-  else lost();
+  lost();
   if (route === "mail") {
     base.online = store.live = false;
     entry.collects = true;
   }
   const count = () => base.sent.filter(r => r.op === "prompt").length + mail.filter(m => m.kind === "deposit").length;
-  advance(499);
+  advance(600);
   store.submitPrompt();
-  assert.equal(count(), 1);
-  advance(1);
+  assert.equal(count(), 1, "the box is empty: Send repeats nothing");
+  store.setDraft("continue");
   store.submitPrompt();
   assert.equal(count(), 2);
-  if (route === "mail") assert.equal(mail.at(-1).envelope.body.operation, first.operation);
-  else {
-    assert.equal(last("prompt").operation === first.operation, route === "live");
-    last("prompt").reply({ result: "delivery", status: "submitted" });
-    store.setDraft("continue");
-    store.submitPrompt();
-    assert.equal(count(), 3);
-    assert.notEqual(last("prompt").operation, first.operation);
-  }
+  // Live, the host is told it is the same write while nobody knows (T-1950).
+  if (route === "live") assert.equal(last("prompt").operation, first.operation);
+});
+
+test("submission: Try again sends once however often it is pressed", t => {
+  const advance = submissionClock(t);
+  const { store, base, last, target } = phoneWrites(t);
+  store.setDraft("continue");
+  store.submitPrompt();
+  const first = last("prompt");
+  first.reply({ result: "rejected" });
+  const [message] = target.failed;
+  const count = () => base.sent.filter(r => r.op === "prompt").length;
+  advance(499);
+  store.resendMessage(target, message);
+  assert.equal(count(), 1);
+  advance(1);
+  store.resendMessage(target, message);
+  store.resendMessage(target, message);
+  advance(600);
+  store.resendMessage(target, message);
+  assert.equal(count(), 2);
+  assert.notEqual(last("prompt").operation, first.operation, "the refusal settled the first");
+  assert.deepEqual(target.failed, []);
 });
 
 for (const outcome of ["pending", "edited", "rejected", "lost"]) test("submission: Stop after " + outcome + " sends one Escape until settled and 500 ms", t => {
@@ -11934,7 +11940,7 @@ test("submission: a late status confirms Yes without replacing the newer No rece
   assert.equal(count(), 3);
 });
 
-test("submission: a returned letter blocks an immediate Send until the draft changes", t => {
+test("submission: a refused letter keeps its bubble, and the box is free for the next words", t => {
   const advance = submissionClock(t);
   const { store, entry, base, mail } = phoneWrites(t);
   entry.collects = true;
@@ -11943,7 +11949,9 @@ test("submission: a returned letter blocks an immediate Send until the draft cha
   store.submitPrompt();
   const item = store.letterOf(store.board.current);
   store.onPromptMail({ kind: "refused", code: "capacity" }, item);
-  assert.equal(store.entry.draft, "first");
+  assert.equal(store.entry.draft, "");
+  assert.deepEqual(store.entry.failed.map(m => [m.text, m.why]), [["first", "too much waits at the relay"]]);
+  assert.equal(store.nextFor(store.entry, store.entry.failed[0]), "wait", "Try again stays, off, while the terminal is away");
   advance(100);
   store.submitPrompt();
   const texts = () => mail.filter(m => m.kind === "deposit").map(m => m.envelope.body.text);
@@ -11986,7 +11994,7 @@ test("submission: an outstanding mail confirmation cannot repeat a dropped live 
   assert.equal(mail.filter(m => m.kind === "deposit").length, 0);
   advance(500);
   store.submitPrompt();
-  assert.equal(mail.filter(m => m.kind === "deposit").length, 1);
+  assert.equal(mail.filter(m => m.kind === "deposit").length, 0);
 });
 
 for (const kind of ["permission", "dialog"]) test("submission: only a matching ticket_detail can replace a confirmed " + kind, t => {
@@ -13559,9 +13567,11 @@ for (const [why, session, extra] of [["another session", "s9", {}], ["a parked a
     back(session, extra);
     t.mock.timers.tick(5000);
     assert.deepEqual([prompts().length, deposits().length, store.held.size], [0, 0, 0]);
-    assert.equal(store.entry.draft, "for s1 alone");
-    assert.equal(store.entry.review, session !== "s1");
-    assert.match(store.entry.delivery, /^Not sent: .*kept in the box/);
+    assert.deepEqual([store.entry.draft, store.entry.review], ["", false]);
+    const [message] = store.entry.failed;
+    assert.deepEqual([message.text, message.status, message.session], ["for s1 alone", "rejected", "s1"]);
+    // Another agent, or a wake, is asked for from the box alone.
+    assert.equal(store.nextFor(store.entry, message), extra.promptable === false ? "wait" : "edit");
   });
 
 test("a Send held three seconds queues for later once, or gives its words back (T-2087)", (t) => {
@@ -13591,10 +13601,8 @@ test("a held Send that runs out behind a newer draft, or off its ticket, seals n
     } else store.setDraft("second");
     t.mock.timers.tick(3000);
     assert.equal(deposits().length, 0);
-    if (moved) {
-      assert.equal(e.draft, "first");
-      assert.match(said.at(-1), /Not sent: your terminal did not answer/);
-    } else assert.deepEqual([e.draft, e.returned.text], ["second", "first"]);
+    assert.deepEqual([e.draft, e.returned, e.failed.map(m => m.text)], [moved ? "" : "second", undefined, ["first"]]);
+    if (moved) assert.match(said.at(-1), /Not sent: your terminal did not answer\. Your message is in its chat\./);
     t.mock.timers.reset();
   }
 });
@@ -15027,7 +15035,7 @@ test("operation status survives a reconnect and a reload, never deposits twice o
   assert.equal(restored.status, "unknown");
   assert.equal(restored.text, "only for s");
   const { letterWords } = await import("./letters.js");
-  assert.match(letterWords(restored), /could not confirm/);
+  assert.equal(letterWords(restored), "Can’t tell if it arrived");
   assert.doesNotMatch(letterWords(restored), /not sent/i);
   assert.equal(target.draft, "");
   assert.equal(mail.filter(m => m.kind === "deposit").length, 1);
@@ -15035,7 +15043,7 @@ test("operation status survives a reconnect and a reload, never deposits twice o
 });
 
 for (const reason of ["the agent ended", "board policy changed", "a newer message took its place"]) {
-  test("a late refusal returns queued words beside a newer draft when " + reason, t => {
+  test("a late refusal keeps the queued words in their bubble, the newer draft alone, when " + reason, t => {
     const { store, item, target, queued, outcome, said } = deliveryBox(t);
     queued();
     store.setDraft("more");
@@ -15044,8 +15052,8 @@ for (const reason of ["the agent ended", "board policy changed", "a newer messag
     store.receipts(item.nextCheck);
     outcome("rejected", reason);
     assert.equal(target.draft, "more");
-    assert.equal(target.returned.text, "only for s");
-    assert.equal(said.at(-1), reason);
+    assert.deepEqual([target.returned, target.failed.map(m => [m.text, m.why])], [undefined, [["only for s", reason]]]);
+    assert.ok(!said.some(words => /not sent/i.test(words)), "its bubble is on screen and says it");
     assert.equal(store.promptMail.get(item.id), undefined);
   });
 }
@@ -15110,9 +15118,8 @@ test("a live operation retains attachments through queued, reconnect and a late 
   ask.reply({ result: "delivery", status: "submitted" });
   store.receipts(target.receipt.nextCheck);
   last("status").reply({ result: "delivery", status: "rejected", reason: "ended" });
-  assert.equal(target.draft, "[Image #1]");
-  assert.deepEqual(target.pictures, [image]);
-  assert.match(target.delivery, /ended/);
+  assert.deepEqual([target.draft, target.pictures], ["", []]);
+  assert.deepEqual(target.failed.map(m => [m.text, m.pictures, m.why]), [["[Image #1]", [image], "ended"]]);
 });
 
 test("a refused take-back leaves the original queued operation and pictures recoverable", t => {
@@ -15130,8 +15137,7 @@ test("a refused take-back leaves the original queued operation and pictures reco
   const original = last("status");
   assert.equal(original.body.operation, sent.operation);
   original.reply({ result: "delivery", status: "rejected", reason: "replaced" });
-  assert.deepEqual(target.pictures, [image]);
-  assert.ok([target.draft, target.returned?.text].includes("[Image #1]"));
+  assert.deepEqual(target.failed.map(m => [m.text, m.pictures]), [["[Image #1]", [image]]]);
 });
 
 test("a late outcome cannot restore cleared words even after re-pairing the same board", t => {
@@ -15169,7 +15175,7 @@ test("a held upload and a wake sheet cannot follow a replacement session", async
   assert.ok(!base.sent.some(r => ["prompt", "start", "resume"].includes(r.op)));
 });
 
-test("a refused wake puts text and pictures only in the sleeping session's box", t => {
+test("a refused wake's words never enter the next agent's box, and are not lost with the seat", t => {
   const { store, target, last } = phoneWrites(t, { ...working("s"), state: "sleeping" });
   target.draft = "[Image #1]";
   // As a bitmap: closed, it has no size and cannot be drawn again.
@@ -15179,9 +15185,11 @@ test("a refused wake puts text and pictures only in the sleeping session's box",
   const wake = last("start");
   store.onReply(boardOf([card("x", working("next"))]));
   wake.reply({ result: "rejected", message: "agent replaced" });
-  assert.equal(target.draft, "[Image #1]");
-  assert.equal(target.pictures.length, 1);
-  assert.equal(target.pictures[0].thumb.width, 60, "the picture is still whole");
+  assert.equal(target.draft, "");
+  const [message] = store.entry.failed;
+  assert.deepEqual([message.text, message.session, message.why, message.pictures.length], ["[Image #1]", "s", "agent replaced", 1]);
+  assert.equal(message.pictures[0].thumb.width, 60, "the picture is still whole");
+  assert.equal(store.nextFor(store.entry, message), "edit");
   assert.equal(store.entry.draft, "");
   assert.equal(store.entry.pictures.length, 0);
 });
@@ -15193,7 +15201,7 @@ test("a silent status request leaves the message unconfirmed and reconnect only 
   base.online = false;
   store.onLost();
   const { letterWords } = await import("./letters.js");
-  assert.match(letterWords(item), /could not confirm/);
+  assert.equal(letterWords(item), "Can’t tell if it arrived");
   base.online = true;
   store.onReady(store.active);
   outcome("queued");
@@ -15562,7 +15570,7 @@ test("helper selection, Sessions isolation, sleep/wake survival, vanished helper
   (store.rerouting ||= new Map()).set("mail-h1", { kind: "prompt", item: letter, to: "board-b" });
   store.onRerouted({ id: "mail-h1", removed: true });
   assert.equal(hEntry.draft, "newer helper draft");
-  assert.equal(hEntry.returned?.text, "held helper letter");
+  assert.deepEqual(hEntry.failed.map((m) => m.text), ["held helper letter"]);
 });
 
 test("person-closed exits read Ended in stoppedWhen while crashes keep Crashed", () => {
@@ -15678,7 +15686,7 @@ function helperBox(t, over = {}, { features = ["helper_writes_v1"], entry: kept 
 }
 const asleepReviewer = { state: "sleeping", promptable: false };
 
-test("words for a helper go to its session alone, with no tier, and come back to its own box", t => {
+test("words for a helper go to its session alone, with no tier, and fail in its own conversation", t => {
   const { store, writes, type, last, hEntry, at } = helperBox(t);
   hEntry.tier = "fable";
   type("look at the header");
@@ -15688,7 +15696,9 @@ test("words for a helper go to its session alone, with no tier, and come back to
   store.selectAgent("x", "h-fable");
   at({ ...REVIEWER, ...asleepReviewer });
   sent.reply({ result: "rejected", message: "reviewer · Astra ended" });
-  assert.equal(hEntry.draft, "look at the header");
+  assert.equal(hEntry.draft, "");
+  assert.deepEqual(hEntry.failed.map((m) => [m.text, m.status, m.why]), [["look at the header", "rejected", "reviewer · Astra ended"]]);
+  assert.deepEqual(store.entry.failed, []);
   assert.equal(store.entry.session, "h-fable");
   assert.equal(store.entry.draft, "");
 });
@@ -15753,8 +15763,8 @@ test("a waiting wake survives a reconnect, then gives its words and pictures bac
   store.onReady(store.active);
   assert.equal(store.seatStart(store.currentTicket).status, "queued", "a new connection does not lose it");
   last("status").reply({ result: "delivery", status: "rejected", reason: "reviewer · Astra ended" });
-  assert.equal(hEntry.draft, "[Image #1] look");
-  assert.deepEqual(hEntry.pictures, [image]);
+  assert.deepEqual([hEntry.draft, hEntry.pictures], ["", []]);
+  assert.deepEqual(hEntry.failed.map((m) => [m.text, m.pictures, m.why]), [["[Image #1] look", [image], "reviewer · Astra ended"]]);
   assert.equal(store.seatStart(store.currentTicket).message, "reviewer · Astra ended");
 });
 
@@ -15763,8 +15773,9 @@ test("a wake whose outcome is lost keeps the words and never says they were not 
   const { wakeWords } = await import("./starts.js");
   type("carry on");
   last("resume").reply({ result: "delivery", status: "unknown" });
-  assert.equal(hEntry.draft, "carry on");
-  assert.equal(wakeWords(store.seatStart(store.currentTicket)), "We could not confirm it got your message.");
+  assert.equal(hEntry.draft, "");
+  assert.deepEqual(hEntry.failed.map((m) => [m.text, m.status]), [["carry on", "unknown"]]);
+  assert.equal(wakeWords(store.seatStart(store.currentTicket)), "Can’t tell if it arrived");
 });
 
 test("a waiting wake is taken back once: words, pictures, and no refusal behind it", t => {
@@ -15819,9 +15830,8 @@ test("a wake's words refused after they were submitted come back with their pict
     assert.equal(item.status, "started");
     later(2);
     last("status").reply({ result: "delivery", status: "rejected", reason: "" });
-    assert.equal(next ? hEntry.returned.text : hEntry.draft, "[Image #1] look");
-    if (next) assert.equal(hEntry.draft, next, "words begun since are untouched");
-    assert.ok(hEntry.pictures.includes(image));
+    assert.deepEqual(hEntry.failed.map((m) => [m.text, m.pictures]), [["[Image #1] look", [image]]]);
+    assert.equal(hEntry.draft, next, "words begun since are untouched");
     assert.equal(closed(), 0, "the picture can go again");
     assert.equal(wakeWords(item), "Not sent: the agent refused the message");
     assert.equal(later(9).length, 0);
@@ -15861,8 +15871,8 @@ test("another's words taken back keep the box, and the wake they replaced comes 
   store.receipts(Date.now() + 10_001);
   last("status").reply({ result: "delivery", status: "rejected", reason: "replaced" });
   assert.equal(hEntry.draft, "typed at the desk");
-  assert.equal(hEntry.returned.text, "[Image #1] mine");
-  assert.deepEqual(hEntry.pictures, [image]);
+  assert.deepEqual(hEntry.failed.map((m) => [m.text, m.pictures]), [["[Image #1] mine", [image]]]);
+  assert.deepEqual(hEntry.pictures, []);
 });
 
 test("a lost wake whose helper is then gone is never called not sent", t => {
@@ -15872,10 +15882,8 @@ test("a lost wake whose helper is then gone is never called not sent", t => {
   at(null);
   store.selectAgent("x", "h-astra");
   assert.equal(store.helperShut(), "gone");
-  assert.equal(hEntry.draft, "carry on");
-  assert.equal(store.unsureWords(store.currentTicket), true);
-  store.setDraft("something new");
-  assert.equal(store.unsureWords(store.currentTicket), false);
+  assert.equal(store.switcherAgents().some((i) => i.session === "h-astra" && i.agent.gone), true, "its words keep its name on the page");
+  assert.deepEqual(hEntry.failed.map((m) => [m.text, m.status]), [["carry on", "unknown"]]);
 });
 
 test("a helper's words never leave for a computer without the word, whatever its card says", t => {
@@ -17046,4 +17054,100 @@ test("phone swipeBack guards the OS bezel, locks rightward intent, resets on can
   assert.deepEqual(events, ["back"]);
 
   cleanup();
+});
+
+// ---- T-2143: a message that did not go, or may not have ----
+
+test("a failed message keeps its place among the rows, under what was sent before it", () => {
+  const sessions = new Sessions();
+  const entry = sessions.get("board", ticket("one", "session"));
+  entry.chat = { conversation: "c", rows: [{ at: 10, kind: "prompt", text: "old" }], floor: null, end: 20 };
+  const send = (text, id, status) => {
+    entry.draft = text;
+    sessions.sent(entry, id, "inc", "prompt", text);
+    sessions.reply(entry, { result: "delivery", status }, id, "inc");
+  };
+  send("first", 1, "submitted");
+  send("second", 2, "rejected");
+  const [message] = entry.failed;
+  assert.deepEqual(message.behind.map(r => r.text), ["first"]);
+  const order = () => withLines(entry.chat, [], entry.chat.rows, entry.failed).map(r => r.message?.text ?? r.text);
+  entry.chat.rows.push({ at: 30, kind: "prompt", text: "first" });
+  entry.chat.end = 40;
+  land(entry);
+  assert.deepEqual(order(), ["old", "first", "second"]);
+  entry.chat.rows.push({ at: 50, kind: "reply", text: "done" });
+  assert.deepEqual(order(), ["old", "first", "second", "done"], "what comes later is under it");
+  // Never hidden: not by an earlier page still to load, not by a new conversation.
+  entry.chat.floor = 45;
+  entry.chat.rows = [{ at: 50, kind: "reply", text: "done" }];
+  assert.deepEqual(order(), ["second", "done"]);
+  entry.chat = { conversation: "next", rows: [{ at: 1, kind: "reply", text: "hello" }], floor: null, end: 5 };
+  assert.deepEqual(order(), ["hello", "second"]);
+});
+
+test("one nobody could account for goes when its own row lands, and a newer send of the same words claims first", () => {
+  const sessions = new Sessions();
+  const entry = sessions.get("board", ticket("one", "session"));
+  let closed = 0;
+  entry.chat = { conversation: "c", rows: [], floor: null, end: 5 };
+  const send = (id, status) => {
+    entry.draft = "again";
+    if (id === 1) entry.pictures = [{ n: 1, thumb: { close: () => closed++ } }];
+    sessions.sent(entry, id, "inc", "prompt", "again", undefined, true);
+    sessions.reply(entry, { result: "delivery", status }, id, "inc");
+  };
+  send(1, "unknown");
+  assert.deepEqual([entry.failed.length, entry.failed[0].status], [1, "unknown"]);
+  send(2, "submitted");
+  entry.chat.rows.push({ at: 10, kind: "prompt", text: "again" });
+  land(entry);
+  assert.equal(entry.failed.length, 1, "the row is the second send's");
+  entry.chat.rows.push({ at: 20, kind: "prompt", text: "again" });
+  land(entry);
+  assert.deepEqual(entry.failed, []);
+});
+
+test("Discard lets a failed message's pictures go, and never one the box still holds", t => {
+  const { store, target, last } = phoneWrites(t);
+  let closed = 0;
+  target.pictures.push({ n: 1, thumb: { close: () => closed++ } });
+  target.draft = "[Image #1]";
+  store.sendPrompt(target, target.draft, ["id"], false);
+  last("prompt").reply({ result: "rejected", message: "no" });
+  const [message] = target.failed;
+  assert.equal(message.pictures.length, 1);
+  store.discardMessage(message);
+  assert.deepEqual([target.failed, closed], [[], 1]);
+});
+
+for (const status of ["unknown", "lost"]) test("no road sends words again that may have arrived: " + status, t => {
+  const { store, base, last, lost, target } = phoneWrites(t);
+  store.setDraft("continue");
+  store.submitPrompt();
+  if (status === "lost") lost();
+  else last("prompt").reply({ result: "delivery", status });
+  const [message] = strandedOf(target);
+  target.sendUntil = undefined;
+  store.resendMessage(target, message);
+  store.editMessage(target, message);
+  assert.equal(base.sent.filter(r => r.op === "prompt").length, 1);
+  assert.equal(target.draft, "");
+});
+
+test("Try again keeps how the message was sent, whatever the box says now", t => {
+  const { store, last, target } = phoneWrites(t);
+  target.mode = "queue";
+  store.setDraft("later");
+  store.submitPrompt();
+  assert.equal(last("prompt").body.queued, true);
+  last("prompt").reply({ result: "rejected" });
+  target.mode = "steer";
+  target.sendUntil = undefined;
+  store.setDraft("a new thought");
+  target.sendUntil = undefined;
+  store.resendMessage(target, target.failed[0]);
+  assert.deepEqual([last("prompt").body.text, last("prompt").body.queued], ["later", true]);
+  last("prompt").reply({ result: "delivery", status: "submitted" });
+  assert.equal(target.draft, "a new thought");
 });

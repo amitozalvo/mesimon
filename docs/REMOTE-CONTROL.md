@@ -138,8 +138,8 @@ When your terminal is back, the words are queued for the ticket's agent, as **Qu
 queues them: they go when its turn ends, and the queued row shows them meanwhile. They
 take the place of words already queued on that ticket, and the message says whose. If
 the agent is asleep or gone by then, another agent has taken the ticket, or other words
-are still going in, the terminal refuses the message. The words come back to that
-agent's box, beside any newer draft. If the agent or ticket is gone, open **Sent**
+are still going in, the terminal refuses the message. It stays in the conversation as
+[**Not sent**](#sending-a-prompt). If the agent or ticket is gone, open **Sent**
 to copy or discard the words. One message can wait per session. A parked agent
 cannot be woken this way, and pictures need a live connection.
 
@@ -275,12 +275,22 @@ conversation is not shown.
 
 A prompt targets the session shown when you send it. In the conversation, a prompt you
 sent shows faded under the last message, with its ticks, until the conversation holds it.
+If it does not get there, it stays in the conversation, pictures included, with one line
+under it:
+
+- **Not sent · Try again**: it did not reach the agent. **Try again** sends it as it was.
+  Press the message to see why, to **Edit** it in the message box, or to **Discard** it. When
+  trying again would mean something else, because the agent sleeps, ended or was replaced,
+  the line offers **Edit** instead.
+- **Can’t tell if it arrived**: the connection dropped at the wrong moment, or your terminal
+  lost track. There is no Try again, so it is not sent twice by accident. Look at what the
+  agent does, then **Copy** the words to send them again, or **Discard** them. If the message
+  turns up in the conversation, the line goes by itself.
+
 On the Raw screen the line under the composer says **Submitted**: delivery to the agent’s
 input, not completion of its work. Waiting Codex prompts retain the
 paired device’s authority and are cancelled if access is revoked or the target
-changes. Reconnects never resubmit prompts automatically. If a delivery result
-cannot be recovered, the browser shows **outcome unknown**; check the agent before
-sending again. Prompt text is limited to 32 KiB (32,768 UTF-8 bytes, a note's limit); a
+changes. Reconnects never resubmit prompts automatically. Prompt text is limited to 32 KiB (32,768 UTF-8 bytes, a note's limit); a
 longer prompt is refused with its size, never cut, and oversized responses are rejected.
 Words that wait at the relay for an away terminal are limited to 16 KiB, because the sealed
 envelope must fit the relay's mailbox; the phone says how much to cut and keeps the draft.

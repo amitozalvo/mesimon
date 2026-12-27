@@ -3043,6 +3043,65 @@ select {
   gap: 6px;
   opacity: 0.55;
 }
+/* A message and the one line under it that says how it stands (T-2143):
+   not sent, waiting, queued, or that nobody can tell. Only "Not sent" is
+   in the error's ink; the words that act are in the page's own. */
+.sent-message {
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+button.chat-prompt {
+  border: 0;
+  font-family: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.message-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  column-gap: 12px;
+  max-width: 100%;
+  min-height: 44px;
+  margin: 0;
+  padding-inline-end: 4px;
+  color: var(--ink2);
+  font-size: 0.875rem;
+}
+.message-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.sent-message[data-status="rejected"] .message-state { color: var(--err); }
+.message-act {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-weight: 500;
+}
+.message-act:disabled { color: var(--ink4); }
+.message-more {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  max-width: min(520px, 88%);
+}
+.message-more > p:first-child:not(.message-line) {
+  margin: 0;
+  color: var(--ink3);
+  font-size: 0.8125rem;
+  text-align: end;
+  overflow-wrap: anywhere;
+}
 /* The reply in the page's ink at the phone's reading size (T-701), the
    lines kept to a measure. */
 .chat-reply .markdown {
@@ -3927,10 +3986,6 @@ select {
   line-height: 1.4;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-.bubble.plain {
-  padding: 0 2px;
-  background: transparent;
 }
 .bubble-meta {
   display: flex;

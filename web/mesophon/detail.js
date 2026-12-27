@@ -8,10 +8,10 @@ import { Shin, animOf, isCrashed } from "./shin.js";
 import { Attention, cardAnswers } from "./dialogs.js";
 import { CrownMark, StartButton, StartReceipt, Tags, WorktreeMark, agoWords, crownTouch, exitWords, loggedOut, stateAge, stoppedWhen } from "./lists.js";
 import { NotePane, NotesList, PictureList, PicturePick, pastePictures } from "./notepad.js";
-import { draftPictures, maskedBy, receiptTick, sentPrompt } from "./sessions.js";
+import { draftPictures, maskedBy, receiptTick, saidByBubble, sentPrompt, strandedOf } from "./sessions.js";
 import { startWaiting } from "./starts.js";
 import { modeHelp, picksDelivery, queueWords, sendRefused, shellLine, waitingWords, waitsOnYou } from "./queue.js";
-import { TicketHands, Chat, turnWords } from "./transcript.js";
+import { TicketHands, Chat, SentMessage, turnWords } from "./transcript.js";
 import { DetailsPane, ShellNote, editScope, useTapPause } from "./compose.js";
 import { letterWords, waitingLetter, trackingLetter } from "./letters.js";
 import { copyText } from "./markdown.js";
@@ -623,9 +623,11 @@ function Composer({ store, ticket, entry, live, agentRow }) {
   const hands = store.handBarShown(ticket);
   const recipient = isHelper ? helperRecipient(active) : "";
   // Words for a helper that takes none now stay under its name (T-2109): to
-  // read and copy, never sent to another. Lost sends are not "not sent".
+  // read and copy, never sent to another.
   const keptWords = !!shut && !!draft.trim();
-  const unsure = store.unsureWords(ticket);
+  // The conversation draws them where they stood (T-2143). Where there is
+  // none on the page they stand over the mascot's line, as a waiting one does.
+  const stranded = active && store.chatShown ? [] : strandedOf(entry);
   const messagePlaceholder = hasSwitcher && agent ? `To ${agent.provider}…` : agent ? `Message ${agent.provider}…` : "";
   return html`<footer class="composer-area" data-session=${active?.session} data-acts-on=${ticket ? JSON.stringify(["composer", ticket.id, isHelper ? active?.session : undefined]) : undefined}>
     <p id="hand-said" class="sr-only" aria-live="polite">${hands ? store.handSaid || "" : ""}</p>
@@ -635,28 +637,31 @@ function Composer({ store, ticket, entry, live, agentRow }) {
         <p class="bubble-meta">Sending… <${Tick} state="clock" /></p>
       </div>
     </section>`}
+    ${stranded.length > 0 && html`<section id="unsent-row" class="bubble-row" aria-label="Messages not sent or not confirmed">
+      ${stranded.map((m) => html`<${SentMessage} key=${`${m.incarnation}:${m.id}`} store=${store} entry=${entry} message=${m} />`)}
+    </section>`}
     <section id="letter-row" class="bubble-row" aria-label="Message waiting for your terminal" data-status=${letter?.status} hidden=${!letter}>
       <div class="bubble">
         <pre id="letter-text" dir="auto">${letter?.text || ""}</pre>
-        <p class="bubble-meta">${!(letter && waitingLetter(letter) && onPhone()) && html`<${Icon} name=${letter?.status === "unknown" ? "shield" : "moon"} size=${13} />`}<span id="letter-meta">${!letter ? "" : waitingLetter(letter) && onPhone() ? "Waiting to send" : letterWords(letter)}</span>${letter && !onPhone()
-          && html`<${Tick} state=${letter.status === "local" ? "clock" : letter.status === "relay" ? "one" : ""} />`}</p>
       </div>
-      <div class="bubble-actions" hidden=${trackingLetter(letter)} data-acts-on=${letter ? JSON.stringify(["letter", letter.id, letter.status]) : undefined}>
-        ${isHelper && letter && !waitingLetter(letter) && html`<button id="letter-copy" type="button" class="btn btn-quiet" onClick=${() => copyWords(store, letter.text)}>Copy words</button>`}
-        <button id="letter-back" type="button" class="btn btn-quiet" onClick=${() => store.retractPrompt(letter.id)}>${waitingLetter(letter) ? "Take back" : "Discard"}</button>
+      <div class="message-line" data-acts-on=${letter ? JSON.stringify(["letter", letter.id, letter.status]) : undefined}>
+        <span class="message-state">${letter && waitingLetter(letter) && !onPhone() && html`<${Icon} name="moon" size=${13} />`}<span id="letter-meta">${!letter ? "" : waitingLetter(letter) && onPhone() ? "Waiting to send" : letterWords(letter)}</span>${letter && !onPhone()
+          && html`<${Tick} state=${letter.status === "local" ? "clock" : letter.status === "relay" ? "one" : ""} />`}</span>
+        ${letter && !waitingLetter(letter) && !trackingLetter(letter) && html`<button id="letter-copy" type="button" class="message-act" onClick=${() => copyWords(store, letter.text)}>Copy</button>`}
+        <button id="letter-back" type="button" class="message-act" hidden=${trackingLetter(letter)} onClick=${() => store.retractPrompt(letter.id)}>${waitingLetter(letter) ? "Take back" : "Discard"}</button>
       </div>
     </section>
     <section id="waiting-row" class="bubble-row" aria-label="Queued by others" hidden=${!waiting.length}>
       ${waiting.map((w) => html`<p class="bubble-meta waiting-line"><${Icon} name="hourglass" size=${13} /><span>${waitingWords(w)}</span></p>`)}
     </section>
     <section id="queued-row" data-acts-on=${JSON.stringify(["queue", ticket?.id, queueSeat?.queue?.entry])} class="bubble-row" aria-label="Queued prompt" hidden=${!queuedRow}>
-      <div class=${othersHeld ? "bubble plain" : "bubble"}>
-        <pre id="queued-text" dir="auto" hidden=${othersHeld || !queueSeat?.queued}>${queueSeat?.queued || ""}</pre>
-        <p class="bubble-meta"><${Icon} name="hourglass" size=${13} /><span id="queued-meta">${queueWords(queueSeat)}</span><${Tick} state="one" /></p>
+      <div class="bubble" hidden=${othersHeld || !queueSeat?.queued}>
+        <pre id="queued-text" dir="auto">${queueSeat?.queued || ""}</pre>
       </div>
-      <div class="bubble-actions" hidden=${!!shut}>
-        <button id="take-back" data-press="take-back" type="button" class="btn btn-quiet" disabled=${!live || !store.queueReady("take_back")} onClick=${() => store.queueAction("take_back")}>Take back</button>
-        <button id="send-now" data-press="send-now" type="button" class="btn" disabled=${!live || !store.queueReady("send_now")} hidden=${sendRefused(queueSeat)}
+      <div class="message-line">
+        <span id="queued-meta" class="message-state">${queueWords(queueSeat)}</span>
+        <button id="take-back" data-press="take-back" type="button" class="message-act" hidden=${!!shut} disabled=${!live || !store.queueReady("take_back")} onClick=${() => store.queueAction("take_back")}>Take back</button>
+        <button id="send-now" data-press="send-now" type="button" class="message-act" disabled=${!live || !store.queueReady("send_now")} hidden=${!!shut || sendRefused(queueSeat)}
           onClick=${() => store.queueAction("send_now")}>Send now</button>
       </div>
     </section>
@@ -723,7 +728,7 @@ function Composer({ store, ticket, entry, live, agentRow }) {
           ${attaches && html`<button id="attach" type="button" class="attach-press" aria-label="Attach" aria-expanded=${String(!!attach)}
             aria-controls="attach-menu" onClick=${() => setAttach(attach ? "" : "menu")}><${Icon} name=${attach ? "x" : "plus"} size=${17} /></button>`}
           ${shut
-            ? html`<p id="helper-what" class="start-what helper-what"><span dir="auto">${!keptWords ? shut : unsure ? "not confirmed" : `not sent${active?.gone ? "" : ` · ${shut}`}`}</span></p>
+            ? html`<p id="helper-what" class="start-what helper-what"><span dir="auto">${!keptWords ? shut : `not sent${active?.gone ? "" : ` · ${shut}`}`}</span></p>
               ${keptWords && html`<button id="copy-words" type="button" class="btn btn-quiet" onClick=${() => copyWords(store, draft)}>Copy words</button>`}`
             : phoneWaits && !waitStatus && (!kept || waitingLetter(kept))
             ? null
@@ -753,7 +758,7 @@ function Composer({ store, ticket, entry, live, agentRow }) {
             : html`<${Icon} name="up" size=${18} width=${2.2} />`}</button>
         </div>
       </div>
-      <p id="delivery" role="status" hidden=${chat || !!passive || sending || (!entry?.error && (ghost || (!tick && !entry?.delivery)))}>${!entry?.error && tick && html`<${Tick} state=${tick} />`}<span>${entry?.error || entry?.delivery || ""}</span></p>
+      <p id="delivery" role="status" hidden=${chat || !!passive || sending || (saidByBubble(entry?.latest) && !entry?.error) || (!entry?.error && (ghost || (!tick && !entry?.delivery)))}>${!entry?.error && tick && html`<${Tick} state=${tick} />`}<span>${entry?.error || entry?.delivery || ""}</span></p>
     </form>
   </footer>`;
 }

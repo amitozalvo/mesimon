@@ -754,7 +754,10 @@ function fixture() {
           if (request.op === "prompt") {
             state.prompts.push(request);
             const helper = state.helperOf(request);
-            if (helper) {
+            if (helper && ["rejected", "unknown"].includes(state.disposition)) {
+              state.outcomes[wire.operation] = { status: state.disposition };
+              answer({ result: "delivery", status: state.disposition, reason: "Session is no longer promptable" });
+            } else if (helper) {
               if (request.queued) Object.assign(helper, { queued: request.text, queue: { entry: id } });
               const status = request.queued ? "queued" : "submitted";
               state.outcomes[wire.operation] = { status };
@@ -4878,7 +4881,11 @@ async function sendOnceFlow(browser, engine, size, viewport) {
     await send.click();
     assert.deepEqual(await page.evaluate(() => fixture.prompts.map(p => p.text)), [text, "Now run the build"]);
     await release("rejected");
-    assert.equal(await box.inputValue(), "Now run the build");
+    // It stays where it was sent, with one line under it (T-2143).
+    const failed = page.locator('.sent-message[data-status="rejected"]');
+    assert.equal(await failed.locator(".chat-prompt").textContent(), "Now run the build");
+    assert.equal(await failed.locator(".message-line").innerText().then(t => t.replace(/\s+/g, " ")), "Not sent Try again");
+    assert.equal(await box.inputValue(), "");
     await shot("refusal");
   });
 
@@ -4892,7 +4899,9 @@ async function sendOnceFlow(browser, engine, size, viewport) {
     await page.evaluate(() => document.querySelector("#prompt-form").dispatchEvent(new SubmitEvent("submit", { cancelable: true })));
     assert.deepEqual(await page.evaluate(() => [fixture.prompts.length, fixture.deposits.length]), [1, 0]);
     await page.evaluate(() => { fixture.holdAll = false; fixture.update(); fixture.releasePrompt("unknown"); });
-    assert.equal(await box.inputValue(), "Check visibility");
+    assert.equal(await box.inputValue(), "");
+    await page.locator('.sent-message[data-status="unknown"]').getByText("Can’t tell if it arrived").waitFor();
+    assert.equal(await page.getByText("Try again").count(), 0, "no second send of words that may have arrived");
   });
 
   await check("stopped", async ({ page, box, send, write, release }) => {
@@ -4907,6 +4916,9 @@ async function sendOnceFlow(browser, engine, size, viewport) {
     assert(await send.isDisabled());
     assert.equal(await box.inputValue(), "");
     await release("rejected");
+    // Not resumed by Try again: Edit puts it in the box that says Resume.
+    await page.locator(".sent-message").getByRole("button", { name: "Edit", exact: true }).click();
+    assert.equal(await box.inputValue(), "Do not resume");
     await page.waitForTimeout(510);
     await resume.click();
     assert.equal(await page.evaluate(() => fixture.resumes[0].prompt), "Do not resume");
@@ -4932,26 +4944,34 @@ async function sendOnceFlow(browser, engine, size, viewport) {
     await photo();
     assert.equal((await box.inputValue()).trim(), "[Image #2]");
     await release("rejected");
-    const swap = page.locator("#swap-returned");
-    assert.equal((await page.locator("#returned-text").textContent()).trim(), "[Image #1]");
+    // Its picture stays with it, not in the box of the next message (T-2143).
+    const failed = page.locator('.sent-message[data-status="rejected"]');
+    assert.equal((await failed.locator(".chat-prompt").textContent()).trim(), "[Image #1]");
+    assert.equal(await page.locator(".composer-pics canvas").count(), 1);
     await page.evaluate(() => fixture.holdUploads = true);
     await send.click();
     await until(page, () => fixture.heldUploads.length === 1);
-    assert(await swap.isDisabled());
     assert.equal(await box.inputValue(), "");
     assert.equal((await page.locator("#sending-text").textContent()).trim(), "[Image #2]");
     assert.equal(await page.locator("#sending-row button").count(), 0);
+    assert(await failed.getByRole("button", { name: "Try again" }).isDisabled(), "one message goes at a time");
     await shot("upload");
-    await page.evaluate(() => fixture.heldUploads.shift()());
+    await page.evaluate(() => { fixture.holdUploads = false; fixture.heldUploads.shift()(); });
     await until(page, () => fixture.prompts.length === 2);
     assert.match(await page.evaluate(() => fixture.prompts[1].text), /\[Image #2\]\(mesimon-attachment:pic-1\)/);
     assert(await page.locator("#sending-row").isHidden());
-    await page.waitForTimeout(510);
-    await swap.click();
-    assert(await page.locator("#returned-row").isHidden());
     await release("submitted");
-    assert.equal((await box.inputValue()).trim(), "[Image #1]");
-    assert.equal(await page.locator(".composer-pics canvas").count(), 1);
+    // Try again sends the picture with the words, and leaves the box alone.
+    await box.fill("Another thought");
+    await failed.getByRole("button", { name: "Try again" }).click();
+    await until(page, () => fixture.prompts.length === 3);
+    const again = await page.evaluate(() => fixture.prompts[2]);
+    assert.match(again.text, /^\[Image #1\]\(mesimon-attachment:pic-\d+\)$/);
+    assert.equal(again.uploads.length, 1);
+    assert.equal(await failed.count(), 0);
+    await release("submitted");
+    assert.equal(await box.inputValue(), "Another thought");
+    assert.equal(await page.locator(".composer-pics canvas").count(), 0);
   });
 
   await check("replacement", async ({ page, box, send, photo, release }) => {
@@ -5021,7 +5041,7 @@ async function sendOnceFlow(browser, engine, size, viewport) {
   // Words in flight leave the field empty, so Stop takes Send's place at
   // once (T-1996), while the receipt or the photo's upload is still held: a
   // press 120 ms after Send stops nothing (the press guard), a deliberate one
-  // stops the turn once, and a refusal brings the words back under Send.
+  // stops the turn once, and a refusal leaves the words where they were sent.
   for (const held of ["receipt", "upload"]) {
     await check("stop in flight " + held, async ({ page, box, send, photo, release }) => {
       await box.fill("Look at the flaky test");
@@ -5054,9 +5074,9 @@ async function sendOnceFlow(browser, engine, size, viewport) {
       }
       assert(await send.isHidden(), "Stop, not Send, while in flight");
       await release("rejected");
-      await until(page, () => document.querySelector("#prompt").value.includes("Look at the flaky test"));
-      assert(await send.isVisible(), "the refused words are back under Send");
-      assert(await page.locator("#stop").isHidden(), "no Stop beside the refused words");
+      await page.locator('.sent-message[data-status="rejected"]').filter({ hasText: "Look at the flaky test" }).waitFor();
+      assert.equal(await box.inputValue(), "");
+      assert(await page.locator("#stop").isVisible(), "the turn still runs, and the box is empty");
       assert.deepEqual(await page.evaluate(() => [fixture.prompts.length, fixture.keys.length]), [1, 1]);
     });
   }
@@ -5066,13 +5086,21 @@ async function sendOnceFlow(browser, engine, size, viewport) {
     await box.press("Control+Enter");
     await until(page, () => fixture.prompts.length === 1);
     await page.evaluate(() => { fixture.refuse = true; fixture.channel().close(); });
-    await until(page, () => document.querySelector("#prompt").value === "Send once by keyboard");
-    await send.clickNow();
-    assert.equal(await page.evaluate(() => fixture.deposits.length), 0);
+    // It may have arrived: it says so in its bubble, and the empty box
+    // leaves nothing for a second press to send (T-2143).
+    const lost = page.locator('.sent-message[data-status="unknown"]').filter({ hasText: "Send once by keyboard" });
+    await lost.getByText("Can’t tell if it arrived").waitFor();
+    assert.equal(await box.inputValue(), "");
+    await send.clickNow().catch(() => {});
     await page.waitForTimeout(510);
     await box.press("Control+Enter");
+    assert.equal(await page.evaluate(() => fixture.deposits.length), 0);
+    // Words typed on purpose go, and the first keep their bubble.
+    await box.fill("Send this one later");
+    await box.press("Control+Enter");
     await until(page, () => fixture.deposits.length === 1);
-    assert.equal(await page.evaluate(() => fixture.deposits[0].text), "Send once by keyboard");
+    assert.equal(await page.evaluate(() => fixture.deposits[0].text), "Send this one later");
+    assert.equal(await lost.count(), 1);
   });
 
   await check("queue", async ({ page, box, write, release, shot }) => {
@@ -5229,19 +5257,21 @@ async function sentBubblesFlow(browser, engineName, size, viewport) {
     await until(page, () => document.querySelector("#prompt").value === "");
     await chat.locator(".chat-ghost").getByText("Try the other branch").waitFor();
     await page.evaluate(() => { fixture.receipt = "rejected"; });
-    await chat.getByText("Prompt rejected. Check the agent before trying again.").waitFor();
-    assert.equal(await page.locator("#prompt").inputValue(), "Try the other branch");
+    const failed = chat.locator('.sent-message[data-status="rejected"]');
+    await failed.filter({ hasText: "Try the other branch" }).getByText("Not sent", { exact: true }).waitFor();
+    assert.equal(await page.locator("#prompt").inputValue(), "");
     assert.equal(await chat.locator(".chat-ghost").count(), 0);
     await shot("late-drop");
     await page.locator("#prompt").fill("Editing after the drop");
     await page.evaluate(() => fixture.update());
     assert.equal(await page.locator("#prompt").inputValue(), "Editing after the drop");
-    assert.equal(await chat.getByText("Prompt rejected. Check the agent before trying again.").count(), 1);
+    assert.equal(await failed.count(), 1);
     await page.evaluate(() => { fixture.disposition = "rejected"; });
     await page.locator("#prompt").fill("Refused at send");
     await page.locator("#send").click();
-    await chat.getByText(/Rejected: Session is no longer promptable/).waitFor();
-    assert.equal(await page.locator("#prompt").inputValue(), "Refused at send");
+    await failed.filter({ hasText: "Refused at send" }).waitFor();
+    assert.equal(await failed.count(), 2);
+    assert.equal(await page.locator("#prompt").inputValue(), "");
     assert.equal(await chat.locator(".chat-ghost").count(), 0);
     await shot("rejected");
     assert.deepEqual(errors, []);
@@ -7986,7 +8016,7 @@ async function mailPromptFlow(browser, engineName, size, viewport) {
     assert.deepEqual(await page.evaluate(() => fixture.mailedPrompts.map((p) => p.text)),
       ["Written while away"], "the withdrawn letter never reached the terminal");
 
-    // Refused by the relay while Sent is open. The words wait in the box.
+    // Refused by the relay while Sent is open. The message is in its chat.
     await page.evaluate(() => {
       fixture.refuse = true;
       fixture.relayDown = true;
@@ -8002,17 +8032,21 @@ async function mailPromptFlow(browser, engineName, size, viewport) {
       fixture.relayDown = false;
       dispatchEvent(new Event("online"));
     });
-    await toast("Not sent: too much waits at the relay. Your words are back in the box.");
+    await toast("Not sent: too much waits at the relay. Your message is in its chat.");
     await shot("sent-letter-refused");
     await page.evaluate(() => (fixture.mailRefusal = ""));
     await view("agents");
     await open("ticket-0");
     assert(await letter.isHidden());
-    assert.equal(await page.locator("#prompt").inputValue(), "Refused at the relay");
-    await page.locator("#prompt").fill("");
+    const unsent = page.locator(".sent-message");
+    assert.equal(await unsent.locator(".chat-prompt").textContent(), "Refused at the relay");
+    await unsent.locator(".chat-prompt").click();
+    await unsent.getByText("too much waits at the relay").waitFor();
+    await unsent.getByRole("button", { name: "Discard" }).click();
+    await unsent.waitFor({ state: "detached" });
 
     // Away again, and the agent parked by then: the host refuses it while
-    // Sent is open, says why there, and the words come back.
+    // Sent is open, says why there, and the message keeps its bubble.
     await away();
     await until(page, () => document.querySelector("#shell").dataset.link === "asleep");
     await page.locator("#prompt").fill("For a parked agent");
@@ -8024,12 +8058,15 @@ async function mailPromptFlow(browser, engineName, size, viewport) {
       fixture.refuse = false;
       fixture.collect();
     });
-    await toast("Not queued: the agent was asleep");
+    await toast("Not sent: the agent was asleep");
     await view("agents");
     // The board's return moves the card to Idle: a press waits for that.
     await until(page, () => document.querySelector("#connection").textContent === "Connected");
     await open("ticket-0");
     await letter.waitFor({ state: "hidden" });
+    assert.equal(await unsent.locator(".chat-prompt").textContent(), "For a parked agent");
+    // The agent sleeps: the box's own press is what wakes it.
+    await unsent.getByRole("button", { name: "Edit", exact: true }).click();
     assert.equal(await page.locator("#prompt").inputValue(), "For a parked agent");
 
     // Away again, and a new agent on the ticket by then: words for the old
@@ -8049,7 +8086,7 @@ async function mailPromptFlow(browser, engineName, size, viewport) {
       fixture.refuse = false;
       fixture.collect();
     });
-    await toast("Not queued: the ticket has another agent now");
+    await toast("Not sent: the ticket has another agent now");
     await letter.waitFor({ state: "hidden" });
     assert(!(await page.evaluate(() => fixture.tickets[0].queued || "")).includes("old conversation"));
     await until(page, () => document.querySelector("#connection").textContent === "Connected");
@@ -8276,7 +8313,7 @@ async function mailPromptFlow(browser, engineName, size, viewport) {
     await until(page, op => fixture.requests.some(r => r.op === "status" && r.operation === op), operation);
     await view("sent");
     const uncertain = page.locator(".sent-feed .bubble-row").filter({ hasText: "Keep through restart" });
-    await uncertain.getByText(/could not confirm/).waitFor();
+    await uncertain.getByText("Can’t tell if it arrived").waitFor();
     assert.equal(
       await page.locator(size === "phone" ? "#find-sent-heading .group-count" : "#count").textContent(),
       size === "phone" ? "1" : "1 sent",
@@ -8389,7 +8426,8 @@ async function resumeFlow(browser, engineName, size, viewport) {
     await until(page, () => document.querySelector("#prompt").value === "");
     await settled();
 
-    // Another agent on the ticket by then: not sent, the words in the box.
+    // Another agent on the ticket by then: not sent, and never sent to it by
+    // a press on the message; Edit is the way, with the review it asks for.
     await page.locator("#prompt").fill("For that agent");
     await page.waitForTimeout(600);
     await comeBack(true);
@@ -8399,7 +8437,13 @@ async function resumeFlow(browser, engineName, size, viewport) {
       fixture.releaseConnect();
     });
     await live();
-    await until(page, () => /Not sent: the agent on this ticket changed/.test(document.body.textContent));
+    const failed = page.locator('.sent-message[data-status="rejected"]').filter({ hasText: "For that agent" });
+    await failed.waitFor();
+    assert.equal(await page.locator("#prompt").inputValue(), "");
+    await failed.locator(".chat-prompt").click();
+    await failed.getByText(/the agent on this ticket changed/).waitFor();
+    assert.equal(await failed.getByText("Try again").count(), 0);
+    await failed.getByRole("button", { name: "Edit" }).click();
     assert.equal(await page.locator("#prompt").inputValue(), "For that agent");
     assert.equal(await page.evaluate(() => fixture.prompts.length), 1);
     await settled();
@@ -8723,11 +8767,18 @@ async function terminalFlow(browser, engineName, size, viewport) {
     await page.locator("#prompt").fill("Not yet");
     await page.locator("#send").click();
     await until(page, () => fixture.resumes.length === 2);
-    // T-1245: said as a line in the conversation on screen, where the start
-    // is, with no receipt above the conversation and no pill over it.
-    await until(page, () => /Not started: a prompt is queued for this ticket at your terminal/.test(document.querySelector("#chat")?.textContent || ""));
+    // T-1245: said in the conversation on screen, with no receipt above it
+    // and no pill over it. It carried words, so its bubble says it (T-2143).
+    const refused = page.locator('#detail .sent-message[data-status="rejected"]').filter({ hasText: "Not yet" });
+    await refused.getByRole("button", { name: "Try again" }).waitFor();
+    assert.equal(await page.locator("#prompt").inputValue(), "");
+    assert.equal(await page.locator("#chat .chat-said-err").count(), 0, "said once");
+    await refused.locator(".chat-prompt").click();
+    await refused.getByText("a prompt is queued for this ticket at your terminal").waitFor();
     assert.equal(await page.locator("#detail .start-receipt").count(), 0, "no line above the conversation");
-    assert(!/Not started/.test(await page.locator("#toast").textContent()), "no pill over the conversation");
+    assert(!/Not started|Not sent/.test(await page.locator("#toast").textContent()), "no pill over the conversation");
+    await refused.getByRole("button", { name: "Discard" }).click();
+    await refused.waitFor({ state: "detached" });
     await page.evaluate(() => (fixture.resumeRefusal = ""));
     await until(page, () => !document.querySelector("#prompt").disabled);
     // T-1218: a picture and a picked tier ride the resume, and the host
@@ -8848,9 +8899,9 @@ async function terminalFlow(browser, engineName, size, viewport) {
     await page.evaluate(() => (fixture.disposition = "rejected"));
     await page.locator("#prompt").fill("Not this one");
     await page.locator("#send").click();
-    await until(page, () => /Rejected: Session is no longer promptable/.test(document.querySelector("#chat")?.textContent || ""));
+    await page.locator('#chat .sent-message[data-status="rejected"]').filter({ hasText: "Not this one" }).waitFor();
     assert(await page.locator("#delivery").isHidden(), "said in the conversation, not under the field");
-    assert.equal(await page.locator("#prompt").inputValue(), "Not this one", "the words come back to the field");
+    assert.equal(await page.locator("#prompt").inputValue(), "", "the words stay where they were sent");
     await page.evaluate(() => (fixture.disposition = "submitted"));
     await page.locator("#prompt").fill("");
     await overview();
@@ -13173,11 +13224,10 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
       fixture.relayDown = true;
     });
     await page.locator("#prompt").press("Enter");
-    await until(page, () =>
-      document
-        .querySelector("#delivery")
-        .textContent.includes("Delivery unknown"),
-    );
+    // This host shows no conversation, so the message stands over the box.
+    const unsent = page.locator("#unsent-row .sent-message");
+    await unsent.getByText("Can’t tell if it arrived").waitFor();
+    assert(await page.locator("#delivery").isHidden(), "said once");
     assert(await page.locator("#send").isDisabled());
     assert(await page.locator("#preview").isVisible());
     await page.evaluate(() => { fixture.relayDown = false; });
@@ -13186,11 +13236,13 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
       () =>
         document.querySelector("#connection").textContent === "Connected",
     );
-    assert.equal(
-      await page.locator("#prompt").inputValue(),
-      "uncertain delivery\n",
-    );
+    assert.equal(await page.locator("#prompt").inputValue(), "");
+    assert.equal(await unsent.getAttribute("data-status"), "unknown");
+    assert.equal(await unsent.getByText("Try again").count(), 0);
     assert.equal(await page.evaluate(() => fixture.prompts.length), 2);
+    await unsent.getByRole("button", { name: "Discard" }).click();
+    await unsent.waitFor({ state: "detached" });
+    await page.locator("#prompt").fill("kept draft");
     if (engineName === "chromium" && size === "desktop") {
       // Silent host sleep: an open socket alone is not proof of freshness.
       await page.evaluate(() => {
@@ -13227,15 +13279,11 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
       fixture.disposition = "rejected";
     });
     await page.locator("#send").click();
-    await until(page, () =>
-      document
-        .querySelector("#delivery")
-        .textContent.includes("Session is no longer promptable"),
-    );
-    assert.equal(
-      await page.locator("#prompt").inputValue(),
-      "uncertain delivery\n",
-    );
+    await unsent.getByText("Not sent", { exact: true }).waitFor();
+    await unsent.locator(".chat-prompt").click();
+    await unsent.getByText("Session is no longer promptable").waitFor();
+    await unsent.getByRole("button", { name: "Edit" }).click();
+    assert.equal(await page.locator("#prompt").inputValue(), "kept draft");
     // Main's queued follow-ups keep their session binding in the split UI.
     await select(1);
     assert.equal(await page.locator("#prompt-mode").inputValue(), "queue");
@@ -13280,10 +13328,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
     await page.locator("#take-back").click();
     await select(0);
     await page.evaluate(() => fixture.releaseTakeBack());
-    assert.equal(
-      await page.locator("#prompt").inputValue(),
-      "uncertain delivery\n",
-    );
+    assert.equal(await page.locator("#prompt").inputValue(), "kept draft");
     await select(1);
     assert.equal(
       await page.locator("#prompt").inputValue(),
@@ -24183,7 +24228,7 @@ async function helperWritesFlow(browser, engineName, size, viewport) {
       fixture.update();
     });
     await choose("h-astra");
-    await until(page, () => document.querySelector("#letter-meta")?.textContent === "We could not confirm it got your message.", undefined, 20000);
+    await until(page, () => document.querySelector("#letter-meta")?.textContent === "Can’t tell if it arrived", undefined, 20000);
     assert.equal(await page.locator("#letter-text").textContent(), "And run it on an empty table");
     assert.doesNotMatch(await page.locator("#letter-row").innerText(), /not sent/i);
     await page.locator("#letter-copy").waitFor();
@@ -24208,8 +24253,258 @@ async function helperWritesFlow(browser, engineName, size, viewport) {
   }
 }
 
+// A message that did not go stays where it was sent, and one line under it
+// says how it stands (T-2143, T-2119 slice 16): "Not sent · Try again" when
+// that is known, "Can't tell if it arrived" when it is not, "Waiting to send ·
+// Take back" while the computer is away. The same for the ticket's agent and
+// a helper, with a picture or without.
+async function notSentFlow(browser, engineName, size, viewport) {
+  const context = await browser.newContext({
+    viewport: size === "phone" ? { width: 393, height: 851 } : viewport,
+    deviceScaleFactor: size === "phone" ? 2 : 1,
+    hasTouch: size !== "desktop", colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block",
+  });
+  await context.addInitScript(fixture);
+  await context.addInitScript(() => {
+    const f = window.fixture;
+    f.features.push("helper_agents_v1", "helper_writes_v1", "delivery_outcome_v1", "write_operations_v1", "transcript", "ticket_detail",
+      "resume", "start", "keys", "notes", "mail_prompts", "ask_pictures");
+    localStorage.setItem("mesophon-away-explained", "1");
+    const now = Date.now();
+    Object.assign(f.tickets[0], {
+      title: "Export the stats table as CSV",
+      agent: { session: "session-0", provider: "claude", state: "working", since: now - 10000, promptable: true, doing: "Bash(cargo test -p mesimon-core stats)" },
+      helpers: [{ name: "reviewer", tier: "Astra", session: "h-astra", provider: "claude", state: "idle", since: now - 8000, promptable: true }],
+    });
+    const rows = [
+      { at: 10, kind: "prompt", text: "Export the stats table as CSV. Scripts scrape the table today; print the same numbers when --csv is passed, one row per link." },
+      { at: 20, kind: "reply", text: "The table is built in `stats::render`, so the flag goes on the same path. I'll add a `--csv` writer beside it and a test on a three-link fixture." },
+    ];
+    f.transcript = rows;
+    f.transcripts = { "session-0": rows, "h-astra": [{ at: 10, kind: "reply", text: "Reading the diff." }] };
+  });
+  const { page, errors } = await fixturePage(context);
+  const still = () => until(page, () => !document.querySelector("#detail [data-wait]") && !document.querySelector("#toast .toast-body"), undefined, 8000).catch(() => {});
+  const shot = async (name) => {
+    await still();
+    await page.screenshot({ path: path.join(output, `${engineName}-${size}-not-sent-${name}.png`) });
+  };
+  const prompt = page.locator("#prompt");
+  const bubble = page.locator("#chat .sent-message");
+  const line = async (node) => (await node.locator(".message-line").first().innerText()).replace(/\s+/g, " ").trim();
+  const prompts = () => page.evaluate(() => fixture.prompts.map((p) => [p.session, p.text, (p.uploads || []).length]));
+  const settle = (disposition) => page.evaluate((d) => { fixture.disposition = d; }, disposition);
+  const send = async (words) => { await prompt.fill(words); await page.locator("#send").click(); };
+  const seen = () => page.locator("#detail").innerText();
+  // One line, its button 44 px tall, right under the message, inside the page.
+  const drawn = async (node, label) => {
+    const box = await node.evaluate((n) => {
+      const r = (e) => { const b = e.getBoundingClientRect(); return { x: b.left, right: b.right, y: b.top, bottom: b.bottom, h: b.height, w: b.width }; };
+      const line = n.querySelector(".message-line");
+      return { text: r(n.querySelector(".chat-prompt, .bubble")), line: r(line), acts: [...line.querySelectorAll("button")].filter((b) => !b.hidden).map(r), wide: document.documentElement.scrollWidth - innerWidth };
+    });
+    assert(box.line.y >= box.text.bottom - 1 && box.line.y - box.text.bottom < 8, `${label}: the line is right under the message ${JSON.stringify(box)}`);
+    assert(box.line.h < 60, `${label}: one line, ${box.line.h}px`);
+    for (const a of box.acts) assert(a.h >= 44 && a.w >= 44, `${label}: a 44px press ${JSON.stringify(a)}`);
+    assert(box.wide <= 0, `${label}: no sideways scroll`);
+    await noBarOverComposer(page, label);
+    assert.doesNotMatch(await seen(), /\bMac\b/, label);
+  };
+  // Every theme the page has, read off the page: the words clear 4.5:1.
+  const themesClear = async (selectors, label) => {
+    const bad = await page.evaluate(async (selectors) => {
+      const { THEMES } = await import("/themes.js");
+      const rgb = (c) => { const x = document.createElement("canvas").getContext("2d", { willReadFrequently: true }); x.fillStyle = c; x.fillRect(0, 0, 1, 1); return [...x.getImageData(0, 0, 1, 1).data]; };
+      const lum = (c) => { const v = c.slice(0, 3).map((n) => n / 255).map((n) => (n <= 0.03928 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4)); return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]; };
+      const before = document.documentElement.dataset.theme, bad = [];
+      let count = 0;
+      for (const theme of THEMES) {
+        document.documentElement.dataset.theme = theme.id;
+        for (const selector of selectors) for (const node of document.querySelectorAll(selector)) {
+          let ground = node;
+          while (ground && rgb(getComputedStyle(ground).backgroundColor)[3] < 255) ground = ground.parentElement;
+          const [a, b] = [lum(rgb(getComputedStyle(node).color)), lum(rgb(getComputedStyle(ground || document.body).backgroundColor))];
+          const c = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+          count++;
+          if (c < 4.5) bad.push(`${theme.id} ${selector} ${c.toFixed(2)}`);
+        }
+      }
+      document.documentElement.dataset.theme = before;
+      return { bad, count, themes: THEMES.length };
+    }, selectors);
+    assert.equal(bad.themes, 15);
+    assert(bad.count >= 15 * selectors.length, `${label}: every part was measured`);
+    assert.deepEqual(bad.bad, [], `${label}: contrast`);
+  };
+  const photo = async () => {
+    const before = await prompt.inputValue();
+    await page.locator("#prompt-picture").setInputFiles({ name: "photo.png", mimeType: "image/png", buffer: noisePng(64, 48) });
+    await until(page, (text) => document.querySelector("#prompt").value !== text, before, 5000);
+  };
+  try {
+    await page.goto(origin);
+    await pairPage(page);
+    await page.locator('.ticket[data-id="ticket-0"]').locator("visible=true").first().click();
+    await page.locator("#agent-switcher").waitFor();
+    await page.locator("#chat").getByText("three-link fixture").waitFor();
+
+    // 1. Refused: it stays in the chat, and the box is free.
+    await settle("rejected");
+    await send("Also quote fields that hold a comma.");
+    await bubble.waitFor();
+    assert.equal(await line(bubble), "Not sent Try again");
+    assert.equal(await prompt.inputValue(), "");
+    assert(await page.locator("#delivery").isHidden());
+    assert.equal(await page.locator("#chat .chat-said-err").count(), 0, "said once");
+    assert(await page.locator("#returned-row").isHidden());
+    await drawn(bubble, "not sent");
+    await shot("failed");
+    // A press on the message says why, and offers the rest.
+    await bubble.locator(".chat-prompt").click();
+    await bubble.getByText("Session is no longer promptable").waitFor();
+    assert.deepEqual(await bubble.locator(".message-more button").allInnerTexts(), ["Edit", "Discard"]);
+    await themesClear(["#chat .message-state", "#chat .message-act", "#chat .message-more > p:first-child", "#chat .sent-message .chat-prompt"], "not sent");
+    await shot("why");
+    await bubble.locator(".chat-prompt").click();
+    // Refused again it is one message still; then it goes, and the line goes.
+    await prompt.fill("A draft of its own");
+    await bubble.getByRole("button", { name: "Try again" }).click();
+    await until(page, () => fixture.prompts.length === 2);
+    await bubble.getByText("Not sent", { exact: true }).waitFor();
+    assert.equal(await bubble.count(), 1);
+    await settle("submitted");
+    await bubble.getByRole("button", { name: "Try again" }).click();
+    await bubble.waitFor({ state: "detached" });
+    const words = "Also quote fields that hold a comma.";
+    assert.deepEqual(await prompts(), [["session-0", words, 0], ["session-0", words, 0], ["session-0", words, 0]]);
+    assert.equal(await prompt.inputValue(), "A draft of its own", "the box has no part in it");
+    await page.locator("#chat .chat-ghost").filter({ hasText: words }).waitFor();
+    await prompt.fill("");
+
+    // 2. With a picture: Edit gives both back, Try again sends both.
+    await settle("rejected");
+    await prompt.fill("Like this");
+    await photo();
+    await page.locator("#send").click();
+    await bubble.waitFor();
+    assert.equal(await page.locator(".composer-pics").count(), 0);
+    await bubble.locator(".chat-prompt").click();
+    await bubble.getByRole("button", { name: "Edit" }).click();
+    assert.equal(await bubble.count(), 0);
+    assert.match(await prompt.inputValue(), /^Like this \[Image #1\]/);
+    assert.equal(await page.locator(".composer-pics canvas").count(), 1);
+    assert(await page.locator(".composer-pics canvas").evaluate((n) => n.width > 0), "the picture is whole");
+    await page.locator("#send").click();
+    await bubble.waitFor();
+    await settle("submitted");
+    await bubble.getByRole("button", { name: "Try again" }).click();
+    await bubble.waitFor({ state: "detached" });
+    const pictured = (await prompts()).at(-1);
+    assert.match(pictured[1], /^Like this \[Image #1\]\(mesimon-attachment:/);
+    assert.equal(pictured[2], 1);
+
+    // 3. Nobody can tell: another line, and no second send.
+    await settle("unknown");
+    await send("Run it on an empty table too");
+    await bubble.waitFor();
+    assert.equal(await bubble.getAttribute("data-status"), "unknown");
+    assert.equal(await line(bubble), "Can’t tell if it arrived Copy Discard");
+    assert.doesNotMatch(await seen(), /not sent|try again/i);
+    assert.equal(await prompt.inputValue(), "");
+    await drawn(bubble, "uncertain");
+    await themesClear(["#chat .message-state", "#chat .message-act"], "uncertain");
+    await shot("uncertain");
+    const count = (await prompts()).length;
+    await bubble.locator(".chat-prompt").click();
+    await page.waitForTimeout(700);
+    assert.equal((await prompts()).length, count, "a press on it sends nothing");
+    // It arrived after all: its row is the message now.
+    await page.evaluate(() => {
+      for (const rows of [fixture.transcript, fixture.transcripts["session-0"]])
+        if (!rows.some((r) => r.at === 900)) rows.push({ at: 900, kind: "prompt", text: "Run it on an empty table too" });
+      fixture.update();
+    });
+    await bubble.waitFor({ state: "detached" });
+    assert.equal(await page.locator("#chat .chat-prompt").filter({ hasText: "Run it on an empty table too" }).count(), 1);
+    await send("And one more");
+    await bubble.waitFor();
+    await bubble.getByRole("button", { name: "Discard" }).click();
+    await bubble.waitFor({ state: "detached" });
+
+    // 4. The same on a helper's seat, and the main agent has no part in it.
+    await page.locator('#agent-switcher .agent-pill[data-session="h-astra"]').click();
+    await until(page, () => document.querySelector(".composer-area")?.dataset.session === "h-astra");
+    await settle("rejected");
+    await prompt.fill("Check the header");
+    await photo();
+    await page.locator("#send").click();
+    await bubble.waitFor();
+    assert.equal(await line(bubble), "Not sent Try again");
+    await drawn(bubble, "helper not sent");
+    await shot("helper");
+    await page.locator('#agent-switcher .agent-pill[data-session="session-0"]').click();
+    await until(page, () => document.querySelector(".composer-area")?.dataset.session === "session-0");
+    assert.equal(await bubble.count(), 0);
+    await page.locator('#agent-switcher .agent-pill[data-session="h-astra"]').click();
+    await bubble.waitFor();
+    await settle("submitted");
+    await bubble.getByRole("button", { name: "Try again" }).click();
+    await bubble.waitFor({ state: "detached" });
+    const helped = (await prompts()).at(-1);
+    assert.deepEqual([helped[0], helped[2]], ["h-astra", 1]);
+    await settle("unknown");
+    await send("Is it done?");
+    await bubble.waitFor();
+    assert.equal(await line(bubble), "Can’t tell if it arrived Copy Discard");
+    await drawn(bubble, "helper uncertain");
+    await bubble.getByRole("button", { name: "Discard" }).click();
+    await bubble.waitFor({ state: "detached" });
+
+    // 5. Cut off mid-send, then the computer away: the one says nobody can
+    // tell yet, the next waits, and the kept failure's Try again stays, off.
+    await page.locator('#agent-switcher .agent-pill[data-session="session-0"]').click();
+    await until(page, () => document.querySelector(".composer-area")?.dataset.session === "session-0");
+    await settle("rejected");
+    await send("First");
+    await bubble.waitFor();
+    await page.evaluate(() => { fixture.disposition = "disconnect"; fixture.refuse = true; });
+    await send("Second");
+    const second = bubble.filter({ hasText: "Second" });
+    await second.waitFor();
+    assert.equal(await line(second), "Can’t tell if it arrived Copy Discard");
+    await until(page, () => ["asleep", "away"].includes(document.querySelector("#shell").dataset.link));
+    assert(await bubble.filter({ hasText: "First" }).getByRole("button", { name: "Try again" }).isDisabled());
+    await page.waitForTimeout(510);
+    await send("Third");
+    const letter = page.locator("#letter-row");
+    await letter.waitFor();
+    if (size === "phone") assert.equal(await line(letter), "Waiting to send Take back");
+    assert.equal(await letter.locator(".message-line").count(), 1);
+    await drawn(letter, "waiting");
+    await themesClear(["#letter-row .message-state", "#letter-back"], "waiting");
+    await shot("waiting");
+    await letter.getByRole("button", { name: "Take back" }).click();
+    await until(page, () => document.querySelector("#prompt").value === "Third");
+    // Back: the host never saw the second, or does not know. Asked, not sent.
+    const before = (await prompts()).length;
+    await page.evaluate(() => { fixture.disposition = "submitted"; fixture.refuse = false; });
+    await until(page, () => document.querySelector("#shell").dataset.link === "live", undefined, 20000);
+    await until(page, () => fixture.requests.some((r) => r.op === "status" && r.operation), undefined, 20000);
+    assert.equal(await line(second), "Can’t tell if it arrived Copy Discard");
+    assert.equal((await prompts()).length, before, "nothing is sent again by itself");
+    assert.deepEqual(errors, []);
+    console.log(`${engineName} ${size}: a message that did not go, or may not have, keeps its bubble and one line`);
+  } catch (error) {
+    await shot("failure").catch(() => {});
+    throw error;
+  } finally {
+    await page.evaluate(() => localStorage.clear()).catch(() => {});
+    await context.close();
+  }
+}
+
 const flows = {
-  helpers: helpersFlow, "helper-writes": helperWritesFlow,
+  "not-sent": notSentFlow, helpers: helpersFlow, "helper-writes": helperWritesFlow,
   "chat-edge": chatEdgeFlow,
   decision: decisionFlow,
   push: pushFlow,

@@ -4,7 +4,8 @@
 // changes, and only what was written since the last ask is asked again.
 import { Fragment, html, useLayoutEffect, useRef, useState } from "./html.js";
 import { Icon, Tick } from "./icons.js";
-import { awaitingRows, ghostsOf, receiptTick } from "./sessions.js";
+import { awaitingRows, dropPictures, ghostsOf, isLost, receiptTick } from "./sessions.js";
+import { unconfirmed } from "./letters.js";
 import { Linked, Markdown, tapCopy, copyText } from "./markdown.js";
 import { onPhone, chatGeometry, chatScrollStep } from "./viewport.js";
 import { startLine } from "./lists.js";
@@ -388,15 +389,22 @@ export function groupRows(rows) {
 // the start of the conversation is.
 // `rows` stand in for the conversation's own (its rows with the hands
 // placed).
-export function withLines(chat, lines, rows = chat?.rows || []) {
-  if (!chat || !lines?.length) return rows;
-  const due = lines
+// A message that did not go (T-2143) stands among them, after what the page
+// held when that was known. Unlike a line it holds the person's words, so it
+// never waits for an earlier page, and in another conversation it is last.
+export function withLines(chat, lines, rows = chat?.rows || [], failed = []) {
+  const stood = failed.map((message) => ({ kind: "failed", message,
+    after: chat && message.stood?.conversation === chat.conversation ? message.stood.after ?? Infinity : Infinity }));
+  if (!chat) return stood.length ? [...rows, ...stood] : rows;
+  if (!lines?.length && !stood.length) return rows;
+  const due = [...(lines || [])
     .map((line) => ({ kind: "said", line, after: line.conversation === chat.conversation ? line.after ?? Infinity : -1 }))
-    .sort((a, b) => a.after - b.after || a.line.id - b.line.id);
+    .sort((a, b) => a.after - b.after || a.line.id - b.line.id), ...stood].sort((a, b) => (a.after === b.after ? 0 : a.after - b.after));
   const out = [];
   let k = 0;
   const flush = (upTo) => {
-    for (; k < due.length && due[k].after <= upTo; k++) if (out.length || chat.floor == null) out.push(due[k]);
+    for (; k < due.length && due[k].after <= upTo; k++)
+      if (due[k].message || out.length || chat.floor == null) out.push(due[k]);
   };
   for (const row of rows) {
     flush(row.at);
@@ -406,6 +414,8 @@ export function withLines(chat, lines, rows = chat?.rows || []) {
   return out;
 }
 
+// This page's own rows among the conversation's: they carry no time.
+const isNews = (row) => row.kind === "said" || row.kind === "failed";
 const words = (s) => (s || "").split(/\s+/).filter(Boolean).join(" ");
 
 // The raised hands among the rows (T-1304), as the ticket page draws them
@@ -715,11 +725,11 @@ export function withActs(chat, rows) {
   // Each row's time: its own, else the one before it's. A news line keeps
   // its place among the rows and dates nothing.
   let last = -Infinity;
-  const times = rows.map((r) => (r.kind === "said" ? last : (last = r.ms ?? last)));
+  const times = rows.map((r) => (isNews(r) ? last : (last = r.ms ?? last)));
   // Where the held page starts is its first message's time: a hand placed
   // by the board (an old one heading the page, T-1869) is not where the
   // conversation held starts.
-  const first = rows.find((r) => !r.board && r.kind !== "said" && r.ms != null)?.ms;
+  const first = rows.find((r) => !r.board && !isNews(r) && r.ms != null)?.ms;
   const marks = new Map();
   const at = [];
   acts.forEach((act, n) => {
@@ -729,7 +739,7 @@ export function withActs(chat, rows) {
       if (j >= 0) return marks.set(j, act);
     }
     if (chat.floor != null && !(first <= act.ms)) return;
-    const after = (i) => rows[i].kind !== "said" && times[i] > act.ms;
+    const after = (i) => !isNews(rows[i]) && times[i] > act.ms;
     const prompt = (i) => rows[i].kind === "prompt" && times[i] + ACT_SLACK_MS >= act.ms;
     let i = act.prompt ? rows.findIndex((_, i) => prompt(i)) : -1;
     if (i < 0) i = rows.findIndex((_, i) => after(i));
@@ -765,22 +775,32 @@ function matchesSend(receipt, row, conversation) {
 export function land(entry) {
   // A queued send's row can beat its submission receipt.
   const waiting = awaitingRows(entry);
-  if (!waiting.length) return;
+  // One nobody could account for arrived after all if its row is here
+  // (T-2143). Asked last: a second send of the same words claims its own.
+  const unsure = (entry.failed || []).filter(r => r.status === "unknown" && r.conversation != null && r.from != null);
+  if (!waiting.length && !unsure.length) return;
+  const asked = [...waiting, ...unsure];
   for (const page of [entry.chat, entry.chatPendingTail]) {
     if (!page) continue;
     for (const row of withActs(page, page.rows)) {
       if (row.crown || (row.kind !== "prompt" && row.kind !== "notice")) continue;
       const key = `${page.conversation}:${row.at}`;
-      const matches = waiting.filter(r => !r.landed && !r.claimed?.has(key) && matchesSend(r, row, page.conversation));
+      const matches = asked.filter(r => !r.landed && !r.claimed?.has(key) && matchesSend(r, row, page.conversation));
       if (!matches.length) continue;
       const [first, ...duplicates] = matches;
       first.landed = true;
+      for (const m of entry.failed || [])
+        if (m.behind?.includes(first) && m.stood?.conversation === page.conversation) m.stood.after = Math.max(m.stood.after ?? 0, row.at + 1);
       delete first.claimed;
       // Only competing receipts need to remember an already claimed row.
       for (const other of duplicates) (other.claimed ??= new Set()).add(key);
     }
   }
   entry.ghosts = waiting.filter(r => r !== entry.receipt && !r.landed);
+  if (unsure.some(r => r.landed)) {
+    for (const r of unsure) if (r.landed) dropPictures(r);
+    entry.failed = entry.failed.filter(r => !r.landed || r.status !== "unknown");
+  }
 }
 
 // How far a delivered answer's prompt may sit from its dispatch and still
@@ -859,6 +879,47 @@ function Said({ store, line, rk }) {
   return html`<p class=${`chat-row chat-said${now.err ? " chat-said-err" : ""}`} dir="auto" data-row-key=${rk}><span>${now.text}</span>${now.tick &&
     html`<${Tick} state=${now.tick} />`}<${Stamp} ms=${now.at} />${offered &&
     html`<button type="button" class="chat-said-act" data-acts-on=${JSON.stringify(["line", line.id])} data-press="action" onClick=${() => store.lineAction(line)}>${line.action.label}</button>`}</p>`;
+}
+
+// A message of the person's that is not in the conversation, and the one
+// line under it that says how it stands (T-2143). Not sent: Try again sends
+// it as it is, pictures and all, and a press on the message says why and
+// offers Edit and Discard. Nobody can tell: it says that, and offers no
+// second send, only its words to copy. On its way: the tick alone.
+export function SentMessage({ store, entry, message, rk }) {
+  const [open, setOpen] = useState(false);
+  const text = html`<p dir="auto">${message.text}</p>`;
+  const lost = isLost(message);
+  if (!message.failed && !lost)
+    return html`<div class="chat-row chat-prompt chat-ghost" data-row-key=${rk} aria-label="Sent, not yet in the conversation">
+      ${text}<${Tick} state=${receiptTick(message.status) || "clock"} /></div>`;
+  const unsure = lost || message.status === "unknown";
+  const next = unsure ? "" : store.nextFor(entry, message);
+  const act = (name, label, run, off = false) => html`<button type="button" class="message-act" data-press=${name} disabled=${off} onClick=${run}>${label}</button>`;
+  const copy = async () => {
+    store.say((await copyText(message.text)) ? "Copied" : "Could not copy");
+    store.emit();
+  };
+  const edits = !unsure && next !== "copy" && store.canEditMessage(entry, message);
+  const more = open && !unsure && !message.sending;
+  return html`<div class="chat-row sent-message" data-row-key=${rk} data-status=${unsure ? "unknown" : "rejected"}
+      data-acts-on=${JSON.stringify(["message", message.incarnation, message.id, message.status, lost])} role="group" aria-label=${unsure ? unconfirmed : "Not sent"}>
+    ${unsure || message.sending
+      ? html`<div class="chat-prompt">${text}</div>`
+      : html`<button type="button" class="chat-prompt" data-press="message" aria-expanded=${String(open)} onClick=${() => setOpen(!open)}>${text}</button>`}
+    <p class="message-line"><span class="message-state" role="status">${message.sending ? "Sending…" : unsure ? unconfirmed : "Not sent"}</span>${message.sending
+      ? null
+      : unsure
+        ? html`${act("copy", "Copy", copy)}${act("discard", "Discard", () => store.discardMessage(message))}`
+        : next === "copy"
+          ? act("copy", "Copy", copy)
+          : next === "edit"
+            ? edits && act("edit", "Edit", () => store.editMessage(entry, message))
+            : act("retry", "Try again", () => store.resendMessage(entry, message), next !== "retry")}</p>
+    ${more && html`<div class="message-more">${message.why && html`<p dir="auto">${message.why}</p>`}<p class="message-line">
+      ${edits && next !== "edit" && act("edit", "Edit", () => store.editMessage(entry, message))}
+      ${act("discard", "Discard", () => store.discardMessage(message))}</p></div>`}
+  </div>`;
 }
 
 // A raised hand (T-1304), as the ticket page draws it (T-1155): who raised
@@ -2015,6 +2076,11 @@ export function Chat({ store, entry, agent, tail, agentRow }) {
   const chat = entry?.chat;
   const live = liveWords(agent?.live, chat?.rows);
   const ghosts = ghostsOf(entry);
+  // One that failed behind a message still on its way stays under it.
+  const failed = entry?.failed || [];
+  const under = failed.filter(m => m.behind?.some(r => ghosts.includes(r)));
+  const going = [...ghosts];
+  for (const m of [...under].reverse()) going.splice(going.findLastIndex(r => m.behind.includes(r)) + 1, 0, m);
   const key = `${entry?.key}|${chat?.conversation}`;
   const viewport = useRef();
   const pending = viewport.current?.sample();
@@ -2081,7 +2147,7 @@ export function Chat({ store, entry, agent, tail, agentRow }) {
   // Away, the hand the board last said is not known to be up.
   const drawn = projected ? hands : store.steady ? withVisit(hands, entry?.handVisit) : null;
   // The hands seen up on this visit (T-1866, the store's `handSeen`).
-  const told = withAnswers(chat, withActs(chat, withLines(chat, store.linesOf(store.board?.current), withHand(held, projected ? drawn : store.steady ? (drawn?.length ? drawn : hand) : null, entry?.handSeen, own))));
+  const told = withAnswers(chat, withActs(chat, withLines(chat, store.linesOf(store.board?.current), withHand(held, projected ? drawn : store.steady ? (drawn?.length ? drawn : hand) : null, entry?.handSeen, own), failed.filter(m => !under.includes(m)))));
   // Away (T-698), the conversation is what this page last held or the
   // shelf's newest page: earlier pages wait for the terminal.
   const away = !store.steady;
@@ -2146,6 +2212,10 @@ export function Chat({ store, entry, agent, tail, agentRow }) {
         const k = `said:${item.row.line.id}`;
         return html`<${Said} key=${k} rk=${k} store=${store} line=${item.row.line} />`;
       }
+      if (item.row?.kind === "failed") {
+        const k = `message:${item.row.message.incarnation}:${item.row.message.id}`;
+        return html`<${SentMessage} key=${k} rk=${k} store=${store} entry=${entry} message=${item.row.message} />`;
+      }
       if (item.row?.kind === "act") {
         const k = `act:${item.row.act.ms}.${item.row.n}`;
         return html`<${Act} key=${k} rk=${k} act=${item.row.act} />`;
@@ -2167,8 +2237,10 @@ export function Chat({ store, entry, agent, tail, agentRow }) {
           return html`<${Row} key=${k} rk=${k} row=${row} inRun=${true} running=${k === runningKey} />`;
         })}</${Fragment}>`;
     })}
-    ${ghosts.map((ghost) => html`<div key=${`ghost:${ghost.incarnation}:${ghost.id}`} class="chat-row chat-prompt chat-ghost" data-row-key=${`ghost:${ghost.incarnation}:${ghost.id}`} aria-label="Sent, not yet in the conversation">
-      <p dir="auto">${ghost.text}</p><${Tick} state=${receiptTick(ghost.status) || "clock"} /></div>`)}
+    ${going.map((ghost) => {
+      const k = `${ghost.failed ? "message" : "ghost"}:${ghost.incarnation}:${ghost.id}`;
+      return html`<${SentMessage} key=${k} rk=${k} store=${store} entry=${entry} message=${ghost} />`;
+    })}
     ${live && !away && html`<div class="chat-row chat-reply chat-live" aria-label="Writing now"><${Markdown} text=${live} /></div>`}
     ${tail}
     ${(!agentRow || composerHidden) && agent && html`<${Doing} doing=${doing} said=${now?.words} scope=${key} given=${active && runningKey != null} held=${!active} />`}

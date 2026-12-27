@@ -72929,3 +72929,35 @@ icon hides only when the line does say "Waiting for you".
 **Tests that moved.** The bar's selectors and "3/3" became the line's and "3 of 3"; a phone reads the
 others' count on Back. `delayedReceiptSendWalk` uses a window 19 px shorter: the conversation gained
 the strip's room, so a sibling card shrinking at its end carried Send out from under a still pointer.
+
+## Remote Control: one line under a message that did not go (T-2143, T-2119 slice 16, 2026-12-27)
+
+Slice 16 of the `redesign-v2b` work, as `T-2119`'s comparison page draws it. A failed send used to
+put its words back in the message box, with a line under the box saying why.
+
+- **The message stays in the chat** (`entry.failed`, `sessions.js`) with its pictures, and one line
+  under it says how it stands (`SentMessage`, `transcript.js`): **Not sent · Try again**. Try again
+  sends it from the bubble with the delivery and tier it had; the box and its draft take no part.
+  Direct sends, letters the relay or the host refused, wakes, and a Send held through a reconnect
+  all end there, for the ticket's agent and a helper alike.
+- **The third wording is "Can’t tell if it arrived"** (`unconfirmed`, `letters.js`), in the calm ink,
+  with **Copy** and **Discard**. It has no Try again and no Edit, and the store refuses both, so the
+  only second send is one the person pastes. A send cut off by a drop says it at once, until the
+  host answers. When its row lands in the conversation the bubble goes. **Sent** says the same words.
+- **Waiting and queued words** have the same one line under their bubble: `Waiting to send` ·
+  **Take back**.
+- **A replaced agent's page keeps its predecessor's failed messages**, with **Edit**, through the
+  existing review; a helper inherits nothing. Where no conversation is drawn (the Terminal tab, an
+  older host), the bubble stands over the mascot's row, never between it and the box.
+
+**Added to the picture.** (1) A press on a failed message shows why, **Edit** and **Discard**: the
+picture draws one action, and the words must be editable and leave. (2) **Edit** takes Try again's
+place when the seat sleeps, ended or changed, since the press would wake or reach another agent, and
+**Copy** when a helper takes no words. (3) Try again is drawn off while the computer is away.
+
+**Refuted.** (1) *Send a cut-off message again by its operation id*: safe on a host that keeps
+operations, but it was offered by the words matching the box, on any host, and through the mailbox
+too. Nothing repeats it now; the same words typed live before the host answers still carry the
+first operation, so such a host runs them once. (2) *Give the words back to the box as well*: two
+copies, one press from sending twice. (3) *A failed message keeps the byte it failed at*: one sent
+just before it lands later and would stand under it, so it moves below that row (`behind`).

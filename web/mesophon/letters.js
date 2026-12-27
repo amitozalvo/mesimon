@@ -2,7 +2,9 @@
 // which of the pairing's two records owns a letter.
 export const waitingLetter = item => ["local", "relay"].includes(item?.status);
 export const trackingLetter = item => ["queued", "awaiting_delivery", "starting", "submitted"].includes(item?.status);
-export const unconfirmed = "We could not confirm it got your message.";
+// Said when nobody can tell (T-2143): never "Not sent", which asks for a
+// second send of words the agent may already have.
+export const unconfirmed = "Can’t tell if it arrived";
 
 export class PromptMail {
   constructor() {
