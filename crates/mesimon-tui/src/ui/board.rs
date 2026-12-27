@@ -299,6 +299,7 @@ fn column_groups(app: &App, ci: usize, name: &str, width: u16, row: bool) -> (Ve
         names_key: true,
         row,
         elsewhere: &app.proposals.elsewhere,
+        no_worktree: app.git.no_worktree,
     };
 
     // Marquee clock: reset when the cursor lands on a different ticket.
@@ -722,7 +723,7 @@ fn column_groups(app: &App, ci: usize, name: &str, width: u16, row: bool) -> (Ve
             .map(|b| b.show);
             let mut selectors = card::render_workspace_selector(
                 &ctx,
-                app.compose_workspace(*workspace),
+                app.compose_runs(*workspace),
                 *plan,
                 tier_word.as_deref(),
                 tier_key,
@@ -883,6 +884,7 @@ fn flatten(app: &App, ci: usize, name: &str, width: u16) -> Flat {
         names_key: true,
         row: false,
         elsewhere: &app.proposals.elsewhere,
+        no_worktree: app.git.no_worktree,
     };
     let (groups, count) = column_groups(app, ci, name, width, false);
 
@@ -1269,6 +1271,7 @@ pub(super) fn draw_table(f: &mut Frame, area: Rect, app: &App) {
         names_key: true,
         row: true,
         elsewhere: &app.proposals.elsewhere,
+        no_worktree: app.git.no_worktree,
     };
     let crown_glyph = crate::glyphs::crown(theme.glyph_tier());
     let mut lines: Vec<Line<'static>> = Vec::new();
@@ -1602,9 +1605,10 @@ const LINK_FLASH_FRAMES: usize = 4;
 /// dialogs.
 pub(super) fn recede(f: &mut Frame, app: &App, area: Rect) {
     // The composer's dialog recedes the board too (T-1144), with no card
-    // of its own to keep: a new ticket's, or a column's prompt.
-    let composing = matches!(app.mode, Mode::Editor(_));
-    if app.dialog_card().is_none() && !composing {
+    // of its own to keep: a new ticket's, or a column's prompt. So does the
+    // notice before the first ticket (T-2134).
+    let whole = matches!(app.mode, Mode::Editor(_) | Mode::SharedFolder { .. });
+    if app.dialog_card().is_none() && !whole {
         return;
     }
     let keep = app.dialog_anchor();

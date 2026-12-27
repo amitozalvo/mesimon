@@ -116,7 +116,7 @@ fn setup_writes_the_board_once_and_keeps_a_ticket_s_columns() {
 /// A folder with no repository cannot cut a worktree: Setup's worktree
 /// answer lands as the shared checkout there.
 #[test]
-fn a_folder_with_no_repository_works_in_the_shared_checkout() {
+fn a_folder_with_no_repository_keeps_worktrees_on() {
     let fixture = common::TestFixture::new("setup-norepo");
     let repo = fixture.dir.join("repo");
     std::fs::create_dir_all(&repo).unwrap();
@@ -135,15 +135,16 @@ fn a_folder_with_no_repository_works_in_the_shared_checkout() {
     let r = c.request(setup(Template::Kanban, "PR", WorkspaceStrategy::Worktree));
     assert!(matches!(r, Response::Ok), "{r:?}");
     let board = board_of(c.request(Command::Snapshot));
-    assert_eq!(board.workspace, Some(WorkspaceStrategy::SharedCheckout));
+    assert_eq!(board.workspace, Some(WorkspaceStrategy::Worktree));
     assert!(!board.setup_pending);
 }
 
-/// Another board's settings and columns ask for worktrees; a folder that
-/// can cut none takes the rest and shares its checkout (T-2134), the column
-/// that asked for a worktree itself included, so its first ticket starts.
+/// Another board's settings and columns ask for worktrees, and a folder that
+/// can cut none yet takes them whole (T-2134): the start falls back, so the
+/// first commit needs no setting changed. Pull requests come along only
+/// where there is a repository.
 #[test]
-fn like_another_board_shares_a_folder_that_can_cut_no_worktree() {
+fn like_another_board_keeps_its_worktrees_where_none_can_be_cut_yet() {
     for repository in [false, true] {
         let fixture = common::TestFixture::new("setup-like-bare");
         let repo = fixture.dir.join("repo");
@@ -189,9 +190,10 @@ fn like_another_board_shares_a_folder_that_can_cut_no_worktree() {
         assert!(matches!(r, Response::Ok), "{r:?}");
         let board = board_of(c.request(Command::Snapshot));
         assert_eq!(names(&board), ["DOING"]);
-        assert_eq!(board.workspace, Some(WorkspaceStrategy::SharedCheckout));
-        let shared = Some(WorkspaceStrategy::SharedCheckout);
-        assert_eq!(board.default_workspace_for("DOING"), shared, "repository: {repository}");
+        let worktree = Some(WorkspaceStrategy::Worktree);
+        assert_eq!(board.workspace, worktree);
+        let doing = &board.columns[0].settings;
+        assert_eq!(doing.workspace, worktree, "repository: {repository}");
         let merges = if repository { MergeInto::PullRequests } else { MergeInto::Main };
         assert_eq!(board.merge_into, merges, "repository: {repository}");
     }

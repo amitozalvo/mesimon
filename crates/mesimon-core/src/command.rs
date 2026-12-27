@@ -5554,6 +5554,12 @@ pub struct RepoGit {
     /// nothing at all — no sample yet, or not a repository.
     #[serde(default)]
     pub sampled: bool,
+    /// No ticket's worktree can be cut here yet (T-2134): the folder is no
+    /// repository and holds none, or its repository has no commit. A ticket
+    /// set to a worktree starts on the shared checkout meanwhile. False
+    /// before the first sample.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_worktree: bool,
     /// The branch name, or the short oid while HEAD is detached.
     #[serde(default)]
     pub branch: String,

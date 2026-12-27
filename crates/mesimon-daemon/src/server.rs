@@ -13164,7 +13164,12 @@ impl Daemon {
                 };
                 let checkout = self.paths.repo_root.to_string_lossy().into_owned();
                 let has_worktree = self.worktrees.contains_key(&target);
-                if wanted == WorkspaceStrategy::SharedCheckout && self.checkout_reaping(target) {
+                // Where the agent runs, told in the answer: the checkout for
+                // a worktree that cannot be cut yet (T-2134).
+                let falls_back =
+                    wanted == WorkspaceStrategy::Worktree && self.worktree_out_of_reach(target);
+                let runs = if falls_back { WorkspaceStrategy::SharedCheckout } else { wanted };
+                if runs == WorkspaceStrategy::SharedCheckout && self.checkout_reaping(target) {
                     return Response::Err {
                         message: format!(
                             "{key}'s previous pane is still stopping; wait for cleanup"
@@ -13176,6 +13181,7 @@ impl Daemon {
                     ticket,
                     target,
                     wanted,
+                    falls_back,
                     has_worktree,
                     &checkout,
                     &self.crown_checkout_reservations(),
@@ -13307,7 +13313,7 @@ impl Daemon {
                     budget_about,
                     tier: self.tier_book().launch(target, kind).name,
                     woken,
-                    workspace: crown::workspace_word(wanted).to_string(),
+                    workspace: crown::workspace_word(runs).to_string(),
                     prompt: Some(prompt),
                     seen,
                 }
@@ -13641,6 +13647,7 @@ impl Daemon {
                 self.board
                     .ticket(*t)
                     .is_some_and(|t| t.workspace_strategy() == WorkspaceStrategy::SharedCheckout)
+                    || self.start_falls_back(*t)
             },
         ));
         reserved
@@ -22558,13 +22565,87 @@ impl Daemon {
     }
 
     /// Is the ticket's checkout the shared one — `SharedCheckout` by
-    /// strategy and no worktree bound to it? Only this kind of empty seat
-    /// can queue a start before its checkout is resolved.
+    /// strategy and no worktree bound to it, or a worktree that cannot be
+    /// cut yet (T-2134)? Only this kind of empty seat can queue a start
+    /// before its checkout is resolved.
     fn shared_checkout(&self, ticket: ulid::Ulid) -> bool {
         self.board.ticket(ticket).is_some_and(|t| {
             t.workspace_strategy() == WorkspaceStrategy::SharedCheckout
                 && !self.worktrees.contains_key(&ticket)
+        }) || self.start_falls_back(ticket)
+    }
+
+    /// No ticket's worktree can be cut in this folder now (T-2134): no
+    /// repository here or under it, or one with no commit. Read afresh, so
+    /// the first commit counts from the next start on.
+    fn no_worktree_here(&self) -> bool {
+        worktree::folder(&self.paths.repo_root) != worktree::Folder::Worktrees
+    }
+
+    /// The ticket has no worktree and never had one: no binding, or one a
+    /// failed first cut left with nothing in it.
+    fn never_cut(&self, ticket: ulid::Ulid) -> bool {
+        self.worktrees.get(&ticket).is_none_or(|b| {
+            matches!(b.status, BindingStatus::Error { .. })
+                && b.branch.is_empty()
+                && b.path.as_os_str().is_empty()
         })
+    }
+
+    /// A start on this ticket now runs on the shared checkout although the
+    /// ticket is set to a worktree (T-2134). The setting stays, so the same
+    /// ticket started after the first commit gets its worktree; one whose
+    /// agent did start is stamped (`stamp_fallback`) and stays where it is.
+    pub(super) fn start_falls_back(&self, ticket: ulid::Ulid) -> bool {
+        self.board
+            .ticket(ticket)
+            .is_some_and(|t| t.workspace_strategy() == WorkspaceStrategy::Worktree)
+            && self.worktree_out_of_reach(ticket)
+    }
+
+    /// The ticket has no worktree, none a start would wait for
+    /// (`resolve_spawn_cwd`), and this folder can cut it none. The folder is
+    /// read last: it may fork git.
+    fn worktree_out_of_reach(&self, ticket: ulid::Ulid) -> bool {
+        self.never_cut(ticket)
+            && !self.tree_busy(&ticket)
+            && !self.merging(ticket)
+            && !self.unlocking.contains(&ticket)
+            && !self.worktrees_barred
+            && self.no_worktree_here()
+    }
+
+    /// An agent of `ticket` has just started, on the shared checkout: a
+    /// ticket set to a worktree is a shared checkout ticket from here
+    /// (T-2134), so every later reader (the checkout's queue, a wake, the
+    /// merge, the crown) finds what is so, and a repository made afterwards
+    /// moves nobody. A binding a failed cut left goes with it.
+    fn stamp_fallback(&mut self, ticket: ulid::Ulid, session: uuid::Uuid) {
+        let on_root = self
+            .board
+            .session(session)
+            .is_some_and(|s| std::path::Path::new(&s.cwd) == self.paths.repo_root);
+        let asked = self
+            .board
+            .ticket(ticket)
+            .is_some_and(|t| t.workspace_strategy() == WorkspaceStrategy::Worktree);
+        if !on_root || !asked || !self.never_cut(ticket) {
+            return;
+        }
+        if self.worktrees.remove(&ticket).is_some() {
+            self.persist_worktrees();
+            self.forget_ticket_flags(ticket);
+        }
+        // The agent runs either way, so a save that fails is said and the
+        // board goes on with what is so.
+        if let Err(message) = self.save_ticket_change(ticket, Ticket::fall_back) {
+            eprintln!("mesimon: the shared checkout start was not saved: {message}");
+            if let Some(t) = self.board.ticket_mut(ticket) {
+                t.fall_back();
+            }
+        }
+        self.feed.board("daemon", "worktree_fell_back", Some(ticket));
+        self.broadcast();
     }
 
     /// The queued asks in BOARD order — column order, then row order, the
@@ -24873,26 +24954,14 @@ impl Daemon {
     }
 
     /// `Command::SetBoardWorkspace` (T-816): the workspace a ticket is
-    /// stamped with at mint when nothing closer chose. A worktree needs a
-    /// commit to cut it from, so a folder with none is refused in words.
+    /// stamped with at mint when nothing closer chose. A worktree is taken
+    /// in a folder that can cut none yet: its starts fall back (T-2134).
     fn set_board_workspace(&mut self, workspace: WorkspaceStrategy) -> Response {
         if self.columns_barred {
             return Response::Err { message: self.barred_message("columns") };
         }
         if workspace == WorkspaceStrategy::AdoptExisting {
             return Response::Err { message: "a board cannot adopt one worktree for all".into() };
-        }
-        if workspace == WorkspaceStrategy::Worktree {
-            let refusal = match worktree::folder(&self.paths.repo_root) {
-                worktree::Folder::Worktrees => None,
-                worktree::Folder::NoRepo => Some("no git repository here to cut a worktree from"),
-                worktree::Folder::NoCommits => {
-                    Some("no commits here yet — make a first commit, then choose worktrees")
-                }
-            };
-            if let Some(message) = refusal {
-                return Response::Err { message: message.into() };
-            }
         }
         let shared = workspace == WorkspaceStrategy::SharedCheckout;
         let now = if shared { None } else { Some(workspace) };
@@ -24904,14 +24973,19 @@ impl Daemon {
     }
 
     /// `Command::AckSharedFolder` (T-2134): the notice was read, so no later
-    /// ticket on this board shows it.
+    /// ticket on this board shows it. Written, and only then so: an answer
+    /// the file cannot keep is refused, and the notice comes again.
     fn ack_shared_folder(&mut self) -> Response {
         if self.columns_barred {
             return Response::Err { message: self.barred_message("columns") };
         }
         if !self.board.shared_folder_seen {
             self.board.shared_folder_seen = true;
-            self.persist_and_notify();
+            if let Err(e) = self.write_columns() {
+                self.board.shared_folder_seen = false;
+                return Response::Err { message: format!("the board could not be saved: {e:#}") };
+            }
+            self.broadcast();
         }
         Response::Ok
     }
@@ -25702,6 +25776,11 @@ impl Daemon {
         if let SpawnSource::Assistant(op) = source {
             self.assistant_spawned(ticket, op, &answer);
         }
+        // A terminal moves nothing: the agent started after a first commit
+        // made in it still gets the worktree.
+        if let (Response::Spawned { id, .. }, true) = (&answer, kind.is_agent()) {
+            self.stamp_fallback(ticket, *id);
+        }
         answer
     }
 
@@ -25848,14 +25927,16 @@ impl Daemon {
         }
         // M4: resolve the ticket's workspace to a cwd BEFORE any side effects.
         // A worktree ticket that is not provisioned yet queues provisioning and
-        // parks this spawn; on_provisioned replays it.
+        // parks this spawn; on_provisioned replays it. Where none can be cut
+        // it starts on the shared checkout (T-2134); a wake never falls back,
+        // since that would move a conversation.
         let on_root = helper.as_ref().filter(|_| self.helper_on_root(ticket)).cloned();
         if let Some(slot) = &on_root {
             if let Some(answer) = self.root_start_waits(ticket, slot, kind, &prompt, source, plan) {
                 return answer;
             }
         }
-        let resolved = if on_root.is_some() {
+        let resolved = if on_root.is_some() || self.start_falls_back(ticket) {
             Ok(Some(self.paths.repo_root.clone()))
         } else {
             self.resolve_spawn_cwd(ticket)

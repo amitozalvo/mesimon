@@ -199,12 +199,12 @@ A worktree is cut from a commit. In a folder with no git repository, or in a rep
 commits yet, tickets run on the shared checkout: agents work right in the folder, side by side,
 with no worktrees, diffs or merging. mesimon says so once, before your first ticket: `enter` goes
 on to the ticket, `esc` makes none. It never runs `git init` and never commits for you. In Setup,
-*With pull requests* waits for a repository with a commit, and *Like another board* copies the
-other board's columns, tags and settings, but not its worktrees.
+*With pull requests* waits for a repository with a commit.
 
-Once the repository has its first commit, turn worktrees on in each column you file tickets
-into: `enter` on the column's heading, then *New tickets › Workspace*. A folder that is not a
-repository itself but holds some gets worktrees from the start.
+There is nothing to switch on later. Once the folder has a git repository with a commit, each
+agent you start gets a worktree, also on a ticket you filed before. An agent that already started
+in the folder stays there. A folder that is not a repository itself but holds some gets worktrees
+from the start.
 
 Run in your home folder, mesimon asks first, because a board there takes in everything you have.
 Leaving is the answer under the cursor, and it makes nothing.

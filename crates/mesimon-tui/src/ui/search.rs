@@ -382,6 +382,7 @@ fn draw_preview(f: &mut Frame, app: &App, s: &Search, area: Rect) {
         names_key: false,
         row: false,
         elsewhere: &app.proposals.elsewhere,
+        no_worktree: app.git.no_worktree,
     };
     let sessions: Vec<&SessionRecord> =
         app.board.sessions.iter().filter(|r| r.ticket == ticket.id && r.state.is_live()).collect();

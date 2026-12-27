@@ -146,8 +146,9 @@ pub(crate) struct Outcome {
     pub template: Template,
     pub noun: &'static str,
     pub merge_into: MergeInto,
-    /// Where a ticket works: a worktree of its own (T-1123), or the folder
-    /// itself where none can be cut (T-2134).
+    /// Where a ticket works: a worktree of its own (T-1123), also in a
+    /// folder that can cut none yet: a start there falls back to the shared
+    /// checkout, and the first commit needs no setting changed (T-2134).
     pub workspace: WorkspaceStrategy,
     /// Open the guided tour after.
     pub tour: bool,
@@ -594,11 +595,7 @@ impl Setup {
             template: self.template(),
             noun: self.words().1,
             merge_into,
-            workspace: if self.facts.shared() {
-                WorkspaceStrategy::SharedCheckout
-            } else {
-                WorkspaceStrategy::Worktree
-            },
+            workspace: WorkspaceStrategy::Worktree,
             tour: self.ready() && self.cursor == 1,
             like: like.map(|src| Like {
                 folder: src.path.clone(),
@@ -1028,11 +1025,10 @@ mod tests {
         );
     }
 
-    /// Where no worktree can be cut (T-2134) Setup answers the shared
-    /// checkout and stays as short as anywhere: no line under the question,
-    /// and no worktree promised by a copied board's settings either.
+    /// Where no worktree can be cut yet (T-2134) Setup still turns worktrees
+    /// on, promises none on any page, and stays as short as anywhere.
     #[test]
-    fn a_folder_without_worktrees_shares_the_checkout_quietly() {
+    fn a_folder_without_worktrees_keeps_them_on_quietly() {
         for folder in [Folder::NoRepo, Folder::NoCommits] {
             let mut s = setup();
             s.facts.folder = Some(folder);
@@ -1040,7 +1036,7 @@ mod tests {
                 let said = s.options().iter().map(|o| o.detail.clone()).collect::<String>();
                 assert!(!said.contains("into main"), "page {page}: {said}");
                 assert_eq!(s.status(), None, "page {page}");
-                assert_eq!(s.outcome().workspace, WorkspaceStrategy::SharedCheckout);
+                assert_eq!(s.outcome().workspace, WorkspaceStrategy::Worktree);
                 s.next().expect("on my own");
             }
             let mut s = setup_with_boards();
@@ -1053,7 +1049,7 @@ mod tests {
             assert!(!s.options()[2].detail.contains("worktree"), "{}", s.options()[2].detail);
             s.next().expect("parts");
             assert_eq!(s.status().as_deref(), Some("columns, tags and settings from mesimon"));
-            assert_eq!(s.outcome().workspace, WorkspaceStrategy::SharedCheckout);
+            assert_eq!(s.outcome().workspace, WorkspaceStrategy::Worktree);
         }
         // A folder that holds repositories, or a repository with commits.
         let mut s = setup();

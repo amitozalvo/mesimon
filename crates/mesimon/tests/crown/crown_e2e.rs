@@ -12108,8 +12108,10 @@ fn the_crown_watches_a_ticket_a_person_started() {
 /// A start the crown asks for whose worktree cannot be cut is told to the
 /// crown (T-777): the receipt said the tree was being cut, and the crown's
 /// next prompt says it never was, in the card's own words, which end on the
-/// fix. The card reads that sentence alone, never git's `ambiguous argument
-/// 'HEAD'` behind a stage word, and the crown's `get_ticket` carries it.
+/// fix. The card reads that sentence alone, with no stage word before it, and
+/// the crown's `get_ticket` carries it. A checkout on no branch is such a
+/// failure; a repository with no commits is none since T-2134, where the
+/// start runs on the shared checkout (`crown_checkout_e2e`).
 #[test]
 fn a_crown_start_whose_worktree_cannot_be_cut_wakes_the_crown_with_why() {
     let Some(h) = Harness::boot_with_env(
@@ -12119,9 +12121,10 @@ fn a_crown_start_whose_worktree_cannot_be_cut_wakes_the_crown_with_why() {
     ) else {
         return;
     };
-    // A repository with no commits yet: `main` is unborn.
-    std::fs::create_dir_all(&h.repo).unwrap();
-    git(&h.repo, &["init", "-q", "-b", "main"]);
+    // On no branch, and none to cut from.
+    init_repo(&h.repo, "a.txt", "hello\n");
+    git(&h.repo, &["checkout", "-q", "--detach"]);
+    git(&h.repo, &["branch", "-q", "-D", "main"]);
     let hook_sock = h.paths.hook_sock();
     let mut c = h.client("crown_unstarted");
     let got = h.dir.join("got.txt");
@@ -12140,7 +12143,7 @@ fn a_crown_start_whose_worktree_cannot_be_cut_wakes_the_crown_with_why() {
         Response::AgentStarted { session_started: false, .. } => {}
         other => panic!("start_agent {kw}: {other:?}"),
     }
-    let why = "no commits on main yet — make a first commit, then start again";
+    let why = "the checkout is on a detached HEAD — check out a branch first";
     let sentence = format!(
         "{kw} \"mesimon-probe-777 worker\" could not start (its worktree: {why}) ∙ get_ticket \
          key={kw} for state and notes"

@@ -4932,6 +4932,7 @@ fn test_tag_count_keeps_the_title_editor_aligned() {
                 names_key: true,
                 row: false,
                 elsewhere: &Default::default(),
+                no_worktree: false,
             };
             let mut previous = None;
             for n in 0..=2 {
@@ -16920,7 +16921,7 @@ fn golden_setup_where_agents_share_the_folder() {
 fn first_ticket_in(folder: mesimon_daemon::worktree::Folder) -> App {
     use mesimon_daemon::worktree::Folder;
     let mut board = fixture(false);
-    board.workspace = Some(mesimon_core::board::WorkspaceStrategy::SharedCheckout);
+    board.workspace = Some(mesimon_core::board::WorkspaceStrategy::Worktree);
     let mut app = app_graphite(board);
     app.folder_probe = Some(match folder {
         Folder::NoRepo => |_| Folder::NoRepo,
@@ -16945,8 +16946,30 @@ fn golden_shared_checkout_notice() {
         }
     }
     let narrow = render(&first_ticket_in(Folder::NoRepo), 60, 20).join("\n");
-    for words in ["Workspace setting.", "enter create ticket", "esc cancel"] {
+    for words in ["once.", "enter create ticket", "esc cancel"] {
         assert!(narrow.contains(words), "cut: {words}\n{narrow}");
+    }
+    assert!(!narrow.contains("setting"), "nothing for the person to switch on\n{narrow}");
+}
+
+/// The board recedes behind the notice, as behind every dialog (T-2134):
+/// each card's ink moves most of the way to the ground.
+#[test]
+fn the_board_recedes_behind_the_shared_checkout_notice() {
+    let mut app = first_ticket_in(mesimon_daemon::worktree::Folder::NoRepo);
+    let after = cells(&app, 120, 30);
+    app.mode = Mode::Normal;
+    let before = cells(&app, 120, 30);
+    let row = |needle: &str| {
+        lines_of(&before).iter().position(|l| l.contains(needle)).expect(needle) as u16
+    };
+    for (card, x) in [("Decay treatments", 6), ("Painted accent bar", 98)] {
+        let at = (x, row(card));
+        assert_eq!(after[at].symbol(), before[at].symbol(), "{card} still reads");
+        let (Color::Rgb(lit, ..), Color::Rgb(now, ..)) = (before[at].fg, after[at].fg) else {
+            panic!("{card}: {:?} {:?}", before[at].fg, after[at].fg)
+        };
+        assert!(now < lit / 2 + 10, "{card} recedes: {lit} to {now}");
     }
 }
 

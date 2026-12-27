@@ -647,7 +647,9 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
     } else if let Some(n) = &note {
         // A merge reply with no binding ("no worktree on this ticket").
         wt_spans.push(Span::styled(format!(" {n}"), theme.calm_text()));
-    } else if ticket.workspace_strategy() == mesimon_core::board::WorkspaceStrategy::Worktree {
+    } else if ticket.workspace_strategy() == mesimon_core::board::WorkspaceStrategy::Worktree
+        && !app.git.no_worktree
+    {
         wt_spans.push(Span::styled(" ⎇ worktree", d2));
     }
     // Another of the person's computers holds the ticket (T-1612 D2): where
@@ -915,6 +917,7 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
             names_key: false,
             row: false,
             elsewhere: &app.proposals.elsewhere,
+            no_worktree: app.git.no_worktree,
         };
         super::card::render_ask_field(
             &ctx,
@@ -6243,8 +6246,9 @@ fn pane_line(
 /// the one line here that might change the answer.
 fn seat_rows(app: &App, ticket: &mesimon_core::board::Ticket) -> Vec<String> {
     use mesimon_core::board::{AgentTools, ClaudeMode, WorkspaceStrategy};
-    let mut clauses = vec![if ticket.workspace_strategy() == WorkspaceStrategy::Worktree
-        || app.wt_item(ticket.id).is_some()
+    let mut clauses = vec![if !app.shared_checkout(ticket.id)
+        && (ticket.workspace_strategy() == WorkspaceStrategy::Worktree
+            || app.wt_item(ticket.id).is_some())
     {
         // The branch is on the state row already; naming it here would
         // be the only thing this clause could add, said twice.

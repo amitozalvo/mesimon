@@ -5,13 +5,13 @@
    Decay treatments             >1y    ⠋ Fix OSC-11 detection      >1y   R   D
                                                                          E   O
    Keymap validator             >1y    ⠋ Adopt drawer import       >1y   V   N
-       ╭─ SHARED CHECKOUT ──────────────────────────────────────────────╮I   E
-       │                                                                │E
-       │  Tickets here run on the shared checkout.                      │W
+                                                                         I   E
+       ╭─ SHARED CHECKOUT ──────────────────────────────────────────────╮E
+       │                                                                │W
+       │  Tickets here run on the shared checkout.                      │
        │                                                                │
-       │  To run multiple agents in worktrees, initialize a git         │
-       │  repository and commit at least once. Then turn worktrees on   │
-       │  in a column's Workspace setting.                              │
+       │  To run multiple agents in parallel worktrees, initialize a    │
+       │  git repository and commit at least once.                      │
        │                                                                │
        ╰───────────────────────────── enter create ticket ∙ esc cancel ─╯
 

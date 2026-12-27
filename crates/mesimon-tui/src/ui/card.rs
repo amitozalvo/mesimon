@@ -42,6 +42,9 @@ pub(super) struct CardCtx<'a> {
     /// Hands whose setup proposal is another computer's (T-1573 S3): they
     /// wait on the person there, not here.
     pub elsewhere: &'a std::collections::HashSet<String>,
+    /// No worktree can be cut here yet (`RepoGit::no_worktree`): a card
+    /// that asks for one wears no mark of it, since a start gives none.
+    pub no_worktree: bool,
 }
 
 /// Whether hand `h` waits on the person on this computer (T-1573 S3).
@@ -1128,7 +1131,8 @@ pub(super) fn render(
     };
 
     // ---- line 1: [glyph sp?][crown sp?][title][fill][residue][wt][crown word | age]
-    let wt_mark = worktree_mark(ticket, wt, tier == crate::glyphs::Tier::Ascii);
+    let wt_mark = worktree_mark(ticket, wt, tier == crate::glyphs::Tier::Ascii)
+        .filter(|_| wt.is_some() || !ctx.no_worktree);
     let glyph_cells = if glyph.is_some() { 2 } else { 0 };
     // The crown (T-411). Its holder wears the mark before the title — the
     // one card on the board that does, which is what makes it obvious. A

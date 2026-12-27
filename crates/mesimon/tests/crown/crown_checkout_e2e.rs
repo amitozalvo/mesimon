@@ -89,6 +89,50 @@ fn a_parked_done_worker_releases_a_non_git_checkout_without_archive() {
     assert_eq!(c.board().live_agent(first).unwrap().id, first_session, "conversation seat kept");
 }
 
+/// T-2134: a worktree the crown asks for in a folder that can cut none is a
+/// start on the checkout: told as one, one agent at a time, refused in words
+/// that offer no worktree. After the first commit the same ask cuts one.
+#[test]
+fn a_crown_start_that_falls_back_keeps_the_checkouts_rule() {
+    let Some(h) = Harness::boot("crown-fall-back", Some(SILENT_STUB)) else { return };
+    let mut c = h.client("crown-fall-back");
+    let crown_ticket = c.create_ticket("coordinate");
+    let first = c.create_ticket("first worker");
+    let next = c.create_ticket("next worker");
+    let (first_key, next_key) = (c.key_of(first), c.key_of(next));
+    let crown = h.crown_idle(&mut c, crown_ticket);
+    match c.crown_start(crown, &first_key, "worktree") {
+        Response::AgentStarted { workspace, session_started, .. } => {
+            assert_eq!((workspace.as_str(), session_started), ("shared_checkout", true));
+        }
+        other => panic!("{other:?}"),
+    }
+    let session = c.board().live_agent(first).unwrap().id;
+    h.one_turn(&mut c, session);
+    assert_eq!(holders(&mut c, crown), vec![first_key.clone()]);
+    assert_eq!(c.agent_read(crown, &first_key).unwrap().workspace, "shared_checkout");
+    match c.crown_start(crown, &next_key, "worktree") {
+        Response::Err { message } => {
+            assert!(message.contains(&first_key), "{message}");
+            assert!(message.contains("no worktree can be cut here"), "{message}");
+            assert!(!message.contains("use worktree"), "{message}");
+        }
+        other => panic!("a second agent on the checkout: {other:?}"),
+    }
+    assert!(c.board().live_agent(next).is_none());
+
+    init_repo(&h.repo, "a.txt", "hello\n");
+    match c.crown_start(crown, &next_key, "worktree") {
+        Response::AgentStarted { workspace, session_started, .. } => {
+            assert_eq!((workspace.as_str(), session_started), ("worktree", false));
+        }
+        other => panic!("{other:?}"),
+    }
+    wait_attached(&mut c, next);
+    assert!(wt_of(&mut c, first).is_none(), "the first worker stays on the checkout");
+    assert_eq!(holders(&mut c, crown), vec![first_key]);
+}
+
 #[test]
 fn a_failed_reap_keeps_the_checkout_until_pane_absence_is_confirmed() {
     // The worker really survives SIGTERM; a Sleeping badge is not proof

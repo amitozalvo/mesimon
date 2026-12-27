@@ -589,8 +589,8 @@ pub fn default_branch(repo: &Path) -> Result<String> {
 }
 
 /// Whether a ticket's worktree can be cut in a board's folder (T-2134).
-/// Setup reads it to choose and say where agents work; the daemon reads it
-/// again when Setup's answers land, so the two cannot disagree.
+/// Setup reads it to know whether to offer pull requests, and the daemon at
+/// each start: where none can be cut, the agent runs on the shared checkout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Folder {
     /// A repository with commits, or a folder that holds repositories

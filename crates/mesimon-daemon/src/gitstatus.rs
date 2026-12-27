@@ -181,6 +181,11 @@ fn commits(repo: &Path, range: &str, count: u32) -> Option<Vec<GitCommit>> {
 /// empty because the root has no HEAD to name.
 pub fn sample(root: &Path) -> RepoGit {
     let mut g = sample_one(root);
+    // Asked of a folder that may cut none, so a repository with commits
+    // costs nothing more (T-2134).
+    if !g.sampled || g.no_worktree {
+        g.no_worktree = crate::worktree::folder(root) != crate::worktree::Folder::Worktrees;
+    }
     let repos = census(root);
     if repos.is_empty() {
         return with_commits(root, g);
@@ -195,6 +200,7 @@ pub fn sample(root: &Path) -> RepoGit {
         if let [only] = &repos[..] {
             let mut child = with_commits(&root.join(only), sample_one(&root.join(only)));
             child.sampled = true;
+            child.no_worktree = false;
             child.repos = repos;
             return child;
         }
@@ -371,6 +377,8 @@ pub fn parse(bytes: &[u8]) -> RepoGit {
             _ => {}
         }
     }
+    // An unborn HEAD; `sample` asks the base too.
+    g.no_worktree = oid == "(initial)";
     if g.detached {
         // An unborn HEAD reports `(initial)`, never detached, so the oid here
         // is always a real one; seven is what `git log --oneline` shows.
@@ -602,6 +610,25 @@ pub fn fetch_every(value: Option<&str>) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The sample says when no worktree can be cut (T-2134), and stops
+    /// saying it with the first commit. A folder that holds a repository can.
+    #[test]
+    fn a_sample_says_when_no_worktree_can_be_cut() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("demo");
+        std::fs::create_dir_all(&root).unwrap();
+        let git = |at: &Path, args: &[&str]| {
+            let who = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"];
+            assert!(crate::git::git(at).args(who).args(args).status().unwrap().success());
+        };
+        assert!(sample(&root).no_worktree, "no repository");
+        git(&root, &["init", "-q", "-b", "main"]);
+        assert!(sample(&root).no_worktree, "no commit");
+        assert!(!sample(dir.path()).no_worktree, "a folder that holds one");
+        git(&root, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        assert!(!sample(&root).no_worktree, "a first commit");
+    }
 
     /// T-1532, round 4: a `.gitmodules` past the census's bound still
     /// declares its submodules, so none of them is listed as a repository

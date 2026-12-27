@@ -6643,6 +6643,21 @@ impl App {
         })
     }
 
+    /// Where the ticket being composed would run, as the composer names it:
+    /// its choice, or the shared checkout where no worktree can be cut yet
+    /// (T-2134).
+    pub(crate) fn compose_runs(
+        &self,
+        pick: Option<WorkspaceStrategy>,
+    ) -> Option<WorkspaceStrategy> {
+        match self.compose_workspace(pick) {
+            Some(WorkspaceStrategy::Worktree) if self.git.no_worktree => {
+                Some(WorkspaceStrategy::SharedCheckout)
+            }
+            runs => runs,
+        }
+    }
+
     /// The board cursor rests on a column header (T-117): above the top card,
     /// or on an empty column, whose only position is its header. The one
     /// predicate behind `Ctx::col_header`, the header's cursor bar and the
@@ -10248,8 +10263,7 @@ impl App {
         };
         // A board joined from someone else is not this folder's.
         let joined = self.team.board.as_ref().is_some_and(|b| b.role != "owner");
-        let shares = self.board.default_workspace_for(&open) != Some(WorkspaceStrategy::Worktree);
-        if !told && !joined && shares && !self.board.shared_folder_seen {
+        if !told && !joined && !self.board.shared_folder_seen {
             self.look_at_folder();
             if let Some(folder) = self.folder.filter(|_| self.folder_shared()) {
                 self.mode = Mode::SharedFolder { folder };
@@ -10831,12 +10845,14 @@ impl App {
     /// Does this ticket live in the shared checkout? Strategy and binding,
     /// the two halves the daemon reads as one (`enqueue_ask`): a worktree
     /// ticket's checkout is its own, so nothing about it can wait for
-    /// somebody else's turn.
+    /// somebody else's turn. Where none can be cut yet (T-2134) a start
+    /// takes the shared one, whatever the ticket is set to.
     pub(crate) fn shared_checkout(&self, ticket: ulid::Ulid) -> bool {
-        self.board
-            .ticket(ticket)
-            .is_some_and(|t| t.workspace_strategy() == WorkspaceStrategy::SharedCheckout)
-            && self.wt_item(ticket).is_none()
+        self.board.ticket(ticket).is_some_and(|t| match t.workspace_strategy() {
+            WorkspaceStrategy::SharedCheckout => true,
+            WorkspaceStrategy::Worktree => self.git.no_worktree,
+            WorkspaceStrategy::AdoptExisting => false,
+        }) && self.wt_item(ticket).is_none()
     }
 
     /// Existing sessions can wait for idle; empty shared-checkout seats
@@ -19032,6 +19048,9 @@ impl App {
                 return Ok(());
             }
             Some(Verb::CycleWorkspace) => match &mut purpose {
+                InputPurpose::Create { .. } if self.git.no_worktree => {
+                    self.status = NO_WORKTREE_YET.into()
+                }
                 InputPurpose::Create { workspace, .. } => {
                     *workspace = cycled_workspace(self.compose_workspace(*workspace))
                 }
@@ -19579,6 +19598,9 @@ impl App {
                 return Ok(());
             }
             Some(Verb::CycleWorkspace) => match &mut ed.purpose {
+                EditorPurpose::Compose { .. } if self.git.no_worktree => {
+                    self.status = NO_WORKTREE_YET.into()
+                }
                 // The one-line composer's ring, in the bigger room.
                 EditorPurpose::Compose { workspace, .. } => {
                     *workspace = cycled_workspace(self.compose_workspace(*workspace))
@@ -21850,6 +21872,10 @@ impl App {
         }
         if self.wt_item(ticket).is_some() {
             self.refuse(ticket, format!("{key} already has a worktree"));
+            return Ok(());
+        }
+        if self.git.no_worktree {
+            self.refuse(ticket, NO_WORKTREE_YET);
             return Ok(());
         }
         let workspace = if worktree { None } else { Some(WorkspaceStrategy::Worktree) };
@@ -24412,6 +24438,11 @@ impl App {
         self.refresh()
     }
 }
+
+/// What Shift+Tab says where a ticket can only run on the shared checkout
+/// (T-2134): the choice opens by itself with the first commit.
+const NO_WORKTREE_YET: &str =
+    "no worktree here yet: the folder needs a git repository with a commit";
 
 /// The composer's workspace ring: two stops, always EXPLICIT.
 ///
@@ -29218,9 +29249,9 @@ mod tests {
         }
     }
 
-    /// T-2134: a checkout shared by choice is never explained: not in a
-    /// repository with commits, not in a column that cuts worktrees, and
-    /// not once the folder has its first commit.
+    /// T-2134: the notice is about the folder, never the setting: a board
+    /// set to worktrees shows it where none can be cut, and one that shares
+    /// its checkout by choice in a repository with commits does not.
     #[test]
     fn a_checkout_shared_by_choice_shows_no_notice() {
         let composes = |app: &mut App| {
@@ -29240,7 +29271,7 @@ mod tests {
         board.column_mut("todo").unwrap().settings.workspace = Some(WorkspaceStrategy::Worktree);
         let mut app = App::for_test(board.clone(), theme());
         app.folder_probe = Some(|_| Folder::NoCommits);
-        assert!(composes(&mut app), "this column's tickets do not share the checkout");
+        assert!(!composes(&mut app), "a worktree asked for, and none to be had");
 
         board.column_mut("todo").unwrap().settings.workspace = None;
         let mut app = App::for_test(board, theme());
@@ -41221,6 +41252,34 @@ mod tests {
             sent_contains(&sent, "workspace: Some(Worktree)"),
             "the choice rides the mint: {sent:?}"
         );
+    }
+
+    /// T-2134: where no worktree can be cut yet, a ticket set to one reads as
+    /// what its start would be: it can wait for the checkout, the composer
+    /// says shared, and Shift+Tab says what is missing and changes nothing.
+    /// With the first commit it is a worktree ticket again.
+    #[test]
+    fn a_worktree_that_cannot_be_cut_yet_reads_as_the_shared_checkout() {
+        let (mut app, sent) = App::for_test_logged(board_three_columns(), theme(), false);
+        let id = ulid::Ulid(1);
+        app.board_mut().workspace = Some(WorkspaceStrategy::Worktree);
+        app.board_mut().ticket_mut(id).unwrap().workspace = Some(WorkspaceStrategy::Worktree);
+        assert!(!app.shared_checkout(id));
+        app.git.no_worktree = true;
+        assert!(app.shared_checkout(id) && app.ask_queueable(SeatKey::primary(id)));
+        assert_eq!(app.compose_runs(None), Some(WorkspaceStrategy::SharedCheckout));
+        app.set_ticket_workspace(id).unwrap();
+        press(&mut app, 'o');
+        app.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT).unwrap();
+        assert_eq!(app.status, NO_WORKTREE_YET);
+        assert!(matches!(
+            app.mode,
+            Mode::Input { purpose: InputPurpose::Create { workspace: None, .. }, .. }
+        ));
+        assert!(!sent_contains(&sent, "SetWorkspace"), "{:?}", sent.borrow());
+        app.git.no_worktree = false;
+        assert!(!app.shared_checkout(id));
+        assert_eq!(app.compose_runs(None), Some(WorkspaceStrategy::Worktree));
     }
 
     /// `.` does the last move again, and the cursor stays put — that is the

@@ -2752,6 +2752,8 @@ pub struct Ticket {
     pub envelope: Option<String>,
     /// True when mint stamped a board or column worktree default. A legacy
     /// worktree value has unknown provenance and is preserved when crowned.
+    /// Beside `SharedCheckout` it says the ticket asked for a worktree and
+    /// its agent started where none could be cut (`fell_back`, T-2134).
     #[serde(default, skip_serializing_if = "is_false")]
     pub workspace_defaulted: bool,
     /// Crown asks dispatched to this ticket since this counter was added.
@@ -3697,6 +3699,25 @@ impl Ticket {
     /// at mint, as is the board's own since T-816), else the shared checkout.
     pub fn workspace_strategy(&self) -> WorkspaceStrategy {
         self.workspace.unwrap_or(DEFAULT_WORKSPACE)
+    }
+
+    /// Its agent started on the shared checkout because no worktree could be
+    /// cut then (T-2134): from there it is a shared checkout ticket like any
+    /// other, whatever the folder becomes.
+    pub fn fall_back(&mut self) {
+        self.workspace = Some(WorkspaceStrategy::SharedCheckout);
+        self.workspace_defaulted = true;
+    }
+
+    /// The workspace a copy of this ticket asks for: a worktree again where
+    /// this one only fell back, since a copy starts afresh.
+    pub fn asked_workspace(&self) -> Option<WorkspaceStrategy> {
+        match self.workspace {
+            Some(WorkspaceStrategy::SharedCheckout) if self.workspace_defaulted => {
+                Some(WorkspaceStrategy::Worktree)
+            }
+            asked => asked,
+        }
     }
 
     pub fn is_archived(&self) -> bool {

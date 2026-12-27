@@ -929,7 +929,8 @@ impl Daemon {
         {
             return Some("an agent is already starting on this ticket");
         }
-        if t.workspace_strategy() != WorkspaceStrategy::Worktree {
+        // One that would fall back is on the shared checkout too (T-2134).
+        if t.workspace_strategy() != WorkspaceStrategy::Worktree || self.start_falls_back(ticket) {
             return Some(
                 "this ticket works in the shared checkout: an assistant starts only a ticket \
                  with its own worktree",
@@ -988,7 +989,7 @@ impl Daemon {
         {
             return Some("this ticket already has an agent".into());
         }
-        if t.workspace_strategy() != WorkspaceStrategy::Worktree {
+        if t.workspace_strategy() != WorkspaceStrategy::Worktree || self.start_falls_back(ticket) {
             return Some("this ticket no longer has its own worktree".into());
         }
         None

@@ -73053,22 +73053,40 @@ yet — make a first commit" on the first ticket, and `mesimon` run from `~` rig
 installer made the home folder a board with Enter twice.
 
 **One reading of the folder.** `worktree::folder` answers `Worktrees`, `NoRepo` or `NoCommits`.
-Setup's probe reads it to choose and to say; `apply_setup`, an import and `set_board_workspace`
-read it again on the daemon, so a Setup finished before the probe answered lands the same.
+Setup's probe reads it to know whether to offer pull requests, `apply_setup` reads it again on the
+daemon, and every start reads it afresh.
 A root that is no repository but holds some is `Worktrees`, as since T-368, one with an unborn
 child included. An orphan branch beside a default branch that has commits is `Worktrees` too.
 
-**Setup** sends the shared checkout and says nothing about it. *With pull requests* is quiet in both
-folders: there is no branch to send. *Like another board* takes columns, tags and settings; its
-board workspace becomes the shared checkout, a copied column that asks for a worktree follows the
-board (`share_columns`), and its row no longer names "worktree per ticket" there, nor does Import's.
+**Worktrees stay on, and the start falls back.** Setup, *Like another board*, an import and
+`SetBoardWorkspace` keep `Worktree` in such a folder. A start whose ticket asks for a worktree that
+cannot be cut (`start_falls_back`) runs in `repo_root`, and once its agent is up the ticket is
+stamped `SharedCheckout` (`stamp_fallback`, `Ticket::fall_back`), so the queue, a wake, the merge,
+eviction and the crown read what is so with no case of their own. The setting is not touched: the
+next start after the first commit cuts a worktree, on a ticket filed before it too.
+- Not stamped: a terminal (the person may well make the commit in it), and a start that failed.
+- `workspace_defaulted` beside `SharedCheckout` marks a ticket that fell back. A copy of it is a new
+  ticket and asks for a worktree again (`asked_workspace`).
+- A wake never falls back: a conversation whose worktree is gone is not moved into the folder.
+- Before the start, the rules of the checkout already hold: words can queue for it, the crown's
+  `start_agent` with `worktree` is refused while another agent is there (in words that offer no
+  worktree) and answers `shared_checkout` where it ran, and an assistant, which may only start a
+  ticket with a worktree, is refused.
+- The board learns it from the git sample (`RepoGit::no_worktree`), so the composer and the ticket's
+  page say shared, and Shift+Tab says what is missing.
 
-**The notice** (`Mode::SharedFolder`, `App::open_ticket`) is the first `o` on such a board. It comes
-before the title field, so no typed word can be lost. Enter sends `AckSharedFolder`, which sets
-`Board::shared_folder_seen` in `columns.toml`, and opens the field; Esc sends nothing. The folder is
-read again on each `o` until it answers `Worktrees`, so a first commit ends the notice too, and a
-checkout shared by choice in a repository never shows it. A board from before this, in such a
-folder, shows it once. A ticket filed by an agent, by the phone or with `y` (duplicate) does not ask.
+**Setup** says nothing about any of it. *With pull requests* is quiet in both folders: there is no
+branch to send. An answer given before the probe knew is put on your own by the daemon. A copied
+board's `merge_into` comes along except where there is no repository.
+
+**The notice** (`Mode::SharedFolder`, `App::open_ticket`) is the first `o` on such a board, over the
+board receded as behind any dialog. It comes before the title field, so no typed word can be lost.
+Enter sends `AckSharedFolder`, which sets `Board::shared_folder_seen` in `columns.toml`, and opens
+the field; one the file cannot keep is refused, said, and asked again next time. Esc sends nothing.
+The folder is read again on each `o` until it answers `Worktrees`, so a first commit ends the notice
+too, and a checkout shared by choice in a repository never shows it. A board from before this, in
+such a folder, shows it once. A ticket filed by an agent, by the phone or with `y` (duplicate) does
+not ask.
 
 **The home folder** (`crate::home`) is asked about before `Client::connect`, because the daemon's
 start is what makes `.mesimon/`. *No* is under the cursor. It is asked until a board is there.
@@ -73078,12 +73096,13 @@ start is what makes `.mesimon/`. *No* is under the cursor. It is asked until a b
   question, and the home folder's screen opened with a paragraph. The person, on the pictures: "too
   verbose right now". Setup went quiet, the notice took the explanation to the moment it matters,
   and the home folder's screen starts with its question.
-- *"Worktrees become available in Settings", or by themselves.* The board keeps the shared checkout
-  after a first commit, and there is no such Settings row since T-1053: it is each column's *New
-  tickets › Workspace*, so the notice names that.
-- *Fix it in Setup alone.* Setup asks for a worktree until its probe answers, and the first Enter
-  can beat it. The daemon already corrected a folder with no repository; it now corrects one with
-  no commits.
+- *Set the board to the shared checkout in Setup.* Built twice, the notice then sending the person
+  to a column's *Workspace* after the first commit. The person: "the worktree option should be
+  turned on by default, we shouldn't request the user to switch". So the start decides, not Setup.
+- *Stamp at filing, or as the start is asked.* A ticket filed before the commit would be shared for
+  good, and so would one whose start failed.
+- *Fall back inside `resolve_spawn_cwd`.* A wake takes that road too, and would have moved a
+  conversation from its lost worktree into the folder.
 - *Offer `git init` or a first commit from Setup.* Promise 1: mesimon makes neither.
 - *Read a git that will not answer as "no commits".* An ownership refusal fails every read, so
   unborn is said only where `symbolic-ref HEAD` answers and no commit is behind it.

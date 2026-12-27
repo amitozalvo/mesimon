@@ -133,13 +133,17 @@ pub enum Start {
 /// reads the provider's store): an exited agent is woken as a parked one is
 /// (T-1190), where a start beside it seated a second agent with the first
 /// one's conversation left on the rail. One with no conversation is no seat,
-/// and the start is a fresh one. Nothing here mutates.
+/// and the start is a fresh one. `falls_back` says the worktree `wanted`
+/// cannot be cut in this folder yet (T-2134): the start runs on the checkout
+/// and meets its rules, while the ticket keeps the workspace asked for.
+/// Nothing here mutates.
 #[allow(clippy::too_many_arguments)]
 pub fn judge(
     board: &Board,
     own: ulid::Ulid,
     target: ulid::Ulid,
     wanted: WorkspaceStrategy,
+    falls_back: bool,
     has_worktree: bool,
     checkout: &str,
     reserved: &[ulid::Ulid],
@@ -147,6 +151,8 @@ pub fn judge(
 ) -> Result<Start, String> {
     let Some(t) = board.ticket(target) else { return Err("no such ticket".into()) };
     let key = t.short_key.as_str();
+    let asked = wanted;
+    let wanted = if falls_back { WorkspaceStrategy::SharedCheckout } else { asked };
     let seat = board.live_agent(target);
     let start = match seat.or(corpse) {
         Some(rec) if rec.state.has_pane() => {
@@ -180,20 +186,27 @@ pub fn judge(
             Start::Wake { session: rec.id, takeover: rec.started_by.is_none() }
         }
         None if has_worktree => {
-            if wanted != WorkspaceStrategy::Worktree {
+            if asked != WorkspaceStrategy::Worktree {
                 return Err(format!(
                     "{key} has a worktree; start it there (workspace worktree) or archive it"
                 ));
             }
             Start::Spawn { apply: false }
         }
-        None => Start::Spawn { apply: t.workspace_strategy() != wanted },
+        None => Start::Spawn { apply: t.workspace_strategy() != asked },
     };
     if wanted == WorkspaceStrategy::SharedCheckout {
         let holders = checkout_holders(board, checkout, &[own, target], reserved);
         let crown = Principal::Agent { session: uuid::Uuid::nil() };
         if let Some(who) = checkout_refusal(&crown, &holders) {
-            return Err(format!("{who}; use worktree, or wait"));
+            return Err(if falls_back {
+                format!(
+                    "{who}, and no worktree can be cut here before the folder has a git \
+                     repository with a commit; wait"
+                )
+            } else {
+                format!("{who}; use worktree, or wait")
+            });
         }
     }
     Ok(start)
@@ -251,7 +264,31 @@ mod tests {
     /// The daemon's call, with every corpse's conversation there to resume.
     fn judge_on(b: &Board, wanted: WorkspaceStrategy, has_worktree: bool) -> Result<Start, String> {
         let corpse = b.dead_agent(Ulid(TARGET));
-        judge(b, Ulid(CROWN), Ulid(TARGET), wanted, has_worktree, CHECKOUT, &[], corpse)
+        judge(b, Ulid(CROWN), Ulid(TARGET), wanted, false, has_worktree, CHECKOUT, &[], corpse)
+    }
+
+    /// T-2134: a worktree asked for where none can be cut yet is a start on
+    /// the checkout: one agent at a time, and the ticket still asks for the
+    /// worktree. An agent parked on the checkout is woken by either word.
+    #[test]
+    fn a_worktree_that_cannot_be_cut_meets_the_checkouts_rule() {
+        let on = |b: &Board| {
+            let corpse = b.dead_agent(Ulid(TARGET));
+            let wanted = WorkspaceStrategy::Worktree;
+            judge(b, Ulid(CROWN), Ulid(TARGET), wanted, true, false, CHECKOUT, &[], corpse)
+        };
+        let mut b = board();
+        b.tickets[1].workspace = Some(WorkspaceStrategy::Worktree);
+        assert_eq!(on(&b), Ok(Start::Spawn { apply: false }), "the ticket keeps its setting");
+        b.tickets[1].workspace = None;
+        assert_eq!(on(&b), Ok(Start::Spawn { apply: true }), "and takes the one asked for");
+        b.sessions.push(agent(3, CHECKOUT, idle(), false));
+        let refused = on(&b).unwrap_err();
+        assert!(refused.contains("T-3") && refused.ends_with("wait"), "{refused}");
+        assert!(!refused.contains("use worktree"), "{refused}");
+        b.sessions.pop();
+        b.sessions.push(agent(TARGET, CHECKOUT, SessionState::Sleeping, true));
+        assert!(matches!(on(&b), Ok(Start::Wake { .. })));
     }
 
     fn exited(reason: crate::board::ExitReason) -> SessionState {
@@ -332,6 +369,7 @@ mod tests {
                     Ulid(CROWN),
                     Ulid(TARGET),
                     WorkspaceStrategy::Worktree,
+                    false,
                     true,
                     CHECKOUT,
                     &[],
@@ -540,6 +578,7 @@ mod tests {
             Ulid(CROWN),
             Ulid(TARGET),
             WorkspaceStrategy::SharedCheckout,
+            false,
             false,
             CHECKOUT,
             &reserved,

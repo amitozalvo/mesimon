@@ -481,7 +481,7 @@ fn context_line(app: &App, ed: &Editor, ink: &Ramp, framed: bool, width: usize) 
             }
         }
         EditorPurpose::Compose { workspace, tags, plan, tier } => {
-            let word = workspace_word(app.compose_workspace(*workspace));
+            let word = workspace_word(app.compose_runs(*workspace));
             // Framed, the top edge already says NEW TICKET; the row starts
             // at the column. (Unframed — frame zero of the grow, a terminal
             // too short for a frame — it says it here.)

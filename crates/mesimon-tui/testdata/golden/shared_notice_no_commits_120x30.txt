@@ -13,8 +13,8 @@
                            │                                                                │
                            │  Tickets here run on the shared checkout.                      │
                            │                                                                │
-                           │  To run multiple agents in worktrees, commit at least once.    │
-                           │  Then turn worktrees on in a column's Workspace setting.       │
+                           │  To run multiple agents in parallel worktrees, commit at       │
+                           │  least once.                                                   │
                            │                                                                │
                            ╰───────────────────────────── enter create ticket ∙ esc cancel ─╯
 

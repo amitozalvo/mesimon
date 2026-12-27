@@ -1,6 +1,7 @@
 //! The first run with no git step (T-2134), through the real binary: a fresh
-//! folder and a repository with no commits open on the shared checkout and
-//! start their first ticket there, a folder that holds repositories keeps
+//! folder and a repository with no commits start their first ticket on the
+//! shared checkout with worktrees left on, the first commit gives the next
+//! ticket one with no setting changed, a folder that holds repositories keeps
 //! its worktrees, and the home folder is asked about before a board is made
 //! in it. Nothing here ever finds a `git init` or a commit mesimon made.
 
@@ -9,7 +10,9 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use mesimon_core::board::{AgentTools, MergeInto, Template, WorkspaceStrategy};
+use mesimon_core::board::{
+    AgentTools, MergeInto, SessionKind, SessionState, Template, WorkspaceStrategy,
+};
 use mesimon_core::command::{Command, Response};
 
 use crate::common::*;
@@ -148,12 +151,12 @@ fn choosing_it_makes_the_home_folder_a_board() {
 }
 
 /// `mkdir demo && cd demo && mesimon`, and the same after `git init`: Setup
-/// offers no pull requests, Enter twice opens the board on the shared
-/// checkout, and the first ticket is said to run there: Esc makes none and
+/// offers no pull requests, Enter twice opens the board with worktrees on,
+/// and the first ticket is said to run on the shared checkout: Esc makes none and
 /// remembers nothing, Enter goes on to its title, and the next ticket is
 /// not asked about. The folder's git is as the person left it.
 #[test]
-fn a_fresh_folder_opens_on_the_shared_checkout() {
+fn a_fresh_folder_says_once_where_tickets_run() {
     if !require_tmux() {
         return;
     }
@@ -171,7 +174,7 @@ fn a_fresh_folder_opens_on_the_shared_checkout() {
         screen.press("Enter");
         screen.shows("Your board is ready");
         screen.press("Enter");
-        let answered = |t: &String| !t.contains("setup_pending") && t.contains("shared_checkout");
+        let answered = |t: &String| !t.contains("setup_pending") && t.contains("worktree");
         wait_until_says(WAIT, "Setup's answers on disk", || columns_file(&root), answered);
         let notice = "Tickets here run on the shared checkout.";
         screen.press("o");
@@ -219,11 +222,19 @@ fn setup() -> Command {
     }
 }
 
-/// The first ticket's agent starts in the folder itself, with no git step,
-/// whatever workspace Setup asked for; where there is no repository it gets
-/// no pull requests either.
+/// Start `ticket`'s agent, as `c` does.
+fn start(c: &mut TestClient, ticket: ulid::Ulid, kind: SessionKind) -> Response {
+    c.request(Command::SpawnSession { ticket, kind, submit_prompt: false, plan: false })
+}
+
+/// The whole life of a new board (T-2134), in a folder with no repository
+/// and in one with no commits. Setup leaves worktrees on; the first ticket
+/// starts in the folder itself; the person makes a first commit; the next
+/// tickets get worktrees, one filed before the commit included, and nothing
+/// on the board was changed in between. The first ticket stays where it is:
+/// asleep and awake again, and through the daemon's file.
 #[test]
-fn the_first_ticket_starts_with_no_git_step() {
+fn the_first_commit_turns_worktrees_on_by_itself() {
     for repository in [false, true] {
         let stage = |_: &TestFixture, repo: &Path| {
             if repository {
@@ -231,25 +242,98 @@ fn the_first_ticket_starts_with_no_git_step() {
             }
         };
         let stub = claude_stub("#!/bin/sh\ncat >/dev/null\n");
-        let Some(h) = Harness::boot_staged("first-ticket", Some(&stub), &[], stage) else { return };
-        let mut c = h.client("first-ticket");
+        let Some(h) = Harness::boot_staged("first-commit", Some(&stub), &[], stage) else { return };
+        let mut c = h.client("first-commit");
         assert!(matches!(c.request(setup()), Response::Ok));
-        let board = c.board();
-        assert_eq!(board.workspace, Some(WorkspaceStrategy::SharedCheckout));
-        let merges = if repository { MergeInto::PullRequests } else { MergeInto::Main };
-        assert_eq!(board.merge_into, merges);
-        let id = c.create_ticket("say hello");
-        c.spawn_claude(id);
-        let root = h.repo.canonicalize().unwrap();
-        let panes = || list_panes(&h.paths.tmux_sock());
-        wait_until_says(WAIT, "the agent's pane in the folder itself", panes, |panes| {
-            panes.iter().any(|(_, cwd, dead)| Path::new(cwd) == root && !dead)
-        });
-        assert!(wt_of(&mut c, id).is_none(), "no worktree was asked for");
-        assert_untouched(&h.repo, repository);
-        // Asked for outright, a worktree is refused in words that say why.
+        let worktree = Some(WorkspaceStrategy::Worktree);
+        let laid = c.board();
+        assert_eq!(laid.workspace, worktree, "Setup leaves worktrees on");
+        assert_eq!(laid.merge_into, MergeInto::Main, "nowhere to open a pull request yet");
         let r = c.request(Command::SetBoardWorkspace { workspace: WorkspaceStrategy::Worktree });
-        err_containing(r, if repository { "make a first commit" } else { "no git repository" });
+        assert!(matches!(r, Response::Ok), "{r:?}");
+        let root = h.repo.canonicalize().unwrap();
+        let cwd = |c: &mut TestClient, id| PathBuf::from(c.record(id).cwd).canonicalize().unwrap();
+        let state = |c: &mut TestClient, id| {
+            c.board().ticket(id).map(|t| (t.workspace, t.workspace_defaulted)).unwrap()
+        };
+
+        let first = c.create_ticket("say hello");
+        let waiting = c.create_ticket("filed before the commit");
+        let shell = c.create_ticket("only a terminal");
+        assert_eq!(state(&mut c, first), (worktree, true));
+        let session = c.spawn_claude(first);
+        assert_eq!(cwd(&mut c, session), root, "in the folder itself");
+        assert!(wt_of(&mut c, first).is_none(), "and no worktree was asked for");
+        let shared = (Some(WorkspaceStrategy::SharedCheckout), true);
+        assert_eq!(state(&mut c, first), shared, "a shared checkout ticket from here");
+        let r = start(&mut c, shell, SessionKind::Bash);
+        assert!(matches!(r, Response::Spawned { .. }), "{r:?}");
+        assert_eq!(state(&mut c, shell), (worktree, true), "a terminal decides nothing");
+        // Words for a ticket not started yet can wait for the checkout.
+        h.prompt_turn(&mut c, session);
+        let r = c.request(Command::PromptSession {
+            recipient: None,
+            ticket: waiting,
+            text: "after the first".into(),
+            queued: true,
+            immediately: false,
+            accept_plan: false,
+            resend: false,
+            plan: false,
+            tier: None,
+            uploads: Vec::new(),
+        });
+        assert!(!matches!(r, Response::Err { .. }), "{r:?}");
+        let pending = |c: &mut TestClient| match c.request(Command::Snapshot) {
+            Response::Board { pending, .. } => {
+                pending.iter().filter(|p| p.ticket == waiting).count()
+            }
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(pending(&mut c), 1, "queued behind the agent at work");
+        let r = c.request(Command::DropQueuedAsk { ticket: waiting, entry: None });
+        assert!(matches!(r, Response::Ok), "{r:?}");
+        h.end_turn(&mut c, session);
+        assert_untouched(&h.repo, repository);
+
+        // What the person does, and all they do.
+        if !repository {
+            git(&h.repo, &["init", "-q", "-b", "main"]);
+        }
+        std::fs::write(h.repo.join("a.txt"), "hello\n").unwrap();
+        git(&h.repo, &["add", "a.txt"]);
+        git(&h.repo, &["commit", "-q", "-m", "first"]);
+
+        let next = c.create_ticket("the next one");
+        for id in [waiting, next, shell] {
+            let r = start(&mut c, id, SessionKind::Claude);
+            assert!(matches!(r, Response::Provisioning), "{r:?}");
+            let tree = PathBuf::from(wait_attached(&mut c, id).path.expect("a path"));
+            assert!(tree.join("a.txt").is_file(), "a real worktree, cut from the commit");
+            wait_until(WAIT, "its agent in the worktree", || {
+                let board = c.board();
+                board.live_agent(id).is_some_and(|s| Path::new(&s.cwd) == tree)
+            });
+            assert_eq!(state(&mut c, id).0, worktree);
+        }
+        let board = c.board();
+        assert_eq!(board.workspace, laid.workspace);
+        assert_eq!(board.columns, laid.columns, "no setting was changed");
+
+        // The first ticket stays: no worktree, and its agent wakes there.
+        assert_eq!(state(&mut c, first), shared);
+        assert!(matches!(c.request(Command::SleepSession { id: session }), Response::Ok));
+        c.await_state(session, "parked", |s| *s == SessionState::Sleeping);
+        wait_until(WAIT, "the first agent awake again", || {
+            let wake = Command::ResumeSession { id: session, confirm: false };
+            matches!(c.request(wake), Response::Spawned { .. })
+        });
+        assert_eq!(cwd(&mut c, session), root, "a conversation is not moved");
+        assert!(wt_of(&mut c, first).is_none());
+        // A copy of it is a new ticket, and asks for what the board gives.
+        let r = c.request(Command::DuplicateTicket { id: first });
+        let Response::Created { id: copy } = r else { panic!("{r:?}") };
+        assert_eq!(state(&mut c, copy), (worktree, true));
     }
 }
 
@@ -272,7 +356,7 @@ fn a_folder_of_repositories_keeps_its_worktrees() {
     let id = c.create_ticket("touch both");
     let r = c.request(Command::SpawnSession {
         ticket: id,
-        kind: mesimon_core::board::SessionKind::Claude,
+        kind: SessionKind::Claude,
         submit_prompt: false,
         plan: false,
     });

@@ -16,12 +16,13 @@ impl Daemon {
     /// `Command::ApplySetup` (T-816) and, with `like`,
     /// `Command::ApplySetupLike` (T-1532): Setup's answers in one turn. The
     /// template replaces the columns only while the board has no ticket (a
-    /// phone may have filed one before the person reached Setup); a
-    /// worktree needs a commit to cut it from, so a folder with none gets
-    /// the shared checkout whatever was asked or copied, and one with no
-    /// repository gets no pull requests either (T-2134); the brief goes on,
-    /// as Setup showed it. Like another board, its structure is laid for what
-    /// its switches bring: its columns in place of the template's (with
+    /// phone may have filed one before the person reached Setup); the
+    /// workspace is kept as asked or copied, a folder that can cut no
+    /// worktree yet included, since a start there falls back by itself
+    /// (`start_falls_back`, T-2134); pull requests need a repository with a
+    /// commit, so an answer sent before Setup knew of none is on your own;
+    /// the brief goes on, as Setup showed it. Like another board, its
+    /// structure is laid for what its switches bring: its columns in place of the template's (with
     /// their own agent rules), its tags in place of the starters, and its
     /// settings in place of Setup's answers. With every switch off it is
     /// the plain Setup, and the source is not needed.
@@ -47,8 +48,10 @@ impl Daemon {
         let empty = self.board.tickets.is_empty();
         let folder = worktree::folder(&self.paths.repo_root);
         let no_repo = folder == worktree::Folder::NoRepo;
-        let (template, merge_into) =
-            if no_repo { (Default::default(), MergeInto::Main) } else { (template, merge_into) };
+        let (template, merge_into) = match folder {
+            worktree::Folder::Worktrees => (template, merge_into),
+            _ => (Default::default(), MergeInto::Main),
+        };
         // Columns previewed onto an empty board cannot come as shown once
         // another client filed a ticket (round 2, B2): refused before any
         // rule changes, so the person chooses again, and no column is left
@@ -91,11 +94,8 @@ impl Daemon {
                 workspace = src.board.workspace;
                 brief = src.board.system_prompt;
             }
-            if columns_come {
-                share_columns(&mut next, folder);
-            }
         }
-        next.workspace = workspace_in(folder, workspace);
+        next.workspace = workspace;
         next.system_prompt = brief;
         next.setup_pending = false;
         next.merge_into = merge_into;
@@ -128,12 +128,8 @@ impl Daemon {
                 Ok((next, _)) => next,
                 Err(message) => return Response::Err { message },
             };
-        let folder = worktree::folder(&self.paths.repo_root);
-        if parts.columns {
-            share_columns(&mut next, folder);
-        }
         if parts.settings {
-            next.workspace = workspace_in(folder, src.board.workspace);
+            next.workspace = src.board.workspace;
             next.merge_into = src.board.merge_into.clone();
         }
         self.commit_structure(next)
@@ -189,31 +185,6 @@ impl Daemon {
         }
         self.persist_and_notify();
         Response::Ok
-    }
-}
-
-/// Where a ticket works, as asked, where this folder can give it: a
-/// worktree needs a commit to cut it from (T-2134).
-fn workspace_in(
-    folder: worktree::Folder,
-    asked: Option<WorkspaceStrategy>,
-) -> Option<WorkspaceStrategy> {
-    match asked {
-        Some(WorkspaceStrategy::SharedCheckout) | None => asked,
-        Some(_) if folder != worktree::Folder::Worktrees => Some(WorkspaceStrategy::SharedCheckout),
-        Some(w) => Some(w),
-    }
-}
-
-/// Another board's columns laid in a folder that can cut no worktree: a
-/// column that asks for one follows the board instead (T-2134), or its first
-/// ticket would stop on a git step.
-fn share_columns(board: &mut Board, folder: worktree::Folder) {
-    if folder == worktree::Folder::Worktrees {
-        return;
-    }
-    for c in &mut board.columns {
-        c.settings.workspace.take_if(|w| *w == WorkspaceStrategy::Worktree);
     }
 }
 
@@ -382,6 +353,34 @@ mod tests {
         assert!(matches!(r, Response::Err { .. }), "{r:?}");
         assert_eq!(d.board.columns, before);
         assert!(d.queued[0].sends, "nothing revoked for a change that did not happen");
+    }
+
+    /// T-2134: the notice's answer is kept or refused. One the file cannot
+    /// take changes nothing in memory, so the next ticket shows it again.
+    #[test]
+    fn an_answer_the_board_cannot_keep_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _id, _rx) = bed(dir.path());
+        let board_dir = d.paths.board_dir.join("board");
+        let file = |d: &Daemon| {
+            std::fs::read_to_string(d.paths.board_dir.join("board/columns.toml"))
+                .unwrap_or_default()
+        };
+        let mode = |m| std::fs::set_permissions(&board_dir, PermissionsExt::from_mode(m)).unwrap();
+        mode(0o555);
+        for _ in 0..2 {
+            let r = d.ack_shared_folder();
+            assert!(
+                matches!(&r, Response::Err { message } if message.contains("could not be saved")),
+                "{r:?}"
+            );
+            assert!(!d.board.shared_folder_seen);
+        }
+        mode(0o755);
+        assert!(!file(&d).contains("shared_folder_seen"));
+        assert!(matches!(d.ack_shared_folder(), Response::Ok));
+        assert!(d.board.shared_folder_seen && file(&d).contains("shared_folder_seen = true"));
     }
 
     /// B6 (round 1): a source changed between the preview and the press is

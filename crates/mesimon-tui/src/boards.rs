@@ -44,7 +44,7 @@ pub struct Source {
 /// What the switches say the board settings are, the ones a person would
 /// notice first; `crown` names the crown's switches too, where there is
 /// room for them. `worktrees` is whether this folder can cut one: where it
-/// cannot, that setting does not come along and is not named (T-2134).
+/// cannot yet, that setting comes along and is not promised (T-2134).
 pub fn settings_words(b: &mesimon_core::board::Board, crown: bool, worktrees: bool) -> String {
     use mesimon_core::board::MergeInto;
     // Where its branches land, as it says (round 1, B6): its integration

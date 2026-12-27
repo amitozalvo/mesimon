@@ -195,6 +195,7 @@ impl Daemon {
         let column = self.board.column_tickets(&source.column);
         let next = column.iter().position(|t| t.id == source.id).and_then(|i| column.get(i + 1));
         let order = fracindex::between(&source.order, next.map_or("", |t| t.order.as_str()));
+        let workspace = source.asked_workspace();
         let mut ticket = Ticket {
             id,
             short_key,
@@ -226,7 +227,7 @@ impl Daemon {
             helper_hands: Vec::new(),
             open_hands: Vec::new(),
             closed_hands: Vec::new(),
-            workspace: source.workspace,
+            workspace,
             tags: source.tags,
             notes: content.notes,
             archived: None,

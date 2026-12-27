@@ -403,6 +403,16 @@ impl Daemon {
         if let Some(message) = self.crown_budget_refusal(seat) {
             return Err(message);
         }
+        // Asked for its ticket's worktree, and it would run on the checkout
+        // (T-2134): behind whoever is there, as the crown's start is.
+        if self.start_falls_back(target) {
+            if let Some(who) = self.checkout_held(&[own, target]) {
+                return Err(format!(
+                    "{who}, where this helper would run: no worktree can be cut here before the \
+                     folder has a git repository with a commit"
+                ));
+            }
+        }
         let write = self.receipt_write(seat, seen.as_deref());
         let kind = tier.provider.session_kind();
         let source = SpawnSource::Crown(own);

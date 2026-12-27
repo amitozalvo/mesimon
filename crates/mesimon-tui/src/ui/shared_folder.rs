@@ -19,17 +19,14 @@ use super::dialog::{self, Edges};
 
 const SAYS: &str = "Tickets here run on the shared checkout.";
 
-/// What is missing, then the column's row, since a board made here keeps
-/// the shared checkout until a person changes it.
+/// What gives agents worktrees. Nothing to switch on after it: the board is
+/// set to worktrees already, and the next ticket started gets one.
 fn how(folder: Folder) -> &'static str {
     match folder {
-        Folder::NoCommits => {
-            "To run multiple agents in worktrees, commit at least once. Then turn worktrees on \
-             in a column's Workspace setting."
-        }
+        Folder::NoCommits => "To run multiple agents in parallel worktrees, commit at least once.",
         Folder::NoRepo | Folder::Worktrees => {
-            "To run multiple agents in worktrees, initialize a git repository and commit at \
-             least once. Then turn worktrees on in a column's Workspace setting."
+            "To run multiple agents in parallel worktrees, initialize a git repository and \
+             commit at least once."
         }
     }
 }
