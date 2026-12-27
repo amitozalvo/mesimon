@@ -46,7 +46,7 @@ impl Daemon {
             None => None,
         };
         let empty = self.board.tickets.is_empty();
-        let folder = worktree::folder(&self.paths.repo_root);
+        let folder = self.folder_here();
         let no_repo = folder == worktree::Folder::NoRepo;
         let (template, merge_into) = match folder {
             worktree::Folder::Worktrees => (template, merge_into),

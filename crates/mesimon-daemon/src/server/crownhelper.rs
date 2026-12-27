@@ -403,15 +403,8 @@ impl Daemon {
         if let Some(message) = self.crown_budget_refusal(seat) {
             return Err(message);
         }
-        // Asked for its ticket's worktree, and it would run on the checkout
-        // (T-2134): behind whoever is there, as the crown's start is.
-        if self.start_falls_back(target) {
-            if let Some(who) = self.checkout_held(&[own, target]) {
-                return Err(format!(
-                    "{who}, where this helper would run: no worktree can be cut here before the \
-                     folder has a git repository with a commit"
-                ));
-            }
+        if let Some(message) = self.crown_helper_start_refusal(own, target) {
+            return Err(message);
         }
         let write = self.receipt_write(seat, seen.as_deref());
         let kind = tier.provider.session_kind();
@@ -477,10 +470,8 @@ impl Daemon {
             if let Some(message) = self.seat_start_refusal(seat.ticket) {
                 return Err(message);
             }
-            if self.helper_on_root(seat.ticket) {
-                if let Some(message) = self.root_held(own) {
-                    return Err(message);
-                }
+            if let Some(message) = self.crown_helper_wake_refusal(own, id) {
+                return Err(message);
             }
         }
         if let Some(text) = words {

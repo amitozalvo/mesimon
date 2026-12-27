@@ -271,9 +271,9 @@ fn the_first_commit_turns_worktrees_on_by_itself() {
         assert_eq!(state(&mut c, shell), (worktree, true), "a terminal decides nothing");
         // Words for a ticket not started yet can wait for the checkout.
         h.prompt_turn(&mut c, session);
-        let r = c.request(Command::PromptSession {
+        let queued = |ticket| Command::PromptSession {
             recipient: None,
-            ticket: waiting,
+            ticket,
             text: "after the first".into(),
             queued: true,
             immediately: false,
@@ -282,7 +282,8 @@ fn the_first_commit_turns_worktrees_on_by_itself() {
             plan: false,
             tier: None,
             uploads: Vec::new(),
-        });
+        };
+        let r = c.request(queued(waiting));
         assert!(!matches!(r, Response::Err { .. }), "{r:?}");
         let pending = |c: &mut TestClient| match c.request(Command::Snapshot) {
             Response::Board { pending, .. } => {
@@ -293,7 +294,15 @@ fn the_first_commit_turns_worktrees_on_by_itself() {
         assert_eq!(pending(&mut c), 1, "queued behind the agent at work");
         let r = c.request(Command::DropQueuedAsk { ticket: waiting, entry: None });
         assert!(matches!(r, Response::Ok), "{r:?}");
+        // Words kept there start their ticket on the checkout in their turn.
+        let behind = c.create_ticket("behind the first");
+        let r = c.request(queued(behind));
+        assert!(matches!(r, Response::Queued { .. }), "{r:?}");
         h.end_turn(&mut c, session);
+        wait_until(WAIT, "the queued start", || c.board().live_agent(behind).is_some());
+        let second = c.board().live_agent(behind).unwrap().id;
+        assert_eq!(cwd(&mut c, second), root, "in the folder too");
+        wait_until(WAIT, "its ticket to be shared", || state(&mut c, behind) == shared);
         assert_untouched(&h.repo, repository);
 
         // What the person does, and all they do.

@@ -1061,3 +1061,57 @@ fn a_permission_wakes_the_crown_and_one_already_answered_does_not() {
     c.b.d.note_crown_wake(seat, crownwake::WakeCause::Permission, None, None);
     assert!(c.b.d.crown_wakes.is_empty());
 }
+
+/// A ticket on the shared checkout, by its setting, stamped or for want of a
+/// worktree, puts no helper beside another ticket's agent there: not a new
+/// one and not a parked one woken. Its own agents never stand in the way.
+#[test]
+fn a_helper_joins_no_other_agent_on_the_shared_checkout() {
+    for stamped in [true, false] {
+        let mut c = Crowned::new("crown-shared");
+        let root = c.b.d.paths.repo_root.display().to_string();
+        let worker = c.b.worker;
+        c.b.d.git_cache.no_worktree = true;
+        c.b.d.board.ticket_mut(worker).unwrap().workspace = Some(if stamped {
+            WorkspaceStrategy::SharedCheckout
+        } else {
+            WorkspaceStrategy::Worktree
+        });
+        // The crown's own agent works elsewhere, the primary is parked.
+        let seat = c.b.seat;
+        for rec in &mut c.b.d.board.sessions {
+            if rec.id == seat {
+                rec.set_state(SessionState::Sleeping);
+            } else {
+                rec.cwd = "/crown".into();
+            }
+        }
+        let (crown, free) = (c.b.crown, |c: &Crowned| {
+            (
+                c.b.d.crown_helper_start_refusal(c.b.crown, c.b.worker),
+                c.b.d.crown_helper_wake_refusal(c.b.crown, REVIEW),
+            )
+        });
+        assert_eq!(free(&c), (None, None));
+
+        // Another ticket's agent takes the checkout.
+        let mut other = c.b.d.board.session(seat).unwrap().clone();
+        (other.id, other.ticket) = (uuid::Uuid::from_u128(3), ulid::Ulid(3));
+        other.set_state(SessionState::Running);
+        c.b.d.board.sessions.push(other);
+        let fresh = message(c.start("Audit", Some("fable"), "look"));
+        assert!(fresh.contains("T-3"), "{fresh}");
+        assert_eq!(fresh.contains("no worktree can be cut"), !stamped, "{fresh}");
+
+        seat_helper(&mut c.b, REVIEW, "Review", SessionState::Sleeping);
+        let rec = c.b.d.board.sessions.iter_mut().find(|s| s.id == REVIEW).unwrap();
+        (rec.cwd, rec.started_by, rec.claude_has_prompted) = (root, Some(crown), true);
+        let woken = message(c.start("Review", Some("fable"), ""));
+        assert!(woken.contains("T-3"), "{woken}");
+        assert_eq!(c.b.d.board.session(REVIEW).unwrap().state, SessionState::Sleeping);
+        assert!(c.b.d.pending_spawns.is_empty() && c.b.d.pending_resumes.is_empty());
+
+        c.b.d.board.sessions.retain(|s| s.ticket != ulid::Ulid(3));
+        assert_eq!(free(&c), (None, None), "and it may once that agent is gone");
+    }
+}

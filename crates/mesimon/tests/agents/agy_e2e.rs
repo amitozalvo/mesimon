@@ -3869,6 +3869,12 @@ fn a_crowns_agy_starts_left_unsent_wake_it_and_its_ask_clears_them() {
             rec(&mut c).state_word() == "idle"
         });
         assert!(told(nth), "told once");
+        // The crown puts one ticket's agents at a time on the checkout
+        // (T-2134): the next ticket's helper starts once this one has left.
+        assert!(matches!(c.request(Command::KillSession { id: sid }), Response::Ok));
+        wait_until(Duration::from_secs(10), "the checkout to be free", || {
+            c.crown_board(crown).checkout_held_by.is_empty()
+        });
     }
 }
 

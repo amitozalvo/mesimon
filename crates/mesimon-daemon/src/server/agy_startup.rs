@@ -789,6 +789,9 @@ impl Daemon {
         };
         let submit = std::mem::take(&mut rec.pending_submit);
         let mut gave_up = false;
+        // Up on the shared checkout for want of a worktree: said of the
+        // ticket now, and never of one that did not come up (T-2134).
+        let up = (result.is_ok() && rec.state.has_pane()).then_some(rec.ticket);
         match result {
             Ok((pane, outcome)) => {
                 rec.pane_key = Some(pane);
@@ -848,6 +851,9 @@ impl Daemon {
                     self.machines.insert(id, Machine::new(rec.state.clone(), now_ms()));
                 }
             }
+        }
+        if let Some(ticket) = up {
+            self.stamp_fallback(ticket, id);
         }
         // An assistant's start (T-2050) is `applied` from here, where its
         // pane is published, and failed where it was not.
@@ -1343,6 +1349,37 @@ mod tests {
         .unwrap();
         assert_eq!(got, Publication::Unsent);
         assert!(keys.is_empty());
+    }
+
+    /// T-2134: a start on the shared checkout for want of a worktree is the
+    /// ticket's setting only once its pane is up. One that failed leaves the
+    /// ticket set to a worktree, for the start after the first commit.
+    #[test]
+    fn a_staged_start_makes_the_ticket_shared_only_once_it_is_up() {
+        for up in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut d, _, _rx) = super::super::queued_person_push_tests::daemon(dir.path());
+            let (id, ticket) = (d.board.sessions[0].id, d.board.sessions[0].ticket);
+            let mut t = super::super::queued_person_push_tests::worker_ticket(ticket, "TODO", "a");
+            t.workspace = Some(WorkspaceStrategy::Worktree);
+            d.board.tickets.push(t);
+            let token = Uuid::new_v4();
+            let rec = &mut d.board.sessions[0];
+            (rec.kind, rec.agy_startup, rec.pane_key) = (SessionKind::Agy, Some(token), None);
+            rec.set_state(SessionState::Spawning);
+            // As `spawn_in_seat` does on the staged `Spawned`.
+            d.stamp_fallback(ticket, id);
+            let workspace = |d: &Daemon| d.board.ticket(ticket).unwrap().workspace;
+            assert_eq!(workspace(&d), Some(WorkspaceStrategy::Worktree), "not up yet");
+            let result = if up {
+                Ok(("357:%2".into(), Publication::Prefilled("a".into())))
+            } else {
+                Err("no pane".into())
+            };
+            d.agy_published(id, token, result);
+            let shared = workspace(&d) == Some(WorkspaceStrategy::SharedCheckout);
+            assert_eq!(shared, up);
+        }
     }
 
     #[test]

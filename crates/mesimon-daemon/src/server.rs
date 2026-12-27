@@ -147,6 +147,7 @@ mod crownwake;
 mod duplicate;
 mod eviction;
 mod exits;
+mod folder;
 mod gate_reads;
 mod helper_start;
 #[cfg(test)]
@@ -752,6 +753,9 @@ enum Msg {
     /// A git sample of the board's own checkout landed (T-124), with the
     /// verdict of the fetch that preceded it when one was asked for.
     GitSampled(mesimon_core::command::RepoGit, crate::gitstatus::Fetched),
+    /// Whether a worktree can be cut here (T-2134), with the request it was
+    /// read for.
+    FolderRead(worktree::Folder, Option<Box<Msg>>),
     /// A client's reader thread returned: its connection is closed. The
     /// merge train it may have armed disarms with it (2026-09-04).
     ClientGone(Arc<Mutex<UnixStream>>),
@@ -1148,6 +1152,8 @@ pub struct Daemon {
     /// A parked Shift+Enter must still submit its prompt — and carry the
     /// words it was given (T-294) — when the worktree finally lands.
     pending_spawns: Vec<PendingSpawn>,
+    /// Whether worktrees can be cut here, as starts read it (T-2134).
+    folder: folder::FolderReads,
     /// Wakes parked behind provisioning (T-278), replayed beside the spawns.
     pending_resumes: Vec<PendingResume>,
     /// Each ticket's flags folded over its legs, refreshed on the 10 s
@@ -1823,6 +1829,12 @@ pub fn run(paths: Paths) -> Result<()> {
     notices.extend(import_notices);
 
     // Reconcile persisted records against the live private server (D24).
+    let staged: Vec<_> = board
+        .sessions
+        .iter()
+        .filter(|s| s.agy_startup.is_some())
+        .map(|s| (s.ticket, s.id))
+        .collect();
     let unowned =
         if sessions_write_barred { Vec::new() } else { agy_startup::recover(&backend, &mut board) };
     let panes = backend.panes();
@@ -2288,6 +2300,12 @@ pub fn run(paths: Paths) -> Result<()> {
     }
     // Archived trees are judged when the first sample lands.
     d.refresh_worktree_flags();
+    // An agy start the last daemon had staged, its pane up since (T-2134).
+    for (ticket, id) in staged {
+        if d.board.session(id).is_some_and(|s| s.state.has_pane()) {
+            d.stamp_fallback(ticket, id);
+        }
+    }
     // Before the first client is heard, so what would meet it waits.
     d.restore_merges(merges_left, merges_barred);
     // The trees a freeing column still holds (T-1147): the last daemon's
@@ -2298,6 +2316,7 @@ pub fn run(paths: Paths) -> Result<()> {
     d.claude_md.refresh(&d.paths.repo_root);
     // The checkout's own state, off-thread; the header is blank until it lands.
     d.queue_git_sample();
+    d.folder_unsampled(true);
     // Ask the user's shell what the environment is, immediately. Until the
     // answer lands, spawns get the last capture's file (`seed_shell_env`);
     // with none, the daemon's own inherited env — which is what every spawn
@@ -2330,6 +2349,7 @@ pub fn run(paths: Paths) -> Result<()> {
         // `on_ticked` (T-2065), for what the last turn ticked or made done:
         // here, outside every move and every merge's landing.
         d.ticked_turn(std::mem::replace(&mut ticked, false));
+        d.folder_turn();
         // A merge's next trip, begun by whatever the last turn handled.
         if let Some(work) = d.merges.take_due() {
             d.off_writer(move || Msg::MergeStep(Box::new(work.run())));
@@ -2420,6 +2440,7 @@ pub fn run(paths: Paths) -> Result<()> {
             Msg::UsageRead(p, _) => format!("usage read {}", p.word()).into(),
             Msg::CostScanned(_) => "costs scanned".into(),
             Msg::GitSampled(..) => "git sampled".into(),
+            Msg::FolderRead(..) => "folder read".into(),
             Msg::ClientGone(_) => "client gone".into(),
             Msg::RecutDone(..) => "worktree update".into(),
             Msg::MergeStep(_) => "merge".into(),
@@ -2529,6 +2550,11 @@ pub fn run(paths: Paths) -> Result<()> {
             Msg::UsageRead(p, outcome) => d.on_usage_read(p, outcome),
             Msg::CostScanned(done) => d.on_cost_scanned(done),
             Msg::GitSampled(sample, fetched) => d.on_git_sampled(sample, fetched),
+            Msg::FolderRead(folder, request) => {
+                if let Some(request) = d.on_folder_read(folder, request) {
+                    deferred.push_front(request);
+                }
+            }
             Msg::ClientGone(stream) => d.on_client_gone(&stream),
             Msg::RecutDone(done) => d.end_recut(done),
             Msg::MergeStep(step) => {
@@ -2614,6 +2640,9 @@ pub fn run(paths: Paths) -> Result<()> {
             }
             Msg::Request(env, protocol, reply, stream) if d.waits_for_merge(&env) => {
                 d.merges.hold(merging::Held::Client(env, protocol, reply, stream));
+            }
+            Msg::Request(env, protocol, reply, stream) if d.waits_for_folder(&env) => {
+                d.read_folder(Some(Msg::Request(env, protocol, reply, stream)));
             }
             Msg::Request(env, protocol, reply, stream) => {
                 // The mod's bridge poll is no tool call, so it tells no crown.
@@ -3022,6 +3051,7 @@ impl Daemon {
             crown_rules: crownrules::CrownRules::default(),
             worktrees,
             pending_spawns: Vec::new(),
+            folder: Default::default(),
             pending_resumes: Vec::new(),
             wt_agg: HashMap::new(),
             wt_answered: HashMap::new(),
@@ -13650,6 +13680,8 @@ impl Daemon {
                     || self.start_falls_back(*t)
             },
         ));
+        // One waiting for the folder to be read, too (T-2134).
+        reserved.extend(self.folder_waits());
         reserved
     }
 
@@ -17818,6 +17850,7 @@ impl Daemon {
         fetched: crate::gitstatus::Fetched,
     ) {
         self.git_inflight = false;
+        self.folder_unsampled(false);
         let mut changed = std::mem::replace(&mut self.git_fetching, false);
         if !self.git_fetching_repos.is_empty() {
             self.git_fetching_repos.clear();
@@ -22091,6 +22124,10 @@ impl Daemon {
                 out.push(g.ticket.id);
             }
         }
+        if cwd.is_some_and(|c| std::path::Path::new(c) == self.paths.repo_root) {
+            let waits: Vec<_> = self.folder_waits().filter(|t| !out.contains(t)).collect();
+            out.extend(waits);
+        }
         out
     }
 
@@ -22184,6 +22221,9 @@ impl Daemon {
             // is no in-flight marker to look for — the session is the receipt.
             match self.board.seat(key) {
                 Some(rec) => Response::Spawned { id: rec.id, fresh: false },
+                None if self.pending_spawns.iter().any(|s| s.key() == key) => {
+                    Response::Provisioning
+                }
                 None => Response::Err { message: "could not deliver".into() },
             }
         } else {
@@ -22573,79 +22613,6 @@ impl Daemon {
             t.workspace_strategy() == WorkspaceStrategy::SharedCheckout
                 && !self.worktrees.contains_key(&ticket)
         }) || self.start_falls_back(ticket)
-    }
-
-    /// No ticket's worktree can be cut in this folder now (T-2134): no
-    /// repository here or under it, or one with no commit. Read afresh, so
-    /// the first commit counts from the next start on.
-    fn no_worktree_here(&self) -> bool {
-        worktree::folder(&self.paths.repo_root) != worktree::Folder::Worktrees
-    }
-
-    /// The ticket has no worktree and never had one: no binding, or one a
-    /// failed first cut left with nothing in it.
-    fn never_cut(&self, ticket: ulid::Ulid) -> bool {
-        self.worktrees.get(&ticket).is_none_or(|b| {
-            matches!(b.status, BindingStatus::Error { .. })
-                && b.branch.is_empty()
-                && b.path.as_os_str().is_empty()
-        })
-    }
-
-    /// A start on this ticket now runs on the shared checkout although the
-    /// ticket is set to a worktree (T-2134). The setting stays, so the same
-    /// ticket started after the first commit gets its worktree; one whose
-    /// agent did start is stamped (`stamp_fallback`) and stays where it is.
-    pub(super) fn start_falls_back(&self, ticket: ulid::Ulid) -> bool {
-        self.board
-            .ticket(ticket)
-            .is_some_and(|t| t.workspace_strategy() == WorkspaceStrategy::Worktree)
-            && self.worktree_out_of_reach(ticket)
-    }
-
-    /// The ticket has no worktree, none a start would wait for
-    /// (`resolve_spawn_cwd`), and this folder can cut it none. The folder is
-    /// read last: it may fork git.
-    fn worktree_out_of_reach(&self, ticket: ulid::Ulid) -> bool {
-        self.never_cut(ticket)
-            && !self.tree_busy(&ticket)
-            && !self.merging(ticket)
-            && !self.unlocking.contains(&ticket)
-            && !self.worktrees_barred
-            && self.no_worktree_here()
-    }
-
-    /// An agent of `ticket` has just started, on the shared checkout: a
-    /// ticket set to a worktree is a shared checkout ticket from here
-    /// (T-2134), so every later reader (the checkout's queue, a wake, the
-    /// merge, the crown) finds what is so, and a repository made afterwards
-    /// moves nobody. A binding a failed cut left goes with it.
-    fn stamp_fallback(&mut self, ticket: ulid::Ulid, session: uuid::Uuid) {
-        let on_root = self
-            .board
-            .session(session)
-            .is_some_and(|s| std::path::Path::new(&s.cwd) == self.paths.repo_root);
-        let asked = self
-            .board
-            .ticket(ticket)
-            .is_some_and(|t| t.workspace_strategy() == WorkspaceStrategy::Worktree);
-        if !on_root || !asked || !self.never_cut(ticket) {
-            return;
-        }
-        if self.worktrees.remove(&ticket).is_some() {
-            self.persist_worktrees();
-            self.forget_ticket_flags(ticket);
-        }
-        // The agent runs either way, so a save that fails is said and the
-        // board goes on with what is so.
-        if let Err(message) = self.save_ticket_change(ticket, Ticket::fall_back) {
-            eprintln!("mesimon: the shared checkout start was not saved: {message}");
-            if let Some(t) = self.board.ticket_mut(ticket) {
-                t.fall_back();
-            }
-        }
-        self.feed.board("daemon", "worktree_fell_back", Some(ticket));
-        self.broadcast();
     }
 
     /// The queued asks in BOARD order — column order, then row order, the
@@ -23084,6 +23051,14 @@ impl Daemon {
             if self.queued[i].staged_at.is_some() {
                 let key = self.queued[i].key();
                 changed |= matches!(self.send_queued_ask(key), Response::Ok);
+                continue;
+            }
+            // Where it starts is a worker's to read (T-2134): it keeps its
+            // place, and the read drains again.
+            if matches!(self.queued[i].seat, QueuedSeat::Start(..))
+                && self.folder_unread(self.queued[i].ticket)
+            {
+                self.read_folder_for_queue();
                 continue;
             }
             let entry = self.queued.remove(i);
@@ -25927,16 +25902,21 @@ impl Daemon {
         }
         // M4: resolve the ticket's workspace to a cwd BEFORE any side effects.
         // A worktree ticket that is not provisioned yet queues provisioning and
-        // parks this spawn; on_provisioned replays it. Where none can be cut
-        // it starts on the shared checkout (T-2134); a wake never falls back,
-        // since that would move a conversation.
+        // parks this spawn; on_provisioned replays it. Where none can be cut,
+        // as a worker read it, it starts on the shared checkout (T-2134); a
+        // wake never falls back, since that would move a conversation.
         let on_root = helper.as_ref().filter(|_| self.helper_on_root(ticket)).cloned();
         if let Some(slot) = &on_root {
             if let Some(answer) = self.root_start_waits(ticket, slot, kind, &prompt, source, plan) {
                 return answer;
             }
         }
-        let resolved = if on_root.is_some() || self.start_falls_back(ticket) {
+        let resolved = if on_root.is_some() {
+            Ok(Some(self.paths.repo_root.clone()))
+        } else if self.folder_unread(ticket) {
+            self.read_folder_for(ticket);
+            Ok(None)
+        } else if self.start_falls_back(ticket) {
             Ok(Some(self.paths.repo_root.clone()))
         } else {
             self.resolve_spawn_cwd(ticket)
@@ -25962,6 +25942,15 @@ impl Daemon {
             }
             Err(message) => return Response::Err { message },
         };
+        // The crown's agent joins no other ticket's on the checkout, however
+        // long ago its start was judged.
+        if let Some(crown) = source.started_by().filter(|_| kind.is_agent()) {
+            if cwd == self.paths.repo_root {
+                if let Some(message) = self.crown_checkout_refusal(crown, ticket) {
+                    return Response::Err { message };
+                }
+            }
+        }
         // An assistant's start launches under the id its reservation wrote
         // down (T-2050), so its pane is found by name after a stop.
         let planned = match source {
@@ -26481,6 +26470,19 @@ impl Daemon {
         // slow-turn line names it so the number is read off the
         // journal, not guessed.
         let replay = Instant::now();
+        self.replay_spawns(ticket);
+        // A wake parked behind the rebuild (T-278) replays the same
+        // way; the words a Shift+Enter parked with it land as
+        // `prompt_sleeping` would have landed them.
+        let (resumes, rest): (Vec<PendingResume>, Vec<PendingResume>) =
+            self.pending_resumes.drain(..).partition(|r| r.ticket == ticket);
+        self.pending_resumes = rest;
+        self.replay_resumes(resumes);
+        self.note_stage("spawn_replay", replay.elapsed());
+    }
+
+    /// The starts parked on `ticket`, made now.
+    fn replay_spawns(&mut self, ticket: ulid::Ulid) {
         let (pending, rest): (Vec<PendingSpawn>, Vec<PendingSpawn>) =
             self.pending_spawns.drain(..).partition(|s| s.ticket == ticket);
         self.pending_spawns = rest;
@@ -26515,14 +26517,6 @@ impl Daemon {
                 }
             }
         }
-        // A wake parked behind the rebuild (T-278) replays the same
-        // way; the words a Shift+Enter parked with it land as
-        // `prompt_sleeping` would have landed them.
-        let (resumes, rest): (Vec<PendingResume>, Vec<PendingResume>) =
-            self.pending_resumes.drain(..).partition(|r| r.ticket == ticket);
-        self.pending_resumes = rest;
-        self.replay_resumes(resumes);
-        self.note_stage("spawn_replay", replay.elapsed());
     }
 
     fn resume_prompt_receipt(&self, id: uuid::Uuid) -> Option<ulid::Ulid> {
@@ -29670,6 +29664,10 @@ impl Daemon {
         if let Some(ticket) = agent_on.map(|s| s.ticket) {
             if self.picked_by_agent(ticket) {
                 self.broadcast();
+            }
+            // The retry of a start that never came up (T-2134).
+            if fresh_conversation {
+                self.stamp_fallback(ticket, id);
             }
         }
         Response::Spawned { id, fresh: fresh_conversation }

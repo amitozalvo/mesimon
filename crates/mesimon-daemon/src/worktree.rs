@@ -602,14 +602,19 @@ pub enum Folder {
     NoCommits,
 }
 
-/// What `root` is. Reads only: nothing here initialises or commits.
+/// Whether `root` neither is a repository nor holds one. Runs no git.
+pub fn no_repo(root: &Path) -> bool {
+    !root.join(".git").exists() && crate::gitstatus::census(root).is_empty()
+}
+
+/// What `root` is. Reads only: nothing here initialises or commits. It runs
+/// git, so never on the writer.
 pub fn folder(root: &Path) -> Folder {
+    if no_repo(root) {
+        return Folder::NoRepo;
+    }
     if !root.join(".git").exists() {
-        return if crate::gitstatus::census(root).is_empty() {
-            Folder::NoRepo
-        } else {
-            Folder::Worktrees
-        };
+        return Folder::Worktrees;
     }
     // Unborn is said only where git says it: HEAD names a branch, and
     // neither HEAD nor the base a worktree is cut from has a commit. A git

@@ -73054,7 +73054,7 @@ installer made the home folder a board with Enter twice.
 
 **One reading of the folder.** `worktree::folder` answers `Worktrees`, `NoRepo` or `NoCommits`.
 Setup's probe reads it to know whether to offer pull requests, `apply_setup` reads it again on the
-daemon, and every start reads it afresh.
+daemon, and every start is made on a fresh reading.
 A root that is no repository but holds some is `Worktrees`, as since T-368, one with an unborn
 child included. An orphan branch beside a default branch that has commits is `Worktrees` too.
 
@@ -73064,7 +73064,9 @@ cannot be cut (`start_falls_back`) runs in `repo_root`, and once its agent is up
 stamped `SharedCheckout` (`stamp_fallback`, `Ticket::fall_back`), so the queue, a wake, the merge,
 eviction and the crown read what is so with no case of their own. The setting is not touched: the
 next start after the first commit cuts a worktree, on a ticket filed before it too.
-- Not stamped: a terminal (the person may well make the commit in it), and a start that failed.
+- Not stamped: a terminal (the person may well make the commit in it), and a start that failed. An
+  agy start staged off the writer is stamped when its pane is published (`agy_published`), or by the
+  next daemon that finds it up.
 - `workspace_defaulted` beside `SharedCheckout` marks a ticket that fell back. A copy of it is a new
   ticket and asks for a worktree again (`asked_workspace`).
 - A wake never falls back: a conversation whose worktree is gone is not moved into the folder.
@@ -73072,8 +73074,21 @@ next start after the first commit cuts a worktree, on a ticket filed before it t
   `start_agent` with `worktree` is refused while another agent is there (in words that offer no
   worktree) and answers `shared_checkout` where it ran, and an assistant, which may only start a
   ticket with a worktree, is refused.
+- The crown's helpers keep the same rule on any ticket that works on the checkout, stamped or not: a
+  new one and the wake of a parked one are refused while another ticket's agent is there
+  (`crown_helper_start_refusal`, `crown_helper_wake_refusal`). Only the ticket about to fall back
+  was asked at first, so a stamped one let two agents in. The hold is read once more as the crown's
+  agent launches, for a start that waited.
 - The board learns it from the git sample (`RepoGit::no_worktree`), so the composer and the ticket's
   page say shared, and Shift+Tab says what is missing.
+
+**The writer runs no git for it** (`server/folder.rs`, T-857). The folder is read on a worker, and
+only where the last sample could cut no worktree or none has landed since the daemon came up. A
+client's request waits whole for the reading and is then handled, so its reply still says what
+happened. A queued start keeps its place in the queue, and the reading drains it again, against the
+checkout as it stands by then. A start from any other road is parked with those waiting for a
+worktree. A reading serves the one turn it was made for. What only predicts a start (the crown's
+judgement, an assistant's, the queue's) goes by the sample, at most ten seconds old.
 
 **Setup** says nothing about any of it. *With pull requests* is quiet in both folders: there is no
 branch to send. An answer given before the probe knew is put on your own by the daemon. A copied
@@ -73103,6 +73118,10 @@ start is what makes `.mesimon/`. *No* is under the cursor. It is asked until a b
   good, and so would one whose start failed.
 - *Fall back inside `resolve_spawn_cwd`.* A wake takes that road too, and would have moved a
   conversation from its lost worktree into the folder.
+- *Read the folder as the start is made.* Built so first. The queue starts agents from the tick, and
+  a slow `symbolic-ref` held the writer for 1.5 s.
+- *Start on the sample alone.* A start within ten seconds of the first commit would have been put on
+  the checkout and stamped there for good.
 - *Offer `git init` or a first commit from Setup.* Promise 1: mesimon makes neither.
 - *Read a git that will not answer as "no commits".* An ownership refusal fails every read, so
   unborn is said only where `symbolic-ref HEAD` answers and no commit is behind it.
