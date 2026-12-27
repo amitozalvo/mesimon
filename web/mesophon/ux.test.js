@@ -1284,6 +1284,15 @@ async function openReviewTicket(page) {
   await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
 }
 
+// The page's store as `fixture.store`, for what only it can say or do.
+async function keepStore(context) {
+  await context.route("**/app.js", async (route) => {
+    const response = await route.fetch();
+    const body = (await response.text()).replace("setInterval(() => store.tick()", "window.fixture.store = store;\nsetInterval(() => store.tick()");
+    await route.fulfill({ response, body });
+  });
+}
+
 // The host's terminal goes away and stays away.
 async function hostAway(page) {
   await page.evaluate(() => {
@@ -16044,8 +16053,9 @@ async function groupedNoteWalk(context, engineName, size, max) {
     await page.goto(origin);
     // The context's first page paired this browser already.
     await page.locator('.ticket[data-id="ticket-0"]').first().waitFor();
-    await page.evaluate(decidableProposals, max === 2048);
+    // Said first: the page may read a sheet as soon as its hand is there.
     await page.evaluate(() => { fixture.groupedSheet = true; });
+    await page.evaluate(decidableProposals, max === 2048);
     await page.waitForTimeout(510);
     await page.locator('.ticket[data-id="ticket-0"]').first().click();
     const row = page.locator('#chat [data-hand="p1"]');
@@ -16153,6 +16163,16 @@ async function proposalFlow(browser, engineName, size, viewport) {
   await context.addInitScript(handsFixture);
   await context.addInitScript(proposalFixture);
   const { page, errors } = await fixturePage(context);
+  await keepStore(context);
+  // A phone answers in the card (T-2138, `proposalCardFlow`). Its sheet, a
+  // long diff's, is the same one, walked here from the store.
+  const phone = size === "phone";
+  const drawn = (id) => until(page, ([id, word]) => [...document.querySelectorAll(`#chat [data-hand="${id}"] button`)]
+    .some((b) => b.textContent.trim() === word), [id, phone ? "Approve" : "Review proposal"]);
+  const review = async (at, id) => {
+    if (phone) return at.evaluate((id) => fixture.store.openProposal(fixture.store.currentTicket, id), id);
+    return at.locator(`#chat [data-hand="${id}"]`).getByRole("button", { name: "Review proposal", exact: true }).click();
+  };
   try {
     await page.goto(origin);
     await pairPage(page);
@@ -16209,7 +16229,8 @@ async function proposalFlow(browser, engineName, size, viewport) {
       await large.waitForTimeout(510);
       await card.click();
       for (const id of ["p1", "p2"]) {
-        await large.locator('#chat [data-hand="' + id + '"]').getByRole("button", {name:"Review proposal", exact:true}).click();
+        await large.locator('#chat [data-hand="' + id + '"]').getByRole("button", { name: phone ? "Approve" : "Review proposal", exact: true }).waitFor();
+        await review(large, id);
         const dialog = large.locator("#proposal-sheet[open]");
         const field = dialog.locator(".proposal-note-field textarea");
         await atLimit(dialog, field, 2048, "Reject");
@@ -16224,12 +16245,12 @@ async function proposalFlow(browser, engineName, size, viewport) {
     } finally { await large.close(); }
     await page.evaluate(decidableProposals);
 
-    await until(page, () => {
-      const text = document.querySelector('#chat [data-hand="p1"]')?.textContent || "";
-      return text.includes("Review proposal") && text.includes("6 changes");
-    });
-    assert.match(await row.innerText(), /6 changes to this board's setup/);
-    assert.match(await row.innerText(), /Nothing changes until you approve\./);
+    await drawn("p1");
+    if (!phone) {
+      await until(page, () => document.querySelector('#chat [data-hand="p1"]')?.textContent.includes("6 changes"));
+      assert.match(await row.innerText(), /6 changes to this board's setup/);
+      assert.match(await row.innerText(), /Nothing changes until you approve\./);
+    }
     assert.doesNotMatch(await row.innerText(), /Answer on the board/);
     await page.screenshot({ path: path.join(output, `${engineName}-${size}-proposal-card-v1.png`) });
 
@@ -16261,7 +16282,7 @@ async function proposalFlow(browser, engineName, size, viewport) {
     await page.screenshot({ path: path.join(output, `${engineName}-${size}-proposal-notes.png`) });
 
     await openChatTab();
-    await row.getByRole("button", { name: "Review proposal", exact: true }).click();
+    await review(page, "p1");
     await sheet.waitFor();
 
     // One line per change (T-1836): nothing to skip, read first or ask.
@@ -16402,7 +16423,7 @@ async function proposalFlow(browser, engineName, size, viewport) {
     // Reject p2 with action-bound Reject note -> Board CROWN.md clears change proposed too.
     await openChatTab();
     const row2 = page.locator('#chat [data-hand="p2"]');
-    await row2.getByRole("button", { name: "Review proposal", exact: true }).click();
+    await review(page, "p2");
     await sheet.waitFor();
     // The board moved since: the line says so and Approve is off, with one sentence.
     await until(page, () => document.querySelector("#proposal-sheet .proposal-blocked"));
@@ -16484,9 +16505,9 @@ async function proposalFlow(browser, engineName, size, viewport) {
     assert.equal(await sheet.getByRole("button", {name:/Approve|Reject|Clarify/}).count(), 0);
     await page.keyboard.press("Escape");
     await page.evaluate(() => fixture.questionState("open", 4));
-    await row2.getByRole("button", {name:"Review proposal"}).waitFor();
+    await drawn("p2");
     await once("one question after renewal");
-    await row2.getByRole("button", {name:"Review proposal"}).click();
+    await review(page, "p2");
     await sheet.getByLabel("Note to claude (optional), sent with your answer").fill("Covered by first lane");
     await sheet.getByRole("button", { name: "Reject", exact: true }).click();
     await until(page, () => !document.querySelector("#proposal-sheet[open]"));
@@ -16569,8 +16590,8 @@ async function proposalFlow(browser, engineName, size, viewport) {
       fixture.update();
     });
     const row3 = page.locator('#chat [data-hand="p3"]');
-    await until(page, () => document.querySelector('#chat [data-hand="p3"]')?.textContent.includes("Review proposal"));
-    await row3.getByRole("button", { name: "Review proposal", exact: true }).click();
+    await drawn("p3");
+    await review(page, "p3");
     await sheet.waitFor();
     await until(page, () => document.querySelector("#proposal-sheet")?.textContent.includes("Board CROWN.md ∙ +2000 lines"));
     const older = await sheet.innerText();
@@ -16597,13 +16618,234 @@ async function proposalFlow(browser, engineName, size, viewport) {
     const older_apply = await page.evaluate(() => fixture.proposalWrites.find((r) => r.op === "apply_proposal" && r.hand === "p3"));
     assert.deepEqual(older_apply.keep, ["c0", "c1", "d2"], "one press approves every change");
 
-    assert.deepEqual(errors, []);
+    // WebKit says it as an error when a size it watches changes while it is
+    // telling of others, and tells of it a frame later. This walk resizes the
+    // screen with the sheet over a chat whose cards hold their answers
+    // (T-2138), so the sheet's own size can be that late one.
+    const late = "ResizeObserver loop completed with undelivered notifications.";
+    assert.deepEqual(errors.filter((e) => !(phone && engineName === "webkit" && e === late)), []);
   } finally {
     await context.close();
   }
 }
 
+// A crown's setup proposal is answered in its chat card on a phone (T-2138,
+// T-2119 slice 18): the changes, Reject and Approve, with no sheet between.
+async function proposalCardFlow(browser, engineName) {
+  const context = await browser.newContext({ viewport: { width: 375, height: 812 }, deviceScaleFactor: 2,
+    colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block" });
+  await context.addInitScript(fixture);
+  await context.addInitScript(handsFixture);
+  await context.addInitScript(() => {
+    const visual = Object.assign(new EventTarget(), { width: innerWidth, height: innerHeight, pageTop: 0, offsetTop: 0 });
+    Object.defineProperty(window, "visualViewport", { value: visual, configurable: true });
+    fixture.features.push("proposal");
+  });
+  const { page, errors } = await fixturePage(context);
+  await keepStore(context);
+  const card = (id) => page.locator(`#chat [data-hand="${id}"]`);
+  const press = (id, name) => card(id).getByRole("button", { name, exact: true });
+  const writes = (op) => page.evaluate((op) => fixture.proposalWrites.filter((r) => r.op === op), op);
+  const sheet = page.locator("#proposal-sheet[open]");
+  const shot = (name) => page.screenshot({ path: path.join(output, `${engineName}-phone-proposal-card-${name}.png`) });
+  const noSheet = async (what) => assert.equal(await sheet.count(), 0, what);
+  const keyboard = (h) => page.evaluate((h) => { visualViewport.height = h; visualViewport.dispatchEvent(new Event("resize")); }, h);
+  // The host's answers, held or refused once.
+  const intercept = () => page.evaluate(() => {
+    const prior = fixture.handleProposalOp;
+    fixture.handleProposalOp = (req, answer) => {
+      if (fixture.refuseAnswer && ["apply_proposal", "reject_proposal"].includes(req.op)) {
+        const message = fixture.refuseAnswer;
+        fixture.refuseAnswer = undefined;
+        fixture.proposalWrites.push(req);
+        answer({ result: "rejected", message });
+        return true;
+      }
+      if (fixture.hold && ["apply_proposal", "reject_proposal"].includes(req.op)) {
+        fixture.heldOps.push(() => prior(req, answer));
+        return true;
+      }
+      return prior(req, answer);
+    };
+    fixture.heldOps = [];
+  });
+  try {
+    await page.goto(origin);
+    await pairPage(page);
+    await page.locator('.ticket[data-id="ticket-0"]').first().waitFor();
+    await page.evaluate(() => { fixture.tickets[0].agent.state = "idle"; });
+    await page.evaluate(decidableProposals);
+    await intercept();
+    await page.locator('.ticket[data-id="ticket-0"]').first().click();
+    await press("p1", "Approve").waitFor();
+    await press("p2", "Reject").waitFor();
 
+    // 1. The whole change is on the card, with its answers.
+    const words = await card("p1").innerText();
+    for (const w of ["Set up a QA lane before DONE", "Finished work reaches DONE unverified.", "New tag QA", "in group 2", "New column QA",
+      "between REVIEW and DONE", "Auto merge:", "stays → moves to QA", "CROWN.md ∙ 15 lines added", "CROWN.md ∙ 13 lines added",
+      "After approving, QA merges branches", "This changes every board on this machine."]) assert(words.includes(w), `${w}: ${words}`);
+    assert.doesNotMatch(words, /Review proposal|Nothing changes until|Answer on the board/);
+    for (const name of ["Approve", "Reject", "Add a note", "Clarify…"]) {
+      const box = await press("p1", name).boundingBox();
+      assert(box.height >= 44 && box.width >= 44, `${name} is a 44 px press: ${JSON.stringify(box)}`);
+    }
+    await noBarOverComposer(page, "proposal card");
+    for (const width of [320, 375]) {
+      await page.setViewportSize({ width, height: 812 });
+      const wide = await page.evaluate(() => [...document.querySelectorAll('#chat [data-hand="p1"], #chat [data-hand="p1"] *')]
+        .filter((el) => el.getBoundingClientRect().right > innerWidth || el.getBoundingClientRect().left < 0).map((el) => el.className));
+      assert.deepEqual(wide, [], `nothing past the screen at ${width}`);
+    }
+    await shot("pending");
+
+    // 2. A long CROWN.md diff opens on the sheet, unfolded; the note is one note.
+    await press("p1", "Add a note").click();
+    const note = card("p1").getByLabel("Optional note");
+    await until(page, () => document.activeElement?.getAttribute("aria-label") === "Optional note");
+    await atLimit(card("p1"), note, 512, "Approve");
+    await note.fill("x".repeat(513));
+    assert(await press("p1", "Reject").isDisabled(), "a note past its limit holds Reject too");
+    await keyboard(480);
+    await until(page, () => document.documentElement.dataset.keyboard === "up");
+    await page.waitForTimeout(150);
+    for (const control of [card("p1").locator(".field-bytes"), press("p1", "Approve"), press("p1", "Reject")])
+      assert(await inView(control, "#chat"), "the count and the answers stay above the keyboard");
+    await shot("keyboard");
+    await keyboard(812);
+    await until(page, () => !document.documentElement.dataset.keyboard);
+    await note.fill("Start with QA today");
+    await press("p1", "Show").first().click();
+    await sheet.waitFor();
+    await until(page, () => document.querySelectorAll("#proposal-sheet .proposal-line-diff .proposal-diff-row").length === 15);
+    assert(await sheet.locator(".proposal-line-diff").first().evaluate((el) => {
+      const r = el.getBoundingClientRect(), b = el.closest(".proposal-body").getBoundingClientRect();
+      return r.top < b.bottom && r.bottom > b.top;
+    }), "the sheet opens on that diff");
+    assert.equal(await sheet.locator(".proposal-note-field textarea").inputValue(), "Start with QA today", "the card's note is the sheet's");
+    await sheet.getByRole("button", { name: "Close" }).click();
+    await sheet.waitFor({ state: "hidden" });
+    assert.equal(await note.inputValue(), "Start with QA today");
+    assert.equal((await writes("apply_proposal")).length, 0, "looking sends nothing");
+
+    // 3. Refused, the card says why and keeps the note; the answers come back.
+    await page.evaluate(() => { fixture.refuseAnswer = "columns.toml changed on disk ∙ look again"; });
+    await press("p1", "Approve").click();
+    await card("p1").getByRole("alert").getByText("columns.toml changed on disk ∙ look again").waitFor();
+    assert.equal(await note.inputValue(), "Start with QA today");
+    await noSheet("a refusal stays in the card");
+    await shot("refused");
+
+    // 4. Renewed: Approve names the changes now drawn, and waits for a press of its own.
+    await page.evaluate(() => fixture.renewP1());
+    await until(page, () => fixture.store.proposalOf("p1")?.revision === 2);
+    // 5. On its way: both answers off, one write whatever is pressed.
+    await page.evaluate(() => { fixture.hold = true; });
+    await press("p1", "Approve").click();
+    await press("p1", "Approving…").waitFor();
+    assert(await press("p1", "Approving…").isDisabled());
+    assert(await press("p1", "Reject").isDisabled());
+    await press("p1", "Approving…").clickNow({ force: true });
+    await shot("sending");
+    assert.equal(await page.evaluate(() => fixture.heldOps.length), 1, "one Approve on its way");
+    await page.evaluate(() => { fixture.hold = false; fixture.heldOps.shift()(); });
+
+    // 6. Taken: the hand wears its receipt with the live Undo settings and Dismiss.
+    await press("p1", "Undo settings").waitFor();
+    const apply = (await writes("apply_proposal")).at(-1);
+    assert.deepEqual([apply.revision, apply.digest, apply.review_stamp, apply.note], [2, "dig-p1-r2", "stamp-p1-r2", "Start with QA today"]);
+    assert.deepEqual(apply.keep, ["tag:2:QA", "col:QA", "set:QA:auto_merge", "set:REVIEW:on_merged", "doc:board", "doc:global"]);
+    assert.match(await card("p1").innerText(), /Applied all 6 changes/);
+    assert.equal(await press("p1", "Approve").count(), 0);
+    await press("p1", "Dismiss (ends undo)").waitFor();
+    await shot("approved");
+    await press("p1", "Undo settings").click();
+    await press("p1", "Confirm undo").click();
+    await until(page, () => document.querySelector('#chat [data-hand="p1"]')?.textContent.includes("Undone 4 of 5."));
+    await press("p1", "Dismiss").click();
+    await until(page, () => document.querySelectorAll('#chat [data-hand="p1"] button').length === 0);
+
+    // 7. The board moved: Approve is off with its reason, a question goes from the card.
+    assert.match(await card("p2").innerText(), /The board changed since claude proposed this\./);
+    assert(await press("p2", "Approve").isDisabled());
+    assert(!await press("p2", "Reject").isDisabled());
+    assert.match(await card("p2").locator(".proposal-line-diff").innerText(), /extra note/, "a short diff is drawn whole");
+    await shot("blocked");
+    await press("p2", "Clarify…").click();
+    const ask = card("p2").getByLabel("Ask claude");
+    await until(page, () => document.activeElement?.getAttribute("aria-label") === "Ask claude");
+    await ask.fill("Why this rule?");
+    await press("p2", "Back").click();
+    await press("p2", "Clarify…").click();
+    assert.equal(await ask.inputValue(), "Why this rule?", "Back keeps the question");
+    await press("p2", "Send question").click();
+    await until(page, () => fixture.handWrites?.at(-1)?.input.kind === "clarify");
+    assert.deepEqual(await page.evaluate(() => fixture.handWrites.at(-1).input), { id: "p2", revision: 1, kind: "clarify", text: "Why this rule?" });
+    await page.evaluate(() => fixture.questionState("waiting", 2));
+    await press("p2", "See the changes").waitFor();
+    assert.equal(await press("p2", "Approve").count(), 0, "a proposal the crown is asked about is answered by no one");
+    await page.evaluate(() => fixture.questionState("open", 3));
+
+    // 8. Rejected, with a note: closed, nothing to undo.
+    await press("p2", "Add a note").click();
+    await card("p2").getByLabel("Optional note").fill("Covered by first lane");
+    await press("p2", "Reject").click();
+    await until(page, () => /Nothing changed\./.test(document.querySelector('#chat [data-hand="p2"]')?.textContent || ""));
+    assert.equal((await writes("reject_proposal")).at(-1).note, "Covered by first lane");
+    assert.equal(await card("p2").locator("button").count(), 0);
+    await noSheet("both were answered in the card");
+    await shot("rejected");
+
+    // 9. One change, then no connection: the card stands with its answers off.
+    await page.evaluate(() => {
+      const t = fixture.tickets[0], prior = fixture.handleProposalOp;
+      fixture.tagSheet = { reason: "Add a tag: QA", why: "Three tickets this week were verified by hand before merging.", count: 1, digest: "dig-tag",
+        keep: ["tag:2:QA"], review_stamp: "stamp-tag", can_decide: true, can_clarify: true, arms: false,
+        counts: { applied: 1, skipped: 0, held: 0, refused: 0 }, impacts: [], groups: [], lines: [{ what: "New tag QA", after: "in group 2" }] };
+      fixture.handleProposalOp = (req, answer) => {
+        if (req.hand !== "tag" || req.op !== "proposal") return prior(req, answer);
+        answer({ result: "proposal", ticket: req.ticket, hand: "tag", revision: 1, sheet: fixture.tagSheet });
+        return true;
+      };
+      t.person_hands.push({ id: "tag", ms: Date.now(), reason: "Add a tag: QA", session: t.agent.session, asker: "claude",
+        kind: "change", setup: true, revision: 1, status: "open", waits: true, actions: [] });
+      fixture.update();
+    });
+    await press("tag", "Approve").waitFor();
+    assert.equal(await press("tag", "Show").count(), 0);
+    await page.locator("#hand-bar-main").click();
+    await page.waitForTimeout(100);
+    assert(await inView(press("tag", "Approve"), "#chat"), "the hand bar brings the whole answer into view");
+    await shot("tag");
+    await hostAway(page);
+    assert(await press("tag", "Approve").isDisabled(), "nothing is sent with no connection");
+    assert(await press("tag", "Reject").isDisabled());
+    assert(await press("tag", "Clarify…").isDisabled());
+    assert.match(await card("tag").innerText(), /New tag QA/);
+    await shot("away");
+    await page.evaluate(() => { fixture.refuse = false; });
+    await until(page, () => [...document.querySelectorAll('#chat [data-hand="tag"] button')].some((b) => b.textContent === "Approve" && !b.disabled));
+
+    // 10. Held by another computer: read here, answered there.
+    await page.evaluate(() => {
+      Object.assign(fixture.tagSheet, { can_decide: false, can_clarify: false, read_only_reason: "Approve or reject it on the computer that runs this crown." });
+      fixture.tickets[0].person_hands.find((h) => h.id === "tag").revision = 1;
+      fixture.store.loadProposal(fixture.store.currentTicket, "tag", { force: true });
+    });
+    await press("tag", "See the changes").waitFor();
+    for (const name of ["Approve", "Reject", "Add a note", "Clarify…"]) assert.equal(await press("tag", name).count(), 0, name);
+    await press("tag", "See the changes").click();
+    await sheet.getByText("Approve or reject it on the computer that runs this crown.").waitFor();
+    assert.equal(await sheet.getByRole("button", { name: /Approve|Reject|Clarify/ }).count(), 0);
+    assert.deepEqual(errors, []);
+    console.log(`${engineName} phone: a setup proposal is approved, rejected, asked about and undone in its card`);
+  } catch (error) {
+    await shot("failure").catch(() => {});
+    throw error;
+  } finally {
+    await context.close();
+  }
+}
 
 // A question has no radio to autofocus. Opening it and leaving it to read
 // are distinct even if the field keeps DOM focus through the whole swipe.
@@ -23737,7 +23979,7 @@ const flows = {
 };
 const pairFlows = { "pair-pending": pendingPairFlow, "pair-link": pairLinkFlow, keyboard: keyboardFlow, refused: refusedFlow, forget: forgetFlow };
 const phoneFlows = {
-  "helper-answers": helperAnswersFlow,
+  "helper-answers": helperAnswersFlow, "proposal-card": proposalCardFlow,
   ...pairFlows, "legacy-summary": legacySummaryFlow, "pair-form": pairFormFlow, back: backFlow, slide: slideFlow, kept: keptFlow, release: releaseFlow,
   "big-board": bigBoardFlow, "hand-keys": handKeysFlow, "layout-batch1": layoutBatch1Flow,
   "composer-row": composerRowFlow, "inbox-align": inboxAlignFlow, offline: offlineFlow,

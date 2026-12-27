@@ -72794,3 +72794,38 @@ tablet and desktop layouts unchanged:
 - **Left-side drag-back & OS back safety (`web/mesophon/swipe.js` `swipeBack`, `swipePanes` `canPrev`).** Touch/pen drags starting in `16..min(144, 0.38 * width)` px lock once `dx >= 12` and `dx >= 1.5 * |dy|`, track 1:1 via `--detail-drag` / `--detail-open`, dismiss past `32%` width or a rightward flick (`vx >= 0.45` px/ms, unless pulled back leftward), and snap back over `0.24s` (only while `detailOpen` still holds) while swallowing any immediate synthetic pointer click (expiring on a `50 ms` timer and ignoring keyboard `detail === 0` activations). The outer `0..15 px` bezel is left untouched for iOS/Android system back gestures; vertical scrolls, mouse text selection, open `<dialog>` sheets, text fields, note panes (`at > 0` on phone), and horizontally scrolled boxes (`scrollLeft > 0`) yield; and `pointercancel`, `touchcancel`, multi-touch, `blur`, and `visibilitychange` reset immediately with no wedged half-open state. `prefers-reduced-motion: reduce` switches in `0 ms` with zero transition delay or drag translation.
 
 **Refuted.** (1) *Keeping `#detail` at `display: flex; visibility: hidden; transform: translateX(100%)` when closed at rest*: `visibility: hidden` keeps non-empty client rects (`getClientRects().length > 0`), breaking `leaveTicket` / `handsFlow` rect checks and `resumeVisible`; dual-layer `display: flex` applies only while `#shell[data-slide]` is active. (2) *Measuring `guardPresses` seats in raw translated glass coordinates during `#shell[data-slide]` (Fable R1 P1)*: the `320 ms` slide moved every control each frame, delaying `data-wait` clearance to `~780–827 ms` after open/Back and `~740 ms` after a short snapped drag; subtracting the destination plane's `translateX` and marking the leaving plane inactive keeps `data-wait` at `~525 ms` from the tap while preserving genuine layout-shift waits. (3) *Keeping `#detail` `position: absolute; inset: 0` at rest (Fable R1 P2)*: covered `#connection.strip` warnings at row 2 (`store.js:933`); keeping `#detail` in `grid-area: main` at rest and spanning `grid-row: 2 / 4` below `strip` during `data-slide` keeps warnings unoccluded. (4) *Dropping drag state synchronously on `pointerup` before `store.back()`*: `history.back()` fires `popstate` asynchronously, causing a 1-frame snap-back toward `0px` unless `"drag"` hands off directly into `[data-slide="out"]`. (5) *Computing flick velocity without an elapsed-time floor*: synchronous synthetic `PointerEvent` loops (`dt < 1 ms`) turned short `< 32%` drags into high-velocity flicks; `dt >= 12 ms` separates real finger flicks from synchronous steps.
+
+## A setup proposal is answered in its chat card on a phone (T-2138, T-2119 slice 18, 2026-12-27)
+
+**The gap.** Undo settings, Confirm undo and Dismiss were already in the card; Approve, Reject, the
+note and Clarify… were only on `ProposalSheet`, behind "Review proposal". The rest is reused.
+
+On a phone (`usePhone`, 700 px) `SetupLines` draws `ProposalCard` for a sheet of plain lines that its
+computer lets this device decide: the why, every line (`PlainProposal`, the sheet's own), the
+"After approving…" notes, Reject and Approve, then Add a note and Clarify…. A long CROWN.md diff's
+Show opens the sheet on that line. Another computer's proposal, an older host's, one the crown was
+asked about and a grouped sheet keep the lines and button they had, as does every wider screen.
+
+- One draft, one send: `store.proposalCard` keeps the draft (note, question, pages read, pending,
+  error) by board, host, grant, ticket and hand, and `openProposal` opens the sheet on that same
+  object. `submitProposalApply`, `submitProposalReject` and `sendProposalClarify` take the draft and
+  are otherwise T-2044's: same checks, same digest, revision and `review_stamp`.
+- `data-acts-on` holds the read revision and `review_stamp`, so changes that move under a finger
+  wait out the 500 ms again. A renewed proposal says "Reading the changes…" until it is read.
+- An outage leaves a card that was read as it stands, its answers off (T-2122), by what the
+  computer last said (`proposalFeatures`).
+
+**Refuted.** (1) *Cap the lines with "and N more"*: a proposal holds 12 changes at most, and Approve
+answers what is drawn (T-1836), so all are drawn. (2) *A card that redraws behind its sheet*: they
+share a note, so each letter typed in the sheet sized the card and the chat again; it holds its last
+drawing while the sheet is up. (3) *WebKit's "ResizeObserver loop completed with undelivered
+notifications" in the `proposal` flow is a loop*: traced, the sheet's body shrinks 8 px while the
+chat's observer runs, on a screen resize, and is told 31 ms later. The flow allows that one message
+on a WebKit phone. (4) `redesign-v2b/` is not in the repository or its history; the approved picture
+used was the T-2119 comparison page's.
+
+**An older flake, measured.** `decision` on a WebKit phone stops now and then in `alignedSendWalk` on a
+hand's radio (`Clicking the checkbox did not change its state`), as T-2138 met it: 2 of 6 whole runs on
+the code before this change and 3 of 8 with it, on a loaded machine; 0 of 48 with that walk alone on
+either. One more run stopped in `slice5CardWalk` waiting for a radio after Back. No setup proposal is
+drawn in either walk. The cause was not found.

@@ -8976,6 +8976,20 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
 /* ---- end slice 17 --------------------------------------------------------- */
 
 /* ==== T-1890 slice 18: Phone hands: a crown's proposal answers in its card = */
+@media (max-width: 700px) {
+  .chat-hand .proposal-card p.chat-hand-det { margin-bottom: 0; }
+  .proposal-card .proposal-lines { margin-top: 10px; padding: 12px 14px; border-radius: var(--r-ctrl); background: var(--bg); color: var(--ink); font-size: 1rem; line-height: 1.375rem; }
+  .proposal-card .proposal-line { padding-top: 0; column-gap: 8px; }
+  .proposal-card .proposal-line + .proposal-line { margin-top: 10px; }
+  .proposal-card .proposal-line + .proposal-line-sub { margin-top: 4px; padding-inline-start: 18px; font-size: 0.9375rem; }
+  .proposal-card .proposal-line > span { min-width: 0; overflow-wrap: anywhere; }
+  .proposal-card .proposal-line-what { font-weight: 500; }
+  .proposal-card .proposal-line-new::before { content: "+"; content: "+" / ""; width: 10px; color: var(--ink2); }
+  .proposal-card .proposal-line-diff { min-width: 0; margin: 4px 0 0; padding: 8px 10px; background: var(--s1); }
+  .proposal-card .proposal-line-show { min-height: 44px; margin-block: -11px; }
+  .proposal-card .proposal-line-note { margin: 10px 0 0; color: var(--ink2); font-size: 0.9375rem; line-height: 1.3125rem; }
+  .proposal-card .compose-error { margin: 8px 0 0; font-size: 0.9375rem; line-height: 1.3125rem; }
+}
 
 /* ---- end slice 18 --------------------------------------------------------- */
 

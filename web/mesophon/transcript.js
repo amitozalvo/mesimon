@@ -8,7 +8,7 @@ import { awaitingRows, ghostsOf, receiptTick } from "./sessions.js";
 import { Linked, Markdown, tapCopy, copyText } from "./markdown.js";
 import { onPhone, chatGeometry, chatScrollStep } from "./viewport.js";
 import { startLine } from "./lists.js";
-import { drawsAttention } from "./dialogs.js";
+import { PlainProposal, drawsAttention, noteOver } from "./dialogs.js";
 import { ANSWER_MAX_BYTES, ByteCount, answerLines, noteLimit, LineField, oneLine, overBytes } from "./fields.js";
 
 const clock = (at) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -906,9 +906,9 @@ function HandBody({ why, detail }) {
       onClick=${() => setMore((m) => !m)}><span>${more ? "Less" : "More"}</span><${Icon} name=${more ? "chevronUp" : "chevronDown"} size=${15} width=${1.8} /></button>`}`;
 }
 
-// A crown's setup proposal (T-1573 S4) is never lowered here: while it is
-// up it says where it is answered and opens the sheet of its changes, which
-// applies nothing (D4).
+// A crown's setup proposal (T-1573 S4) is never lowered here: a phone whose
+// computer takes the answer decides it in this card (T-2138); elsewhere it
+// says where it is answered and opens the sheet of its changes.
 function Hand({ row, provider, store, ticket, target, rk }) {
   const phone = usePhone();
   const hand = row.summary;
@@ -933,7 +933,7 @@ function Hand({ row, provider, store, ticket, target, rk }) {
       onClick=${() => store.lowerHand(ticket, hand)}>Lower</button>`}
     ${hand && html`<${Decision} store=${store} ticket=${ticket} hand=${hand} questionShown=${row.questionShown} phone=${phone} lowers=${lowers} />`}
     ${!hand && row.up && !proposal && html`<p class="hand-status">Answer on the board</p>`}
-    ${proposal && html`<${SetupLines} store=${store} ticket=${ticket} row=${row} />`}
+    ${proposal && html`<${SetupLines} store=${store} ticket=${ticket} row=${row} phone=${phone} />`}
 
   </div>`;
 }
@@ -1393,13 +1393,118 @@ function ProposalOutcomeActions({ store, ticket, hand }) {
   ${err && html`<p class="compose-error" role="alert">${err}</p>`}`;
 }
 
-function SetupLines({ store, ticket, row }) {
-  const sheet = store.proposalOf(row.id)?.sheet;
+// A live setup proposal answered in its own card on a phone (T-2138): every
+// line of the change, then Reject and Approve, as any other hand. A proposal
+// holds twelve changes at most, so all of it is drawn and Approve answers
+// what is on the card; only a long CROWN.md diff opens on the sheet. The
+// draft and the sending are the sheet's.
+function ProposalCard({ store, ticket, row, shown }) {
+  const { open, read } = shown;
+  const { sheet } = read;
+  const asker = row.summary?.asker || ticket.agent?.provider || "claude";
+  const maxNote = noteLimit({ features: store.proposalFeatures(ticket) });
+  const field = useRef(), wants = useRef(), drawn = useRef();
+  const canClarify = store.live ? store.canClarifyProposal(ticket, sheet, shown.row) : !!sheet.can_clarify;
+  const clarify = open.mode === "clarify";
+  const noteShown = open.noteOpen === "apply" || !!open.notes.apply;
+  // Renewed, it says so until the new changes are read: nothing answers the old.
+  const renewed = store.live && (shown.row.revision ?? read.revision) !== read.revision;
+  const blocked = renewed ? "Reading the changes…" : store.proposalBlocked(sheet, asker) || store.proposalDiffWaiting(shown);
+  const off = !store.live || !!open.pending || renewed;
+  const over = noteOver(open.notes.apply, maxNote);
+  const question = open.clarifyText.trim() ? answerLines(open.clarifyText) : "";
+  const tooLong = overBytes(question, ANSWER_MAX_BYTES);
+  const connected = !!store.proposalDecisionConnection(ticket);
+  // A diff the answer cut is read whole before Approve (T-1836): once per
+  // sheet read, so a refused page is not asked for again and again.
+  useLayoutEffect(() => {
+    if (connected) store.pageCutProposalDiffs(open);
+  }, [connected, open, read.revision, sheet.digest, sheet.review_stamp]);
+  useLayoutEffect(() => {
+    if (!wants.current || wants.current !== focusIntent) return;
+    wants.current = undefined;
+    field.current?.querySelector("textarea")?.focus({ preventScroll: true });
+  }, [clarify, noteShown]);
+  // As an ordinary hand's note or question opens: the chat holds to it.
+  const write = (change) => {
+    wants.current = claimFocus("proposal").token;
+    if (store.entry) Object.assign(store.entry, { handAt: row.id, handTarget: row.id, chatFollowing: false });
+    change();
+  };
+  const back = () => {
+    if (clarify) {
+      open.clarifyRevision = undefined;
+      store.setProposalMode("review", open);
+    } else if (open.noteOpen && !open.notes.apply) {
+      open.noteOpen = null;
+      store.emit();
+    }
+  };
+  const resume = () => {
+    if (store.entry?.handTarget !== row.id) store.showHand(row.id, "answer");
+  };
+  const button = (name, press, onClick, cls = "btn btn-quiet", disabled = off) =>
+    html`<button type="button" class=${cls} data-press=${press} disabled=${disabled} onClick=${onClick}>${name}</button>`;
+  // Behind its own sheet the card holds still: they share a note, and every
+  // letter written there would size the card and the chat again.
+  if (store.proposalOpen === open && drawn.current) return drawn.current;
+  return drawn.current = html`<section class="decision-open hand-editor proposal-card" aria-label="Setup change" aria-busy=${String(!!open.pending)}
+      data-acts-on=${JSON.stringify(["proposal-card", read.revision, sheet.review_stamp])}
+      onMouseDown=${(e) => { if (e.target.closest("button, .hand-actions")) e.preventDefault(); }}
+      onFocusIn=${resume} onInput=${resume}
+      onKeyDown=${(e) => {
+        if (e.key !== "Escape" || open.pending) return;
+        e.preventDefault();
+        e.stopPropagation();
+        back();
+      }}>
+    ${sheet.why && html`<p class="chat-hand-det" dir="auto">${sheet.why}</p>`}
+    <${PlainProposal} store=${store} shown=${shown} sheet=${sheet} onShow=${(line) => store.openProposal(ticket, row.id, line)} />
+    ${blocked && html`<p class="hand-status" role="status" dir="auto">${blocked}</p>`}
+    ${open.error && html`<p class="compose-error" role="alert" dir="auto">${open.error}</p>`}
+    ${clarify && canClarify ? html`<div ref=${field} class="decision-confirm decision-confirm-controls hand-write">
+        <textarea rows="2" dir="auto" value=${open.clarifyText} disabled=${!!open.pending} aria-label=${`Ask ${asker}`} placeholder=${`Ask ${asker}…`}
+          aria-invalid=${String(tooLong)} aria-describedby=${"proposal-ask-" + row.id}
+          onInput=${(e) => store.setProposalClarify(e.currentTarget.value, open)}></textarea>
+        <${ByteCount} id=${"proposal-ask-" + row.id} text=${question} max=${ANSWER_MAX_BYTES} />
+        <p class="hand-status">${asker} gets this with the ask quoted; the hand goes back to ${asker}.</p>
+        <div class="hand-actions">${button(open.pending ? "Sending…" : "Send question", "send-question", () => store.sendProposalClarify(open),
+          "btn btn-pri btn-wide", off || !question || tooLong)}${button("Back", "clarify-back", back, "btn", !!open.pending)}</div>
+      </div>`
+      : html`<div class="decision-confirm decision-confirm-controls hand-choice-box">
+        ${noteShown && html`<div ref=${field} class="hand-note">
+          <${LineField} aria-label="Optional note" placeholder="A note with your answer (optional)" aria-describedby=${"proposal-note-" + row.id}
+            value=${open.notes.apply} disabled=${!!open.pending} invalid=${over} room=${noteRoom}
+            onInput=${(v) => { open.noteOpen = "apply"; store.setProposalNote("apply", v, open); }} />
+          <${ByteCount} id=${"proposal-note-" + row.id} text=${oneLine(open.notes.apply).trim()} max=${maxNote} /></div>`}
+        <div class="hand-actions">
+          ${button(open.pending === "reject" ? "Rejecting…" : "Reject", "reject", () => store.submitProposalReject(open), "btn", off || over)}
+          ${button(open.pending === "apply" ? "Approving…" : "Approve", "approve", () => store.submitProposalApply(open),
+            "btn btn-attn btn-wide", off || over || !!blocked)}</div>
+      </div>
+      ${(!noteShown || canClarify) && html`<div class="hand-actions hand-actions-quiet">
+        ${!noteShown && button("Add a note", "note", () => write(() => { open.noteOpen = "apply"; store.emit(); }), "btn btn-quiet", !!open.pending)}
+        ${canClarify && button("Clarify…", "clarify", () => write(() => store.setProposalMode("clarify", open)))}</div>`}`}
+  </section>`;
+}
+
+function SetupLines({ store, ticket, row, phone }) {
+  const read = store.proposalOf(row.id);
+  const sheet = read?.sheet;
   const count = sheet?.count;
   const can = store.canReadProposal(ticket);
   const waiting = row.summary?.status === "waiting";
   const decidable = !waiting && !!store.proposalDecisionConnection(ticket) &&
     store.boardAllows("proposal_decisions_v1") && sheet?.can_decide !== false;
+  if (phone && !waiting && store.drawsProposalAnswers(ticket, sheet) && store.proposalPlain(sheet)) {
+    const shown = store.proposalDrawn(store.proposalCard(ticket, row.id, true));
+    if (shown) return html`<${ProposalCard} store=${store} ticket=${ticket} row=${row} shown=${shown} />`;
+  }
+  if (phone && !waiting && !sheet && can && store.proposalDecisionConnection(ticket)) return read?.refused
+    ? html`<p class="hand-status" role="status" dir="auto">${read.refused}</p>
+      <div class="hand-actions"><button type="button" class="btn" data-press="retry"
+        onClick=${() => store.loadProposal(ticket, row.id, { force: true })}>Try again</button></div>`
+    : html`<p class="hand-status" role="status">Reading the changes…</p>`;
   const skipped = sheet?.counts?.skipped ?? (sheet?.skipped?.length || 0);
   const head = count
     ? `${count} ${count === 1 ? "change" : "changes"} to this board's setup${decidable && skipped > 0 ? ` · ${skipped} skipped` : ""}`

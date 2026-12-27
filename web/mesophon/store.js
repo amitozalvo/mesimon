@@ -418,6 +418,7 @@ export class Store {
     this.proposalLoading = new Map();
     this.proposalOpen = undefined;
     this.proposalActions = new Map();
+    this.proposalCards = new Map();
     this.noteMail = new NoteMail();
     this.notesLoaded = new Set(); // boards whose stored notes are read
     this.reading = undefined;
@@ -927,6 +928,8 @@ export class Store {
       for (const key of [...map.keys()]) if (key.startsWith(`${board}:`)) map.delete(key);
     for (const [key, st] of this.proposalActions || [])
       if (st.board === board || st.host === board) this.proposalActions.delete(key);
+    for (const [key, st] of this.proposalCards || [])
+      if (st.board === board || st.host === board) this.proposalCards.delete(key);
     if (this.proposalOpen?.board === board) this.proposalOpen = undefined;
     this.noteMail.purge(board);
     this.notesLoaded.delete(board);
@@ -1306,6 +1309,9 @@ export class Store {
       }
       for (const [key, st] of this.proposalActions || []) {
         if (st.board === at || st.host === at) this.proposalActions.delete(key);
+      }
+      for (const [key, st] of this.proposalCards || []) {
+        if (st.board === at || st.host === at) this.proposalCards.delete(key);
       }
       this.sessions.purge(at);
       this.starts.purge(at);
@@ -2510,8 +2516,9 @@ export class Store {
       if (st.pending) st.error = "Connection dropped. Check the hand before trying again.";
       st.pending = false;
     }
-    const open = this.proposalOpen;
-    if (open && (!host || open.host === host)) {
+    // A sheet opened from its card holds the card's own draft.
+    for (const open of new Set([this.proposalOpen, ...(this.proposalCards?.values() || [])])) {
+      if (!open || (host && open.host !== host)) continue;
       if (open.pending) open.error = "Connection dropped. Check the proposal before trying again.";
       open.pending = null;
       for (const page of open.diffPages?.values() || []) page.loading = false;
@@ -2712,6 +2719,16 @@ export class Store {
   canDecideProposal(ticket, sheet) {
     return !!this.proposalDecisionConnection(ticket) && this.boardAllows("proposal_decisions_v1") && !!sheet?.can_decide;
   }
+  // Whether a card draws the answers (T-2138): as `canDecideProposal`, and,
+  // with no connection, as its computer last said. A card that was read keeps
+  // its changes and its buttons, off, through an outage (T-2122).
+  proposalFeatures(ticket) {
+    return this.live ? this.decisionFeatures(ticket) : this.liveFeatures;
+  }
+  drawsProposalAnswers(ticket, sheet) {
+    return !!this.proposalFeatures(ticket)?.includes("proposal_decisions_v1") &&
+      this.boardAllows("proposal_decisions_v1") && !!sheet?.can_decide;
+  }
   canClarifyProposal(ticket, sheet, row) {
     if (row?.status === "waiting" && !row.actions?.includes("clarify")) return false;
     return !!this.proposalDecisionConnection(ticket)?.features?.includes("hand_answers_v2") &&
@@ -2768,13 +2785,12 @@ export class Store {
     });
     if (sent !== undefined) this.proposalLoading.set(key, this.keyOf(c));
   }
-  openProposal(ticket, hand) {
-    if (!ticket || !hand) return;
-    const board = this.active?.pin.board;
-    const host = ticket.hand_board;
-    this.proposalOpen = {
-      board,
-      host,
+  // What the person has begun on a proposal: its note, its question, what
+  // they unfolded, an answer on its way and why one was refused.
+  newProposalDraft(ticket, hand) {
+    return {
+      board: this.active?.pin.board,
+      host: ticket.hand_board,
       ticket: ticket.id,
       hand,
       openGroups: new Map(),
@@ -2792,7 +2808,36 @@ export class Store {
       pending: null,
       error: "",
     };
+  }
+  // The draft of a proposal answered in its chat card (T-2138), kept as a
+  // hand's is. A sheet opened over the card holds this same one, so a note, an
+  // answer on its way or a refusal is never in two states.
+  proposalCard(ticket, hand, create = false) {
+    if (!this.active || !ticket?.hand_board || !hand) return undefined;
+    const board = this.active.pin.board, host = ticket.hand_board;
+    const grant = this.cluster?.host(host)?.pin?.grant ?? this.active.pin.grant;
+    const key = [board, host, grant, ticket.id, hand].join("/");
+    this.proposalCards ||= new Map();
+    if (create && !this.proposalCards.has(key)) this.proposalCards.set(key, this.newProposalDraft(ticket, hand));
+    return this.proposalCards.get(key);
+  }
+  // Whether a draft is still on screen or kept, for an answer that comes late.
+  holdsProposal(open) {
+    return !!open && (this.proposalOpen === open || [...(this.proposalCards?.values() || [])].includes(open));
+  }
+  dropProposal(open) {
+    if (this.proposalOpen === open) this.proposalOpen = undefined;
+    for (const [key, kept] of this.proposalCards || []) if (kept === open) this.proposalCards.delete(key);
+  }
+  // `line`: the sheet opens on that line, its long diff unfolded.
+  openProposal(ticket, hand, line) {
+    if (!ticket || !hand) return;
+    const open = this.proposalOpen = this.proposalCard(ticket, hand) || this.newProposalDraft(ticket, hand);
     this.loadProposal(ticket, hand, { force: true });
+    if (line !== undefined) {
+      if (!open.shownLines?.has(line)) this.toggleProposalLine(line);
+      open.scrollGroup = { key: `line:${line}` };
+    }
     this.emit();
   }
   closeProposal() {
@@ -2803,7 +2848,10 @@ export class Store {
   }
   // The open sheet while its hand is still up on the board on screen.
   get proposalShown() {
-    const open = this.proposalOpen;
+    return this.proposalDrawn(this.proposalOpen);
+  }
+  // A draft with its live hand and sheet, whichever of the two draws it.
+  proposalDrawn(open) {
     if (!open || open.board !== this.active?.pin.board) return undefined;
     const ticket = this.currentTicket?.id === open.ticket
       ? this.currentTicket
@@ -2931,8 +2979,8 @@ export class Store {
     return this.proposalLines(shown?.read?.sheet)
       .filter((l) => l.doc_rev && !this.proposalDiffState(shown, this.proposalLineGroup(l)).allLoaded);
   }
-  pageCutProposalDiffs() {
-    const shown = this.proposalShown;
+  pageCutProposalDiffs(open = this.proposalOpen) {
+    const shown = this.proposalDrawn(open);
     if (!shown || !this.proposalPlain(shown.read?.sheet)) return;
     for (const l of this.proposalCutLines(shown)) {
       const g = this.proposalLineGroup(l);
@@ -3046,7 +3094,7 @@ export class Store {
       open.diffPages.set(sig, page);
     }
     const fetchNext = () => {
-      if (this.active?.pin.board !== board || this.proposalOpen !== open ||
+      if (this.active?.pin.board !== board || !this.holdsProposal(open) ||
           conn !== this.proposalDecisionConnection(ticket)) {
         page.loading = false;
         return;
@@ -3073,7 +3121,7 @@ export class Store {
         key: rowKey,
         offset,
       }, (reply) => {
-        if (this.active?.pin.board !== board || this.proposalOpen !== open ||
+        if (this.active?.pin.board !== board || !this.holdsProposal(open) ||
             conn !== this.proposalDecisionConnection(ticket)) {
           page.loading = false;
           return;
@@ -3180,8 +3228,7 @@ export class Store {
     open.error = "";
     this.emit();
   }
-  setProposalNote(which, value) {
-    const open = this.proposalOpen;
+  setProposalNote(which, value, open = this.proposalOpen) {
     if (!open || (which !== "apply" && which !== "reject")) return;
     if (open.notes[which] === value) return;
     open.notes[which] = value;
@@ -3190,16 +3237,14 @@ export class Store {
     open.error = "";
     this.emit();
   }
-  setProposalMode(mode) {
-    const open = this.proposalOpen;
+  setProposalMode(mode, open = this.proposalOpen) {
     if (!open || open.pending) return;
-    if (mode === "clarify" && !open.clarifyText) open.clarifyRevision = this.proposalShown?.read?.revision;
+    if (mode === "clarify" && (!open.clarifyText || open.clarifyRevision === undefined)) open.clarifyRevision = this.proposalDrawn(open)?.read?.revision;
     open.mode = mode === "clarify" ? "clarify" : "review";
     open.error = "";
     this.emit();
   }
-  setProposalClarify(value) {
-    const open = this.proposalOpen;
+  setProposalClarify(value, open = this.proposalOpen) {
     if (!open) return;
     open.clarifyText = value;
     open.error = "";
@@ -3229,21 +3274,22 @@ export class Store {
     }
     this.submitProposalApply();
   }
-  // One answer to the shown proposal. Taken, it closes the sheet and the
-  // hand wears the receipt; refused, the sheet says why and is read again.
+  // One answer to a proposal, from its sheet or its card. Taken, the sheet
+  // closes and the hand wears the receipt; refused, it says why there and the
+  // proposal is read again.
   sendProposalAnswer({ open, ticket, row }, conn, body, kind, refused, detail) {
     const board = this.active.pin.board;
     open.pending = kind;
     open.error = "";
     const sent = this.write(conn, body, (reply) => {
-      const shown = this.proposalOpen === open;
+      const shown = this.holdsProposal(open);
       if (shown) open.pending = null;
       if (this.active?.pin.board !== board || conn !== this.proposalDecisionConnection(ticket)) return;
       if (decided(reply, body)) {
         const draft = this.handDraft(ticket, row, true);
         if (draft) draft.receipt = reply.summary;
         if (kind !== "clarify") this.proposals.delete(`${board}:${row.id}`);
-        if (shown) this.proposalOpen = undefined;
+        if (shown) this.dropProposal(open);
         if (this.currentTicket?.id === ticket.id && this.entry) {
           this.entry.handAt = row.id;
           this.visitHands();
@@ -3265,8 +3311,8 @@ export class Store {
     }
     this.emit();
   }
-  submitProposalApply() {
-    const shown = this.proposalShown;
+  submitProposalApply(draft = this.proposalOpen) {
+    const shown = this.proposalDrawn(draft);
     const sheet = shown?.read?.sheet;
     const conn = shown && this.proposalDecisionConnection(shown.ticket);
     const board = this.active?.pin.board;
@@ -3309,8 +3355,8 @@ export class Store {
     };
     this.sendProposalAnswer(shown, conn, body, "apply", "Could not apply the proposal.");
   }
-  submitProposalReject() {
-    const shown = this.proposalShown;
+  submitProposalReject(draft = this.proposalOpen) {
+    const shown = this.proposalDrawn(draft);
     const sheet = shown?.read?.sheet;
     const conn = shown && this.proposalDecisionConnection(shown.ticket);
     const board = this.active?.pin.board;
@@ -3336,8 +3382,8 @@ export class Store {
     };
     this.sendProposalAnswer(shown, conn, body, "reject", "Could not reject the proposal.", sheet.review_stamp);
   }
-  sendProposalClarify() {
-    const shown = this.proposalShown;
+  sendProposalClarify(draft = this.proposalOpen) {
+    const shown = this.proposalDrawn(draft);
     const sheet = shown?.read?.sheet;
     const conn = shown && this.proposalDecisionConnection(shown.ticket);
     const board = this.active?.pin.board;
@@ -5372,6 +5418,7 @@ export class Store {
     this.proposalOpen = undefined;
     this.proposalLoading.clear();
     this.proposalActions?.clear();
+    this.proposalCards?.clear();
     clearAlerts();
     this.identity.lastBoard = chosen.pin.board;
     this.persist();
@@ -5487,6 +5534,7 @@ export class Store {
     this.proposals.clear();
     this.proposalLoading.clear();
     this.proposalActions?.clear();
+    this.proposalCards?.clear();
     this.proposalOpen = undefined;
     this.noteMail = new NoteMail();
     this.notesLoaded.clear();

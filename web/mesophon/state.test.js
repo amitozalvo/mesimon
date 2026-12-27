@@ -9869,6 +9869,70 @@ test("a sheet of plain lines is decided whole: one note goes with either answer,
   assert.notEqual(requests.at(-1).operation, clarify.operation);
 });
 
+test("a proposal's chat card and its sheet share one draft and one send (T-2138)", () => {
+  const { store } = handStore();
+  const requests = [];
+  const holder = {
+    key: "holder",
+    online: true,
+    features: ["proposal", "hand_decision_v1", "hand_answers_v2", "proposal_decisions_v1"],
+    request(body, reply, operation) { requests.push({ body, reply, operation }); return requests.length; },
+  };
+  const hand = { id: "p1", session: "crown-s", asker: "claude", kind: "proposal", setup: true, revision: 1, status: "open", waits: true };
+  const ticket = { id: "t-crown", key: "T-1", crown: true, agent: { session: "crown-s", provider: "claude", state: "idle" }, hand_board: "holder", person_hands: [hand] };
+  const board = new BoardState("t-crown");
+  board.update({ columns: ["TODO", "DONE"], tickets: [ticket] });
+  Object.assign(store, {
+    live: true, active: { pin: { board: "seat", grant: "g1" } }, board, liveFeatures: holder.features,
+    handDrafts: new Map(),
+    sessions: { entries: new Map() }, proposals: new Map(), proposalLoading: new Map(), proposalActions: new Map(),
+    via: () => holder, keyOf: (c) => c.key, refresh() {}, loadNotes() {}, visitHands() {},
+  });
+  const sheet = {
+    reason: "Set up QA", count: 1, digest: "dig-1", keep: ["tag:2:QA"], review_stamp: "stamp-1", can_decide: true, can_clarify: true,
+    arms: false, counts: { applied: 1, skipped: 0, held: 0, refused: 0 }, impacts: [], groups: [], lines: [{ what: "New tag QA", after: "in group 2" }],
+  };
+  store.loadProposal(ticket, "p1");
+  requests[0].reply({ result: "proposal", ticket: ticket.id, hand: "p1", revision: 1, sheet });
+  assert.equal(store.proposalOpen, undefined, "the card opens no sheet");
+  const open = store.proposalCard(ticket, "p1", true);
+  assert.equal(store.proposalCard(ticket, "p1", true), open, "one draft a hand");
+  store.setProposalNote("apply", "Start today", open);
+  store.openProposal(ticket, "p1");
+  assert.equal(store.proposalOpen, open, "the sheet over a card holds the card's note");
+  requests.at(-1).reply({ result: "proposal", ticket: ticket.id, hand: "p1", revision: 1, sheet });
+  store.closeProposal();
+
+  const sent = () => requests.filter((r) => r.body.op === "apply_proposal");
+  store.submitProposalApply(open);
+  store.submitProposalApply(open);
+  store.submitProposalReject(open);
+  assert.equal(sent().length, 1, "one answer on its way");
+  assert.equal(requests.filter((r) => r.body.op === "reject_proposal").length, 0);
+  assert.deepEqual([sent()[0].body.note, sent()[0].body.digest, sent()[0].body.review_stamp], ["Start today", "dig-1", "stamp-1"]);
+  sent()[0].reply({ result: "rejected", message: "columns.toml changed on disk" });
+  assert.equal(open.pending, null);
+  assert.equal(open.error, "columns.toml changed on disk", "the card says why, with no sheet up");
+  assert.equal(store.proposalCard(ticket, "p1"), open);
+
+  store.submitProposalApply(open);
+  store.lostHandDrafts("another computer");
+  assert.equal(open.pending, "apply", "another computer's drop is not this one's");
+  store.lostHandDrafts("holder");
+  assert.equal(open.pending, null);
+  assert.match(open.error, /Connection dropped/);
+  store.live = false;
+  assert.equal(store.drawsProposalAnswers(ticket, sheet), true, "a card that was read keeps its answers, off");
+  store.submitProposalApply(open);
+  assert.equal(sent().length, 2, "and nothing is sent with no connection");
+  store.live = true;
+  assert.equal(store.drawsProposalAnswers(ticket, { ...sheet, can_decide: false }), false, "another computer's is read only");
+
+  store.submitProposalApply(open);
+  sent().at(-1).reply({ result: "hand_decision", hand: "p1", operation: sent().at(-1).body.operation, summary: { ...hand, status: "delivered", waits: false } });
+  assert.equal(store.proposalCard(ticket, "p1"), undefined, "taken, the draft goes");
+});
+
 test("an older host's groups read as plain lines, decided whole, and Show pages a diff the answer cut (T-1836 review)", () => {
   const { store } = handStore();
   const requests = [];

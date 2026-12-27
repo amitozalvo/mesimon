@@ -505,25 +505,27 @@ const diffText = (t) => t.replace(/^[-*] /, "• ");
 
 // One line per change in the Settings dialog's words, a new column's settings
 // indented under it, a short CROWN.md diff under its line and a long one
-// behind Show, then what the board will do without the person (T-1836).
-function PlainProposal({ store, shown, sheet }) {
+// behind Show, then what the board will do without the person (T-1836). In
+// the chat card (T-2138) `onShow` opens a long diff on the sheet instead.
+export function PlainProposal({ store, shown, sheet, onShow }) {
   return html`<ul class="proposal-lines">${store.proposalLines(sheet).map((l, k) => {
       // A short diff is drawn inline, its cut rows read in as they come.
       const long = (l.diff || []).length > SHORT_DIFF || (l.diff_total || 0) > SHORT_DIFF;
-      const open = !long || store.isProposalLineShown(shown, k);
+      const open = !long || (!onShow && store.isProposalLineShown(shown, k));
       // An opened diff reads past what the answer cut, page by page.
       const ds = l.doc_rev ? store.proposalDiffState(shown, store.proposalLineGroup(l)) : null;
       const diff = (open && ds ? ds.rows : l.diff) || [];
       const whole = ds ? ds.allLoaded : true;
       const cls = ["proposal-line", l.indent && "proposal-line-sub", l.head && "proposal-line-head",
-        l.changed && "proposal-line-changed", l.state && !l.changed && "proposal-line-so"].filter(Boolean).join(" ");
+        !l.indent && !l.before && /^New /.test(l.what) && "proposal-line-new", l.changed && "proposal-line-changed", l.state && !l.changed && "proposal-line-so"].filter(Boolean).join(" ");
       const change = l.before ? `${l.before} → ${l.after}` : l.after;
-      return html`<li key=${k} class=${cls}>
+      return html`<li key=${k} class=${cls} data-group-key=${"line:" + k}>
         <span class="proposal-line-what" dir="auto">${l.what}${l.indent && change ? ":" : ""}</span>
         ${change && html`<span class="proposal-line-change" dir="auto">${change}</span>`}
         ${l.state && html`<span class="proposal-line-state" dir="auto">${l.state}</span>`}
-        ${long && html`<button data-press=${"line:" + k} type="button" class="btn btn-quiet proposal-line-show" aria-expanded=${String(open)}
-          onClick=${() => store.toggleProposalLine(k)}>${open ? "Hide" : "Show"}</button>`}
+        ${long && html`<button data-press=${"line:" + k} type="button" class="btn btn-quiet proposal-line-show"
+          aria-expanded=${onShow ? undefined : String(open)} aria-haspopup=${onShow ? "dialog" : undefined}
+          onClick=${() => (onShow ? onShow(k) : store.toggleProposalLine(k))}>${open ? "Hide" : "Show"}</button>`}
         ${diff.length > 0 && open && html`<div class="attention-code proposal-diff proposal-line-diff">${diff.map((d, i) =>
           html`<div key=${i} class="proposal-diff-row" data-mark=${d.mark}>
             <span class="proposal-diff-mark">${d.mark === "@@" ? "" : d.mark}</span><span class="proposal-diff-text" dir="auto">${diffText(d.text)}</span>
@@ -538,7 +540,7 @@ function PlainProposal({ store, shown, sheet }) {
 // A note past its limit holds the answer it goes with (T-1887). The store
 // sends it as one line, trimmed, so the count, the mark and the buttons
 // read it so.
-const noteOver = (note, maxNote) => overBytes(oneLine(note).trim(), maxNote);
+export const noteOver = (note, maxNote) => overBytes(oneLine(note).trim(), maxNote);
 
 // What the sheet leaves a note (T-1887 review): the sheet's greatest height
 // (style.css: `dialog.compose`, and under a raised keyboard on a phone

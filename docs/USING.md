@@ -903,7 +903,8 @@ a setting as `before → after`), a `CROWN.md` change as its diff under its line
 than eight lines opens on Enter), then one sentence for what the board will do without asking
 you once approved (merging, moving tickets), then Approve and Reject. The cursor opens on the
 first change, where Enter does nothing, so Approve is always pressed on purpose. On Approve or
-Reject, `n` attaches a note to that answer. To discuss the proposal, press Shift+Enter
+Reject, `n` attaches a note to that answer. On a phone, the card in the crown's chat lists
+the same changes with Approve, Reject and Add a note; Show opens a long `CROWN.md` change. To discuss the proposal, press Shift+Enter
 (Alt+Enter where shown) on the open sheet or tap Clarify… in Mesophon. The crown receives
 your question with the proposal quoted. You can still read it. Approve and Reject wait until
 the crown proposes the same changes again or revises them. The crown can also withdraw the
