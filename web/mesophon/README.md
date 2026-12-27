@@ -92,8 +92,9 @@ screen: the lines box is the pane's width in cells (`cols` on the preview
 reply; the longest line stands in for an older host), the type is sized so that
 width fills the panel down to a floor, past which the screen pans sideways, and
 the browser never re-wraps a line the pane laid out. Scrolling up freezes that
-window locally; Jump to latest resumes following. Reconnect queries receipts but never replays input. The composer
-defaults to Steer, with an explicit Queue choice; queued prompts offer Send now
+window locally; Jump to latest resumes following. Reconnect queries receipts but never replays input. While a turn
+runs the composer defaults to Steer, with an explicit Queue choice; at rest it draws neither and the words go in
+now (`picksDelivery`, T-2137). Queued prompts offer Send now
 and Take back. Returned text stays bound to its original session and cannot
 overwrite a newer draft silently. Explicit authenticated revocation clears
 protected state, including the remembered board; the relay's generic error
@@ -149,12 +150,13 @@ receipt that does not open is ignored, whoever sent it. `sync` asks what
 became of the envelopes at the relay after a reload or a reconnect. A host that
 advertises `mailbox` takes every ticket this way, live or not.
 
-Start agent uses the `start` op (T-498), advertised as the `start` feature and
+Starting an agent uses the `start` op (T-498), advertised as the `start` feature and
 remembered on the board's entry like `mailbox`, so the button stays in place,
 disabled, while the terminal is away, and an older host offers none. The
-button is on the ticket page alone, over an empty seat or a parked agent, and
-it opens a sheet for the first prompt, as the board's Shift+Enter opens its
-field (T-510). The composer at the page's bottom is that field too (T-709):
+button is on the ticket page alone. Over an empty seat it reads **Start on the
+title** and starts at once, words in the composer left where they are (T-2137);
+over a parked agent it reads **Wake agent** and opens a sheet for the words, as
+the board's Shift+Enter opens its field (T-510). The composer at the page's bottom is that field too (T-709):
 over an empty or a parked seat its press is a start or a wake with the words
 typed, said by its placeholder and a play glyph, and with a blank field it
 is the blank start on the title or a plain wake, as the button's is; a start

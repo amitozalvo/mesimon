@@ -4,7 +4,7 @@
 import { Connection } from "./connection.js";
 import { BoardState, handCount, handCounts, needsYou, newHands, refusedBoardWords, withTicketDetail } from "./board.js";
 import { LATE_STATUS_MS, LATE_STATUS_LIMIT, Sessions, answerBusy, asPrompt, answerWords, cardKey, nextAnswer, draftPictures, dropPictures, editPrompt, maskedBy, ghostly, receiptTick } from "./sessions.js";
-import { replacedWords, sendRefused, waitsOnYou } from "./queue.js";
+import { picksDelivery, replacedWords, sendRefused, waitsOnYou } from "./queue.js";
 import { Sent } from "./sent.js";
 import { Mailbox, PushControl, extractSubscriptionKeys, parsePushInfo, randomObjectId, subscriptionDigest } from "./mailbox.js";
 import { Starts, startWaiting, wakeSettling, wakeWords } from "./starts.js";
@@ -2092,6 +2092,16 @@ export class Store {
     if (!this.startable(ticket) || !this.canStart || startWaiting(this.startOf(ticket))) return;
     this.startAsk = { ticket: id, entry: this.sessions.get(this.active.pin.board, ticket), text: "", tier: ticket.tier || "" };
     this.emit();
+  }
+  // The empty seat's button (T-2137): a start on the ticket's own title and
+  // description, on the composer's tier. Words in the box stay there.
+  startOnTitle(id) {
+    const entry = this.entry;
+    const ticket = this.board?.current;
+    if (!entry || ticket?.id !== id || !this.pinned(entry, ticket)) return;
+    this.showChat(id);
+    if (this.startAgent(id, "", entry.tier)) entry.tier = undefined;
+    this.sync();
   }
   closeStart() {
     if (!this.startAsk) return;
@@ -7231,7 +7241,7 @@ export class Store {
       // Steer is off while the agent waits on you (T-568), and while a tier
       // switch waits for the turn's end (T-643): the words queue.
       { op: "prompt", ticket: entry.ticket, session: entry.session, text,
-        queued: entry.mode === "queue" || (waitsOnYou(agent) && !agent?.pane_review) || (!entry.helper && this.switchesTier(target, entry)),
+        queued: (entry.mode === "queue" && picksDelivery(agent)) || (waitsOnYou(agent) && !agent?.pane_review) || (!entry.helper && this.switchesTier(target, entry)),
         ...(pick ? { tier: pick } : {}), ...(uploads.length ? { uploads } : {}) },
       entry.key,
     );

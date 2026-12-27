@@ -9,6 +9,11 @@
 export const waitsOnYou = (agent) =>
   !!agent && (!!agent.dialog || !!agent.permission || agent.state === "needs attention");
 
+// Whether Queue or Steer is a choice (T-2137): only over a turn that runs,
+// or a dialog the words queue behind. An agent at rest takes them now.
+export const picksDelivery = (agent) =>
+  !!agent && (waitsOnYou(agent) || !["idle", "failed", "exited", "stopping"].includes(agent.state));
+
 // The name a harness goes by (T-1234): the daemon's provider word, as the
 // person knows the program.
 export const harnessName = (provider) =>

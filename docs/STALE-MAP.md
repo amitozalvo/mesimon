@@ -72829,3 +72829,25 @@ hand's radio (`Clicking the checkbox did not change its state`), as T-2138 met i
 the code before this change and 3 of 8 with it, on a loaded machine; 0 of 48 with that walk alone on
 either. One more run stopped in `slice5CardWalk` waiting for a radio after Back. No setup proposal is
 drawn in either walk. The cause was not found.
+
+## Remote Control: no Steer at rest, and an empty ticket offers "Start on the title" (T-2137, T-2119 slice 15, 2026-12-27)
+
+Slice 15 of the `redesign-v2b` work, as `T-2119`'s comparison page draws it. The smaller Send
+button and `T-2118`'s one-row box were already live and are unchanged.
+
+- **Queue / Steer is drawn only while there is a choice** (`queue.js`, `picksDelivery`): a turn
+  that runs, or a dialog the words queue behind (**Steer · answer first** stays, it says why).
+  Idle, failed, exited and stopping draw no picker and no help line, for the ticket's agent and a
+  helper alike. A **Queue** picked over the last turn is kept but not applied at rest: the press
+  sends what it shows. Unknown and rate-limited keep the picker, since a turn may be open.
+- **A tier switch over an idle agent** still queues the words, as before; only its greyed Steer
+  option is gone, and the tier's own pill still says when.
+- **The empty seat** reads "No agent on this ticket yet. Write what it should do, or start on the
+  title." with one primary **Start on the title**, which starts at once on the message box's tier
+  (`store.startOnTitle`). Words typed in the box stay there. The composer is unchanged: with no
+  words its press was already the start on the title (T-1208).
+- **Refuted:** keeping the sheet behind that button. The message box under it already takes the
+  words and the tier, so the sheet asked a second time. The one thing it showed that the box does
+  not is each tier's description. **Wake agent** and **Start fresh** keep the sheet.
+- **Refuted:** replacing the composer's placeholder with "Start on the title"; the approved screen
+  keeps "Start an agent with these words…".

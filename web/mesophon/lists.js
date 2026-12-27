@@ -182,14 +182,15 @@ export function StartReceipt({ item, agent }) {
 }
 
 // Enabled while the terminal is live and nothing is starting here already.
-// On a parked agent it is the wake (T-510). The ticket page alone holds
-// it: a Board card opens the ticket, and the words are asked for there.
+// On a parked agent it is the wake (T-510), whose words a sheet asks for.
+// Over an empty seat it starts at once on the title (T-2137): the message
+// box under it is where other words go. The ticket page alone holds it.
 export function StartButton({ store, ticket }) {
   const waiting = startWaiting(store.startOf(ticket));
   const asleep = ticket.agent?.state === "sleeping";
-  return html`<button type="button" class="btn start-agent" data-start=${ticket.id}
-    aria-label=${`${asleep ? "Wake" : "Start"} agent on ${ticket.key}`} disabled=${!store.canStart || waiting}
-    onClick=${() => store.openStart(ticket.id)}><${Icon} name="play" size=${16} /><span>${asleep ? "Wake agent" : "Start agent"}</span></button>`;
+  return html`<button type="button" class=${asleep ? "btn start-agent" : "btn btn-pri start-agent"} data-start=${ticket.id}
+    aria-label=${asleep ? `Wake agent on ${ticket.key}` : `Start on the title of ${ticket.key}`} disabled=${!store.canStart || waiting}
+    onClick=${() => (asleep ? store.openStart(ticket.id) : store.startOnTitle(ticket.id))}><${Icon} name="play" size=${16} /><span>${asleep ? "Wake agent" : "Start on the title"}</span></button>`;
 }
 
 // A ticket this browser sent carries a small phone mark on the board.

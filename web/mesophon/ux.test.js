@@ -2616,14 +2616,11 @@ async function startFlow(browser, engineName, size, viewport) {
   // On the ticket's own page a start's news is its receipt (T-1245): no pill
   // over the page says it again. A pill about another ticket may still be up.
   const noPill = async (key, why) => assert(!(await page.locator("#toast").textContent()).includes(key), why);
-  // The page's start opens the sheet; the words, if any, and Start.
-  const start = async (text = "") => {
+  // The empty seat's button starts on the title at once (T-2137): no sheet.
+  const start = async () => {
+    await page.waitForTimeout(510);
     await pageStart.click();
-    await sheet.waitFor({ state: "visible" });
-    if (text) await page.locator("#start-prompt").fill(text);
-    else await page.waitForTimeout(510);
-    await page.locator("#start-send").click();
-    await sheet.waitFor({ state: "hidden" });
+    assert.equal(await sheet.isVisible(), false, "no sheet between the button and the start");
   };
   try {
     await page.goto(origin);
@@ -2691,8 +2688,10 @@ async function startFlow(browser, engineName, size, viewport) {
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await page.locator('.ticket[data-id="ticket-3"]').click();
     await pageStart.waitFor();
-    assert.equal(await pageStart.getAttribute("aria-label"), "Start agent on T-3");
-    assert.equal(await page.locator("#agent-state").textContent(), "No agent on this ticket.");
+    assert.equal(await pageStart.getAttribute("aria-label"), "Start on the title of T-3");
+    assert.equal(await pageStart.textContent(), "Start on the title");
+    const unstarted = "No agent on this ticket yet. Write what it should do, or start on the title.";
+    assert.equal(await page.locator("#agent-state").textContent(), unstarted);
     if (size === "desktop") {
       // Opened from the Board, the ticket sits on a backdrop that closes it.
       await page.locator(".detail-scrim").waitFor();
@@ -2752,24 +2751,19 @@ async function startFlow(browser, engineName, size, viewport) {
     await page.getByRole("button", { name: "Remove trace.log" }).click();
     await prompt.fill("");
 
-    // The sheet asks for the first prompt. Blank, the request names the
-    // ticket and nothing else: the words and the provider are the host's.
+    // The button is the start on the title (T-2137): the request names the
+    // ticket and nothing else, and words in the box stay there.
     await page.evaluate(() => {
       fixture.startDisposition = "hold";
     });
-    await pageStart.click();
-    await sheet.waitFor({ state: "visible" });
-    assert.match(await page.locator("#start-heading").textContent(), /^Start agent · T-3$/);
-    assert.equal(await page.evaluate(() => document.activeElement.id), "start-prompt");
-    await shot("start-sheet");
-    await page.waitForTimeout(510);
-    await page.locator("#start-send").click();
-    await sheet.waitFor({ state: "hidden" });
+    await prompt.fill("not these words");
+    await start();
     await receiptIs("sending");
     assert.equal(await receipt.locator(".tick circle").count(), 1, "a clock");
     await noPill("T-3", "the receipt says it");
     assert.deepEqual(await page.evaluate(() => fixture.starts.at(-1)), { op: "start", ticket: "ticket-3" });
     assert(await pageStart.isDisabled(), "one start at a time");
+    assert.equal(await prompt.inputValue(), "not these words", "the draft is not what the button sends");
     const command = await page.evaluate(() => fixture.startCommands.at(-1));
     await page.evaluate((id) => {
       fixture.answers[id] = { result: "delivery", status: "provisioning" };
@@ -2786,6 +2780,11 @@ async function startFlow(browser, engineName, size, viewport) {
         !document.querySelector("#detail .start-agent") &&
         document.querySelector("#agent-word")?.textContent.includes("claude · starting"),
     );
+    // The words the button did not send are still in the box.
+    assert.equal(await prompt.inputValue(), "not these words");
+    // The new agent is another session: the words wait to be reviewed for it.
+    await page.locator("#review-draft").click();
+    await prompt.fill("");
     // It took its first prompt: two ticks, found by the receipt's poll.
     await page.evaluate(() => fixture.run("ticket-3"));
     await receiptIs("started");
@@ -2834,7 +2833,7 @@ async function startFlow(browser, engineName, size, viewport) {
     // Refused by the host: why, and the button stays to try again.
     await open("ticket-5");
     await pageStart.waitFor();
-    assert.equal(await page.locator("#agent-state").textContent(), "No agent on this ticket.");
+    assert.equal(await page.locator("#agent-state").textContent(), unstarted);
     await page.evaluate(() => {
       fixture.startDisposition = "rejected";
     });
@@ -2985,8 +2984,6 @@ async function tierFlow(browser, engineName, size, viewport) {
   };
   const shot = (name) =>
     page.screenshot({ path: path.join(output, `${engineName}-${size}-${name}.png`) });
-  const sheet = page.locator("#start-sheet");
-  const tierInputs = page.locator('#start-sheet input[name="start-tier"]');
   try {
     await page.goto(origin);
     await pairPage(page);
@@ -2996,18 +2993,12 @@ async function tierFlow(browser, engineName, size, viewport) {
     await mode("board");
     if (size === "phone") await page.locator('.column-tab[data-column="TODO"]').click();
     await page.locator('.ticket[data-id="ticket-3"]').click();
-    await page.locator("#detail .start-agent").click();
-    await sheet.waitFor({ state: "visible" });
-    assert.equal(await tierInputs.count(), 3);
-    assert(await tierInputs.nth(0).isChecked(), "the ticket's own tier is picked");
-    assert.match(await sheet.textContent(), /Claude Code ∙ its own model/);
-    await sheet.locator("label.choice", { hasText: "coder" }).click();
-    assert.match(await sheet.textContent(), /Claude Code ∙ opus ∙ high/);
-    assert.doesNotMatch(await sheet.textContent(), /Your terminal picks the provider/);
+    await page.locator("#prompt-tier").waitFor();
+    assert.equal(await page.locator("#prompt-tier option").count(), 3);
+    await page.locator("#prompt-tier").selectOption("01K");
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-    await shot("tier-start-sheet");
-    await page.locator("#start-send").click();
-    await sheet.waitFor({ state: "hidden" });
+    await shot("tier-start");
+    await page.locator("#detail .start-agent").click();
     assert.deepEqual(await page.evaluate(() => fixture.starts.at(-1)),
       { op: "start", ticket: "ticket-3", tier: "01K" });
 
@@ -5075,6 +5066,11 @@ async function sendOnceFlow(browser, engine, size, viewport) {
   });
 
   await check("queue", async ({ page, box, write, release, shot }) => {
+    // Queue is a choice only over a running turn (T-2137).
+    await page.evaluate(() => {
+      fixture.tickets[0].agent.state = "working";
+      fixture.update();
+    });
     await page.locator("#prompt-mode").selectOption("queue");
     await write("Queue this follow-up");
     await release("queued");
@@ -5427,7 +5423,6 @@ async function chatFlow(browser, engineName, size, viewport) {
     // A prompt sent from here is a ghost under the last row, with no
     // "submitted" line, until the conversation holds it.
     await page.locator("#prompt").fill("ghost-canary");
-    await page.locator("#prompt-mode").selectOption("steer");
     await page.locator("#send").click();
     await until(page, () => document.querySelector("#chat .chat-ghost")?.textContent.includes("ghost-canary"));
     assert(await page.locator("#delivery").isHidden());
@@ -7709,9 +7704,6 @@ async function clusterFlow(browser, engineName, size, viewport) {
     assert.equal(await page.locator("#start-host").inputValue(), "d".repeat(32));
     await page.screenshot({ path: path.join(output, `${engineName}-${size}-cluster.png`) });
     await page.locator("#detail .start-agent").click();
-    await page.locator("#start-sheet").waitFor({ state: "visible" });
-    await page.waitForTimeout(510);
-    await page.locator("#start-send").click();
     await until(page, () => fixture.peer.requests.some((r) => r.op === "start" && r.ticket === "ticket-5"));
     assert.equal(await page.evaluate(() => fixture.starts.length), 0, "no start on MacBook");
     assert(!(await page.evaluate(() => fixture.peer.requests.find((r) => r.op === "start"))).host, "straight to Studio's own connection");
@@ -22259,6 +22251,7 @@ async function decisionFlow(browser, engine, size, viewport) {
     await card.click();
     const lane=page.locator('#chat [data-hand="lane"]');
     const bar=page.locator("#hand-bar-main");
+    await page.evaluate(()=>{fixture.tickets[0].agent.state="working";fixture.update();});
     await page.locator("#prompt-mode").selectOption("queue");
     await page.locator("#hand-older").click();
     await page.locator("#hand-older").click();
@@ -23826,6 +23819,15 @@ async function helperWritesFlow(browser, engineName, size, viewport) {
     await prompt.fill("Quote every name, and check the header too");
     await noMac();
     await shot("write");
+    // At rest there is no Queue / Steer (T-2137), for a helper as for the
+    // ticket's agent; a turn of its own draws it.
+    assert.equal(await page.locator("#prompt-mode").count(), 0, "an idle helper has no delivery to choose");
+    assert.equal(await page.locator(".mode-help").count(), 0);
+    assert.equal(await page.locator("#send").getAttribute("aria-label"), "Send prompt");
+    await page.evaluate(() => {
+      fixture.tickets[0].helpers.find((h) => h.session === "h-astra").state = "working";
+      fixture.update();
+    });
     await page.locator("#prompt-mode").selectOption("queue");
     await page.locator("#send").click();
     await page.locator("#queued-row").waitFor();

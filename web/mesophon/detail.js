@@ -10,7 +10,7 @@ import { CrownMark, StartButton, StartReceipt, Tags, WorktreeMark, agoWords, cro
 import { NotePane, NotesList, PictureList, PicturePick, pastePictures } from "./notepad.js";
 import { draftPictures, maskedBy, receiptTick, sentPrompt } from "./sessions.js";
 import { startWaiting } from "./starts.js";
-import { modeHelp, queueWords, sendRefused, shellLine, waitingWords, waitsOnYou } from "./queue.js";
+import { modeHelp, picksDelivery, queueWords, sendRefused, shellLine, waitingWords, waitsOnYou } from "./queue.js";
 import { TicketHands, Chat, turnWords } from "./transcript.js";
 import { DetailsPane, ShellNote, editScope, useTapPause } from "./compose.js";
 import { letterWords, waitingLetter, trackingLetter } from "./letters.js";
@@ -522,7 +522,10 @@ function Composer({ store, ticket, entry, live, agentRow }) {
   // A Codex agent still stopping (T-1218) takes no words yet (T-1219): the
   // field keeps them, and says why Send waits.
   const stopping = agent?.state === "stopping";
-  const mode = steerOff ? "queue" : entry?.mode || "steer";
+  // At rest there is no choice (T-2137): none is drawn, and a Queue picked
+  // over the last turn is not what this press does.
+  const picks = picksDelivery(agent);
+  const mode = steerOff ? "queue" : (picks && entry?.mode) || "steer";
   const sending = !!entry?.sending;
   // A picture still being read is not in the words yet (T-1219): Send waits
   // for it, as the New ticket sheet and a note's Save do, or the words would
@@ -723,7 +726,7 @@ function Composer({ store, ticket, entry, live, agentRow }) {
             ? html`<p id="away-what" class="start-what"><${Icon} name="moon" size=${13} /><span>${mails && kept && !waitingLetter(kept) ? letterWords(kept) : mails && letter
                 ? `One message waits for ${isHelper ? recipient : "this ticket"} · take it back to change it.`
                 : waitStatus || `Queues ${store.whenBack}`}</span></p>`
-            : starts
+            : starts || (agent && !picks)
             ? null
             : html`<label class="chip-pick mode-pick"><span class="sr-only">Delivery</span>
               <select id="prompt-mode" value=${mode} disabled=${!agent} onChange=${(e) => store.setDelivery(e.currentTarget.value)}>
@@ -735,7 +738,7 @@ function Composer({ store, ticket, entry, live, agentRow }) {
               ${!pick && html`<option value="">Default</option>`}
               ${tiers.map((t) => html`<option key=${t.id} value=${t.id}>${switching && t.id === pick ? `${t.name} · at the turn’s end` : t.name}</option>`)}
             </select></label>`}
-          ${!shut && !starts && !mails && !waitStatus && html`<p class="mode-help">${modeHelp(mode, agent)}</p>`}
+          ${!shut && !starts && !mails && !waitStatus && picks && html`<p class="mode-help">${modeHelp(mode, agent)}</p>`}
           ${hands && html`<${HandChip} store=${store} />`}
           <button key=${agent?.session} id="stop" type="button" class="send send-stop" hidden=${!stops} aria-label="Stop the turn"
             onClick=${() => store.stopTurn()}><${Icon} name="stop" size=${16} /></button>
@@ -1018,6 +1021,8 @@ export function Detail({ store, bp }) {
   // resume from here, which would put a second agent on another computer.
   const hostAsleep = !!store.ownerAsleep(ticket);
   const seatOpen = !!ticket && !isHelper && (!agent || asleep) && !hostAsleep;
+  // No agent yet, and one can be started from here (T-2137).
+  const unstarted = seatOpen && !agent && store.startsAgents && store.steady;
   // The panes (T-701): the transcript, then the notes in their order, the
   // description first, and a note on its way last. Which one is shown is
   // the store's, so a swipe, the bar and Back agree.
@@ -1106,8 +1111,8 @@ export function Detail({ store, bp }) {
               <p><${Icon} name="spinner" size=${15} width=${2.4} cls="spin" /><b>Stopping…</b></p>
               <p class="stopped-why">${agent.provider} is stopping. Words typed below wait here until it has stopped; then Resume or Start fresh takes them.</p>
             </div>`}
-            ${seatOpen && html`<div class="agent-line" role="group" aria-label="Agent">
-              <p id="agent-state">${seatWords(store, agent)}</p>
+            ${seatOpen && html`<div class=${unstarted ? "agent-line agent-unstarted" : "agent-line"} role="group" aria-label="Agent">
+              <p id="agent-state">${unstarted ? "No agent on this ticket yet. Write what it should do, or start on the title." : seatWords(store, agent)}</p>
               ${store.startsAgents && store.steady && html`<${StartButton} store=${store} ticket=${ticket} />`}
               ${store.startsAgents && store.steady && html`<${HostPick} store=${store} ticket=${ticket} />`}
             </div>`}

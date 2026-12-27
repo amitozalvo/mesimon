@@ -8922,6 +8922,21 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
 
 /* ==== T-1890 slice 15: Phone message box: chips, and Start on the title ==== */
 
+/* The empty seat reads as the conversation's first words, its button under
+   them, not as a card (T-2137). */
+.agent-unstarted {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 16px;
+  padding: 12px 8px;
+  background: none;
+}
+.agent-unstarted #agent-state {
+  flex: none;
+  min-width: 0;
+  font-size: 0.9375rem;
+}
+
 /* ---- end slice 15 --------------------------------------------------------- */
 
 /* ==== T-1890 slice 16: Phone chat: one status under the bubble ============= */
