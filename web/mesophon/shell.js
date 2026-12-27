@@ -4,7 +4,7 @@
 import { html, useEffect, useLayoutEffect, useRef, useState } from "./html.js";
 import { Icon, Tick } from "./icons.js";
 import { Shin } from "./shin.js";
-import { swipeAway } from "./swipe.js";
+import { swipeAway, swipeBack } from "./swipe.js";
 import { NowList, BoardList, FindList, SentList, ColumnTabs, lastSeen } from "./lists.js";
 import { Detail, HostChips } from "./detail.js";
 import { needsYou } from "./board.js";
@@ -754,7 +754,7 @@ function WorkList({ store, bp }) {
           : `${sent} sent`;
   const loading = store.screen === "shell" && store.active && !board;
   const swipe = useSwipe(mode === "board" && phone && !!board, (step) => store.stepColumn(step));
-  return html`<section id="work-list" aria-label="Work list">
+  return html`<section id="work-list" aria-label="Work list" inert=${(phone && store.detailOpen) || undefined}>
     <div class="list-tools">
       <div class="list-heading">
         <h2 id="list-title">${{ agents: "Inbox", board: "Board", sent: "Sent", find: "Find" }[mode]}</h2>
@@ -796,16 +796,175 @@ function Strip({ store }) {
   return html`<p id="connection" role="status" class="strip"><span>${store.status}</span></p>`;
 }
 
+const SLIDE_MS = 360;
+
 function Shell({ store, bp, hidden }) {
   const board = store.board;
   const phone = bp === "phone";
   const rawMode = board?.mode || store.pendingMode || "agents";
   const mode = phone && rawMode === "sent" ? "find" : rawMode;
   const title = board?.title || store.active?.title || "Paired board";
-  return html`<div id="shell" hidden=${hidden} data-mode=${mode} data-detail=${String(store.detailOpen)} data-link=${store.link} data-calm=${String(store.calm)}
+  const activeId = store.active?.pin.board;
+  const shellRef = useRef(null);
+  const slideRef = useRef({ timer: 0, fallback: 0, wasOpen: store.detailOpen, wasBoardId: activeId, dismissing: false });
+
+  useLayoutEffect(() => {
+    const shell = shellRef.current;
+    const detail = shell?.querySelector("#detail");
+    const state = slideRef.current;
+    if (!shell || !detail) return;
+    const clearTimers = () => {
+      clearTimeout(state.timer);
+      clearTimeout(state.fallback);
+      state.timer = state.fallback = 0;
+    };
+    const resetSlide = () => {
+      clearTimers();
+      state.dismissing = false;
+      delete shell.dataset.slide;
+      shell.style.removeProperty("--detail-drag");
+      shell.style.removeProperty("--detail-open");
+    };
+    const syncScroll = () => {
+      const tickets = shell.querySelector("#tickets");
+      const b = store.board;
+      if (!tickets || !b) return;
+      const m = phone && b.mode === "sent" ? "find" : b.mode;
+      tickets.scrollTop = m === "sent" ? tickets.scrollHeight : b.scroll[m];
+    };
+    const settleAfter = (ms = SLIDE_MS) => {
+      clearTimeout(state.timer);
+      state.timer = setTimeout(() => {
+        state.timer = 0;
+        state.dismissing = false;
+        delete shell.dataset.slide;
+      }, ms);
+    };
+    const onEnd = (event) => {
+      if (event.target !== detail || event.propertyName !== "transform") return;
+      if (shell.dataset.slide === "drag") return;
+      clearTimers();
+      state.dismissing = false;
+      delete shell.dataset.slide;
+    };
+    detail.addEventListener("transitionend", onEnd);
+    const cleanupSwipe = swipeBack(shell, detail, {
+      isOpen: () => store.detailOpen && !state.dismissing,
+      canStart: () => {
+        const t = store.currentTicket;
+        return !t || !!store.viewOf(t) || store.paneAt(t) === 0;
+      },
+      onDragStart: () => {
+        clearTimers();
+        state.dismissing = false;
+        shell.dataset.slide = "drag";
+        syncScroll();
+      },
+      onCommit: (atEdge) => {
+        clearTimers();
+        if (atEdge) {
+          resetSlide();
+          return;
+        }
+        state.dismissing = true;
+        shell.dataset.slide = "out";
+        settleAfter(SLIDE_MS);
+        state.fallback = setTimeout(() => {
+          state.fallback = 0;
+          if (state.dismissing && store.detailOpen) {
+            store.detail(false);
+            store.sync();
+          }
+        }, 120);
+      },
+      onSnap: (atOrigin) => {
+        clearTimers();
+        state.dismissing = false;
+        if (atOrigin) {
+          delete shell.dataset.slide;
+          return;
+        }
+        shell.dataset.slide = "snap";
+        settleAfter(280);
+      },
+      onCancel: resetSlide,
+      onBack: () => store.back(),
+    });
+    return () => {
+      detail.removeEventListener("transitionend", onEnd);
+      cleanupSwipe();
+      resetSlide();
+    };
+  }, [store, phone]);
+
+  useLayoutEffect(() => {
+    const shell = shellRef.current;
+    const state = slideRef.current;
+    if (!shell) return;
+    const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const boardSwitched = state.wasBoardId !== activeId;
+    const wasOpen = state.wasOpen;
+    state.wasBoardId = activeId;
+    state.wasOpen = store.detailOpen;
+    if (!phone || hidden || !board || reduced || boardSwitched) {
+      clearTimeout(state.timer);
+      clearTimeout(state.fallback);
+      state.timer = state.fallback = 0;
+      state.dismissing = false;
+      delete shell.dataset.slide;
+      shell.style.removeProperty("--detail-drag");
+      shell.style.removeProperty("--detail-open");
+      return;
+    }
+    if (wasOpen === store.detailOpen) return;
+    clearTimeout(state.fallback);
+    state.fallback = 0;
+    const syncScroll = () => {
+      const tickets = shell.querySelector("#tickets");
+      if (!tickets) return;
+      tickets.scrollTop = mode === "sent" ? tickets.scrollHeight : board.scroll[mode];
+    };
+    const settle = () => {
+      clearTimeout(state.timer);
+      state.timer = setTimeout(() => {
+        state.timer = 0;
+        state.dismissing = false;
+        delete shell.dataset.slide;
+      }, SLIDE_MS);
+    };
+    if (store.detailOpen) {
+      state.dismissing = false;
+      if (shell.dataset.slide === "out") {
+        shell.dataset.slide = "in";
+      } else {
+        shell.dataset.slide = "from";
+        syncScroll();
+        void shell.offsetWidth;
+        shell.dataset.slide = "in";
+      }
+      settle();
+    } else if (state.dismissing && shell.dataset.slide === "out") {
+      state.dismissing = false;
+    } else {
+      state.dismissing = false;
+      if (shell.dataset.slide === "in" || shell.dataset.slide === "drag" || shell.dataset.slide === "snap") {
+        shell.style.removeProperty("--detail-drag");
+        shell.style.removeProperty("--detail-open");
+        shell.dataset.slide = "out";
+      } else {
+        shell.dataset.slide = "from-open";
+        syncScroll();
+        void shell.offsetWidth;
+        shell.dataset.slide = "out";
+      }
+      settle();
+    }
+  }, [store, board, activeId, mode, store.detailOpen, phone, hidden]);
+
+  return html`<div id="shell" ref=${shellRef} hidden=${hidden} data-mode=${mode} data-detail=${String(store.detailOpen)} data-link=${store.link} data-calm=${String(store.calm)}
     data-side=${store.rail ? "rail" : "full"}>
     <${Sidebar} store=${store} bp=${bp} />
-    <header id="board-header">
+    <header id="board-header" inert=${(phone && store.detailOpen) || undefined}>
       <button id="board-menu" type="button" aria-expanded=${String(store.sheetOpen)} aria-controls="sidebar"
         onClick=${() => store.openSheet(!store.sheetOpen)}>
         <${Shin} size=${phone ? "medium" : "small"} scale=${2} light=${phone && (store.live || store.calm) ? "calm" : lightOf(store)} />

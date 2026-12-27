@@ -9456,6 +9456,309 @@ async function backFlow(browser, engineName) {
   }
 }
 
+// Phone ticket motion (T-2132, Slice 8): opening slides the ticket in from
+// the right over a dimmed, parallaxed list; Back and left-side drag-back
+// slide it out; OS bezel touches, vertical scrolls, note panes and
+// pointercancel leave no half-open state; reduced motion is instant; and
+// tablet split view above 700 px stays side by side.
+async function slideFlow(browser, engineName) {
+  const context = await browser.newContext({
+    viewport: { width: 375, height: 812 },
+    hasTouch: true,
+    colorScheme: "dark",
+    reducedMotion: "no-preference",
+    serviceWorkers: "block",
+  });
+  await context.addInitScript(fixture);
+  await context.addInitScript(() => {
+    window.fixture.features.push("transcript", "notes");
+    localStorage.setItem("mesophon-view", "chat");
+    window.cspViolations = [];
+    document.addEventListener("securitypolicyviolation", (e) => window.cspViolations.push(e.violatedDirective));
+    const now = Date.now();
+    for (let i = 0; i < 10; i++) {
+      if (!window.fixture.tickets[i]) {
+        window.fixture.tickets.push({
+          id: `ticket-extra-${i}`,
+          key: `T-${40 + i}`,
+          title: `Scrollable working ticket ${i}`,
+          column: "IN PROGRESS",
+          tags: [{ group: 1, name: "IMPROVEMENT", tint: 2 }],
+          agent: { session: `s-extra-${i}`, provider: "claude", state: "working", doing: "Running checks", since: now - (i + 1) * 60000, promptable: true },
+        });
+      }
+    }
+    window.fixture.notes["ticket-0"] = [
+      { id: "desc-0", name: "Description", by: "you", at: now - 3600000, rev: 1, text: "# Slice 8\n\nTickets slide smoothly on phone." },
+    ];
+    window.fixture.stampNotes();
+    window.fixture.transcript = Array.from({ length: 14 }, (_, i) => ({
+      at: i * 10,
+      ms: now - (14 - i) * 5000,
+      kind: i % 2 === 0 ? "prompt" : "reply",
+      text: `Message line ${i + 1} with enough words to scroll vertically inside the conversation.`,
+    }));
+  });
+  const { page, errors } = await fixturePage(context);
+  const touchDrag = (steps, endType = "pointerup") =>
+    page.evaluate(
+      ([pts, endType]) => {
+        const detail = document.querySelector("#detail");
+        const panes = detail.querySelector(".panes");
+        const target = document.elementFromPoint(pts[0][0], pts[0][1]) || detail;
+        const origSet = detail.setPointerCapture;
+        const origRel = detail.releasePointerCapture;
+        const origPaneSet = panes?.setPointerCapture;
+        detail.setPointerCapture = () => {};
+        detail.releasePointerCapture = () => {};
+        if (panes) panes.setPointerCapture = () => {};
+        try {
+          const fire = (el, type, [x, y]) =>
+            el.dispatchEvent(
+              new PointerEvent(type, {
+                bubbles: true,
+                cancelable: true,
+                pointerId: 19,
+                pointerType: "touch",
+                isPrimary: true,
+                button: type === "pointermove" ? -1 : 0,
+                clientX: x,
+                clientY: y,
+              }),
+            );
+          fire(target, "pointerdown", pts[0]);
+          for (const pt of pts.slice(1)) fire(target, "pointermove", pt);
+          const samples = {
+            slide: document.querySelector("#shell").dataset.slide || "",
+            detailLeft: Math.round(detail.getBoundingClientRect().left * 10) / 10,
+            listDisplay: getComputedStyle(document.querySelector("#work-list")).display,
+            listLeft: Math.round(document.querySelector("#work-list").getBoundingClientRect().left * 10) / 10,
+            scrimOpacity: parseFloat(getComputedStyle(document.querySelector("#shell"), "::after").opacity || "0"),
+          };
+          if (endType) fire(target, endType, pts.at(-1));
+          return samples;
+        } finally {
+          detail.setPointerCapture = origSet;
+          detail.releasePointerCapture = origRel;
+          if (panes) panes.setPointerCapture = origPaneSet;
+        }
+      },
+      [steps, endType],
+    );
+  try {
+    await page.goto(origin);
+    await pairPage(page);
+    await page.locator('.ticket[data-id="ticket-0"]').first().waitFor();
+
+    // At rest on the list: #detail is display:none, floating pill + FAB stand intact.
+    const restClosed = await page.evaluate(() => ({
+      slide: document.querySelector("#shell").dataset.slide || "",
+      detailRects: document.querySelector("#detail").getClientRects().length,
+      pill: !!document.querySelector("#modes .mode-pill"),
+      fab: !!document.querySelector("#modes #new-ticket-fab"),
+    }));
+    assert.deepEqual(restClosed, { slide: "", detailRects: 0, pill: true, fab: true });
+
+    // Scroll the list so peeking & restoration preserve the exact scroll offset.
+    await page.evaluate(() => {
+      const t = document.querySelector("#tickets");
+      t.scrollTop = 96;
+      t.dispatchEvent(new Event("scroll"));
+    });
+    const savedScroll = await page.evaluate(() => Math.round(document.querySelector("#tickets").scrollTop));
+    assert(savedScroll >= 60, `list scrolled before opening (${savedScroll})`);
+
+    // 1. Slide-in: sample animation frames right after tapping ticket-0.
+    await page.waitForTimeout(520);
+    const inWatcher = page.evaluate(async () => {
+      const shell = document.querySelector("#shell");
+      const detail = document.querySelector("#detail");
+      const list = document.querySelector("#work-list");
+      const frames = [];
+      const t0 = performance.now();
+      while (performance.now() - t0 < 520) {
+        if (shell.dataset.detail === "true") {
+          frames.push({
+            slide: shell.dataset.slide || "",
+            detailLeft: detail.getBoundingClientRect().left,
+            listDisplay: getComputedStyle(list).display,
+            listLeft: list.getBoundingClientRect().left,
+            listScroll: Math.round(document.querySelector("#tickets").scrollTop),
+            scrim: parseFloat(getComputedStyle(shell, "::after").opacity || "0"),
+          });
+          if (!shell.dataset.slide && frames.some((f) => f.slide === "in")) break;
+        }
+        await new Promise((r) => requestAnimationFrame(r));
+      }
+      return frames;
+    });
+    await page.locator('.ticket[data-id="ticket-0"]').first().click();
+    const inFrames = await inWatcher;
+    assert(
+      inFrames.some((f) => f.slide === "in" && f.detailLeft > 8 && f.detailLeft < 367 && f.listDisplay === "flex" && f.listLeft < -2 && f.scrim > 0.02),
+      `slide-in intermediate frame with parallaxed list and scrim: ${JSON.stringify(inFrames.slice(0, 8))}`,
+    );
+    assert(
+      inFrames.filter((f) => f.slide === "in").every((f) => Math.abs(f.listScroll - savedScroll) <= 2),
+      `peeking list kept scrollTop ${savedScroll}: ${JSON.stringify(inFrames.slice(0, 6))}`,
+    );
+    await until(page, () => !document.querySelector("#shell").dataset.slide && document.querySelector("#shell").dataset.detail === "true");
+    const restOpen = await page.evaluate(() => {
+      const area = document.querySelector(".composer-area");
+      const row = area?.querySelector(".agent-row");
+      const form = area?.querySelector("#prompt-form");
+      const between = row && form
+        ? [...area.children].slice([...area.children].indexOf(row) + 1, [...area.children].indexOf(form))
+            .filter((el) => !el.hidden && getComputedStyle(el).display !== "none" && el.getBoundingClientRect().height > 0)
+        : [];
+      return {
+        detailLeft: Math.round(document.querySelector("#detail").getBoundingClientRect().left),
+        listRects: document.querySelector("#work-list").getClientRects().length,
+        headRects: document.querySelector("#board-header").getClientRects().length,
+        betweenCount: between.length,
+      };
+    });
+    assert.deepEqual(restOpen, { detailLeft: 0, listRects: 0, headRects: 0, betweenCount: 0 });
+
+    // 2. Slide-out via #back tap: smooth rightward exit and list glide back to 0.
+    const outWatcher = page.evaluate(async () => {
+      const shell = document.querySelector("#shell");
+      const detail = document.querySelector("#detail");
+      const list = document.querySelector("#work-list");
+      const frames = [];
+      const t0 = performance.now();
+      while (performance.now() - t0 < 600) {
+        if (shell.dataset.detail === "false") {
+          frames.push({
+            slide: shell.dataset.slide || "",
+            detailLeft: detail.getBoundingClientRect().left,
+            listLeft: list.getBoundingClientRect().left,
+          });
+          if (!shell.dataset.slide && frames.some((f) => f.slide === "out")) break;
+        }
+        await new Promise((r) => requestAnimationFrame(r));
+      }
+      return frames;
+    });
+    await page.locator("#back").click();
+    const outFrames = await outWatcher;
+    assert(
+      outFrames.some((f) => f.slide === "out" && f.detailLeft > 8 && f.detailLeft < 367 && f.listLeft < -2),
+      `slide-out intermediate frame: ${JSON.stringify(outFrames.slice(0, 8))}`,
+    );
+    await until(page, () => !document.querySelector("#shell").dataset.slide && document.querySelector("#shell").dataset.detail === "false");
+    assert.equal(await page.evaluate(() => document.querySelector("#detail").getClientRects().length), 0, "closed detail returns to display:none");
+    assert(Math.abs((await page.evaluate(() => document.querySelector("#tickets").scrollTop)) - savedScroll) <= 2, "list scrollTop preserved after slide-out");
+
+    // 3. Re-open for interactive drag-back ergonomics & OS gesture guards.
+    await page.locator('.ticket[data-id="ticket-0"]').first().click();
+    await until(page, () => !document.querySelector("#shell").dataset.slide && document.querySelector("#shell").dataset.detail === "true");
+    await until(page, () => document.querySelectorAll("#chat .chat-row").length >= 8);
+
+    // 3a. OS bezel touch (x = 6 < 16 px) is ignored so native iOS/Android edge-back is unhindered.
+    const bezelSample = await touchDrag([[6, 360], [30, 360], [180, 360]], "pointerup");
+    assert.equal(bezelSample.slide, "", "bezel swipe below 16px is left to OS system back");
+    assert.equal(bezelSample.detailLeft, 0);
+
+    // 3b. Vertical drag inside the left zone scrolls without moving #detail.
+    const vertSample = await touchDrag([[42, 420], [46, 390], [50, 320]], "pointerup");
+    assert.equal(vertSample.slide, "", "vertical scroll intent does not trigger drag-back");
+    assert.equal(vertSample.detailLeft, 0);
+
+    // 3c. Short horizontal drag (< 32% of 375 = 120 px) tracks 1:1, peeks list, and snaps back open.
+    const shortSample = await touchDrag([[36, 360], [56, 362], [96, 364]], "pointerup");
+    assert.equal(shortSample.slide, "drag");
+    assert(Math.abs(shortSample.detailLeft - 60) <= 1.5, `1:1 finger tracking at 60px: ${JSON.stringify(shortSample)}`);
+    assert.equal(shortSample.listDisplay, "flex", "underlying list peeks during drag");
+    assert(shortSample.listLeft < -70 && shortSample.listLeft > -95, `parallax offset during 60px drag: ${shortSample.listLeft}`);
+    assert(shortSample.scrimOpacity > 0.35 && shortSample.scrimOpacity < 0.48, `dim scrim tracks drag: ${shortSample.scrimOpacity}`);
+    await until(page, () => !document.querySelector("#shell").dataset.slide);
+    assert.equal(await page.evaluate(() => document.querySelector("#shell").dataset.detail), "true", "short drag stays open");
+    assert.equal(await page.evaluate(() => Math.round(document.querySelector("#detail").getBoundingClientRect().left)), 0);
+
+    // 3d. OS pointercancel mid-drag resets immediately with zero wedged half-open state.
+    const cancelSample = await touchDrag([[36, 360], [80, 360], [186, 360]], "pointercancel");
+    assert.equal(cancelSample.slide, "drag");
+    assert(Math.abs(cancelSample.detailLeft - 150) <= 1.5);
+    assert.deepEqual(
+      await page.evaluate(() => [
+        document.querySelector("#shell").dataset.slide || "",
+        document.querySelector("#shell").dataset.detail,
+        Math.round(document.querySelector("#detail").getBoundingClientRect().left),
+      ]),
+      ["", "true", 0],
+      "pointercancel leaves no wedged half-open transform",
+    );
+
+    // 3e. On a note pane (at = 1), a rightward swipe steps back to Transcript instead of closing the ticket.
+    await page.locator("#tab-notes").click();
+    await until(page, () => document.querySelector("#detail .pane-track")?.style.getPropertyValue("--pane") === "1");
+    await touchDrag([[40, 360], [120, 360], [250, 360]], "pointerup");
+    await until(page, () => document.querySelector("#detail .pane-track")?.style.getPropertyValue("--pane") === "0");
+    assert.equal(await page.evaluate(() => document.querySelector("#shell").dataset.detail), "true", "note pane swipe returned to Chat without closing ticket");
+
+    // 3f. Full drag-back (>= 120 px) smoothly finishes sliding out without snapping back across history.back().
+    const dismissSample = await touchDrag([[36, 360], [96, 362], [176, 364], [236, 366]], "pointerup");
+    assert.equal(dismissSample.slide, "drag");
+    assert(Math.abs(dismissSample.detailLeft - 200) <= 1.5);
+    const postReleaseLeft = await page.evaluate(() => document.querySelector("#detail").getBoundingClientRect().left);
+    assert(postReleaseLeft >= 195, `release glides outward from ${postReleaseLeft}px without snapping back toward 0`);
+    await until(page, () => !document.querySelector("#shell").dataset.slide && document.querySelector("#shell").dataset.detail === "false");
+    assert.equal(await page.evaluate(() => !!history.state?.detail), false, "drag-back pops detail history entry cleanly");
+    assert.equal(await page.evaluate(() => document.querySelector("#detail").getClientRects().length), 0);
+
+    // 4. prefers-reduced-motion: reduce switches instantaneously with zero transition delay or slide frames.
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.locator('.ticket[data-id="ticket-0"]').first().click();
+    const reducedOpen = await page.evaluate(() => {
+      const shell = document.querySelector("#shell");
+      const detail = document.querySelector("#detail");
+      const cs = getComputedStyle(detail);
+      return {
+        detail: shell.dataset.detail,
+        slide: shell.dataset.slide || "",
+        left: Math.round(detail.getBoundingClientRect().left),
+        dur: parseFloat(cs.transitionDuration) || 0,
+        delay: parseFloat(cs.transitionDelay) || 0,
+      };
+    });
+    assert.deepEqual(reducedOpen, { detail: "true", slide: "", left: 0, dur: 0, delay: 0 });
+    await page.locator("#back").click();
+    await until(page, () => document.querySelector("#shell").dataset.detail === "false");
+    const reducedClosed = await page.evaluate(() => ({
+      slide: document.querySelector("#shell").dataset.slide || "",
+      rects: document.querySelector("#detail").getClientRects().length,
+    }));
+    assert.deepEqual(reducedClosed, { slide: "", rects: 0 });
+
+    // 5. Tablet split view (min-width: 701px) stays side-by-side and unaffected.
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.setViewportSize({ width: 768, height: 1024 });
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    const split = await page.evaluate(() => {
+      const list = document.querySelector("#work-list").getBoundingClientRect();
+      const detail = document.querySelector("#detail").getBoundingClientRect();
+      return {
+        slide: document.querySelector("#shell").dataset.slide || "",
+        listW: Math.round(list.width),
+        detailLeft: Math.round(detail.left),
+        detailW: Math.round(detail.width),
+      };
+    });
+    assert.equal(split.slide, "");
+    assert(split.listW >= 280 && split.detailLeft >= split.listW - 1 && split.detailW >= 380, `tablet split view intact: ${JSON.stringify(split)}`);
+
+    assert.deepEqual(await page.evaluate(() => window.cspViolations), [], "zero CSP violations");
+    assert.deepEqual(errors, []);
+    console.log(`${engineName}: phone ticket slide-in, slide-out, drag-back, OS guards, and reduced motion passed`);
+  } catch (error) {
+    await page.screenshot({ path: path.join(output, `${engineName}-slide-failure.png`) }).catch(() => {});
+    throw error;
+  } finally {
+    await context.close();
+  }
+}
+
 // A board too big for one answer (T-1008): an older host refuses it, and
 // the page says so instead of loading forever; a newer host sends its head
 // and the count it left out, which the board says under its columns.
@@ -23307,7 +23610,7 @@ const flows = {
 const pairFlows = { "pair-pending": pendingPairFlow, "pair-link": pairLinkFlow, keyboard: keyboardFlow, refused: refusedFlow, forget: forgetFlow };
 const phoneFlows = {
   "helper-answers": helperAnswersFlow,
-  ...pairFlows, "legacy-summary": legacySummaryFlow, "pair-form": pairFormFlow, back: backFlow, kept: keptFlow, release: releaseFlow,
+  ...pairFlows, "legacy-summary": legacySummaryFlow, "pair-form": pairFormFlow, back: backFlow, slide: slideFlow, kept: keptFlow, release: releaseFlow,
   "big-board": bigBoardFlow, "hand-keys": handKeysFlow, "layout-batch1": layoutBatch1Flow,
   "composer-row": composerRowFlow, "inbox-align": inboxAlignFlow, offline: offlineFlow,
 };

@@ -147,6 +147,7 @@ async function loadApp(crypto, cryptoReady, takeEntry, handoffActive) {
     requestAnimationFrame(firstDraw);
   });
   store.resumeVisible = (ticket, started) => {
+    if (matchMedia("(max-width: 700px)").matches && store.detailOpen) return false;
     const button = document.querySelector(`#tickets .ticket[data-id="${CSS.escape(ticket)}"]`);
     const card = button?.closest(".stopped") || (started && button);
     if (!card) return false;

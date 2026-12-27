@@ -16,6 +16,7 @@ import { Store } from "./store.js";
 import { Connection } from "./connection.js";
 import { Mailbox, PushControl } from "./mailbox.js";
 import { chatGeometry, chatScrollStep, enterSends, FADE_PX, keyboardUp, pressAllowed, sameSeat, TAP_WAIT_MS, viewportVars } from "./viewport.js";
+import { BACK_BEZEL, BACK_ZONE, swipeBack } from "./swipe.js";
 const ticket = (id, session) => ({
   id,
   key: id,
@@ -16655,4 +16656,193 @@ test("sessionless helper hand push survives refresh until settlement, hidden-det
   store.mailbox.stop();
   clearTimeout(store.calmTimer);
   await flushPushTasks(5);
+});
+
+test("phone swipeBack guards the OS bezel, locks rightward intent, resets on cancel, and respects reduced motion (T-2132)", () => {
+  let isPhone = true;
+  let isReduced = false;
+  let dialogOpen = false;
+  let docHidden = false;
+  let open = true;
+  let allowStart = true;
+  const winListeners = new Map();
+  const docListeners = new Map();
+  const detailListeners = new Map();
+  const add = (map) => (type, fn) => {
+    if (!map.has(type)) map.set(type, new Set());
+    map.get(type).add(fn);
+  };
+  const remove = (map) => (type, fn) => map.get(type)?.delete(fn);
+  const fire = (map, type, event = {}) => {
+    for (const fn of [...(map.get(type) || [])]) fn({ type, ...event });
+  };
+  const vars = new Map();
+  const doc = {
+    get hidden() { return docHidden; },
+    querySelector: (sel) => (sel === "dialog[open]" && dialogOpen ? {} : null),
+    addEventListener: add(docListeners),
+    removeEventListener: remove(docListeners),
+  };
+  const win = {
+    matchMedia: (q) => ({
+      matches: q === "(max-width: 700px)" ? isPhone : q === "(prefers-reduced-motion: reduce)" ? isReduced : false,
+    }),
+    getComputedStyle: (el) => ({ overflowX: el._overflowX || "visible" }),
+    addEventListener: add(winListeners),
+    removeEventListener: remove(winListeners),
+  };
+  doc.defaultView = win;
+  const shell = {
+    ownerDocument: doc,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 375, height: 812 }),
+    style: {
+      setProperty: (k, v) => vars.set(k, v),
+      removeProperty: (k) => vars.delete(k),
+    },
+  };
+  let captured = null;
+  const detail = {
+    offsetWidth: 375,
+    ownerDocument: doc,
+    setPointerCapture: (id) => { captured = id; },
+    releasePointerCapture: (id) => { if (captured === id) captured = null; },
+    addEventListener: add(detailListeners),
+    removeEventListener: remove(detailListeners),
+  };
+  const plainTarget = { nodeType: 1, closest: () => null, parentElement: detail };
+  const events = [];
+  const cleanup = swipeBack(shell, detail, {
+    isOpen: () => open,
+    canStart: () => allowStart,
+    onDragStart: () => events.push("start"),
+    onCommit: (edge) => events.push(`commit:${edge}`),
+    onSnap: (origin) => events.push(`snap:${origin}`),
+    onCancel: () => events.push("cancel"),
+    onBack: () => events.push("back"),
+  });
+
+  const ptr = (type, x, y, at, extra = {}) =>
+    fire(detailListeners, type, {
+      pointerId: 1,
+      pointerType: "touch",
+      isPrimary: true,
+      button: type === "pointermove" ? -1 : 0,
+      clientX: x,
+      clientY: y,
+      timeStamp: at,
+      target: plainTarget,
+      ...extra,
+    });
+
+  // 1. OS bezel (< 16 px) and right half (> 144 px) and mouse drags are left untouched.
+  ptr("pointerdown", BACK_BEZEL - 4, 300, 10);
+  ptr("pointermove", 200, 300, 40);
+  ptr("pointerup", 200, 300, 70);
+  ptr("pointerdown", BACK_ZONE + 20, 300, 100);
+  ptr("pointermove", 320, 300, 130);
+  ptr("pointerup", 320, 300, 160);
+  ptr("pointerdown", 40, 300, 200, { pointerType: "mouse" });
+  ptr("pointermove", 220, 300, 230, { pointerType: "mouse" });
+  ptr("pointerup", 220, 300, 260, { pointerType: "mouse" });
+  assert.deepEqual(events, []);
+  assert.equal(vars.size, 0);
+
+  // 2. Vertical scroll and leftward swipe inside the start zone abort cleanly.
+  ptr("pointerdown", 40, 300, 300);
+  ptr("pointermove", 50, 320, 320); // dx = 10, dy = 20 -> vertical
+  ptr("pointermove", 220, 340, 350);
+  ptr("pointerup", 220, 340, 370);
+  ptr("pointerdown", 40, 300, 400);
+  ptr("pointermove", 10, 300, 420); // dx = -30 -> leftward
+  ptr("pointerup", 10, 300, 440);
+  assert.deepEqual(events, []);
+
+  // 3. Text fields, open modal dialogs, note panes (canStart false), and horizontally scrolled boxes yield.
+  const fieldTarget = { nodeType: 1, closest: (s) => (s.includes("textarea") ? {} : null), parentElement: detail };
+  ptr("pointerdown", 40, 300, 500, { target: fieldTarget });
+  ptr("pointermove", 220, 300, 530, { target: fieldTarget });
+  ptr("pointerup", 220, 300, 560, { target: fieldTarget });
+  dialogOpen = true;
+  ptr("pointerdown", 40, 300, 600);
+  ptr("pointermove", 220, 300, 630);
+  ptr("pointerup", 220, 300, 660);
+  dialogOpen = false;
+  allowStart = false;
+  ptr("pointerdown", 40, 300, 700);
+  ptr("pointermove", 220, 300, 730);
+  ptr("pointerup", 220, 300, 760);
+  allowStart = true;
+  const scroller = { nodeType: 1, scrollLeft: 24, scrollWidth: 500, clientWidth: 300, _overflowX: "auto", ownerDocument: doc, parentElement: detail, closest: () => null };
+  ptr("pointerdown", 40, 300, 800, { target: scroller });
+  ptr("pointermove", 220, 300, 830, { target: scroller });
+  ptr("pointerup", 220, 300, 860, { target: scroller });
+  assert.deepEqual(events, []);
+
+  // 4. Short slow drag (< 32% of 375 = 120 px) tracks 1:1, snaps back, and swallows trailing click.
+  ptr("pointerdown", 32, 300, 1000);
+  ptr("pointermove", 92, 304, 1250); // dx = 60, vx = 0.24 < 0.45
+  assert.deepEqual(events, ["start"]);
+  assert.equal(vars.get("--detail-drag"), "60px");
+  assert.equal(vars.get("--detail-open"), (1 - 60 / 375).toFixed(4));
+  ptr("pointerup", 92, 304, 1280);
+  assert.deepEqual(events, ["start", "snap:false"]);
+  assert.equal(vars.size, 0);
+  let clickStopped = false;
+  fire(detailListeners, "click", { preventDefault: () => { clickStopped = true; }, stopPropagation: () => {} });
+  assert.equal(clickStopped, true, "synthetic click after drag is swallowed");
+
+  // 5. Drag past threshold, then pull back leftward -> keeps ticket open (snap).
+  events.length = 0;
+  ptr("pointerdown", 32, 300, 2000);
+  ptr("pointermove", 212, 300, 2050); // dx = 180
+  ptr("pointermove", 172, 300, 2120); // pulled back left: vx = -40 / 70 = -0.57 < -0.25
+  ptr("pointerup", 172, 300, 2135);
+  assert.deepEqual(events, ["start", "snap:false"]);
+
+  // 6. Drag past threshold (dx = 160 >= 120) commits and navigates back.
+  events.length = 0;
+  ptr("pointerdown", 32, 300, 3000);
+  ptr("pointermove", 112, 302, 3040);
+  ptr("pointermove", 192, 304, 3090);
+  ptr("pointerup", 192, 304, 3110);
+  assert.deepEqual(events, ["start", "commit:false", "back"]);
+  assert.equal(vars.size, 0);
+
+  // 7. Fast rightward flick (dx = 60 over 50 ms -> vx = 1.2 >= 0.45) also dismisses.
+  events.length = 0;
+  ptr("pointerdown", 32, 300, 4000);
+  ptr("pointermove", 52, 300, 4015);
+  ptr("pointermove", 92, 300, 4045);
+  ptr("pointerup", 92, 300, 4050);
+  assert.deepEqual(events, ["start", "commit:false", "back"]);
+
+  // 8. OS pointercancel, multi-touch, blur, and backgrounding mid-drag reset cleanly without wedging.
+  for (const interrupt of [
+    () => ptr("pointercancel", 150, 300, 5050),
+    () => fire(detailListeners, "touchcancel"),
+    () => fire(detailListeners, "touchstart", { touches: [{}, {}] }),
+    () => fire(winListeners, "blur"),
+    () => { docHidden = true; fire(docListeners, "visibilitychange"); docHidden = false; },
+  ]) {
+    events.length = 0;
+    ptr("pointerdown", 32, 300, 5000);
+    ptr("pointermove", 150, 300, 5030);
+    assert.equal(vars.get("--detail-drag"), "118px");
+    interrupt();
+    assert.deepEqual(events, ["start", "cancel"]);
+    assert.equal(vars.size, 0);
+    assert.equal(captured, null);
+  }
+
+  // 9. Reduced motion skips full-screen drag transforms and navigates back instantly on release.
+  events.length = 0;
+  isReduced = true;
+  ptr("pointerdown", 32, 300, 6000);
+  ptr("pointermove", 200, 300, 6080);
+  assert.equal(vars.size, 0);
+  assert.deepEqual(events, []);
+  ptr("pointerup", 200, 300, 6100);
+  assert.deepEqual(events, ["back"]);
+
+  cleanup();
 });

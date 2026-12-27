@@ -8359,7 +8359,132 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
 /* ---- end slice 7 ---------------------------------------------------------- */
 
 /* ==== T-1890 slice 8: Phone motion: screens slide ========================== */
-
+@media (max-width: 700px) {
+  #shell {
+    --slide-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+    position: relative;
+    overflow: clip;
+  }
+  .workspace {
+    display: contents;
+  }
+  #work-list {
+    grid-area: main;
+    min-width: 0;
+    min-height: 0;
+  }
+  #detail {
+    position: absolute;
+    inset: 0;
+    z-index: 6;
+    touch-action: pan-y pinch-zoom;
+  }
+  #shell[data-slide]::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 5;
+    background: #000;
+    opacity: 0;
+    pointer-events: none;
+  }
+  #shell[data-slide] #board-header,
+  #shell[data-slide] #work-list {
+    display: flex;
+    pointer-events: none;
+  }
+  #shell[data-slide] #detail {
+    width: 100%;
+    display: flex;
+  }
+  #shell[data-slide="from"] #board-header,
+  #shell[data-slide="from"] #work-list {
+    transform: none;
+    transition: none;
+  }
+  #shell[data-slide="from"]::after {
+    opacity: 0;
+    transition: none;
+  }
+  #shell[data-slide="from"] #detail {
+    box-shadow: none;
+    transform: translateX(100%);
+    transition: none;
+  }
+  #shell[data-slide="in"] #board-header,
+  #shell[data-slide="in"] #work-list {
+    transform: translateX(-28%);
+    transition: transform 0.32s var(--slide-ease);
+  }
+  #shell[data-slide="in"]::after {
+    opacity: 0.5;
+    transition: opacity 0.32s var(--slide-ease);
+  }
+  #shell[data-slide="in"] #detail {
+    box-shadow: -12px 0 30px rgba(0, 0, 0, 0.38);
+    transform: none;
+    transition: transform 0.32s var(--slide-ease), box-shadow 0.32s var(--slide-ease);
+  }
+  #shell[data-slide="from-open"] #board-header,
+  #shell[data-slide="from-open"] #work-list {
+    transform: translateX(-28%);
+    transition: none;
+  }
+  #shell[data-slide="from-open"]::after {
+    opacity: 0.5;
+    transition: none;
+  }
+  #shell[data-slide="from-open"] #detail {
+    pointer-events: none;
+    box-shadow: -12px 0 30px rgba(0, 0, 0, 0.38);
+    transform: none;
+    transition: none;
+  }
+  #shell[data-slide="out"] #board-header,
+  #shell[data-slide="out"] #work-list {
+    pointer-events: auto;
+    transform: none;
+    transition: transform 0.32s var(--slide-ease);
+  }
+  #shell[data-slide="out"]::after {
+    opacity: 0;
+    transition: opacity 0.32s var(--slide-ease);
+  }
+  #shell[data-slide="out"] #detail {
+    pointer-events: none;
+    box-shadow: none;
+    transform: translateX(100%);
+    transition: transform 0.32s var(--slide-ease), box-shadow 0.32s var(--slide-ease);
+  }
+  #shell[data-slide="drag"] #board-header,
+  #shell[data-slide="drag"] #work-list {
+    transform: translateX(calc(var(--detail-open, 1) * -28%));
+    transition: none;
+  }
+  #shell[data-slide="drag"]::after {
+    opacity: calc(var(--detail-open, 1) * 0.5);
+    transition: none;
+  }
+  #shell[data-slide="drag"] #detail {
+    box-shadow: -12px 0 30px rgba(0, 0, 0, 0.38);
+    transform: translateX(var(--detail-drag, 0px));
+    transition: none;
+  }
+  #shell[data-slide="snap"] #board-header,
+  #shell[data-slide="snap"] #work-list {
+    transform: translateX(-28%);
+    transition: transform 0.24s var(--slide-ease);
+  }
+  #shell[data-slide="snap"]::after {
+    opacity: 0.5;
+    transition: opacity 0.24s var(--slide-ease);
+  }
+  #shell[data-slide="snap"] #detail {
+    box-shadow: -12px 0 30px rgba(0, 0, 0, 0.38);
+    transform: none;
+    transition: transform 0.24s var(--slide-ease), box-shadow 0.24s var(--slide-ease);
+  }
+}
 /* ---- end slice 8 ---------------------------------------------------------- */
 
 /* ==== T-1890 slice 9: Phone motion: tabs, columns and the moving marker ==== */

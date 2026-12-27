@@ -1027,7 +1027,7 @@ export function Detail({ store, bp }) {
   useLayoutEffect(() => {
     const node = track.current;
     if (!node || !ticket) return;
-    return swipePanes(node, (step) => store.showPane(ticket.id, at + step));
+    return swipePanes(node, (step) => store.showPane(ticket.id, at + step), { canPrev: at > 0 });
   }, [ticket?.id, at]);
   const anim = animOf(active);
   const view = store.viewOf(ticket);
@@ -1063,7 +1063,8 @@ export function Detail({ store, bp }) {
   const open = !!ticket && opened === ticket.id;
   const setOpen = (on) => setOpened(on ? ticket.id : undefined);
   const shin = active && html`<span class="detail-shin"><${Shin} scale=${2} anim=${anim} /></span>`;
-  return html`<article id="detail" aria-labelledby="selection" data-head=${open ? "open" : undefined}>
+  return html`<article id="detail" aria-labelledby="selection" data-head=${open ? "open" : undefined}
+    inert=${(phone && !store.detailOpen) || undefined}>
     <header class="detail-head">
       <button id="back" type="button" class="icon-btn" aria-label="Back" onClick=${() => store.back()}><${Icon} name=${phone ? "chevronLeft" : "back"} size=${22} /></button>
       <button id="close-detail" type="button" class="icon-btn" aria-label="Close" onClick=${() => store.back()}><${Icon} name="x" size=${20} /></button>
