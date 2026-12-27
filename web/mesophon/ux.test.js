@@ -1048,6 +1048,18 @@ function fixture() {
             if (request.restart && state.uploads[request.restart]) state.uploads[request.restart].discarded = true;
             const u = (state.uploads[id] ||= { bytes: 0, pieces: 0, complete: false });
             const reply = (body) => (state.holdUploads ? state.heldUploads.push(() => answer(body)) : answer(body));
+            // The host's own share (T-2145), where a flow asks for one.
+            if (state.staged) state.staged.add(id);
+            if (state.staged?.size > 8) {
+              state.staged.delete(id);
+              return reply({ result: "rejected", message: "at most 8 pictures and files can go at once. Take some out and try again" });
+            }
+            if (state.failUploadAt !== undefined && Object.keys(state.uploads).length > state.failUploadAt) {
+              state.failUploadAt = undefined;
+              if (!request.upload) state.staged?.delete(id);
+              return reply({ result: "rejected", message: "the disk is full" });
+            }
+            if (request.offset === 0) u.head = atob(request.data.slice(0, 16)).slice(0, 8);
             if (state.interruptFile && request.file && request.offset > 0) {
               state.interruptFile = false;
               state.channel().close();
@@ -1059,6 +1071,14 @@ function fixture() {
               reply({ result: "uploaded", upload: id });
             }
           }
+          if (request.op === "discard_uploads") {
+            for (const id of request.uploads) {
+              state.staged?.delete(id);
+              if (state.uploads[id]) state.uploads[id].discarded = true;
+            }
+            answer({ result: "delivery", status: "discarded" });
+          }
+          for (const id of (request.op !== "discard_uploads" && request.uploads) || []) state.staged?.delete(id);
           if (request.op === "tell_agent") {
             state.told.push(request);
             answer({ result: "delivery", status: "submitted" });
@@ -1111,6 +1131,43 @@ function noisePng(width, height) {
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
     chunk("IHDR", head),
     chunk("IDAT", zlib.deflateSync(rows)),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+// A camera's picture: soft light with a sensor's grain over it, which a PNG
+// spends megabytes on and a JPEG does not (T-2145). `clear` cuts a hole in
+// it, `flat` leaves the grain out.
+function photoPng(width, height, { clear = false, flat = false } = {}) {
+  const chunk = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const out = Buffer.alloc(12 + data.length);
+    out.writeUInt32BE(data.length, 0);
+    body.copy(out, 4);
+    out.writeUInt32BE(zlib.crc32(body), 8 + data.length);
+    return out;
+  };
+  const head = Buffer.alloc(13);
+  head.writeUInt32BE(width, 0);
+  head.writeUInt32BE(height, 4);
+  head.set([8, 6, 0, 0, 0], 8);
+  const rows = Buffer.alloc((width * 4 + 1) * height);
+  let seed = 11, at = 0;
+  for (let y = 0; y < height; y++) {
+    rows[at++] = 0;
+    for (let x = 0; x < width; x++) {
+      seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+      const grain = flat ? 0 : (seed >>> 24) % 13;
+      rows[at++] = 90 + Math.round(60 * Math.sin(x / 210)) + grain;
+      rows[at++] = 110 + Math.round(50 * Math.cos(y / 170)) + ((grain * 5) % 13);
+      rows[at++] = 100 + Math.round(40 * Math.sin((x + y) / 260)) + ((grain * 7) % 13);
+      rows[at++] = clear && x < 40 && y < 40 ? 0 : 255;
+    }
+  }
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk("IHDR", head),
+    chunk("IDAT", zlib.deflateSync(rows, { level: 1 })),
     chunk("IEND", Buffer.alloc(0)),
   ]);
 }
@@ -2956,6 +3013,149 @@ async function startFlow(browser, engineName, size, viewport) {
     await page.screenshot({ path: path.join(output, `${engineName}-${size}-start-failure.png`) });
     throw error;
   } finally {
+    await context.close();
+  }
+}
+
+// Pictures from a phone (T-2145): a camera's photo goes up as a JPEG and a
+// screenshot as the PNG it is; eight at once fit a host that lets a phone
+// stage eight; a send that failed or was called off leaves nothing staged;
+// and a host from before JPEG pictures is sent PNGs alone.
+async function picturesFlow(browser, engineName, size, viewport) {
+  const context = await browser.newContext({ viewport, hasTouch: size === "phone", colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block" });
+  await context.addInitScript(fixture);
+  await context.addInitScript(() => {
+    window.fixture.features.push("start", "transcript", "notes", "pictures", "ask_pictures", "picture_jpeg_v1", "discard_uploads_v1");
+    window.fixture.staged = new Set();
+    localStorage.setItem("mesophon-away-explained", "1");
+  });
+  const { page, errors } = await fixturePage(context);
+  const shot = (name) => page.screenshot({ path: path.join(output, `${engineName}-${size}-${name}.png`) });
+  const JPEG = "\u00ff\u00d8\u00ff", PNG = "\u0089PNG";
+  const MIB = 1024 * 1024;
+  const photo = photoPng(1400, 1050);
+  const file = (n) => ({ name: `IMG_${n}.jpg`, mimeType: "image/jpeg", buffer: photo });
+  const held = () => page.locator(".composer-pics .note-pic").count();
+  const pick = async (files) => {
+    const before = await held();
+    await page.locator("#prompt-picture").setInputFiles(files);
+    await until(page, (n) => document.querySelectorAll(".composer-pics .note-pic").length === n, before + files.length, 60000);
+  };
+  const send = async () => {
+    await until(page, () => !document.querySelector("#send").disabled);
+    await page.waitForTimeout(510);
+    await page.locator("#send").click();
+  };
+  const prompts = () => page.evaluate(() => fixture.prompts.length);
+  const last = () => page.evaluate(() => fixture.prompts.at(-1).uploads.map((id) => fixture.uploads[id]));
+  const staged = () => page.evaluate(() => fixture.staged.size);
+  const went = async (n) => {
+    await until(page, (n) => fixture.prompts.length === n, n, 60000);
+    await until(page, () => !document.querySelector("#prompt").value);
+  };
+  try {
+    await page.goto(origin);
+    await pairPage(page);
+    await page.locator('.ticket[data-id="ticket-0"]').first().click();
+    await until(page, () => document.querySelector("#prompt") && !document.querySelector("#prompt").disabled);
+
+    // What each kind of picture becomes, sent together.
+    let sent = await prompts();
+    await page.locator("#prompt").fill("One of each");
+    await pick([
+      file(1),
+      { name: "Screenshot.png", mimeType: "image/png", buffer: photo },
+      { name: "clear.webp", mimeType: "image/webp", buffer: photoPng(1200, 900, { clear: true }) },
+      { name: "chart.jpg", mimeType: "image/jpeg", buffer: photoPng(1400, 1050, { flat: true }) },
+    ]);
+    await shot("pictures-picked");
+    await send();
+    await went(++sent);
+    const [camera, screenshot, clear, chart] = await last();
+    assert(camera.head.startsWith(JPEG) && camera.bytes < MIB, `a photo: ${camera.bytes}`);
+    assert(screenshot.head.startsWith(PNG) && screenshot.bytes > 1.5 * MIB, `a screenshot stays lossless: ${screenshot.bytes}`);
+    assert(clear.head.startsWith(PNG), "a JPEG has no clear pixels");
+    assert(chart.head.startsWith(PNG) && chart.bytes <= 1.5 * MIB, `a flat picture stays a PNG: ${chart.bytes}`);
+    assert([camera, screenshot, clear, chart].every((u) => u.complete && u.bytes <= 5 * MIB));
+    assert.equal(await staged(), 0);
+
+    // Eight photos go, and a ninth is said before anything goes up.
+    await page.locator("#prompt").fill("The whole roll");
+    await pick(Array.from({ length: 8 }, (_, n) => file(n)));
+    await page.locator("#prompt-picture").setInputFiles([file(9)]);
+    await until(page, () => document.body.textContent.includes("The draft can hold eight attachments."));
+    assert.equal(await held(), 8);
+    await send();
+    await went(++sent);
+    const roll = await last();
+    assert.equal(roll.length, 8);
+    assert(roll.every((u) => u.head.startsWith(JPEG) && u.complete));
+    assert(roll.reduce((n, u) => n + u.bytes, 0) < 8 * MIB);
+
+    // The third of eight fails: what went up is let go at once, so the same
+    // eight go on the next press.
+    await page.locator("#prompt").fill("Again");
+    await pick(Array.from({ length: 8 }, (_, n) => file(n)));
+    await page.evaluate(() => (fixture.failUploadAt = Object.keys(fixture.uploads).length + 2));
+    await send();
+    await until(page, () => document.body.textContent.includes("Picture not sent: the disk is full."), undefined, 30000);
+    await until(page, () => fixture.staged.size === 0);
+    assert.equal(await held(), 8, "the draft keeps its pictures");
+    await shot("pictures-failed");
+    await send();
+    await went(++sent);
+    assert.equal((await last()).length, 8);
+
+    // Left in the middle of a send: called off, and let go too.
+    await page.locator("#prompt").fill("Not this");
+    await pick([file(1), file(2)]);
+    await page.evaluate(() => (fixture.holdUploads = true));
+    await send();
+    await until(page, () => fixture.heldUploads.length === 1);
+    await page.evaluate(() => fixture.heldUploads.shift()());
+    await until(page, () => fixture.heldUploads.length === 1);
+    assert.equal(await staged(), 1);
+    // The connection drops with a piece on its way, as a phone's does when
+    // its page is left; back, the next send clears what the last one left.
+    await page.evaluate(() => {
+      fixture.holdUploads = false;
+      fixture.heldUploads.length = 0;
+      fixture.channel().close();
+    });
+    await until(page, () => document.body.textContent.includes("connection dropped"));
+    await until(page, () => document.querySelector("#shell").dataset.link === "live", undefined, 20000);
+    assert.equal(await staged(), 1);
+    await send();
+    await went(++sent);
+    assert.equal((await last()).length, 2);
+    assert.equal(await staged(), 0);
+
+    // An older host: PNGs alone, and no request it does not know.
+    const asked = await page.evaluate(() => {
+      fixture.features = fixture.features.filter((f) => !["picture_jpeg_v1", "discard_uploads_v1"].includes(f));
+      fixture.channel().close();
+      return fixture.requests.filter((r) => r.op === "discard_uploads").length;
+    });
+    assert(asked >= 2);
+    await until(page, () => document.querySelector("#shell").dataset.link !== "live");
+    await until(page, () => document.querySelector("#shell").dataset.link === "live", undefined, 20000);
+    await page.locator("#prompt").fill("For the old one");
+    await pick([file(1)]);
+    await page.evaluate(() => (fixture.failUploadAt = Object.keys(fixture.uploads).length));
+    await send();
+    await until(page, () => document.body.textContent.includes("Picture not sent: the disk is full."));
+    await send();
+    await went(++sent);
+    const [old] = await last();
+    assert(old.head.startsWith(PNG) && old.complete && old.bytes > 1.5 * MIB, JSON.stringify(old.bytes));
+    assert.equal(await page.evaluate(() => fixture.requests.filter((r) => r.op === "discard_uploads").length), asked);
+    assert.deepEqual(errors, []);
+    console.log(`${engineName} ${size}: photos went as JPEGs (${camera.bytes} bytes, ${old.bytes} as the older host's PNG), screenshots as PNGs, eight at once; failed and dropped sends left nothing staged`);
+  } catch (error) {
+    await shot("pictures-failure").catch(() => {});
+    throw error;
+  } finally {
+    await page.evaluate(() => localStorage.clear()).catch(() => {});
     await context.close();
   }
 }
@@ -25209,7 +25409,7 @@ const flows = {
   "chat-edge": chatEdgeFlow,
   decision: decisionFlow,
   push: pushFlow,
-  "empty-boot": emptyBootFlow, navigation: navigationFlow, "tag-ink": tagInkFlow, ticket: ticketFlow, start: startFlow, tier: tierFlow,
+  "empty-boot": emptyBootFlow, navigation: navigationFlow, "tag-ink": tagInkFlow, ticket: ticketFlow, start: startFlow, tier: tierFlow, pictures: picturesFlow,
   edit: editFlow, details: detailsFlow, workspace: workspaceFlow, archive: archiveFlow, crown: crownFlow, restart: restartFlow,
   batch: batchFlow, notes: notesFlow, subtasks: subtasksFlow, chat: chatFlow, "sent-bubbles": sentBubblesFlow, "send-once": sendOnceFlow, terminal: terminalFlow,
   shelf: shelfFlow, cluster: clusterFlow, "mail-prompt": mailPromptFlow, resume: resumeFlow, hands: handsFlow, "hand-walk": handWalkFlow, proposal: proposalFlow, scroll: scrollFlow, arrive: arriveFlow, activity: activityFlow, "one-call": oneCallFlow,

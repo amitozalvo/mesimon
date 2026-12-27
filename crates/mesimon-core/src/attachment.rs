@@ -18,7 +18,7 @@ pub struct FilePart {
 
 pub const MAX_BYTES: usize = 10 * 1024 * 1024;
 pub const MAX_PIXELS: u64 = 25_000_000;
-pub const DRAFT_MAX_BYTES: usize = 50 * 1024 * 1024;
+pub const DRAFT_MAX_BYTES: usize = 80 * 1024 * 1024;
 pub const CHUNK_BYTES: usize = 256 * 1024;
 pub const PREFIX: &str = "mesimon-attachment:";
 
@@ -43,11 +43,27 @@ pub fn valid_basename(name: &str) -> bool {
 pub enum Kind {
     #[default]
     Png,
+    /// A camera photo from a phone (T-2145): a PNG of one is four to eight times the size.
+    Jpeg,
     File {
         name: String,
         #[serde(default)]
         mime_type: FileType,
     },
+}
+
+/// The suffixes a picture is kept under, for a reader that holds its id alone.
+pub const PICTURE_EXTENSIONS: [&str; 2] = ["png", "jpg"];
+
+impl Kind {
+    /// The type its bytes are, which also names its suffix on disk.
+    pub fn file_type(&self) -> FileType {
+        match self {
+            Self::Png => FileType::Png,
+            Self::Jpeg => FileType::Jpeg,
+            Self::File { mime_type, .. } => *mime_type,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,6 +74,13 @@ pub struct Attachment {
     pub width: u32,
     pub height: u32,
     pub bytes: usize,
+}
+
+impl Attachment {
+    /// Its payload's name in the ticket's `attachments` directory.
+    pub fn file_name(&self) -> String {
+        format!("{}.{}", self.id, self.kind.file_type().extension())
+    }
 }
 
 pub fn target(id: Ulid) -> String {
@@ -225,6 +248,26 @@ mod tests {
         assert_eq!(next_number(&body), 5);
         assert_eq!(parse_target("mesimon-attachment:../../other"), None);
         assert_eq!(parse_target("https://example.org/image.png"), None);
+    }
+
+    /// A record from before JPEG pictures, `kind` written or absent, is a PNG.
+    #[test]
+    fn a_picture_s_record_names_its_file() {
+        let id = Ulid::new();
+        let read = |kind: &str| -> Attachment {
+            serde_json::from_str(&format!(
+                r#"{{{kind}"id":"{id}","width":2,"height":3,"bytes":4}}"#
+            ))
+            .unwrap()
+        };
+        assert_eq!(read("").file_name(), format!("{id}.png"));
+        assert_eq!(read(r#""kind":{"type":"png"},"#).kind, Kind::Png);
+        let photo = read(r#""kind":{"type":"jpeg"},"#);
+        assert_eq!((photo.file_name(), &photo.kind), (format!("{id}.jpg"), &Kind::Jpeg));
+        assert_eq!(serde_json::to_value(photo.kind.file_type()).unwrap(), "image/jpeg");
+        for kind in [Kind::Png, Kind::Jpeg] {
+            assert!(PICTURE_EXTENSIONS.contains(&kind.file_type().extension()));
+        }
     }
 
     /// Nothing of an attachment survives `strip`: not the marker, the file's

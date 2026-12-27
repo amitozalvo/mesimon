@@ -96,6 +96,7 @@ pub struct Envelope {
 /// Four also understands a worker's shortened self and peer indexes.
 /// Five understands AgentNoteWritten on own-ticket writes, with no seen stamp.
 /// Six understands the compact crown self-read and its resolved ask count.
+/// Seven reads a JPEG picture; an older reader is given its path, as a file's.
 ///
 /// The number says what a session's binary can READ. An installed binary is
 /// replaced under a running daemon, so both skews are ordinary (T-1889):
@@ -109,7 +110,7 @@ pub struct Envelope {
 ///
 /// The floor is v0.1.0-beta.24: an older daemon tells a newer reader to sleep
 /// and wake, which does not help, and only `U` does.
-pub const MCP_PROTOCOL: u32 = 6;
+pub const MCP_PROTOCOL: u32 = 7;
 
 /// Per-request capabilities: MCP opens a new socket for every call, and a
 /// daemon can be replaced between calls. Older daemons ignore this field.

@@ -12837,7 +12837,12 @@ impl Daemon {
                 ) {
                     return Response::Err { message: format!("denied: {reason}") };
                 }
-                self.read_attachment(target, attachment, offset, limit)
+                let answer = self.read_attachment(target, attachment, offset, limit);
+                if protocol < 7 {
+                    self.jpeg_as_file(target, answer)
+                } else {
+                    answer
+                }
             }
             // The crown's sample (T-973): its refusals, then a read off this
             // thread whose reply waits for it.

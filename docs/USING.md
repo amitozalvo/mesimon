@@ -1374,16 +1374,18 @@ pastes as text. Local macOS, X11, and Wayland desktops are supported (Wayland ne
 clipboard data-control support). WSL2 reads pictures from the Windows host clipboard through
 `powershell.exe` interop; Windows interop must be enabled. WSL clipboard text also pastes as
 text. SSH image paste is not supported.
-Pictures are limited to 10 MiB and 25 megapixels each, with 50 MiB of pending
+Pictures are limited to 10 MiB and 25 megapixels each, with 80 MiB of pending
 pictures per draft. Discarding a draft discards its new pictures. Shared boards
 currently synchronize the note text only: a picture absent on another machine is
 reported as unavailable there.
 
 Remote Control takes pictures too: **Picture** in a note's edit sheet, or under a new
 ticket's details, picks a photo or a screenshot (a desktop browser also takes a pasted one),
-and it appears as `[Image #N]` with a thumbnail. The page saves it as a PNG, its long edge at
-most 2048 pixels and without the photo's location or other metadata, so it is the same
-picture the board keeps. A note or a new ticket with pictures is sent only while your
+and it appears as `[Image #N]` with a thumbnail. Its long edge is cut to at most 2048 pixels
+and the photo's location and other metadata are left out. A screenshot, or anything with clear
+parts, goes as a PNG, so small text stays sharp; a camera's photo goes as a JPEG, about a
+quarter of the size, and is kept as one. (An older mesimon on the computer is sent PNGs alone.) One
+message, note or ticket holds eight pictures. A note or a new ticket with pictures is sent only while your
 terminal is online; one without them still waits at the relay as before. The page names a
 saved picture and does not show it.
 

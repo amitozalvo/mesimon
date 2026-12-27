@@ -587,12 +587,14 @@ pub(super) fn draw_links(
                 (crate::app::LinkTarget::Attachment { ticket, attachment }, label) => {
                     let label = label.as_deref().unwrap_or("Picture");
                     let available = app.board.ticket(*ticket).is_some_and(|t| {
-                        app.repo_root
+                        let dir = app
+                            .repo_root
                             .join(".mesimon/board/tickets")
                             .join(&t.short_key)
-                            .join("attachments")
-                            .join(format!("{attachment}.png"))
-                            .is_file()
+                            .join("attachments");
+                        mesimon_core::attachment::PICTURE_EXTENSIONS
+                            .iter()
+                            .any(|ext| dir.join(format!("{attachment}.{ext}")).is_file())
                     });
                     if available {
                         format!("[{label}]")

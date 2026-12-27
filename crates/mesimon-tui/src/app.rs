@@ -24339,14 +24339,14 @@ impl App {
                     Response::FileAttachment { path, .. } => {
                         self.open_outside(path.display().to_string())
                     }
-                    Response::Attachment { .. } => {
+                    Response::Attachment { meta, .. } => {
                         if let Some(t) = self.board.ticket(ticket) {
                             let path = self
                                 .repo_root
                                 .join(".mesimon/board/tickets")
                                 .join(&t.short_key)
                                 .join("attachments")
-                                .join(format!("{attachment}.png"));
+                                .join(meta.file_name());
                             self.open_outside(path.display().to_string());
                         }
                     }

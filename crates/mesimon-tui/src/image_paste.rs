@@ -423,7 +423,7 @@ pub fn check_draft(images: &[DraftImage], bytes: usize) -> Result<()> {
     let total: usize = images.iter().filter_map(|i| i.bytes.as_ref()).map(|p| p.len()).sum();
     anyhow::ensure!(
         bytes <= MAX_BYTES && total + bytes <= DRAFT_MAX_BYTES,
-        "pictures exceed the 50 MiB draft limit (10 MiB per picture)"
+        "pictures exceed the 80 MiB draft limit (10 MiB per picture)"
     );
     Ok(())
 }

@@ -109,6 +109,7 @@ pub fn is_interactive_request(
         | Request::Restart { .. }
         | Request::WriteNote { .. }
         | Request::Upload { .. }
+        | Request::DiscardUploads { .. }
         | Request::TellAgent { .. }
         | Request::Keys { .. }
         | Request::Resume { .. } => true,

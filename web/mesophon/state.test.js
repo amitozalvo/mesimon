@@ -11210,6 +11210,85 @@ test("write operations re-stage a PNG after refusal, including the last chunk", 
   assert.equal(ids.size, 6);
 });
 
+// Uploads nobody will name are let go at once (T-2145), where they would
+// count against the next send for ten minutes.
+test("a pictured send that fails, is called off or never leaves lets its uploads go", async t => {
+  const { store, target, last, base } = phoneWrites(t);
+  base.features.push("ask_pictures", "discard_uploads_v1");
+  const gone = () => base.sent.filter((r) => r.op === "discard_uploads").map((r) => r.uploads);
+  const begin = () => {
+    target.sendUntil = undefined;
+    target.draft = "Look [Image #1] [Image #2]";
+    target.pictures = [1, 2].map((n) => ({ n, bytes: new Uint8Array(8) }));
+    return store.sendPicturedPrompt(target, target.pictures, false);
+  };
+  const up = async (reply) => {
+    last("upload").reply(reply);
+    await flushMicrotasks();
+  };
+  // Refused at the second: the first goes.
+  let sent = begin();
+  await up({ result: "uploaded", upload: "a1" });
+  await up({ result: "rejected", message: "no" });
+  await sent;
+  assert.deepEqual(gone(), [["a1"]]);
+  // The words changed while one is on its way: called off, both go.
+  sent = begin();
+  await up({ result: "uploaded", upload: "b1" });
+  target.draft = "Something else";
+  await up({ result: "uploaded", upload: "b2" });
+  await sent;
+  assert.deepEqual(gone().at(-1), ["b1", "b2"]);
+  // The connection drops: kept here, and let go before the next piece.
+  sent = begin();
+  await up({ result: "uploaded", upload: "c1" });
+  base.online = false;
+  for (const asking of [...store.askings]) asking.reject(new Error("the connection dropped"));
+  await sent;
+  assert.equal(gone().length, 2);
+  base.online = true;
+  const from = base.sent.length;
+  sent = begin();
+  assert.deepEqual(base.sent.slice(from).map((r) => [r.op, r.uploads]), [["discard_uploads", ["c1"]], ["upload", undefined]]);
+  // Everything went up and the words never left.
+  await up({ result: "uploaded", upload: "d1" });
+  const refused = t.mock.method(store, "sendPrompt", () => false);
+  await up({ result: "uploaded", upload: "d2" });
+  await sent;
+  refused.mock.restore();
+  assert.deepEqual(gone().at(-1), ["d1", "d2"]);
+  // Taken: the host has them, and nothing is let go.
+  const before = gone().length;
+  sent = begin();
+  await up({ result: "uploaded", upload: "e1" });
+  await up({ result: "uploaded", upload: "e2" });
+  await sent;
+  assert.deepEqual(last("prompt").body.uploads, ["e1", "e2"]);
+  assert.equal(gone().length, before);
+});
+
+test("an older host is never asked to let an upload go, and is sent a JPEG as a PNG", async t => {
+  mockImageDecode(t);
+  const { store, target, last, base } = phoneWrites(t);
+  base.features.push("ask_pictures");
+  const send = async () => {
+    target.sendUntil = undefined;
+    target.draft = "Look [Image #1]";
+    target.pictures = [{ n: 1, type: "image/jpeg", bytes: new Uint8Array([0xff, 0xd8, 0xff]) }];
+    const sent = store.sendPicturedPrompt(target, target.pictures, false);
+    await flushMicrotasks();
+    const { data } = last("upload").body;
+    last("upload").reply({ result: "rejected", message: "no" });
+    await sent;
+    return atob(data).length;
+  };
+  assert.equal(await send(), 4, "made again by the page's PNG encoder");
+  assert.deepEqual(base.sent.filter((r) => r.op === "discard_uploads"), []);
+  assert.equal(store.givenUp.size, 0);
+  base.features.push("picture_jpeg_v1");
+  assert.equal(await send(), 3, "the photo as it is");
+});
+
 test("write operations on a summary, Save mine and the saved note's Tell toast", t => {
   const { store, last } = phoneWrites(t);
   const actions = [];
@@ -11278,7 +11357,7 @@ async function pictureEditedAgain(t, reply, after = () => {}) {
   assert.deepEqual(store.noteDraft.pictures.map((p) => [p.n, p.bytes]), [[2, bytes]]);
   await flushMicrotasks();
   assert.ok(store.noteDraft.pictures[0].thumb, "its thumbnail is drawn again");
-  return { store, last, up, uploads };
+  return { store, base, last, up, uploads };
 }
 const staleNote = (row) => ({ result: "note_stale", note: { ...row, rev: 2 } });
 
@@ -11300,6 +11379,25 @@ test("Edit after a stale pictured save sends the picture the host still holds (T
   last("write_note").reply({ result: "rejected", message: "attachment upload expired; retry the save" });
   store.editNote("x", "n");
   assert.equal(store.noteDraft.pictures.length, 1, "Save mine keeps the bytes too");
+});
+
+test("a stale pictured save's upload is let go with the save, or once another takes its place (T-2145)", async t => {
+  for (const drop of [true, false]) {
+    const { store, base, last } = await pictureEditedAgain(t, (row) => ({ result: "note_stale", note: { ...row, rev: 2 } }));
+    base.features.push("discard_uploads_v1");
+    const gone = () => base.sent.filter((r) => r.op === "discard_uploads").map((r) => r.uploads);
+    if (drop) {
+      const id = store.noteDraft.replaces;
+      store.closeNoteSheet();
+      assert.deepEqual(gone(), [], "Save mine may still name it");
+      store.dropNote(id);
+    } else {
+      store.removePicture(store.noteDraft.pictures[0].n);
+      store.saveNote();
+      assert.equal(last("write_note").body.uploads, undefined);
+    }
+    assert.deepEqual(gone(), [["first"]]);
+  }
 });
 
 test("Edit sends a picture up again once the host let it go (T-1892)", async (t) => {

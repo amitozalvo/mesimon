@@ -2252,6 +2252,10 @@ impl Daemon {
                     // `Start`'s `uploads` (T-853).
                     "ask_pictures",
                     "ask_files",
+                    // A camera photo as the JPEG it is, and room for eight
+                    // pictures; uploads given up on, `DiscardUploads` (T-2145).
+                    "picture_jpeg_v1",
+                    "discard_uploads_v1",
                     // The conversation read from its transcript (T-626).
                     "transcript",
                     // A tier picked for a start or a prompt (T-643).
@@ -2845,7 +2849,7 @@ impl Daemon {
             api::Request::Upload { ticket, file, restart, upload, offset, data, complete } => self
                 .control_upload(
                     &by,
-                    grant,
+                    (grant, peer),
                     ticket.as_deref(),
                     file,
                     restart,
@@ -2854,6 +2858,9 @@ impl Daemon {
                     &data,
                     complete,
                 ),
+            api::Request::DiscardUploads { uploads } => {
+                self.control_discard_uploads(grant, &uploads)
+            }
             api::Request::TellAgent { ticket, note } => {
                 self.control_tell_agent(&by, &ticket, &note)
             }
@@ -8082,7 +8089,7 @@ impl Daemon {
     fn control_upload(
         &mut self,
         by: &Principal,
-        grant: BoardId,
+        (grant, peer): (BoardId, &str),
         ticket: Option<&str>,
         file: Option<String>,
         restart: Option<ulid::Ulid>,
@@ -8143,10 +8150,26 @@ impl Daemon {
                 return reject(&e.to_string());
             }
         }
+        let peers = &self.control.peers;
+        let open = |p: &str| peers.contains_key(p);
+        self.uploads.make_room(&owner, peer, open, data.len() / 4 * 3, upload.is_none());
         match self.uploads.chunk(&owner, file, upload, offset, data, complete) {
-            Ok(upload) => Reply::Uploaded { upload: upload.to_string() },
+            Ok(upload) => {
+                self.uploads.came_over(upload, peer);
+                Reply::Uploaded { upload: upload.to_string() }
+            }
             Err(e) => reject(&format!("{e:#}")),
         }
+    }
+
+    /// Uploads a phone gave up on (T-2145), let go at once rather than at the
+    /// ten-minute idle rule. The grant is the gate: it reaches nothing but
+    /// what this phone itself staged, and no board state.
+    fn control_discard_uploads(&mut self, grant: BoardId, uploads: &[String]) -> Reply {
+        let ids: Vec<ulid::Ulid> =
+            uploads.iter().filter_map(|u| ulid::Ulid::from_string(u).ok()).collect();
+        self.uploads.give_up(&crate::attachments::Owner::Grant(grant.to_hex()), &ids);
+        Reply::delivery("discarded")
     }
 
     /// Words to an agent with pictures this phone uploaded (T-853): the
@@ -20764,6 +20787,42 @@ mod keys_resume_tests {
         d.control.keys = Some(host);
         d.control_peer("p".into(), device, "p".into(), keys.public(), None, ObjectId::random());
         (grant, keys)
+    }
+
+    /// Over the phone's own channel (T-2145): a page that went away and one
+    /// that says so both leave the next send its whole share.
+    #[test]
+    fn a_phones_failed_pictures_never_count_against_the_next_send() {
+        let (_dir, mut d, _rx, ..) = bed(true);
+        let (grant, keys) = pair_phone_keys(&mut d);
+        let staged = |d: &mut Daemon, peer: &str| {
+            let by = Principal::Paired { device: keys.id().to_hex(), grant: grant.to_hex() };
+            d.control_upload(&by, (grant, peer), None, None, None, None, 0, "AA==", false)
+        };
+        let up = |d: &mut Daemon, peer: &str| match staged(d, peer) {
+            Reply::Uploaded { upload } => upload,
+            other => panic!("{other:?}"),
+        };
+        let mut first: Vec<String> = (0..8).map(|_| up(&mut d, "p")).collect();
+        assert!(matches!(staged(&mut d, "p"), Reply::Rejected { message }
+            if message.starts_with("at most 8 pictures and files can go at once")));
+        // Discarded by the page that sent them, another grant's words aside.
+        d.control_discard_uploads(BoardId::random(), &first);
+        assert!(matches!(staged(&mut d, "p"), Reply::Rejected { .. }));
+        first.push("not an id".into());
+        let reply = d.control_discard_uploads(grant, &first);
+        assert!(matches!(reply, Reply::Delivery { status, .. } if status == "discarded"));
+        for _ in 0..8 {
+            up(&mut d, "p");
+        }
+        // The phone left the page: its connection closed, and it came back.
+        d.control_peer("q".into(), keys.id(), "p".into(), keys.public(), None, ObjectId::random());
+        assert!(matches!(staged(&mut d, "q"), Reply::Rejected { .. }), "p is still open");
+        d.control.peers.remove("p");
+        for _ in 0..8 {
+            up(&mut d, "q");
+        }
+        assert!(matches!(staged(&mut d, "q"), Reply::Rejected { .. }), "eight of its own");
     }
 
     #[test]

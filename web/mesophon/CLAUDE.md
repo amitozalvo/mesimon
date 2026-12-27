@@ -45,6 +45,7 @@ MESOPHON_UX_FLOW=notes MESOPHON_UX_ENGINE=chromium MESOPHON_UX_SIZES=phone node 
 | Ticket edits and drag, workspace, archive and crown | `edit`, `workspace`, `archive`, `crown` |
 | Helpers: the row of names and reading them; their words, queue, letter and wake | `helpers`, `helper-writes` |
 | A message that did not go, or may not have, and the waiting line: one line under its bubble, on any seat | `not-sent`, `send-once`, `sent-bubbles` |
+| Pictures going up: a photo’s JPEG, a screenshot’s PNG, eight at once, what a failed send lets go, an older host | `pictures` |
 | Questions, notes and pictures, conversation, offline shelf | `batch`, `notes`, `chat`, `shelf` |
 | The conversation's scroll: anchors, a held tail, the keyboard, a tab away | `scroll`, `chat`, `hands`, `hand-keys` |
 | Hands walked from the mascot’s line, and the count on a phone’s Back | `hand-walk`, `hands`, `hand-keys` |

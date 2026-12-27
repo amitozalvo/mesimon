@@ -73130,3 +73130,26 @@ start is what makes `.mesimon/`. *No* is under the cursor. It is asked until a b
 - *Offer `git init` or a first commit from Setup.* Promise 1: mesimon makes neither.
 - *Read a git that will not answer as "no commits".* An ownership refusal fails every read, so
   unborn is said only where `symbolic-ref HEAD` answers and no commit is behind it.
+## Remote Control pictures go up small, and a failed send holds nothing (T-2145, 2026-12-27)
+
+A camera photo is a JPEG (0.88, long edge still 2048) where it was a 6 to 9 MiB PNG, about a quarter
+of the bytes in WebKit and an eighth in Chromium. `pictures.js::picture` keeps a PNG for anything
+with clear pixels, for a file that was a PNG already (to 5 MiB) and for whatever a PNG holds in
+1.5 MiB, so a screenshot is the same bytes as before. The daemon takes JPEG beside PNG
+(`Kind::Jpeg`, kept as `.jpg`; `image`'s `jpeg` feature adds zune-jpeg and zune-core) and says so as
+`picture_jpeg_v1`; an older host is sent PNGs alone. One phone stages 40 MiB (was 25), eight pictures
+at 5 MiB each, all drafts 80 (was 50). A send that failed, was called off or never left names its
+uploads in `discard_uploads` (`discard_uploads_v1`), at once or before its next picture; an
+upload whose phone is gone, or whose other phone went quiet for 30 s, gives way when room is needed
+(`Uploads::make_room`), so the ten idle minutes no longer block the next send. The words are about
+pictures and files, never "save the note first". `MCP_PROTOCOL` is 7: a shim older than that
+spells `image/png` over any picture, so it is given a JPEG as a file with a path.
+
+**Refuted.** (1) *Choosing the format when the picture is picked, by the host's features*: the computer
+it goes to can be away, or another one, by then; the pick is always smart and the PNG is remade as it
+goes up (`pngBytes`). (2) *Dropping a phone's uploads the moment its connection closes*: a phone
+reconnects within a send and Save mine may still name them, so they go only when room is needed.
+(3) *Transcoding a JPEG to PNG for an old shim*: megabytes of work on the writer for a skew that a path
+already answers. (4) *The file road's `restart` op for pictures*: it replaces one upload, and a failed
+send of eight leaves several. (5) *Resuming an upload after the app was left*: out of scope by decision.
+No rig case: no words an agent reads changed.

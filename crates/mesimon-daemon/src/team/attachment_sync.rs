@@ -81,6 +81,7 @@ pub fn chunk_count(size: usize) -> u16 {
 pub fn manifest(meta: &Attachment, bytes: &[u8]) -> SharedAttachmentManifest {
     let (name, content_type) = match &meta.kind {
         Kind::Png => (meta.id.to_string(), "image/png".to_string()),
+        Kind::Jpeg => (meta.id.to_string(), "image/jpeg".to_string()),
         Kind::File { name, mime_type } => (
             format!("{}/{name}", meta.id),
             serde_json::to_value(mime_type)

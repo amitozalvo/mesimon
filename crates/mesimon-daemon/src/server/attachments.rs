@@ -29,6 +29,27 @@ impl Daemon {
         }
     }
 
+    /// A JPEG picture for a reader from before there were any (T-2145): it
+    /// labels every picture `image/png`, which a model's API refuses for
+    /// these bytes, but it reads a file's answer, whose path the agent opens.
+    pub(super) fn jpeg_as_file(&self, ticket: ulid::Ulid, answer: Response) -> Response {
+        match (answer, self.board.ticket(ticket)) {
+            (Response::Attachment { meta, .. }, Some(t))
+                if meta.kind == mesimon_core::attachment::Kind::Jpeg =>
+            {
+                let dir = attachments::directory(&self.paths, &t.short_key);
+                Response::FileAttachment {
+                    name: meta.file_name(),
+                    mime_type: meta.kind.file_type(),
+                    bytes: meta.bytes,
+                    path: attachments::payload_path(&dir, &meta),
+                    part: None,
+                }
+            }
+            (answer, _) => answer,
+        }
+    }
+
     /// Whether a hand response or note on `t` links the picture `attachment`. A note file
     /// that cannot be read links nothing.
     fn links_attachment(&self, t: &Ticket, attachment: ulid::Ulid) -> bool {

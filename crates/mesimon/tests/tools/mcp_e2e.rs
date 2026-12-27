@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 
 /// Send the actual old envelope (no capability field), or an unsupported
 /// contract. Do not use TestClient's current-reader envelope or unwrap rules.
-fn compatibility_call(
+pub(crate) fn compatibility_call(
     c: &mut TestClient,
     session: uuid::Uuid,
     command: Command,

@@ -652,7 +652,8 @@ pub enum Request {
     },
     /// One piece of a picture for a note on `ticket` (T-629), in order: no
     /// `upload` begins one at offset zero and the answer names it, and
-    /// `complete` ends it, when the host checks it is a whole PNG. `data`
+    /// `complete` ends it, when the host checks it is a whole PNG, or a
+    /// whole JPEG where it says `picture_jpeg_v1` (T-2145). `data`
     /// is base64 of at most `PICTURE_CHUNK_BYTES`. An upload that waits ten
     /// minutes unsaved is let go. No `ticket` is a picture for the
     /// description of a ticket not filed yet (T-670), which only a host
@@ -661,7 +662,7 @@ pub enum Request {
         /// On a fresh attempt, release this grant's earlier staging for the same file.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         restart: Option<ulid::Ulid>,
-        /// Basename of a regular file for a ticket prompt. Absent for a PNG.
+        /// Basename of a regular file for a ticket prompt. Absent for a picture.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         file: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -672,6 +673,13 @@ pub enum Request {
         data: String,
         #[serde(default)]
         complete: bool,
+    },
+    /// Uploads this browser gave up on (T-2145): a send that failed, was
+    /// cancelled or never left. Only its own grant's are let go, and an id
+    /// that is gone already is no error. Sent only to a host that says
+    /// `discard_uploads_v1`.
+    DiscardUploads {
+        uploads: Vec<String>,
     },
     /// Point the ticket's awake agent at a note (T-532): the desk's second
     /// `^s`, mesimon's own sentence naming the note.
@@ -990,6 +998,7 @@ impl Request {
             | WriteNote { .. }
             | TellAgent { .. }
             | Upload { .. }
+            | DiscardUploads { .. }
             | Rename { .. }
             | Move { .. }
             | Tag { .. }
@@ -2589,6 +2598,14 @@ mod tests {
         ] {
             assert!(serde_json::from_str::<Request>(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn uploads_a_page_gave_up_on_are_named() {
+        let read: Request =
+            serde_json::from_str(r#"{"op":"discard_uploads","uploads":["01J"]}"#).unwrap();
+        assert!(read.is_write());
+        assert!(matches!(read, Request::DiscardUploads { uploads } if uploads == ["01J"]));
     }
 
     /// A picture piece for a ticket not filed yet names no ticket, and is

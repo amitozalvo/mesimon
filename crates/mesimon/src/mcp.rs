@@ -692,8 +692,8 @@ fn render(resp: Response) -> Value {
         Response::FileAttachment { name, mime_type, bytes, path, part } => text(
             &json!({ "name": name, "mime_type": mime_type, "bytes": bytes, "path": path, "part": part }),
         ),
-        Response::Attachment { data, .. } => json!({
-            "content": [{ "type": "image", "mimeType": "image/png", "data": data }],
+        Response::Attachment { meta, data } => json!({
+            "content": [{ "type": "image", "mimeType": meta.kind.file_type(), "data": data }],
             "isError": false
         }),
         Response::AgentTicketUpdated { key, seen, change } => {
@@ -1586,6 +1586,7 @@ mod hand_detail_wire {
     /// Answers real daemons gave, kept per protocol (`MCP_PROTOCOL`'s rule):
     /// this build reads every one, whatever it has changed since. 1 and 2 are
     /// beta.24's, 3 to 6 beta.32's to a reader of that number, long words cut.
+    /// 7 is 6's, with a JPEG picture's (T-2145).
     #[test]
     fn answers_of_every_protocol_still_decode() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/mcp_replies");

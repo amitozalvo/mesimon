@@ -1,4 +1,4 @@
-//! Bounded, connection-owned uploads and ticket-local immutable PNG files.
+//! Bounded, connection-owned uploads and ticket-local immutable files.
 use std::collections::HashMap;
 use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::os::unix::net::UnixStream;
@@ -44,18 +44,28 @@ impl Owner {
     }
 }
 
-/// One grant's share of the staging (T-629): half of it, a few uploads. A
-/// phone sends a note's pictures and then commits them with the note, so a
-/// note of several phone photos fits; the share keeps one paired browser
-/// from filling the staging the desk saves through, since a grant's
-/// uploads outlive its connection.
+/// One grant's share of the staging (T-629): half of it, eight uploads. A
+/// phone sends a note's pictures and then commits them with the note, and a
+/// page that reads `picture_jpeg_v1` keeps each under an eighth of this, so
+/// eight always fit (T-2145); the share keeps one paired browser from
+/// filling the staging the desk saves through, since a grant's uploads
+/// outlive its connection.
 const GRANT_MAX_BYTES: usize = DRAFT_MAX_BYTES / 2;
 const GRANT_MAX_UPLOADS: usize = 8;
+/// The most uploads staged at once, everyone's together.
+const MAX_UPLOADS: usize = 128;
+
+/// How long another open page's uploads stand untouched before room is made
+/// over them (T-2145): a page the phone closed can look connected for a
+/// while, and one still sending a picture touches its batch every piece.
+const QUIET: Duration = Duration::from_secs(30);
 
 struct Upload {
     file: Option<FileUpload>,
     held: bool,
     owner: Owner,
+    /// The phone connection its last piece came over; none at the desk.
+    peer: Option<String>,
     bytes: Vec<u8>,
     meta: Option<Attachment>,
     touched: Instant,
@@ -80,6 +90,66 @@ impl Uploads {
             self.0.remove(&previous);
         }
         Ok(())
+    }
+
+    /// Whether `more` bytes, a new upload's when `new`, pass the whole
+    /// staging's bounds, and whether they pass `owner`'s own share.
+    fn over(&self, owner: &Owner, more: usize, new: bool) -> (bool, bool) {
+        let past = |mine: &dyn Fn(&Upload) -> bool, bytes: usize, count: usize| {
+            let held = || self.0.values().filter(|u| mine(u));
+            held().map(|u| u.bytes.len()).sum::<usize>() + more > bytes
+                || (new && held().count() >= count)
+        };
+        let share = matches!(owner, Owner::Grant(_))
+            && past(&|u| u.owner.is(owner), GRANT_MAX_BYTES, GRANT_MAX_UPLOADS);
+        (past(&|_| true, DRAFT_MAX_BYTES, MAX_UPLOADS), share)
+    }
+
+    /// Room for a phone's next piece, over uploads nobody will finish or
+    /// send (T-2145), the longest untouched first. A page never carries an
+    /// upload on past its connection, so what came over one that is gone
+    /// (`open` says which are not), or over another gone `QUIET`, is a try
+    /// that failed and must not count against the next. This connection's
+    /// own are the page's to discard.
+    pub fn make_room(
+        &mut self,
+        owner: &Owner,
+        peer: &str,
+        open: impl Fn(&str) -> bool,
+        more: usize,
+        new: bool,
+    ) {
+        self.prune();
+        let mut touched: HashMap<String, Instant> = HashMap::new();
+        for u in self.0.values() {
+            if let Some(p) = &u.peer {
+                let last = touched.entry(p.clone()).or_insert(u.touched);
+                *last = (*last).max(u.touched);
+            }
+        }
+        let left = |p: &String| p != peer && (!open(p) || touched[p].elapsed() >= QUIET);
+        loop {
+            let (all, share) = self.over(owner, more, new);
+            if !all && !share {
+                return;
+            }
+            let oldest = self
+                .0
+                .iter()
+                .filter(|(_, u)| !u.held && u.peer.as_ref().is_some_and(left))
+                .filter(|(_, u)| !share || u.owner.is(owner))
+                .min_by_key(|(_, u)| u.touched)
+                .map(|(id, _)| *id);
+            let Some(id) = oldest else { return };
+            self.0.remove(&id);
+        }
+    }
+
+    /// The phone connection an upload's piece came over.
+    pub fn came_over(&mut self, id: Ulid, peer: &str) {
+        if let Some(u) = self.0.get_mut(&id) {
+            u.peer = Some(peer.to_owned());
+        }
     }
 
     pub fn chunk(
@@ -109,22 +179,26 @@ impl Uploads {
             self.0.values().map(|u| u.bytes.len()).sum::<usize>() + bytes.len() <= DRAFT_MAX_BYTES,
             "attachment staging is full; retry after other uploads finish"
         );
+        // Said after a phone's "Picture not sent: ", for a prompt, a note
+        // and a new ticket alike.
         if let Owner::Grant(_) = owner {
             let mine = || self.0.values().filter(|u| u.owner.is(owner));
             anyhow::ensure!(
                 mine().map(|u| u.bytes.len()).sum::<usize>() + bytes.len() <= GRANT_MAX_BYTES,
-                "too many pictures waiting; save the note first"
+                "pictures and files can total {} MiB at once. Take some out and try again",
+                GRANT_MAX_BYTES / (1024 * 1024)
             );
             anyhow::ensure!(
                 id.is_some() || mine().count() < GRANT_MAX_UPLOADS,
-                "too many pictures waiting; save the note first"
+                "at most {GRANT_MAX_UPLOADS} pictures and files can go at once. Take some out and \
+                 try again"
             );
         }
         let id = match id {
             Some(id) => id,
             None => {
                 anyhow::ensure!(offset == 0, "first attachment chunk must start at zero");
-                anyhow::ensure!(self.0.len() < 128, "too many pending attachments");
+                anyhow::ensure!(self.0.len() < MAX_UPLOADS, "too many pending attachments");
                 let id = Ulid::new();
                 self.0.insert(
                     id,
@@ -132,6 +206,7 @@ impl Uploads {
                         file: file.clone(),
                         held: false,
                         owner: owner.clone(),
+                        peer: None,
                         bytes: Vec::new(),
                         meta: None,
                         touched: Instant::now(),
@@ -217,6 +292,13 @@ impl Uploads {
         }
     }
 
+    /// Those of `ids` a phone may let go (T-2145): not one a delivery holds.
+    pub fn give_up(&mut self, owner: &Owner, ids: &[Ulid]) {
+        let free: Vec<Ulid> =
+            ids.iter().copied().filter(|id| self.0.get(id).is_some_and(|u| !u.held)).collect();
+        self.discard(owner, &free);
+    }
+
     /// Every upload `owner` holds: a revoked grant's.
     pub fn discard_all(&mut self, owner: &Owner) {
         self.0.retain(|_, u| !u.owner.is(owner));
@@ -239,19 +321,24 @@ impl Uploads {
 
 pub fn validate(id: Ulid, bytes: &[u8]) -> Result<Attachment> {
     anyhow::ensure!(bytes.len() <= MAX_BYTES, "picture exceeds 10 MiB");
-    let dimensions = image::ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Png)
-        .into_dimensions()?;
+    let (kind, format) = match FileType::detect(bytes) {
+        FileType::Png => (Kind::Png, image::ImageFormat::Png),
+        FileType::Jpeg => (Kind::Jpeg, image::ImageFormat::Jpeg),
+        _ => bail!("picture is neither a PNG nor a JPEG"),
+    };
+    let dimensions =
+        image::ImageReader::with_format(Cursor::new(bytes), format).into_dimensions()?;
     let (width, height) = dimensions;
     anyhow::ensure!(
         width > 0 && height > 0 && u64::from(width) * u64::from(height) <= MAX_PIXELS,
         "picture exceeds 25 megapixels"
     );
-    let mut reader = image::ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Png);
+    let mut reader = image::ImageReader::with_format(Cursor::new(bytes), format);
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(MAX_PIXELS * 8);
     reader.limits(limits);
-    reader.decode().context("invalid PNG picture")?;
-    Ok(Attachment { id, kind: Kind::Png, width, height, bytes: bytes.len() })
+    reader.decode().context("invalid picture")?;
+    Ok(Attachment { id, kind, width, height, bytes: bytes.len() })
 }
 
 pub fn directory(paths: &Paths, key: &str) -> PathBuf {
@@ -289,11 +376,7 @@ fn check_dir(dir: &Path) -> Result<()> {
 }
 
 pub fn payload_path(dir: &Path, meta: &Attachment) -> PathBuf {
-    let extension = match meta.kind {
-        Kind::Png => "png",
-        Kind::File { mime_type, .. } => mime_type.extension(),
-    };
-    dir.join(format!("{}.{extension}", meta.id))
+    dir.join(meta.file_name())
 }
 
 pub fn save(paths: &Paths, key: &str, meta: &Attachment, bytes: &[u8]) -> Result<()> {
@@ -301,7 +384,7 @@ pub fn save(paths: &Paths, key: &str, meta: &Attachment, bytes: &[u8]) -> Result
     std::fs::create_dir_all(&dir)?;
     check_dir(&dir)?;
     let mode = match meta.kind {
-        Kind::Png => 0o644,
+        Kind::Png | Kind::Jpeg => 0o644,
         Kind::File { .. } => 0o600,
     };
     store::write_atomic_bytes(&payload_path(&dir, meta), bytes, mode)?;
@@ -449,6 +532,14 @@ mod tests {
         let mut bytes = Cursor::new(Vec::new());
         image::RgbaImage::from_pixel(2, 3, image::Rgba([1, 2, 3, 255]))
             .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        bytes.into_inner()
+    }
+
+    fn jpeg() -> Vec<u8> {
+        let mut bytes = Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(4, 5, image::Rgb([90, 120, 60]))
+            .write_to(&mut bytes, image::ImageFormat::Jpeg)
             .unwrap();
         bytes.into_inner()
     }
@@ -620,7 +711,7 @@ mod tests {
                 (offset, staged) = (offset + CHUNK_BYTES, staged + CHUNK_BYTES);
             }
         };
-        assert!(refused.to_string().contains("too many pictures waiting"), "{refused:#}");
+        assert!(refused.to_string().contains("can total 40 MiB at once"), "{refused:#}");
         assert_eq!(staged, GRANT_MAX_BYTES);
         let desk_stream = stream();
         let desk = Owner::stream(&desk_stream);
@@ -634,8 +725,122 @@ mod tests {
         for _ in 0..GRANT_MAX_UPLOADS {
             uploads.chunk(&phone, None, None, 0, "AA==", false).unwrap();
         }
-        assert!(uploads.chunk(&phone, None, None, 0, "AA==", false).is_err(), "past the count");
+        let ninth = uploads.chunk(&phone, None, None, 0, "AA==", false).unwrap_err().to_string();
+        assert_eq!(
+            ninth,
+            "at most 8 pictures and files can go at once. Take some out and try again"
+        );
         uploads.chunk(&Owner::Grant("bb".into()), None, None, 0, "AA==", false).unwrap();
+    }
+
+    /// A picture is what its bytes say, decoded whole before it is kept.
+    #[test]
+    fn a_photo_is_kept_as_the_jpeg_it_is() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = Paths::for_repo(root.path()).unwrap();
+        let bytes = jpeg();
+        let meta = validate(Ulid::new(), &bytes).unwrap();
+        assert_eq!((&meta.kind, meta.width, meta.height), (&Kind::Jpeg, 4, 5));
+        save(&paths, "T-1", &meta, &bytes).unwrap();
+        assert!(directory(&paths, "T-1").join(format!("{}.jpg", meta.id)).is_file());
+        assert_eq!(read(&paths, "T-1", meta.id).unwrap(), (meta.clone(), bytes.clone()));
+        discard_files(&paths, "T-1", &[meta]).unwrap();
+        assert_eq!(std::fs::read_dir(directory(&paths, "T-1")).unwrap().count(), 0);
+        for bad in [&bytes[..20], b"\xff\xd8\xff\xe0 not a photo", b"GIF89a", b"plain words"] {
+            assert!(validate(Ulid::new(), bad).is_err());
+        }
+    }
+
+    /// Eight at the most a page makes one (`PICTURE_SHARE_BYTES`) fit.
+    #[test]
+    fn eight_pictures_always_fit_a_phones_share() {
+        let mut uploads = Uploads::default();
+        let phone = Owner::Grant("aa".into());
+        let piece = STANDARD.encode(vec![0; CHUNK_BYTES]);
+        for _ in 0..GRANT_MAX_UPLOADS {
+            let mut id = None;
+            for offset in (0..GRANT_MAX_BYTES / GRANT_MAX_UPLOADS).step_by(CHUNK_BYTES) {
+                id = Some(uploads.chunk(&phone, None, id, offset, &piece, false).unwrap());
+            }
+        }
+        assert_eq!(GRANT_MAX_BYTES / GRANT_MAX_UPLOADS, 5 * 1024 * 1024);
+    }
+
+    /// Tries a phone abandoned never count against the next (T-2145): what
+    /// came over a connection that is gone makes room when room is needed,
+    /// and what a live page is sending, or a delivery holds, does not.
+    #[test]
+    fn room_is_made_over_uploads_nobody_will_finish() {
+        let phone = Owner::Grant("aa".into());
+        let staged = |peer: &str| {
+            let mut uploads = Uploads::default();
+            let ids: Vec<Ulid> = (0..GRANT_MAX_UPLOADS)
+                .map(|_| {
+                    let id = uploads.chunk(&phone, None, None, 0, "AA==", false).unwrap();
+                    uploads.came_over(id, peer);
+                    id
+                })
+                .collect();
+            (uploads, ids)
+        };
+        let next = |uploads: &mut Uploads, open: &[&str]| {
+            uploads.make_room(&phone, "new", |p| open.contains(&p), 1, true);
+            uploads.chunk(&phone, None, None, 0, "AA==", false)
+        };
+        // Closed: the oldest alone goes, and only once there is no room.
+        let (mut uploads, ids) = staged("old");
+        next(&mut uploads, &["new"]).unwrap();
+        assert!(!uploads.0.contains_key(&ids[0]) && uploads.0.contains_key(&ids[1]));
+        // Still open and sending: refused, and nothing of its is touched.
+        let (mut uploads, ids) = staged("old");
+        assert!(next(&mut uploads, &["old", "new"]).is_err());
+        assert!(ids.iter().all(|id| uploads.0.contains_key(id)));
+        // Open by the relay's word, and silent: a page the phone closed. One
+        // piece still arriving speaks for its whole batch.
+        for u in uploads.0.values_mut() {
+            u.touched -= QUIET;
+        }
+        uploads.0.get_mut(&ids[7]).unwrap().touched += QUIET;
+        assert!(next(&mut uploads, &["old", "new"]).is_err());
+        uploads.0.get_mut(&ids[7]).unwrap().touched -= QUIET;
+        next(&mut uploads, &["old", "new"]).unwrap();
+        // This connection's own, and a delivery's, stay.
+        let (mut uploads, _) = staged("new");
+        assert!(next(&mut uploads, &["new"]).is_err());
+        let (mut uploads, ids) = staged("old");
+        uploads.hold(&ids, true);
+        assert!(next(&mut uploads, &["new"]).is_err());
+        uploads.give_up(&phone, &ids);
+        assert_eq!(uploads.0.len(), ids.len(), "nor does the phone's own word reach a held one");
+        // Another phone's are not this one's to make room over in its share.
+        let other = Owner::Grant("bb".into());
+        let id = uploads.chunk(&other, None, None, 0, "AA==", false).unwrap();
+        uploads.came_over(id, "gone");
+        assert!(next(&mut uploads, &["new"]).is_err());
+        assert!(uploads.0.contains_key(&id));
+    }
+
+    /// The whole staging, a closed phone's tries included, never keeps a
+    /// second phone out: those of any phone go once it is full.
+    #[test]
+    fn a_full_staging_makes_room_over_any_closed_phone() {
+        let mut uploads = Uploads::default();
+        let piece = STANDARD.encode(vec![0; CHUNK_BYTES]);
+        for grant in ["aa", "bb"] {
+            let phone = Owner::Grant(grant.into());
+            for _ in 0..4 {
+                let mut id = None;
+                for offset in (0..MAX_BYTES).step_by(CHUNK_BYTES) {
+                    id = Some(uploads.chunk(&phone, None, id, offset, &piece, false).unwrap());
+                }
+                uploads.came_over(id.unwrap(), grant);
+            }
+        }
+        let third = Owner::Grant("cc".into());
+        assert!(uploads.chunk(&third, None, None, 0, "AA==", false).is_err());
+        uploads.make_room(&third, "cc", |p| p == "cc", 1, true);
+        uploads.chunk(&third, None, None, 0, "AA==", false).unwrap();
+        assert_eq!(uploads.0.len(), 8, "one went, one came");
     }
 
     #[test]

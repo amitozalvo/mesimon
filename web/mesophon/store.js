@@ -12,7 +12,7 @@ import { Edits } from "./edits.js";
 import { NoteBook, NoteMail, NOTE_MAX_BYTES, firstRegularRow, isCrownId, isCrownRow, nameOf } from "./notes.js";
 import { extract, toggle as toggleBox } from "./summary.js";
 import { showAlert, showHandAlert, clearAlerts, pruneAlerts } from "./awareness.js";
-import { fileLabel, promptFile, promptMarkers, insertToken, linked, nextNumber, picture, pieceOf, relinkable, thumbOf, unlinked, withoutPicture } from "./pictures.js";
+import { PICTURES_MAX, fileLabel, promptFile, promptMarkers, insertToken, linked, nextNumber, picture, pieceOf, pngBytes, relinkable, thumbOf, unlinked, withoutPicture } from "./pictures.js";
 import { handDone, handDraftContent, handSource, land, landTail, mergePage, newestOpen, nextVisit, tailAsk, walkFrom } from "./transcript.js";
 import { ANSWER_MAX_BYTES, answerLines, byteCount, linkCode, noteLimit, oneLine } from "./fields.js";
 import { Peeks, shelfItem } from "./shelf.js";
@@ -399,6 +399,7 @@ export class Store {
     // The ticket page's output (T-626): the conversation (`chat`) or the
     // pane's screen (`raw`); app.js reads the remembered choice in.
     this.outputView = "chat";
+    this.givenUp = new Map(); // computer key -> uploads there it can let go (T-2145)
     this.remembered = new Map(); // board id -> signature of the stored snapshot
     this.boardReads = new Map(); // board id -> in-flight restore token
     this.sent = new Sent();
@@ -3839,14 +3840,17 @@ export class Store {
     // The pieces and the ticket go to one computer (T-1618).
     const conn = this.connection;
     const ids = await this.sendPictures(draft, pictures, undefined, current, conn);
-    if (!ids || !current()) return;
+    if (!ids) return;
+    const uploads = [...ids.values()];
+    if (!current()) return this.giveUp(conn, uploads);
     const description = linked(ticket.description, ids);
     if (byteCount(description) > DESCRIPTION_MAX_BYTES) {
       draft.error = "Details must fit in 32 KiB.";
+      this.giveUp(conn, uploads);
       this.emit();
       return;
     }
-    this.fileTicket(board, draft, ticket, description, [...ids.values()], conn);
+    this.fileTicket(board, draft, ticket, description, uploads, conn);
   }
   // Sent live. Sent keeps the words as written, without the pictures'
   // links: the host lets a refused ticket's pictures go.
@@ -3862,6 +3866,7 @@ export class Store {
     if (id === undefined) {
       // Nothing left this browser: the draft stays, nothing is listed.
       this.sent.remove(item.id);
+      this.giveUp(c, uploads);
       draft.error = `Not sent: the connection dropped. Send it again ${this.whenBack}.`;
       this.emit();
       return;
@@ -4975,11 +4980,18 @@ export class Store {
   async readPictures(draft, field, files, at, current, asFile = false) {
     if (draft.sending) return;
     for (const file of files) {
+      if (!asFile && draftPictures(draft).length >= PICTURES_MAX) {
+        draft.error = "The draft can hold eight attachments.";
+        this.emit();
+        break;
+      }
       draft.reading += 1;
       this.emit();
       let made;
       try {
-        made = asFile ? await promptFile(file, { pictures: draftPictures(draft) }) : await picture(file);
+        made = asFile
+          ? await promptFile(file, { pictures: draftPictures(draft) }, this.targetTakes("picture_jpeg_v1", false) ? 40 : 25)
+          : await picture(file);
       } catch (e) {
         draft.error = e.message;
       }
@@ -5039,9 +5051,24 @@ export class Store {
       else this.askings.add((item = { conn, reject }));
     });
   }
+  // Uploads on `conn`'s computer no message will name (T-2145): a send that
+  // failed, was cancelled or never left. It lets them go at once, where they
+  // would hold a share of the next send for ten minutes. Out of reach, they
+  // wait here for the next one; a page that is gone is the host's to notice.
+  giveUp(conn, uploads = []) {
+    const key = this.keyOf(conn);
+    const ids = new Set([...(this.givenUp.get(key) || []), ...uploads]);
+    if (!ids.size) return;
+    this.givenUp.set(key, ids);
+    if (!conn?.online) return;
+    if (!conn.features?.includes("discard_uploads_v1") ||
+        this.write(conn, { op: "discard_uploads", uploads: [...ids] }, () => {}, {}) !== undefined)
+      this.givenUp.delete(key);
+  }
   // One picture's pieces in order, for a note on `ticket`, or with none
-  // for a ticket not filed yet (T-670). `went` hears each piece taken.
-  async uploadPicture(bytes, ticket, current, went = () => {}, attachment, conn = this.connection) {
+  // for a ticket not filed yet (T-670). `went` hears each piece taken, and
+  // `begun` the upload's id with the first.
+  async uploadPicture(bytes, ticket, current, went = () => {}, attachment, conn = this.connection, begun = () => {}) {
     const attempt = {};
     let upload;
     let offset = 0;
@@ -5051,6 +5078,7 @@ export class Store {
       const reply = await this.ask({ op: "upload", ...(attachment?.name ? { file: attachment.name, ...(!upload && attachment.staged ? { restart: attachment.staged } : {}) } : {}), ...(ticket ? { ticket } : {}), ...(upload ? { upload } : {}),
         offset, data, complete: end >= bytes.length }, conn, attempt);
       if (reply.result !== "uploaded") throw new Error(reply.message || "the terminal refused it");
+      if (!upload) begun(reply.upload);
       upload = reply.upload;
       if (attachment?.name) attachment.staged = upload;
       offset = end;
@@ -5064,6 +5092,8 @@ export class Store {
   // thumbnail draws that as a ring.
   async sendPictures(draft, pictures, ticket, current, conn = this.connection) {
     const ids = new Map();
+    const begun = [];
+    this.giveUp(conn);
     for (const p of pictures) p.up = 0;
     const settle = () => {
       draft.sending = "";
@@ -5073,13 +5103,15 @@ export class Store {
       for (const [i, p] of pictures.entries()) {
         draft.sending = pictures.length > 1 ? `Sending picture ${i + 1} of ${pictures.length}…` : "Sending picture…";
         this.emit();
-        ids.set(p.n, await this.uploadPicture(p.bytes, ticket, current, (up) => {
+        const bytes = p.type !== "image/jpeg" || conn?.features?.includes("picture_jpeg_v1") ? p.bytes : await pngBytes(p);
+        ids.set(p.n, await this.uploadPicture(bytes, ticket, current, (up) => {
           p.up = up;
           this.emit();
-        }, p, conn));
+        }, p, conn, (id) => begun.push(id)));
       }
     } catch (e) {
       settle();
+      this.giveUp(conn, begun);
       if (current()) {
         draft.error = `${pictures.some(p => p.name) ? "File" : "Picture"} not sent: ${e.message}.`;
         this.emit();
@@ -5100,7 +5132,8 @@ export class Store {
     const [host, at] = [this.keyOf(conn), Date.now()];
     const there = (p) => p.put?.host === host && at - p.put.at < STAGED_MS;
     const ids = await this.sendPictures(draft, pictures.filter((p) => !there(p)), draft.ticket, current, conn);
-    if (!ids || !current()) return;
+    if (!ids) return;
+    if (!current()) return this.giveUp(conn, [...ids.values()]);
     for (const p of pictures) {
       if (ids.has(p.n)) p.put = { id: ids.get(p.n), host, at };
       else ids.set(p.n, p.put.id);
@@ -5164,7 +5197,10 @@ export class Store {
       return this.emit();
     }
     dropThumbs(draft);
-    if (draft.replaces) this.noteMail.remove(draft.replaces);
+    if (draft.replaces) {
+      this.giveUpSave(this.noteMail.get(draft.replaces), uploads);
+      this.noteMail.remove(draft.replaces);
+    }
     this.noteDraft = undefined;
     if (deleting && this.reading?.note === draft.note) this.closeNote();
     this.persistNotes(draft.board);
@@ -5241,11 +5277,19 @@ export class Store {
     this.persistNotes(item.board);
     this.emit();
   }
+  // The pictures a stale save left with its computer for Save mine, but for
+  // those the save that takes its place names.
+  giveUpSave(item, kept = []) {
+    if (item?.status !== "stale") return;
+    const conn = (item.host && this.cluster.host(item.host)?.conn) || this.connection;
+    this.giveUp(conn, (item.uploads || []).filter((id) => !kept.includes(id)));
+  }
   // A stale edit (T-532): keep the words the note has now, or save these
   // over them. A refused or unknown one is let go the same way.
   dropNote(id) {
     const item = this.noteMail.get(id);
     if (!item || ["sending", "local", "relay"].includes(item.status)) return;
+    this.giveUpSave(item);
     this.noteMail.remove(id);
     this.persistNotes(item.board);
     this.loadNotes();
@@ -7185,9 +7229,10 @@ export class Store {
     const ids = await this.sendPictures(entry, pictures, entry.ticket, current, conn);
     entry.uploadingPrompt = undefined;
     if (!ids && current() && entry.error) return this.refuseError(entry);
-    if (!ids || !current()) return this.sync();
+    if (!ids) return this.sync();
+    const uploads = [...ids.values()];
     const text = promptMarkers(words, pictures, (marker, p) => `${marker}(mesimon-attachment:${ids.get(p.n)})`);
-    this.sendPrompt(entry, text, [...ids.values()], starts, conn);
+    if (current() ? !this.sendPrompt(entry, text, uploads, starts, conn) : (this.sync(), true)) this.giveUp(conn, uploads);
   }
 
   // ---- a message that did not go (T-2143) ----------------------------------
@@ -7231,10 +7276,14 @@ export class Store {
       ids = await this.sendPictures(message, pictures, entry.ticket, current, conn);
       if (!ids) return refused(message.error || message.why);
       // The seat can have changed while they went up.
-      if (!current() || entry.receipt?.waiting || entry.held || starts !== this.composerStarts(this.seatTicket(entry))) return this.sync();
+      if (!current() || entry.receipt?.waiting || entry.held || starts !== this.composerStarts(this.seatTicket(entry))) {
+        this.giveUp(conn, [...ids.values()]);
+        return this.sync();
+      }
     }
     const text = promptMarkers(message.text, pictures, (marker, p) => `${marker}(mesimon-attachment:${ids.get(p.n)})`);
-    this.sendPrompt(entry, text, [...ids.values()], starts, conn, undefined, message.text, message);
+    const uploads = [...ids.values()];
+    if (!this.sendPrompt(entry, text, uploads, starts, conn, undefined, message.text, message)) this.giveUp(conn, uploads);
   }
   seatTicket(entry) {
     return this.board?.tickets.find((t) => t.id === entry.ticket);
@@ -7271,6 +7320,7 @@ export class Store {
   // held send's, behind which another draft may have begun (T-2087).
   // `again` is a message sent once more from its own bubble (T-2143), with
   // the delivery and tier it had: the box and its draft have no part in it.
+  // Answers whether the words left.
   sendPrompt(entry, text, uploads, starts, conn, began, words = entry.draft, again = undefined) {
     const { mode, tier } = again || entry;
     const target = this.board?.tickets.find(t => t.id === entry.ticket);
@@ -7287,7 +7337,8 @@ export class Store {
       const resumes = !wakes && this.resumes && this.stopped(target);
       // The conversation first, so the start's news is said there (T-1245).
       this.showChat(entry.ticket);
-      if (wakes ? this.wakeHelper(entry.ticket, entry.session, text, uploads, conn) : resumes ? this.resumeAgent(entry.ticket, text, tier, uploads, conn, entry.session) : this.startAgent(entry.ticket, text, tier, uploads, conn)) {
+      const left = wakes ? this.wakeHelper(entry.ticket, entry.session, text, uploads, conn) : resumes ? this.resumeAgent(entry.ticket, text, tier, uploads, conn, entry.session) : this.startAgent(entry.ticket, text, tier, uploads, conn);
+      if (left) {
         const item = wakes ? this.starts.get(entry.board, entry.ticket, entry.session) : this.startOf(target);
         if (!entry.session && entry.pictures.some(p => p.name)) item.fileDraft = { entry, words };
         else {
@@ -7310,7 +7361,7 @@ export class Store {
         }
       }
       this.sync();
-      return;
+      return left;
     }
     const agent = this.seatFor(entry, target).agent;
     // A helper keeps the tier it was started on (T-2109).
@@ -7344,6 +7395,7 @@ export class Store {
       this.sessions.fail(entry, message, "rejected", "the connection dropped");
     }
     this.sync();
+    return id !== undefined;
   }
 
   // ---- Send while the connection is remade (T-2087) -----------------------

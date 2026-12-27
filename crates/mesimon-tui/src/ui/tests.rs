@@ -14251,6 +14251,36 @@ fn golden_unavailable_picture_link_120() {
     golden("picture_link_unavailable_120x30", &lines);
 }
 
+/// A phone's photo is a `.jpg` beside the desk's `.png` (T-2145).
+#[test]
+fn a_picture_link_is_available_under_either_suffix() {
+    for ext in mesimon_core::attachment::PICTURE_EXTENSIONS {
+        let root = std::env::temp_dir().join(format!("msmn-picture-{ext}-{}", std::process::id()));
+        let mut app = app_noted();
+        app.repo_root = root.clone();
+        let key = app.board.ticket(ulid_n(3)).unwrap().short_key.clone();
+        let dir = root.join(".mesimon/board/tickets").join(key).join("attachments");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(format!("{}.{ext}", ulid_n(91))), "x").unwrap();
+        app.mode = Mode::Links {
+            ticket: ulid_n(3),
+            idx: 0,
+            links: vec![crate::app::TicketLink {
+                label: Some("Image #1".into()),
+                text: mesimon_core::attachment::target(ulid_n(91)),
+                target: crate::app::LinkTarget::Attachment {
+                    ticket: ulid_n(3),
+                    attachment: ulid_n(91),
+                },
+            }],
+        };
+        let lines = render(&app, 120, 30);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(lines.iter().any(|l| l.contains("[Image #1]")), "{ext}: {lines:#?}");
+        assert!(!lines.iter().any(|l| l.contains("image unavailable")), "{ext}");
+    }
+}
+
 /// One synthetic drawer row, named so a test can find it on screen.
 fn external_item(n: usize) -> mesimon_core::command::ExternalItem {
     mesimon_core::command::ExternalItem {

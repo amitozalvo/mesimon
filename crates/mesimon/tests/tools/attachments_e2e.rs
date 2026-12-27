@@ -8,6 +8,23 @@ use std::time::Duration;
 
 const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
 
+// The same pixel as a JPEG, a phone's camera photo (T-2145).
+const JPEG: &str = concat!(
+    "/9j/4AAQSkZJRgABAQAASABIAAD/4QBMRXhpZgAATU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAA6AB",
+    "AAMAAAABAAEAAKACAAQAAAABAAAAAaADAAQAAAABAAAAAQAAAAD/7QA4UGhvdG9zaG9wIDMuMAA4QklN",
+    "BAQAAAAAAAA4QklNBCUAAAAAABDUHYzZjwCyBOmACZjs+EJ+/8AAEQgAAQABAwEiAAIRAQMRAf/EAB8A",
+    "AAEFAQEBAQEBAAAAAAAAAAABAgMEBQYHCAkKC//EALUQAAIBAwMCBAMFBQQEAAABfQECAwAEEQUSITFB",
+    "BhNRYQcicRQygZGhCCNCscEVUtHwJDNicoIJChYXGBkaJSYnKCkqNDU2Nzg5OkNERUZHSElKU1RVVldY",
+    "WVpjZGVmZ2hpanN0dXZ3eHl6g4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfI",
+    "ycrS09TV1tfY2drh4uPk5ebn6Onq8fLz9PX29/j5+v/EAB8BAAMBAQEBAQEBAQEAAAAAAAABAgMEBQYH",
+    "CAkKC//EALURAAIBAgQEAwQHBQQEAAECdwABAgMRBAUhMQYSQVEHYXETIjKBCBRCkaGxwQkjM1LwFWJy",
+    "0QoWJDThJfEXGBkaJicoKSo1Njc4OTpDREVGR0hJSlNUVVZXWFlaY2RlZmdoaWpzdHV2d3h5eoKDhIWG",
+    "h4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uLj5OXm5+jp6vLz",
+    "9PX29/j5+v/bAEMAAgICAgICAwICAwUDAwMFBgUFBQUGCAYGBgYGCAoICAgICAgKCgoKCgoKCgwMDAwM",
+    "DA4ODg4ODw8PDw8PDw8PD//bAEMBAgICBAQEBwQEBxALCQsQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ",
+    "EBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEP/dAAQAAf/aAAwDAQACEQMRAD8A+L6KKK/lM/38P//Z",
+);
+
 // A one-page PDF with a blank page and its cross-reference table.
 const PDF: &str = concat!(
     "JVBERi0xLjQKMSAwIG9iago8PC9UeXBlL0NhdGFsb2cvUGFnZXMgMiAwIFI+PgplbmRvYmoKMiAwIG9i",
@@ -19,11 +36,15 @@ const PDF: &str = concat!(
 );
 
 fn upload(c: &mut TestClient) -> ulid::Ulid {
+    upload_of(c, PNG)
+}
+
+fn upload_of(c: &mut TestClient, data: &str) -> ulid::Ulid {
     match c.request(Command::UploadAttachment {
         file: None,
         upload: None,
         offset: 0,
-        data: PNG.into(),
+        data: data.into(),
         complete: true,
     }) {
         Response::AttachmentUploaded { upload } => upload,
@@ -275,6 +296,67 @@ fn images_are_read_only_mcp_content_bound_to_the_agents_own_ticket() {
         "another connection",
     );
     c.request(Command::DiscardAttachmentUploads { uploads: vec![staged] });
+}
+
+/// A JPEG is kept as the JPEG it is (T-2145): under its own suffix, through
+/// a restart and a duplicate, and named so to the agent that reads it. A
+/// tool process from before JPEG pictures is given its path, as a file's.
+#[test]
+fn a_jpeg_picture_reaches_the_agent_as_a_jpeg() {
+    let Some(h) = Harness::boot(
+        "attachments-jpeg",
+        Some("#!/bin/sh\ncat | while IFS= read -r line; do :; done\n"),
+    ) else {
+        return;
+    };
+    let mut c = h.client("pictures");
+    let photo = upload_of(&mut c, JPEG);
+    let Response::Created { id: ticket } = c.request(Command::CreateTicketWithNote {
+        column: "TODO".into(),
+        title: "photo".into(),
+        workspace: None,
+        text: format!("[Image #1]({})", mesimon_core::attachment::target(photo)),
+        uploads: vec![photo],
+        tags: Vec::new(),
+        tier: None,
+    }) else {
+        panic!("a ticket with a photo")
+    };
+    let Response::Created { id: copy } = c.request(Command::DuplicateTicket { id: ticket }) else {
+        panic!("a copy")
+    };
+    drop(c);
+    h.restart();
+    let mut c = h.client("after restart");
+    let at = |c: &mut TestClient, t| {
+        let key = c.board().ticket(t).unwrap().short_key.clone();
+        mesimon_daemon::attachments::directory(&h.paths, &key).join(format!("{photo}.jpg"))
+    };
+    let path = at(&mut c, ticket);
+    assert!(path.is_file() && at(&mut c, copy).is_file());
+    let Response::Spawned { id: session, .. } = c.request(Command::SpawnSession {
+        ticket,
+        kind: mesimon_core::board::SessionKind::Claude,
+        submit_prompt: false,
+        plan: false,
+    }) else {
+        panic!("an agent")
+    };
+    let mut shim = Shim::start(&h.paths.orch_sock(), session);
+    let result = shim.call("read_attachment", json!({ "attachment": photo.to_string() }));
+    assert_eq!(result["isError"], false, "{result}");
+    assert_eq!(
+        result["content"][0],
+        json!({ "type": "image", "mimeType": "image/jpeg", "data": JPEG })
+    );
+    let ask =
+        Command::AgentReadAttachment { attachment: photo, key: None, offset: None, limit: None };
+    let old = crate::mcp_e2e::compatibility_call(&mut c, session, ask, Some(6));
+    assert_eq!(
+        (&old["resp"], &old["mime_type"], &old["path"]),
+        (&json!("file_attachment"), &json!("image/jpeg"), &json!(path)),
+        "{old}"
+    );
 }
 
 #[test]

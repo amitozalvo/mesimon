@@ -1,5 +1,5 @@
 // Pictures in a note (T-629): a photo or screenshot picked on the phone
-// becomes the PNG the desk keeps, named `[Image #N]` in the draft as the
+// becomes the PNG or JPEG the desk keeps, named `[Image #N]` in the draft as the
 // desk's editor names it, and linked to the host's id only once it is sent.
 // The page draws its own thumbnails on a canvas: the relay's CSP admits no
 // `blob:` or `data:` image, and a decoded bitmap needs neither.
@@ -13,6 +13,15 @@ export const PICTURE_CHUNK_BYTES = 80 * 1024;
 // host's 10 MiB. The long edge is cut to this first, which keeps a phone
 // screenshot sharp enough to read.
 const LONG_EDGE = 2048;
+// Most pictures one message, note or ticket holds, and an eighth of what the
+// host lets a phone stage at once, so eight always fit (T-2145).
+export const PICTURES_MAX = 8;
+export const PICTURE_SHARE_BYTES = 5 * 1024 * 1024;
+// Up to this a picture stays the lossless PNG. Past it an opaque one is a
+// camera's: noise a PNG spends 6 to 9 MiB on, and a JPEG at this quality 1
+// to 2 (WebKit's the larger) with nothing to see for it (T-2145).
+const PNG_KEEP_BYTES = 1.5 * 1024 * 1024;
+const JPEG_QUALITY = 0.88;
 const THUMB = 160;
 
 const TOKEN = /\[Image #(\d+)\](?!\()/g;
@@ -66,15 +75,56 @@ function canvas(width, height) {
   return c;
 }
 
-async function pngOf(source, width, height) {
+function drawn(source, width, height) {
   const c = canvas(width, height);
-  c.getContext("2d").drawImage(source, 0, 0, width, height);
+  const ink = c.getContext("2d");
+  ink.imageSmoothingQuality = "high";
+  ink.drawImage(source, 0, 0, width, height);
+  return c;
+}
+
+// `c` as `type`, or nothing where this browser has no such encoder: it
+// answers with a PNG then.
+async function encoded(c, type, quality) {
   const blob = c.convertToBlob
-    ? await c.convertToBlob({ type: "image/png" })
-    : await new Promise((resolve) => c.toBlob(resolve, "image/png"));
-  if (!blob) throw new Error("could not make a PNG");
+    ? await c.convertToBlob({ type, quality })
+    : await new Promise((resolve) => c.toBlob(resolve, type, quality));
+  if (!blob || (type !== "image/png" && blob.type !== type)) return undefined;
   return new Uint8Array(await blob.arrayBuffer());
 }
+
+function opaque(c) {
+  const { data } = c.getContext("2d").getImageData(0, 0, c.width, c.height);
+  for (let i = 3; i < data.length; i += 4) if (data[i] !== 255) return false;
+  return true;
+}
+
+async function decoded(file) {
+  try {
+    return await createImageBitmap(file, { imageOrientation: "from-image" });
+  } catch {
+    throw new Error("This browser cannot read that picture.");
+  }
+}
+
+// `source` drawn within the page's bounds and handed to `make`, smaller each
+// time until that answers.
+async function fitted(source, make) {
+  const { width: w, height: h } = source;
+  let scale = Math.min(1, LONG_EDGE / Math.max(w, h), Math.sqrt(PICTURE_MAX_PIXELS / (w * h)));
+  for (;;) {
+    const width = Math.max(1, Math.round(w * scale));
+    const height = Math.max(1, Math.round(h * scale));
+    const made = await make(drawn(source, width, height));
+    if (made) return { ...made, width, height };
+    scale *= 0.75;
+  }
+}
+const pngIn = async (c, max) => {
+  const bytes = await encoded(c, "image/png");
+  if (!bytes) throw new Error("could not make a PNG");
+  return bytes.length <= max ? { bytes, type: "image/png" } : undefined;
+};
 
 function small(source, width, height) {
   const t = Math.min(1, THUMB / Math.max(width, height));
@@ -84,31 +134,39 @@ function small(source, width, height) {
     resizeQuality: "medium",
   });
 }
-// The small bitmap of a picture already made, from its own PNG.
-export const thumbOf = ({ bytes, width, height }) => small(new Blob([bytes], { type: "image/png" }), width, height);
+const blobOf = ({ bytes, type = "image/png" }) => new Blob([bytes], { type });
+// The small bitmap of a picture already made, from its own bytes.
+export const thumbOf = (made) => small(blobOf(made), made.width, made.height);
 
-// A picked file as the host's PNG, its size, and a small bitmap to show.
-// Anything the browser can decode goes in; what comes out is a PNG within
-// the host's limits, upright, and without the photo's metadata.
+// A picked file as the picture the host keeps, its size, and a small bitmap
+// to show. Anything the browser can decode goes in; what comes out is within
+// the host's limits, upright, and without the photo's metadata: a camera's
+// photo as a JPEG, and a PNG for all else. A file that is a PNG already is a
+// screenshot, whose small text a JPEG would smear, so it stays one for as
+// long as eight fit.
 export async function picture(file) {
-  let bitmap;
+  const bitmap = await decoded(file);
   try {
-    bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
-  } catch {
-    throw new Error("This browser cannot read that picture.");
+    const keep = file.type === "image/png" ? PICTURE_SHARE_BYTES : PNG_KEEP_BYTES;
+    const made = await fitted(bitmap, async (c) => {
+      const png = await pngIn(c, PICTURE_SHARE_BYTES);
+      if (png && png.bytes.length <= keep) return png;
+      const jpeg = opaque(c) ? await encoded(c, "image/jpeg", JPEG_QUALITY) : undefined;
+      return jpeg && jpeg.length <= PICTURE_SHARE_BYTES ? { bytes: jpeg, type: "image/jpeg" } : png;
+    });
+    return { ...made, thumb: await small(bitmap, made.width, made.height) };
+  } finally {
+    bitmap.close?.();
   }
+}
+
+// A JPEG's bytes for a host from before `picture_jpeg_v1`, which takes a PNG
+// alone. Asked as it goes up, since the computer a picture is for may be out
+// of reach, or another one, when it is picked.
+export async function pngBytes(made) {
+  const bitmap = await decoded(blobOf(made));
   try {
-    let scale = Math.min(1, LONG_EDGE / Math.max(bitmap.width, bitmap.height));
-    scale = Math.min(scale, Math.sqrt(PICTURE_MAX_PIXELS / (bitmap.width * bitmap.height)));
-    for (;;) {
-      const width = Math.max(1, Math.round(bitmap.width * scale));
-      const height = Math.max(1, Math.round(bitmap.height * scale));
-      const bytes = await pngOf(bitmap, width, height);
-      if (bytes.length <= PICTURE_MAX_BYTES) {
-        return { bytes, width, height, thumb: await small(bitmap, width, height) };
-      }
-      scale *= 0.75;
-    }
+    return (await fitted(bitmap, (c) => pngIn(c, PICTURE_MAX_BYTES))).bytes;
   } finally {
     bitmap.close?.();
   }
@@ -131,12 +189,13 @@ export function promptMarkers(text, attachments, replace) {
   });
 }
 
-export async function promptFile(file, draft) {
+// `share` is how many MiB the host lets one phone stage at once.
+export async function promptFile(file, draft, share) {
   if (!file.name || /[\x00-\x1f\x7f/\\]/u.test(file.name) || new TextEncoder().encode(file.name).length > 255)
     throw new Error("Choose a file with a valid name.");
   if (file.size > PICTURE_MAX_BYTES) throw new Error("File exceeds 10 MiB.");
-  if (draft.pictures.length >= 8 || draft.pictures.reduce((n, p) => n + p.bytes.length, file.size) > 25 * 1024 * 1024)
-    throw new Error("The draft can hold eight attachments and 25 MiB.");
+  if (draft.pictures.length >= PICTURES_MAX || draft.pictures.reduce((n, p) => n + p.bytes.length, file.size) > share * 1024 * 1024)
+    throw new Error(`The draft can hold eight attachments and ${share} MiB.`);
   return { name: file.name, bytes: new Uint8Array(await file.arrayBuffer()) };
 }
 
