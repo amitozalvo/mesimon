@@ -3,13 +3,14 @@
 Remote Control (Mesophon) lets your own browser **view tickets, read an agent’s
 conversation or its screen, send a prompt, answer supported Claude dialogs, file new tickets, move, rename,
 tag and archive tickets, start an agent on a ticket and park an idle one, and read and edit a
-ticket's notes**. It works on desktop and phone.
+ticket's notes**. It reads, answers, writes to and wakes a ticket's
+[helpers](#helpers) too. It works on desktop and phone.
 Open **Esc → Remote Control** and choose **Set up your phone** or **Connect an assistant**.
-The first time on this Mac it asks you to sign in, and then goes on to what you chose. That
+The first time on this computer it asks you to sign in, and then goes on to what you chose. That
 choice is what turns Remote Control on, for this board only. While nothing is connected, `x` on
 the first page turns it off again; after that, **Turn off Remote Control** is a row there.
 
-Signing in registers this Mac with the relay once; **Account & plan** asks for your display
+Signing in registers this computer with the relay once; **Account & plan** asks for your display
 name and the relay. The address is prefilled with the hosted relay,
 `relay.mesimon.dev:443`, which needs no pin; a self-hosted relay replaces it with its own
 address, a space and the pin that relay printed when it started. The hosted relay also asks for
@@ -17,10 +18,10 @@ a **license key** there; **Get a license key** under the field opens the page th
 one. A self-hosted relay signs in without one unless it says it wants one. A key lasts as long
 as the subscription behind it, and is used at most as many times as it was issued for. Once
 signed in, `a` opens the same page: **Enter a new license key** takes a later key, and **Sign
-out of this Mac** is there too. When a Mac's
+out of this Mac** is there too. When a computer's
 access runs out it keeps reading every board it belongs to, and a paired phone keeps its live
-view, but edits stay on the Mac (the sharing dialog reads `LAPSED`) and a ticket filed from a
-phone while the Mac is away is refused, until a new key is entered.
+view, but edits stay on the computer (the sharing dialog reads `LAPSED`) and a ticket filed from a
+phone while the computer is away is refused, until a new key is entered.
 
 **Set up your phone**, then **Show the QR code**: scan it with your phone’s camera, the page
 opens with the single-use code filled in, and **Connect** pairs. The page in your terminal
@@ -38,7 +39,7 @@ code, your terminal asks for the **three words** it shows in your own chat: type
 them, then Enter. The words show that the assistant which used your code is yours, so never type
 words that someone sent you. Five wrong tries end it, and the page gives a new code.
 
-An assistant already connected to another board on this Mac is offered first: **Turn on** needs
+An assistant already connected to another board on this computer is offered first: **Turn on** needs
 no code and no words. **Connect a different assistant** below it is the code.
 
 Each assistant has its own switches on each board. **Notes, descriptions and latest lines** starts
@@ -53,7 +54,7 @@ Enabling Remote Control does not share a board with teammates. The host must sta
 and its board daemon must be running. This preview does not yet provide editing a
 ticket's other details, stopping agents, interactive terminals, or starting stopped
 daemons.
-For a browser on this Mac, set the relay’s `WEB_ORIGIN=http://localhost:8444`
+For a browser on the same computer, set the relay’s `WEB_ORIGIN=http://localhost:8444`
 and publish port 8444 on loopback only. Run `mesimon mesophon setup` to check the
 connection and open the browser; there is no certificate or Keychain setup.
 `mesimon mesophon setup --check` checks without opening a browser. A phone or
@@ -77,10 +78,11 @@ While the relay answers, the page is always the relay’s current one.
 ## Finding your way
 
 **Now** puts what needs you first: a permission request or a single-choice
-question can be answered right on its card, and anything else opens the ticket.
+question can be answered right on its card, and anything else opens the ticket. A
+[helper](#helpers) that waits on you is answered the same way.
 A Codex agent's cards work the same way: its approval shows the command and the
 reason Codex gave, its question the options, and your tap is pressed into Codex's
-own dialog on your Mac, the card clearing once Codex takes it. A secret question,
+own dialog on your computer, the card clearing once Codex takes it. A secret question,
 a form and an answer typed in words stay the terminal's.
 Below it are the agents that are working, then the idle ones; an agent that has
 stopped stays on Now for an hour under "Recently idle", and older ones are on Board. A ticket is the same
@@ -197,13 +199,14 @@ message says so.
 **Park**, under it, parks the ticket's agent as **x** does at your
 terminal: its pane closes and its conversation is kept, and starting it again from the
 ticket's page wakes it. It is offered only while the agent is not working; a working agent
-finishes its turn first.
+finishes its turn first. It parks the ticket's own agent alone; [helpers](#helpers) keep
+running.
 
 **Archive**, under it, takes the ticket off the board as **a a** does at
 your terminal, and the page goes back to the list. The message that says so has a
 **Restore** button for a few seconds; after that, restore it from the archive at your
 terminal. A ticket whose agent is awake stays on the board until the agent sleeps, and the
-sheet says so.
+sheet says so. An awake helper holds it too: put it to sleep at your terminal.
 
 These edits follow your terminal's rules. A column that needs the work merged refuses an
 unmerged ticket, and the sheet says why. Only the board's own tags are offered: new tags are
@@ -246,7 +249,7 @@ and see the branch and its state.
 conversation was interrupted, compacted or cleared. Consecutive calls can fold
 into one line that names the tools. Press it to see each call. A permission,
 question or plan waiting on you is the last row. Scroll up to read earlier
-messages a page at a time. Your Mac reads the session's transcript, so you can
+messages a page at a time. Your computer reads the session's transcript, so you can
 read a sleeping agent's conversation too. After `/clear` or `/resume` the page
 follows the new conversation.
 
@@ -308,6 +311,39 @@ A prompt that takes the place of queued words says whose they were: "It replaced
 your queued words", "It replaced the words held for the agent's question", or "It
 replaced T-411's agent's queued words". The crowned agent reads that its words
 were dropped the next time it reads that ticket.
+
+## Helpers
+
+A [helper](USING.md#helpers) is one more agent on a ticket, started on a prompt you wrote.
+On a ticket that has one, a row under the tabs picks the agent you read and write to: the
+ticket's own agent first, then each helper with its name and tier, a crown on the ones the
+crown started. An ended helper is marked `x`. When a board is too large to carry every
+helper, the row counts the rest as `+2 on terminal`. A card names a helper that works,
+failed or waits for you.
+
+**Reading.** A helper has its own **Chat**. Its terminal screen and keys stay at your
+terminal.
+
+**Answering.** A helper's permission request, question or plan is answered on the phone as
+the ticket's own agent's is, and in its name. A dialog too large to show is answered at your
+terminal. On a helper the crown started, the buttons close once the crown begins to answer.
+
+**Writing.** The message box says who it writes to, as `To reviewer · Astra`, and each
+helper keeps its own draft, queued words and pictures. **Queue** and **Steer** work as above.
+A helper's queued words wait for every agent working in its folder, the ticket's own
+included. **Wake** brings a sleeping helper back, with words or without; it can wait behind
+another agent, and then reads **Waiting to wake**. A helper the crown started stays the
+crown's while a crown is worn. A helper that was never given its prompt gets it ahead of
+your words. Words for a helper that is gone or replaced stay under its name for you to copy,
+and are never sent to another agent.
+
+While your terminal is away, a message can be left for a helper that was awake when the
+terminal was last live, as for [the ticket's agent](#prompts-while-your-terminal-is-away).
+The offline copy lists helpers with their names and states, without their conversations.
+
+**At your terminal only:** starting a new helper, bringing back one that ended or crashed,
+changing its tier, parking or ending it, and its folder trust and sign-in. A computer running
+an older mesimon shows no helpers, or shows them and takes no words or answers for them.
 
 ## Permissions
 
@@ -435,9 +471,11 @@ fingerprints are in `remote-page/` of the `mesimon-releases` repository.
 
 ## Alerts
 
-Connected-browser alerts carry encrypted per-ticket phase changes. They never
-announce completion on prompt submission and are silenced while a paired browser
-is foregrounded on that ticket. Updates appear in the page with a ticket link.
+Connected-browser alerts carry encrypted phase changes for each ticket and helper.
+They never announce completion on prompt submission. A paired browser that is
+foregrounded on an agent silences that agent's alerts and the ticket's hands and
+reminders; the ticket's other agents still alert. Updates appear in the page with a
+link to the ticket, and to the helper when it is one.
 Enable optional system notifications through
 **Enable connected-browser alerts**. These alerts need an open connection.
 Older hosts remain usable through capability negotiation.
@@ -450,9 +488,10 @@ must be running and able to reach the relay. A page without this option can
 still use connected-browser alerts.
 
 By default, the phone gets requests for your attention. The board’s name, a ticket
-title and the reason for a raised hand can appear on your lock screen. Commands,
-tool inputs and conversation excerpts are excluded. **Hide details** uses a generic
-message without the board’s name.
+title, a helper’s name and the reason for a raised hand can appear on your lock screen.
+Commands, tool inputs and conversation excerpts are excluded. **Hide details** uses a
+generic message without the board’s name or any of these. Tapping a helper’s
+notification opens that helper.
 **Finished turns too** starts off. News for the crown stays with the crown.
 A permission prompt still belongs to you.
 
@@ -518,7 +557,8 @@ tool input or dialog content. The Sent list keeps every ticket still on its way 
 while it is only in this browser) and up to 50 settled ones: title, column, tags, key,
 status and when it was picked up, and the details only of a ticket that has not landed.
 The remembered board may come from your terminal's copy at the relay, with the same
-fields and nothing more.
+fields and nothing more. For each helper it shows, the remembered board holds its name, tier,
+provider, state, session id and whether the crown started it.
 The notes kept are those of the 40 tickets whose notes were read most recently: each note's
 name, author and time, and the bodies read; a note edit is kept, with its words, until the
 terminal answers it.

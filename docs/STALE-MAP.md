@@ -72774,3 +72774,14 @@ a deep link's pending session inside `select()`'s synchronous `sync()` or on a
 cached board that predates the linked ticket*: both retired the target before
 the live `Snapshot` arrived, leaving main or an older ticket selected instead
 of the linked ticket and helper.
+
+## Remote Control docs cover helpers (T-2112, T-2104 slice 8, 2026-12-27)
+
+`REMOTE-CONTROL.md` has a **Helpers** section, so the `help` tool answers for them, and
+`USING.md` no longer says the phone's chat is the ticket's own agent's or that Remote Control
+refuses words for a helper (T-2108 to T-2111). Park on the phone parks only the ticket's own
+agent, unlike the desk's `x`; the sentence that equated them says so now.
+
+`PROMISES.md` was audited and is unchanged: a phone's wake of a helper submits the helper's
+prompt and the person's words, as promise 3 says. The docs say "your computer" in prose; "Mac"
+stays where it quotes a label the terminal draws (`remote.rs`).

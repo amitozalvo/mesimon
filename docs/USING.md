@@ -691,9 +691,11 @@ checklist or a pull request in one does not count for the ticket. A helper edits
 notes. When it needs an answer it raises a hand under its name, and your answer wakes it if it
 sleeps.
 
-**From your phone**, a ticket's chat is with the ticket's own agent. A helper's hand is in the
-Inbox and is answered there. Words for a helper are sent from the board; Remote Control refuses
-them and names the helper.
+**From your phone**, a ticket's page picks between its agent and each helper. You can read a
+helper's chat, answer its permissions, questions, plans and hands, send it words and wake it
+while it sleeps, and its alerts name it. Starting a helper, parking it, changing its tier,
+bringing back an ended one and its terminal screen stay at your terminal. See
+[Remote Control](REMOTE-CONTROL.md#helpers).
 
 **The crown** can start a helper with words of its own after the prompt, ask it, sample it and put
 it to sleep, and can propose new ones ([Proposes setup](#the-crown-one-agent-runs-the-board)).
