@@ -901,7 +901,7 @@ pub(super) fn hand_lines(app: &App, width: usize) -> Vec<Line<'static>> {
     } else {
         (crate::glyphs::lowered_mark(theme.glyph_tier()), theme.attn_faded())
     };
-    // The oldest open hand, and ` +N` for the later ones (phase 1). ` ! `
+    // The newest open hand, and ` +N` for the earlier ones (T-2142). ` ! `
     // before the words, one cell of page padding after them; a reason too
     // long for the rows gives up the cells the count needs on the last.
     let more = ticket.hand_more_by(app.needs_here());

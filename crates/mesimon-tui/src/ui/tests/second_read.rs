@@ -48,7 +48,7 @@ fn selecting_the_ninth_hand_on_a_narrow_page_shows_its_words() {
 fn a_count_that_fits_on_a_second_cursor_line_keeps_the_full_first_line() {
     let mut b = board(3, false);
     let reason = "a".repeat(76);
-    b.ticket_mut(ulid_n(5)).unwrap().open_hands[0].reason = reason.clone();
+    b.ticket_mut(ulid_n(5)).unwrap().open_hands[2].reason = reason.clone();
     let mut app = app_graphite(b);
     app.cursor_col = 2;
     app.cursor_row = Some(0);
@@ -56,6 +56,28 @@ fn a_count_that_fits_on_a_second_cursor_line_keeps_the_full_first_line() {
     let row = lines.iter().position(|r| r.starts_with(" ! ")).unwrap();
     assert_eq!(lines[row].trim_end(), format!(" ! {reason}"));
     assert_eq!(lines[row + 1].trim(), "+2");
+}
+
+/// T-2142: the card and the cursor's hand row speak for the newest hand, and
+/// for the next newest once that one is down. ` +N` counts the rest.
+#[test]
+fn the_board_shows_the_newest_hand_and_falls_back_as_hands_come_down() {
+    let mut b = board(3, false);
+    for (shown, older) in [
+        ("Ship the change? +2", ["Which width?", "Keep the accent?"]),
+        ("Which width? +1", ["Ship the change?", "Keep the accent?"]),
+        ("Keep the accent?", ["Ship the change?", "Which width?"]),
+    ] {
+        let mut app = app_graphite(b.clone());
+        app.cursor_col = 2;
+        app.cursor_row = Some(0);
+        let frame = render(&app, 120, 30).join("\n");
+        assert!(frame.contains(&format!(" ! {shown}")), "{frame}");
+        for words in older {
+            assert!(!frame.contains(words), "{words}: {frame}");
+        }
+        b.ticket_mut(ulid_n(5)).unwrap().open_hands.pop();
+    }
 }
 
 const SECOND: u64 = 1730973600000;

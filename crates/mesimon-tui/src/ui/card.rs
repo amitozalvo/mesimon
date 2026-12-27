@@ -1512,7 +1512,7 @@ pub(super) fn render(
     // which say something else.
     let raised =
         ticket.hand_reason_by(|h| here(h, ctx.elsewhere)).filter(|_| !(trail || doomed || held));
-    // The oldest open hand stays in view (phase 1); ` +N` counts the later
+    // The newest open hand stays in view (T-2142); ` +N` counts the earlier
     // ones, and the words give up the cells it needs.
     let more = match ticket.hand_more_by(|h| here(h, ctx.elsewhere)) {
         0 => String::new(),

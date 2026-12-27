@@ -2545,8 +2545,8 @@ impl Daemon {
                     (None, _) => Ok(None),
                     (Some(tid), None) => Ok(Some(mesimon_core::notify::push::Visible::Ticket(tid))),
                     (Some(tid), Some(raw)) => {
-                        let sid =
-                            uuid::Uuid::parse_str(raw).map_err(|_| "session is no longer available")?;
+                        let sid = uuid::Uuid::parse_str(raw)
+                            .map_err(|_| "session is no longer available")?;
                         match self.board.session(sid) {
                             Some(rec) if rec.ticket != tid || !rec.kind.is_agent() => {
                                 Err("session is no longer available")
@@ -2566,8 +2566,7 @@ impl Daemon {
                     Ok(vis) => {
                         if let Some(p) = self.control.peers.get_mut(peer) {
                             p.push_visible = visible == Some(true);
-                            p.foreground_seen =
-                                Some(ticket.map(|t| (t, session)));
+                            p.foreground_seen = Some(ticket.map(|t| (t, session)));
                             p.foreground = vis.map(|v| (v, Instant::now()));
                         }
                         Reply::delivery("observed")
@@ -19491,6 +19490,59 @@ mod board_fit_tests {
         assert!(!hand.reason.contains('\u{202e}'), "{:?}", hand.reason);
         assert!(hand.reason.starts_with("pick a name"));
         assert_eq!(phone_hand(&t, &other), None, "another agent's hand");
+    }
+
+    /// T-2142: a phone's card speaks for the newest waiting hand, and where
+    /// an older page is told that one is marked, the notice takes its words.
+    #[test]
+    fn a_phone_card_shows_the_newest_hand() {
+        use mesimon_core::person_hand::{author, AskSpec, AskState, OpenHand};
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _rx) = crowded(dir.path(), 1);
+        let by = author(d.board.sessions[0].id);
+        let hand = |id: &str, at_ms, ask| OpenHand {
+            id: id.into(),
+            by: by.clone(),
+            at_ms,
+            reason: format!("ask {id}"),
+            details: AskState { ask, ..Default::default() },
+        };
+        let card = |d: &Daemon| {
+            let t = d.board.tickets[0].clone();
+            d.control_ticket_row(&t, &d.tier_book(), &[], false, false)
+        };
+        let words = |row: &api::Ticket| {
+            let hand = row.hand.as_ref().expect("a hand is up");
+            (hand.reason.clone(), hand.more)
+        };
+        d.board.tickets[0].open_hands = vec![hand("h1", 1, None), hand("h2", 2, None)];
+        assert_eq!(words(&card(&d)), ("ask h2".into(), 1));
+        d.board.tickets[0].open_hands.pop();
+        assert_eq!(words(&card(&d)), ("ask h1".into(), 0));
+
+        d.board.tickets[0].open_hands.push(hand(
+            "h2",
+            2,
+            Some(serde_json::from_str::<AskSpec>("{}").unwrap()),
+        ));
+        d.control.hand_boot_ms = 10;
+        let phone = mesimon_team::crypto::DeviceKeys::generate();
+        let grant = Grant {
+            push: Default::default(),
+            id: BoardId::random(),
+            device: phone.id(),
+            public: phone.public(),
+            name: "phone".into(),
+            paired_ms: 0,
+            revocation_gen: 0,
+            seen: Default::default(),
+        };
+        let t = d.board.tickets[0].clone();
+        let mut row = card(&d);
+        d.mark_legacy_hands(&grant, &t, &mut row);
+        let (reason, more) = words(&row);
+        assert!(reason.starts_with("h2 · ") && !reason.contains("ask h1"), "{reason}");
+        assert_eq!(more, 1);
     }
 
     pub(super) fn ticket(n: u128, column: &str) -> Ticket {

@@ -46,7 +46,7 @@ function visibleText(node) {
   return visibleText(node.props.children);
 }
 
-test("a phone ticket card shows the oldest reason and the additional count", gated, () => {
+test("a phone ticket card shows the host's reason and the additional count", gated, () => {
   const ticket = { id: "t", key: "T-1", column: "TODO", title: "Label sizes" };
   const board = { search: "", found: () => [ticket], stoppedNow: () => false };
   const store = { sentHere: () => new Set() };

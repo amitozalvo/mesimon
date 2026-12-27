@@ -85,8 +85,8 @@ impl Daemon {
     pub(super) fn mark_legacy_hands(&self, g: &Grant, t: &Ticket, row: &mut api::Ticket) {
         let mut reasons = Vec::new();
         let mut extra = 0;
-        let first_waiting = t.open_hands.iter().find(|h| h.needs_person());
-        let mut replaces_first = false;
+        let shown = t.open_hands.iter().rev().find(|h| h.needs_person());
+        let mut replaces_shown = false;
         row.person_hands.retain_mut(|summary| {
             if summary.row.closed_by.is_some() {
                 return false;
@@ -115,7 +115,7 @@ impl Daemon {
             };
             reasons.push(format!("{} · {}", scrub_text(&hand.id), summary.row.reason));
             extra += u32::from(!hand.needs_person());
-            replaces_first |= first_waiting.is_some_and(|first| first.id == hand.id);
+            replaces_shown |= shown.is_some_and(|shown| shown.id == hand.id);
             for agent in row.agent.iter_mut().chain(&mut row.stopped) {
                 if agent.session == summary.session {
                     agent.hands.push(summary.row.clone());
@@ -127,7 +127,7 @@ impl Daemon {
             return;
         }
         let count = row.hand.as_ref().map_or(0, |card| 1 + card.more).saturating_add(extra);
-        if let Some(card) = row.hand.take().filter(|_| !replaces_first) {
+        if let Some(card) = row.hand.take().filter(|_| !replaces_shown) {
             reasons.insert(0, card.reason);
         }
         row.hand =

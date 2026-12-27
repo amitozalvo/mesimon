@@ -72851,3 +72851,15 @@ button and `T-2118`'s one-row box were already live and are unchanged.
   not is each tier's description. **Wake agent** and **Start fresh** keep the sheet.
 - **Refuted:** replacing the composer's placeholder with "Start on the title"; the approved screen
   keeps "Start an agent with these words…".
+## T-2142 — a card speaks for the newest hand (2026-12-27)
+
+With several hands open for the person, the board card, the cursor card's hand row and the
+Remote Control card (`CardHand`) show the newest one that waits, ` +N` the rest. This replaces
+phase 1's "the oldest open hand stays in view" (Amit: *"show the latest raised hand instead of
+the oldest on the card"*). `Ticket::hand_shown_by` is the one pick, so get_ticket's
+`state.raised` and the helper put first on a card follow it. "Newest" is raise order: a reword
+in place does not move a hand.
+
+Unchanged: `open_hands` is stored oldest first (the nine-hand refusal still names the oldest),
+the ticket page's rail and walk, a phone conversation's single `agent.hand`, and the crown's
+worker marks, which show only with no person's hand.

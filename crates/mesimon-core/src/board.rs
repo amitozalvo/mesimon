@@ -3749,8 +3749,8 @@ impl Ticket {
         self.open_hands.iter().any(crate::person_hand::OpenHand::answer_pending)
     }
 
-    /// The words a card shows for the ticket's hands: the oldest open hand
-    /// for the person, else the crown's worker mark.
+    /// The words a card shows for the ticket's hands: the newest open hand
+    /// for the person (T-2142), else the crown's worker mark.
     pub fn hand_reason(&self) -> Option<&str> {
         self.hand_reason_by(crate::person_hand::OpenHand::needs_person)
     }
@@ -3769,7 +3769,8 @@ impl Ticket {
         &self,
         needs: impl Fn(&crate::person_hand::OpenHand) -> bool,
     ) -> Option<(&str, &str)> {
-        match self.open_hands.iter().find(|h| needs(h)) {
+        // Raise order: the last that waits is the newest.
+        match self.open_hands.iter().rev().find(|h| needs(h)) {
             Some(h) => Some((h.reason.as_str(), h.by.as_str())),
             None => self
                 .raised
@@ -3780,7 +3781,7 @@ impl Ticket {
         }
     }
 
-    /// How many open hands for the person follow the oldest.
+    /// How many open hands for the person stand behind the one shown.
     pub fn hand_more(&self) -> usize {
         self.hand_more_by(crate::person_hand::OpenHand::needs_person)
     }
@@ -8711,6 +8712,36 @@ mod helper_tests {
             serde_json::from_str(&serde_json::to_string(&b.sessions[1]).unwrap()).unwrap();
         assert_eq!(back.role.as_deref(), Some("Review"));
         assert_eq!(back.seat_key(), SeatKey::helper(t, id));
+    }
+
+    /// T-2142: a card speaks for the newest hand that waits on the person.
+    #[test]
+    fn a_card_shows_the_newest_waiting_hand() {
+        let (mut b, t) = board();
+        let ticket = b.ticket_mut(t).unwrap();
+        for (at_ms, id) in [(1, "h1"), (2, "h2"), (3, "h3")] {
+            ticket.open_hands.push(crate::person_hand::OpenHand {
+                id: id.into(),
+                by: format!("agent:{id}"),
+                at_ms,
+                reason: format!("ask {id}"),
+                ..Default::default()
+            });
+        }
+        let shown = |t: &Ticket| {
+            let by = t.hand_shown_by(|h| h.needs_person()).map(|(_, by)| by.to_string());
+            (t.hand_reason().map(str::to_string), by, t.hand_more())
+        };
+        let want = |id: &str, more| (Some(format!("ask {id}")), Some(format!("agent:{id}")), more);
+        assert_eq!(shown(ticket), want("h3", 2));
+        // One the person has answered is passed over.
+        let newest = |h: &crate::person_hand::OpenHand| h.id != "h3";
+        assert_eq!(ticket.hand_reason_by(newest), Some("ask h2"));
+        assert_eq!(ticket.hand_more_by(newest), 1);
+        ticket.open_hands.pop();
+        assert_eq!(shown(ticket), want("h2", 1));
+        ticket.open_hands.pop();
+        assert_eq!(shown(ticket), want("h1", 0));
     }
 
     #[test]

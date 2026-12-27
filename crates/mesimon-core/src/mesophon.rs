@@ -1143,7 +1143,7 @@ pub struct Ticket {
     /// Absent where none is open, and from an older host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shell: Option<Shell>,
-    /// The ticket's hands for the person on its card (phase 1): the oldest
+    /// The ticket's hands for the person on its card (phase 1): the newest
     /// open one's words and how many more are open. Absent with none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hand: Option<CardHand>,
@@ -1172,7 +1172,7 @@ pub struct Ticket {
     pub work_notice: Option<String>,
 }
 
-/// A card's hands (phase 1): the oldest open reason and the rest's count.
+/// A card's hands (phase 1): the newest open reason and the rest's count.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CardHand {
     pub reason: String,
