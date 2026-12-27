@@ -1601,11 +1601,10 @@ impl Machine {
             },
             // Tool completed = the user answered; the turn resumes.
             Signal::PostToolUse { .. } => t(S::Running),
-            // Generic tool completion clears ONLY a held permission dialog
+            // Of the dialogs, generic completion clears only permission
             // (the accept path — dogfood 2026-08-30: an accepted tool stayed
-            // needs-you until end of turn). From anywhere else it says
-            // nothing: a completion from a parallel sibling must not clear a
-            // Question/Plan, and mid-turn Running needs no re-assert. A
+            // needs-you until end of turn). A completion from a parallel
+            // sibling must not clear a Question/Plan. A
             // sibling completing while a DIFFERENT dialog is held can clear
             // early (no key to join on — PermissionRequest carries no
             // tool_use_id); the idle permission Notification re-asserts at
@@ -1635,7 +1634,10 @@ impl Machine {
                 // lead's — the lead may well still be parked, or done — and
                 // says nothing here. A straggler after a real end would cost
                 // a "working" the quiet probe re-demotes; none has been seen.
-                S::Idle { .. } if !nested => t(S::Running),
+                // A lead step also supersedes StopFailure (T-2135). Work
+                // can resume without a new prompt, including when Claude
+                // takes queued words at a tool step inside the same turn.
+                S::Idle { .. } | S::Failed { .. } if !nested => t(S::Running),
                 // Any completion, nested too, outranks an INFERRED resting
                 // state (quiet-probe Medium, tail-hint Low) and the
                 // post-restart Unknown — the recovery probe_activity's "next
@@ -1673,7 +1675,7 @@ impl Machine {
                 S::RequiresAction {
                     reason: Reason::Plan | Reason::Question | Reason::Permission,
                 } if !nested => t(S::Running),
-                S::Idle { .. } if !nested => t(S::Running),
+                S::Idle { .. } | S::Failed { .. } if !nested => t(S::Running),
                 S::Idle { .. } if self.confidence != Confidence::High => t(S::Running),
                 S::Unknown { .. } => t(S::Running),
                 S::Running if self.re_asserts(*nested) => t(S::Running),
@@ -2549,6 +2551,31 @@ mod tests {
         let c = m.apply(&Signal::ToolCompleted { nested: false }, 2000).expect("resumes");
         assert_eq!(c.to, SessionState::Running);
         assert_eq!(c.confidence, Confidence::High);
+    }
+
+    #[test]
+    fn a_failed_turn_resumes_on_its_first_lead_tool_without_a_prompt() {
+        // A brief DNS drop or a laptop waking up. The native road may
+        // still be waiting for the error's class when work resumes.
+        for (at, class, reason) in [
+            (1_000, StopFailureClass::ServerError, FailReason::Server),
+            (4_500_000, StopFailureClass::Unknown, FailReason::Unknown),
+        ] {
+            for step in
+                [Signal::ToolStarted { nested: false }, Signal::ToolCompleted { nested: false }]
+            {
+                let mut m = m(SessionState::Running);
+                m.apply(&Signal::StopFailure { class }, at).unwrap();
+                m.apply(&Signal::ToolStarted { nested: true }, at + 1);
+                m.apply(&Signal::ToolCompleted { nested: true }, at + 2);
+                assert_eq!(m.state(), &SessionState::Failed { reason });
+                let change = m.apply(&step, at + 100).expect("lead resumed without a prompt");
+                assert_eq!(
+                    (change.to, change.confidence),
+                    (SessionState::Running, Confidence::High)
+                );
+            }
+        }
     }
 
     /// A turn that starts with no prompt at all: a `!` bash command in Claude

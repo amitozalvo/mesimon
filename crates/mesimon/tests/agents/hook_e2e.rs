@@ -575,6 +575,36 @@ fn m2_attention_headless() {
     );
 }
 
+/// T-2135: work continues immediately after a DNS error, without a new
+/// prompt. Either ordinary tool frame may be the first the daemon hears.
+#[test]
+fn a_failed_turn_resumes_without_a_new_prompt() {
+    let Some(h) = Harness::boot("dns", None) else { return };
+    let mut c = h.client("dns");
+    let ticket = c.create_ticket("mesimon-probe-2135 transient DNS failure");
+    let sid = c.spawn_claude(ticket);
+    h.prompt_turn(&mut c, sid);
+    let sock = h.paths.hook_sock();
+    let session = sid.to_string();
+    // Hooks and classic mod report ordinary tools at completion. Native
+    // mod can also report the start, even before it knows the error class.
+    for (class, step) in [("server_error", "PostToolUse"), ("unknown", "PreToolUse")] {
+        let failure = serde_json::json!({
+            "error": class, "last_assistant_message": "API Error: ENOTFOUND"
+        });
+        hook_send_with(&sock, &session, "StopFailure", Some(class), &failure.to_string());
+        c.await_state(sid, "failed", |s| matches!(s, SessionState::Failed { .. }));
+        assert!(c.record(sid).detail.unwrap().contains("ENOTFOUND"));
+        let board = c.board();
+        assert_eq!(board.needs_you_count(), 0);
+        assert_eq!(board.ticket(ticket).unwrap().column, "IN PROGRESS");
+        hook_send(&sock, &session, step, r#"{"tool_name":"Bash","tool_input":{"command":"date"}}"#);
+        c.await_state(sid, "running after tool activity", |s| *s == SessionState::Running);
+        assert!(c.record(sid).detail.is_none());
+    }
+    h.end_turn(&mut c, sid);
+}
+
 /// T-1410: a page a Claude seat publishes, its own or a subagent's, is one
 /// note on its ticket that opens the page, through the real hook binary and
 /// socket (on the mod road's pass, through its bridge too). A republish

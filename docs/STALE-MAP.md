@@ -72707,3 +72707,32 @@ one screen. *Reading `submitted` as started for every start*: the main agent's s
 word, and one there stays `unknown`. *A cancelled wake is one without its words* (round 1): the
 bare resume left behind was requeued as the person's or launched. *`submitted` is the end of a
 wake*: the mod reports a drop after its take.
+
+## Claude resumes work after an API error without a new prompt (T-2135, 2026-12-27)
+
+On `60c566ab`, both the hook set and mod tests delivered a lead Bash `PostToolUse`
+immediately after `StopFailure` with `server_error` and ENOTFOUND. Both feeds recorded
+`ToolCompleted` with `no_transition_rule` at High `Failed{Server}`. The same gap existed for
+`ToolStarted`. Sleep is unnecessary. The error text and the pane's updater warning play
+no part in the decision. The preview can advance independently of the state machine.
+
+`UserPromptSubmit` already resumes work. It can precede the failure, and on the native mod
+road words read inside a running turn produce no new `turn.start` (T-2077). T-899 lets a
+failed seat take queued words. Delivery alone cannot prove Claude resumed. T-659 re-reads
+a native unknown failure for its class, including a possible limit, for up to a minute.
+Newer conversation rows stop that error lookup. Neither the lookup nor a live pane
+retracts the failure, which even survives a daemon restart with a live pane.
+
+`attention::Machine` now takes the lead's own first ordinary tool start or completion
+from `Failed` to `Running` at High, as it does from idle. Native mod reports both.
+The hook set and classic mod normally report ordinary tools at completion. Without a new
+prompt, the session can still show `Failed` until the first resumed command finishes.
+A child's work, elapsed time and spinner output cannot clear the failure. Auth, quota and
+throttling keep their own rules. Tests cover a brief drop, a 75-minute clock gap,
+both tool signals, child isolation and the session detail clearing on both transports.
+
+The original failure still ends the observed turn and can wake its crown once (T-936)
+or produce a Remote Control browser alert. A pending wake retains the original reason.
+The failure itself neither retries the prompt nor moves a column. Rank 9 is outside
+the header's attention count, Remote Control's needs-you list and phone push levels.
+A separate held crown wake notice can count. Resumed work follows the usual working rule.
