@@ -1,17 +1,17 @@
 ╭─ mesimon › home folder ──────────────────────────────────────────────────────────────────────────────────────────────╮
 │                                                                                                                      │
-│  This is your home folder                                                                                            │
+│  Are you sure you want to open mesimon here?                                                                         │
+│  This is your home folder, and agents would work in all of it.                                                       │
+│  To open a project instead, cd into it first.                                                                        │
 │                                                                                                                      │
-│  A board belongs to one project. Made here, it takes in your whole home                                              │
-│  folder, and an agent you start works in all of it.                                                                  │
+│  › No  quit, nothing is made                                                                                         │
+│    Yes  open a board on my whole home folder                                                                         │
 │                                                                                                                      │
-│  Nothing has been made yet. To open a project instead, quit and run:                                                 │
 │                                                                                                                      │
-│    cd your-project                                                                                                   │
-│    mesimon                                                                                                           │
 │                                                                                                                      │
-│  › Quit  make nothing here                                                                                           │
-│    Make a board of my home folder  agents work in all of it                                                          │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │

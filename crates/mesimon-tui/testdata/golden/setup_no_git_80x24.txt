@@ -3,7 +3,6 @@
 │   How you work   Ready                                                       │
 │                                                                              │
 │  How do you usually work?                                                    │
-│  no git here ∙ agents share this folder: no worktrees, diffs or merging      │
 │                                                                              │
 │  › On my own  agents work right in this folder                               │
 │    With pull requests  needs a git repository                                │
@@ -16,9 +15,10 @@
 │  │   TODO                     0 →    IN PROGRESS             1 →   0   0  │  │
 │  │                                                                        │  │
 │  │   o  new ticket                                                 R   D  │  │
-│  │                                   ↓ 1 below                     E   O  │  │
-│  │                                                                 V   N  │  │
+│  │                                                                 E   O  │  │
+│  │                                   ↓ 1 below                     V   N  │  │
 │  │                                                                 I   E  │  │
+│  │                                                                 E      │  │
 │  │                                                                        │  │
 │  ╰────────────────────────────────────────────────────────────────────────╯  │
 ╰───────────────────────────── jk choose ∙ enter next ∙ s skip ∙ q quit setup ─╯

@@ -5490,6 +5490,7 @@ impl Daemon {
             Command::SetCrownBudget { budget } => self.set_crown_budget(budget),
             Command::SetMergeInto { into } => self.set_merge_into(into),
             Command::SetBoardWorkspace { workspace } => self.set_board_workspace(workspace),
+            Command::AckSharedFolder => self.ack_shared_folder(),
             Command::ApplySetup { template, noun, merge_into, workspace, agent_tools } => {
                 self.apply_setup(template, &noun, merge_into, workspace, agent_tools, None)
             }
@@ -24897,6 +24898,19 @@ impl Daemon {
         let now = if shared { None } else { Some(workspace) };
         if self.board.workspace != now {
             self.board.workspace = now;
+            self.persist_and_notify();
+        }
+        Response::Ok
+    }
+
+    /// `Command::AckSharedFolder` (T-2134): the notice was read, so no later
+    /// ticket on this board shows it.
+    fn ack_shared_folder(&mut self) -> Response {
+        if self.columns_barred {
+            return Response::Err { message: self.barred_message("columns") };
+        }
+        if !self.board.shared_folder_seen {
+            self.board.shared_folder_seen = true;
             self.persist_and_notify();
         }
         Response::Ok

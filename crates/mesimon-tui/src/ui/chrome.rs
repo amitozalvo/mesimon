@@ -1078,6 +1078,7 @@ fn dialog_open(app: &App) -> bool {
                 | Mode::Archived { .. }
                 | Mode::External { .. }
                 | Mode::Brief { .. }
+                | Mode::SharedFolder { .. }
                 | Mode::CrownOffer { .. }
                 | Mode::CrownPlaybook { .. }
                 | Mode::ColumnSettings { .. }

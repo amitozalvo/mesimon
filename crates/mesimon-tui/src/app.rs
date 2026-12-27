@@ -39,6 +39,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
+
 use mesimon_core::board::{
     Board, Column, ColumnSettings, ColumnWidth, NoteMeta, SessionKind, SessionState, SortBy,
     TagRef, Ticket, WorkspaceStrategy,
@@ -52,6 +53,7 @@ use mesimon_core::keymap::{self, Ctx, HeaderChip, Key, Scope, Verb};
 use mesimon_core::prefs::PrefKey;
 use mesimon_core::seat::SeatKey;
 use mesimon_core::snooze::Preset;
+use mesimon_daemon::worktree::Folder;
 use ratatui::crossterm::event::{
     self, Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton,
     MouseEvent, MouseEventKind,
@@ -778,6 +780,11 @@ pub enum Mode {
     /// every answer returns to.
     Brief {
         from_settings: bool,
+    },
+    /// The notice before the first ticket in a folder no worktree can be cut
+    /// from (T-2134), once per board: `folder` says what is missing.
+    SharedFolder {
+        folder: Folder,
     },
     /// Step 1 of the starter `CROWN.md` offer (`♛ CROWN`, T-1554): four
     /// selectable choice rows over the newly crowned ticket.
@@ -2928,6 +2935,11 @@ pub struct App {
     pub(crate) boards_rx: Option<Receiver<Vec<crate::boards::OpenBoard>>>,
     /// The walk itself, set in `lib.rs::run`; a test app has none.
     pub(crate) board_scanner: Option<crate::boards::Scanner>,
+    /// What reads whether a worktree can be cut in `repo_root` (T-2134), set
+    /// in `lib.rs::run`; a test or practice app has none. And its last
+    /// answer.
+    pub(crate) folder_probe: Option<fn(&std::path::Path) -> Folder>,
+    pub(crate) folder: Option<Folder>,
     /// The boards an import may come from, with what each file holds
     /// (T-1532); `None` until the first look answers.
     pub(crate) import_sources: Option<Vec<crate::boards::Source>>,
@@ -4039,6 +4051,8 @@ impl App {
             open_boards: None,
             boards_rx: None,
             board_scanner: None,
+            folder_probe: None,
+            folder: None,
             import_sources: None,
             import_rx: None,
             import_scanned_at: None,
@@ -10201,6 +10215,70 @@ impl App {
         self.mode = Mode::Settings { idx: self.settings_row(verb) };
     }
 
+    /// What `repo_root` is, looked at again until worktrees can be cut from
+    /// it: a repository rarely stops being one, and a first commit is meant
+    /// to be noticed (T-2134).
+    pub(crate) fn look_at_folder(&mut self) {
+        if self.folder != Some(Folder::Worktrees) {
+            self.folder = self.folder_probe.map(|look| look(&self.repo_root));
+        }
+    }
+
+    /// The last look found no worktree can be cut here.
+    pub(crate) fn folder_shared(&self) -> bool {
+        matches!(self.folder, Some(Folder::NoRepo | Folder::NoCommits))
+    }
+
+    /// `o`: a new ticket's title field, in the cursor's column. A column a
+    /// ticket only reaches by moving (T-764) hands the new one to its
+    /// nearest open neighbour, left first: the cursor goes there and the
+    /// composer opens in it. `told` is the shared checkout notice just
+    /// confirmed; without it, a board that has never confirmed it is shown
+    /// it first, where the folder can cut no worktree (T-2134). A checkout
+    /// shared by choice is not: there the folder answers `Worktrees`.
+    fn open_ticket(&mut self, told: bool) {
+        let here = self.cursor_column().map(|c| c.name.clone());
+        let Some(open) = here.as_deref().and_then(|n| self.board.filing_column(n)) else {
+            self.refuse_flashing(if here.is_none() {
+                "no new ticket: the board has no columns".into()
+            } else {
+                "no new ticket: no column takes them (column settings → Filed here)".into()
+            });
+            return;
+        };
+        // A board joined from someone else is not this folder's.
+        let joined = self.team.board.as_ref().is_some_and(|b| b.role != "owner");
+        let shares = self.board.default_workspace_for(&open) != Some(WorkspaceStrategy::Worktree);
+        if !told && !joined && shares && !self.board.shared_folder_seen {
+            self.look_at_folder();
+            if let Some(folder) = self.folder.filter(|_| self.folder_shared()) {
+                self.mode = Mode::SharedFolder { folder };
+                return;
+            }
+        }
+        self.leave_pending_create();
+        if here.as_deref() != Some(open.as_str()) {
+            if let Some(ci) = self.columns().iter().position(|c| *c == open) {
+                self.cursor_col = ci;
+                self.cursor_row = self.cursor_row.map(|_| 0);
+                self.clamp_cursor();
+            }
+        }
+        // The composer starts at the column's own default (T-117);
+        // Shift+Tab still changes it.
+        self.mode = Mode::Input {
+            purpose: InputPurpose::Create {
+                workspace: None,
+                tags: Vec::new(),
+                description: None,
+                images: Vec::new(),
+                plan: false,
+                tier: None,
+            },
+            buffer: EditBuffer::new(mesimon_core::board::TITLE_MAX_BYTES),
+        };
+    }
+
     /// Close the brief dialog onto whatever opened it: the Settings list, on
     /// the row that did (which now reads the answer), or the board.
     fn leave_brief(&mut self) {
@@ -12839,6 +12917,7 @@ impl App {
             Mode::Boards { .. } => Scope::Boards,
             Mode::Import { .. } => Scope::Import,
             Mode::Brief { .. } => Scope::Brief,
+            Mode::SharedFolder { .. } => Scope::SharedFolder,
             Mode::CrownOffer { .. } => Scope::CrownOffer,
             Mode::CrownPlaybook { .. } => Scope::CrownPlaybook,
             Mode::Links { .. } => Scope::Links,
@@ -12923,6 +13002,7 @@ impl App {
                     | Scope::Boards
                     | Scope::Import
                     | Scope::Brief
+                    | Scope::SharedFolder
                     | Scope::CrownOffer
                     | Scope::CrownPlaybook
                     | Scope::Links
@@ -14263,42 +14343,7 @@ impl App {
                 }
             }
             // ---- tickets ---------------------------------------------------
-            Verb::OpenTicket => {
-                // A column a ticket only reaches by moving (T-764) hands the
-                // new one to its nearest open neighbour, left first: the
-                // cursor goes there and the composer opens in it.
-                let here = self.cursor_column().map(|c| c.name.clone());
-                let Some(open) = here.as_deref().and_then(|n| self.board.filing_column(n)) else {
-                    self.refuse_flashing(if here.is_none() {
-                        "no new ticket: the board has no columns".into()
-                    } else {
-                        "no new ticket: no column takes them (column settings → Filed here)"
-                            .into()
-                    });
-                    return Ok(());
-                };
-                self.leave_pending_create();
-                if here.as_deref() != Some(open.as_str()) {
-                    if let Some(ci) = self.columns().iter().position(|c| *c == open) {
-                        self.cursor_col = ci;
-                        self.cursor_row = self.cursor_row.map(|_| 0);
-                        self.clamp_cursor();
-                    }
-                }
-                // The composer starts at the column's own default (T-117);
-                // Shift+Tab still changes it.
-                self.mode = Mode::Input {
-                    purpose: InputPurpose::Create {
-                        workspace: None,
-                        tags: Vec::new(),
-                        description: None,
-                        images: Vec::new(),
-                        plan: false,
-                        tier: None,
-                    },
-                    buffer: EditBuffer::new(mesimon_core::board::TITLE_MAX_BYTES),
-                };
-            }
+            Verb::OpenTicket => self.open_ticket(false),
             Verb::TicketScreen => {
                 if let Some(t) = self.selected_ticket().map(|t| t.id) {
                     self.open_page(t);
@@ -16872,6 +16917,18 @@ impl App {
                 self.leave_brief();
                 self.set_system_prompt(true)
             }
+            // Read and confirmed (T-2134): said to the daemon, so it is not
+            // shown again, and on to the ticket. A board that cannot save it
+            // still gets its ticket, and is told why.
+            Scope::SharedFolder => {
+                self.mode = Mode::Normal;
+                match self.client.request(Command::AckSharedFolder)? {
+                    Response::Err { message } => self.status = message,
+                    _ => self.refresh()?,
+                }
+                self.open_ticket(true);
+                Ok(())
+            }
             Scope::CrownOffer => self.act_crown_offer(),
             Scope::CrownPlaybook => self.accept_crown_playbook(),
             Scope::Drawer => self.adopt_external(true),
@@ -17041,6 +17098,7 @@ impl App {
             // back onto the column, never into the board's menu.
             Scope::Header => self.header_focus = false,
             Scope::Brief => self.leave_brief(),
+            Scope::SharedFolder => self.mode = Mode::Normal,
             Scope::CrownOffer => self.skip_crown_offer(),
             Scope::CrownPlaybook => self.back_from_crown_playbook(),
             // Out of the tour, practice board and all.
@@ -25692,6 +25750,10 @@ pub(crate) mod test_support {
                     self.board.crown_budget = budget;
                     Ok(Response::Ok)
                 }
+                Command::AckSharedFolder => {
+                    self.board.shared_folder_seen = true;
+                    Ok(Response::Ok)
+                }
                 Command::SetMergeInto { into } => {
                     self.board.merge_into = into;
                     Ok(Response::Ok)
@@ -29118,6 +29180,74 @@ mod tests {
         press(&mut app, 'j');
         ctrl(&mut app, 'k');
         assert_eq!(links_of(&app), ["https://ci.test/9"]);
+    }
+
+    /// T-2134: the first `o` in a folder no worktree can be cut from shows
+    /// the notice in place of the composer. Esc and `q` leave no ticket and
+    /// nothing remembered, so it is shown again; Enter tells the daemon and
+    /// opens the composer, and no later `o` shows it.
+    #[test]
+    fn the_shared_checkout_notice_is_confirmed_once() {
+        for folder in [Folder::NoRepo, Folder::NoCommits] {
+            let (mut app, sent) = App::for_test_logged(board_three_columns(), theme(), false);
+            app.folder_probe = Some(match folder {
+                Folder::NoRepo => |_| Folder::NoRepo,
+                _ => |_| Folder::NoCommits,
+            });
+            for code in [KeyCode::Esc, KeyCode::Char('q')] {
+                press(&mut app, 'o');
+                assert_eq!(app.mode, Mode::SharedFolder { folder });
+                press(&mut app, 'x');
+                assert_eq!(app.mode, Mode::SharedFolder { folder }, "only its own keys answer");
+                app.handle_key(code, KeyModifiers::NONE).unwrap();
+                assert_eq!(app.mode, Mode::Normal);
+                assert!(!sent_contains(&sent, "AckSharedFolder"), "{:?}", sent.borrow());
+            }
+            press(&mut app, 'o');
+            app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+            let composing = |app: &App| {
+                matches!(app.mode, Mode::Input { purpose: InputPurpose::Create { .. }, .. })
+            };
+            assert!(composing(&app), "on to the ticket: {:?}", app.mode);
+            assert!(!sent_contains(&sent, "CreateTicket"), "nothing minted by the notice");
+            app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+            press(&mut app, 'o');
+            assert!(composing(&app), "confirmed once: {:?}", app.mode);
+            let acks = sent.borrow().iter().filter(|s| s.contains("AckSharedFolder")).count();
+            assert_eq!(acks, 1);
+        }
+    }
+
+    /// T-2134: a checkout shared by choice is never explained: not in a
+    /// repository with commits, not in a column that cuts worktrees, and
+    /// not once the folder has its first commit.
+    #[test]
+    fn a_checkout_shared_by_choice_shows_no_notice() {
+        let composes = |app: &mut App| {
+            press(app, 'o');
+            let yes = matches!(app.mode, Mode::Input { .. });
+            app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+            yes
+        };
+        let mut board = board_three_columns();
+        board.workspace = Some(WorkspaceStrategy::SharedCheckout);
+        let mut app = App::for_test(board.clone(), theme());
+        app.folder_probe = Some(|_| Folder::Worktrees);
+        assert!(composes(&mut app), "a repository with commits");
+        app.folder_probe = Some(|_| panic!("a repository is not read again"));
+        assert!(composes(&mut app));
+
+        board.column_mut("todo").unwrap().settings.workspace = Some(WorkspaceStrategy::Worktree);
+        let mut app = App::for_test(board.clone(), theme());
+        app.folder_probe = Some(|_| Folder::NoCommits);
+        assert!(composes(&mut app), "this column's tickets do not share the checkout");
+
+        board.column_mut("todo").unwrap().settings.workspace = None;
+        let mut app = App::for_test(board, theme());
+        app.folder_probe = Some(|_| Folder::NoCommits);
+        assert!(!composes(&mut app));
+        app.folder_probe = Some(|_| Folder::Worktrees);
+        assert!(composes(&mut app), "the first commit is noticed");
     }
 
     /// T-764: `o` on a column that takes no new tickets opens the composer

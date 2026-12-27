@@ -15,8 +15,11 @@ use crate::theme::Theme;
 
 use super::dialog;
 
+/// The question first, in the person's words (T-2134).
+const QUESTION: &str = "Are you sure you want to open mesimon here?";
+
 const ROWS: [(&str, &str); 2] =
-    [("Quit", "make nothing here"), ("Make a board of my home folder", "agents work in all of it")];
+    [("No", "quit, nothing is made"), ("Yes", "open a board on my whole home folder")];
 
 pub(crate) fn draw(f: &mut Frame, theme: &Theme, warning: &Warning) {
     let ink = &theme.rest;
@@ -40,15 +43,9 @@ pub(crate) fn draw(f: &mut Frame, theme: &Theme, warning: &Warning) {
     let say = |s: &str, style: Style| Line::from(Span::styled(truncate(s, w), style));
     let mut lines = vec![
         Line::default(),
-        say("This is your home folder", theme.base().add_modifier(Modifier::BOLD)),
-        Line::default(),
-        say("A board belongs to one project. Made here, it takes in your whole home", theme.dim1()),
-        say("folder, and an agent you start works in all of it.", theme.dim1()),
-        Line::default(),
-        say("Nothing has been made yet. To open a project instead, quit and run:", theme.dim1()),
-        Line::default(),
-        say("  cd your-project", theme.base()),
-        say("  mesimon", theme.base()),
+        say(QUESTION, theme.base().add_modifier(Modifier::BOLD)),
+        say("This is your home folder, and agents would work in all of it.", theme.dim1()),
+        say("To open a project instead, cd into it first.", theme.dim1()),
         Line::default(),
     ];
     for (i, (label, detail)) in ROWS.iter().enumerate() {

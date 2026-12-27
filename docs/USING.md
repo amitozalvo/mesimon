@@ -196,9 +196,10 @@ the key.
 ### A folder without git
 
 A worktree is cut from a commit. In a folder with no git repository, or in a repository with no
-commits yet, Setup says so and puts new tickets on the shared checkout: agents work right in the
-folder, side by side, with no worktrees, diffs or merging. mesimon never runs `git init` and
-never commits for you. *With pull requests* needs a repository. *Like another board* copies the
+commits yet, tickets run on the shared checkout: agents work right in the folder, side by side,
+with no worktrees, diffs or merging. mesimon says so once, before your first ticket: `enter` goes
+on to the ticket, `esc` makes none. It never runs `git init` and never commits for you. In Setup,
+*With pull requests* waits for a repository with a commit, and *Like another board* copies the
 other board's columns, tags and settings, but not its worktrees.
 
 Once the repository has its first commit, turn worktrees on in each column you file tickets

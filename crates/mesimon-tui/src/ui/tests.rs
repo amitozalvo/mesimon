@@ -16898,24 +16898,55 @@ fn setting_up_in(folder: mesimon_daemon::worktree::Folder, keys: &str) -> App {
     app
 }
 
-/// Where no worktree can be cut (T-2134), Setup says why and what is left
-/// out in whole rows, on both pages and both sizes, and its preview's card
-/// wears no branch.
+/// Where no worktree can be cut (T-2134), Setup is as short as anywhere:
+/// pull requests quiet, nothing said of the checkout, and no branch on its
+/// preview's card.
 #[test]
 fn golden_setup_where_agents_share_the_folder() {
     use mesimon_daemon::worktree::Folder;
     for (folder, name) in [(Folder::NoRepo, "no_git"), (Folder::NoCommits, "no_commits")] {
         for (w, h) in [(80, 24), (120, 30)] {
-            let app = setting_up_in(folder, "");
-            let lines = render(&app, w, h);
-            for row in app.setup.as_ref().expect("setup").notice() {
-                assert!(lines.iter().any(|l| l.contains(row)), "cut: {row}\n{lines:#?}");
-            }
-            assert!(!lines.iter().any(|l| l.contains('⎇')), "no branch: {lines:#?}");
+            let lines = render(&setting_up_in(folder, ""), w, h);
+            let said = lines.join("\n");
+            assert!(!said.contains('⎇'), "no branch: {said}");
+            assert!(!said.contains("worktree") && !said.contains("checkout"), "{said}");
             golden(&format!("setup_{name}_{w}x{h}"), &lines);
         }
-        let ready = render(&setting_up_in(folder, "\n"), 80, 24);
-        golden(&format!("setup_{name}_ready_80x24"), &ready);
+    }
+    golden("setup_no_git_ready_80x24", &render(&setting_up_in(Folder::NoRepo, "\n"), 80, 24));
+}
+
+/// A board in a folder that reads as `folder`, `o` just pressed on it.
+fn first_ticket_in(folder: mesimon_daemon::worktree::Folder) -> App {
+    use mesimon_daemon::worktree::Folder;
+    let mut board = fixture(false);
+    board.workspace = Some(mesimon_core::board::WorkspaceStrategy::SharedCheckout);
+    let mut app = app_graphite(board);
+    app.folder_probe = Some(match folder {
+        Folder::NoRepo => |_| Folder::NoRepo,
+        Folder::NoCommits => |_| Folder::NoCommits,
+        Folder::Worktrees => |_| Folder::Worktrees,
+    });
+    app.handle_key(KeyCode::Char('o'), KeyModifiers::NONE).expect("o");
+    app
+}
+
+/// The notice before the first ticket (T-2134): small, over the board, its
+/// two answers on its edge, whole at the narrowest board and with no
+/// needs-you colour of its own.
+#[test]
+fn golden_shared_checkout_notice() {
+    use mesimon_daemon::worktree::Folder;
+    for (folder, name) in [(Folder::NoRepo, "no_git"), (Folder::NoCommits, "no_commits")] {
+        for (w, h) in [(80, 24), (120, 30)] {
+            let app = first_ticket_in(folder);
+            assert_eq!(app.mode, Mode::SharedFolder { folder });
+            golden(&format!("shared_notice_{name}_{w}x{h}"), &render(&app, w, h));
+        }
+    }
+    let narrow = render(&first_ticket_in(Folder::NoRepo), 60, 20).join("\n");
+    for words in ["Workspace setting.", "enter create ticket", "esc cancel"] {
+        assert!(narrow.contains(words), "cut: {words}\n{narrow}");
     }
 }
 
@@ -16953,9 +16984,13 @@ fn setup_frames_export() {
             (Folder::NoRepo, "", "no-git"),
             (Folder::NoRepo, "\n", "no-git-ready"),
             (Folder::NoCommits, "", "no-commits"),
-            (Folder::NoCommits, "\n", "no-commits-ready"),
         ] {
             frames.push((name, cells(&setting_up_in(folder, keys), w, h)));
+        }
+        for (folder, name) in
+            [(Folder::NoRepo, "notice-no-git"), (Folder::NoCommits, "notice-no-commits")]
+        {
+            frames.push((name, cells(&first_ticket_in(folder), w, h)));
         }
         for (name, b) in frames {
             let rgb = |c: Color| match c {

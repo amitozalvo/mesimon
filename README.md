@@ -135,9 +135,10 @@ mesimon
 3. A card lights when its agent needs you. `enter` opens it.
 4. When the agent is done, its card moves to REVIEW. `m` twice merges its branch.
 
-Any folder works. In a git repository with at least one commit each ticket gets its own worktree
-and branch; without one, agents share the folder and there is nothing to merge. `?` lists every
-key, and `mesimon doctor` checks your setup and changes nothing.
+Any folder works. In a git repository with at least one commit, or a folder that holds several
+repositories, each ticket gets its own worktree and branch. Anywhere else agents share the folder
+and there is nothing to merge. `?` lists every key, and `mesimon doctor` checks your setup and
+changes nothing.
 [The first run, step by step](docs/USING.md#the-first-run-step-by-step) ·
 [Installing with Homebrew](docs/USING.md#installing)
 

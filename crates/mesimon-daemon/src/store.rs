@@ -296,6 +296,11 @@ struct ColumnsFile {
     /// before the field. No bump: a build that drops it opens no Setup.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     setup_pending: bool,
+    /// The notice before the first ticket in a folder no worktree can be
+    /// cut from was confirmed (`Board::shared_folder_seen`, T-2134). Absent
+    /// means not yet. No bump: a build that drops it asks once more.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    shared_folder_seen: bool,
     /// Where a ticket works when nothing else chose (`Board::workspace`,
     /// T-816). Absent means the shared checkout, every board before Setup.
     /// No bump: a build that drops it mints into the shared checkout, as
@@ -1168,6 +1173,7 @@ fn board_of(cf: ColumnsFile) -> Board {
         system_prompt: brief,
         default_column: cf.default_column,
         setup_pending: cf.setup_pending,
+        shared_folder_seen: cf.shared_folder_seen,
         workspace: cf.workspace,
         follow_up_mode: cf.follow_up_mode,
         prompts: PromptSet {
@@ -1439,6 +1445,7 @@ fn columns_text(board: &Board) -> Result<String> {
         system_prompt: board.system_prompt,
         default_column: board.default_column.clone(),
         setup_pending: board.setup_pending,
+        shared_folder_seen: board.shared_folder_seen,
         workspace: board.workspace,
         follow_up_mode: board.follow_up_mode,
         prompt_rebase: board.prompts.rebase.clone(),
@@ -4460,6 +4467,7 @@ order = "a0"
             system_prompt: true,
             default_column: Some("TODO".into()),
             setup_pending: true,
+            shared_folder_seen: true,
             workspace: Some(mesimon_core::board::WorkspaceStrategy::Worktree),
             follow_up_mode: mesimon_core::board::FollowUpMode::Queue,
             prompt_rebase: Some("catch {branch} up to {base}".into()),

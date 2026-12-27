@@ -3,7 +3,6 @@
 │   How you work ✓   Ready                                                     │
 │                                                                              │
 │  Your board is ready                                                         │
-│  no git here ∙ agents share this folder: no worktrees, diffs or merging      │
 │                                                                              │
 │  › Open the board                                                            │
 │    Take the guided tour first                                                │
@@ -19,6 +18,7 @@
 │  │                                                                 I   E  │  │
 │  │                                                                 E      │  │
 │  │                                                                 W      │  │
+│  │                                                                        │  │
 │  │ T-1 Fix the login redirect ∙ created just now                          │  │
 │  ╰────────────────────────────────────────────────────────────────────────╯  │
 ╰───────────────────────────── jk choose ∙ enter done ∙ h back ∙ q quit setup ─╯

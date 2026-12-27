@@ -75,6 +75,9 @@ fn the_live_preview_renders_and_enter_attaches_from_page_and_board() {
         }),
         Response::Ok
     ));
+    // The fixture is no repository, and the notice before a first ticket
+    // there (T-2134) is not what `o` is timed for.
+    assert!(matches!(c.request(Command::AckSharedFolder), Response::Ok));
     assert!(matches!(c.request(Command::GatePassed), Response::Ok));
     let cli = h.command(&[]);
     assert!(matches!(

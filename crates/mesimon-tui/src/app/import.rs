@@ -106,7 +106,7 @@ impl App {
             format!(
                 "{} Board settings  {}",
                 dot(p.settings),
-                crate::boards::settings_words(b, false)
+                crate::boards::settings_words(b, false, !self.folder_shared())
             ),
             String::new(),
             "Import".into(),
@@ -195,6 +195,7 @@ impl App {
     pub(super) fn open_import(&mut self) {
         self.mode = Mode::Import { idx: 0, from: None };
         self.import_parts = Parts::default();
+        self.look_at_folder();
         self.scan_import();
     }
 

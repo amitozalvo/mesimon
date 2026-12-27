@@ -49,6 +49,11 @@ impl Screen {
         wait_until_says(WAIT, &what, || self.text(), |text| text.contains(words));
     }
 
+    fn hides(&self, words: &str) {
+        let what = format!("the screen to drop {words:?}");
+        wait_until_says(WAIT, &what, || self.text(), |text| !text.contains(words));
+    }
+
     fn press(&self, key: &str) {
         let ok = tmux(&self.sock).args(["send-keys", "-t", "me", key]).status().unwrap();
         assert!(ok.success(), "send {key}");
@@ -71,6 +76,21 @@ fn listing(dir: &Path) -> Vec<String> {
     names
 }
 
+/// The titles of the tickets on `root`'s board, sorted.
+fn titles(root: &Path) -> Vec<String> {
+    let Ok(dir) = std::fs::read_dir(root.join(".mesimon/board/tickets")) else { return vec![] };
+    let mut out: Vec<String> = dir
+        .flatten()
+        .filter_map(|e| std::fs::read_to_string(e.path().join("ticket.toml")).ok())
+        .filter_map(|t| {
+            let line = t.lines().find_map(|l| l.strip_prefix("title = "))?;
+            Some(line.trim_matches('"').to_string())
+        })
+        .collect();
+    out.sort();
+    out
+}
+
 fn columns_file(root: &Path) -> String {
     std::fs::read_to_string(root.join(".mesimon/board/columns.toml")).unwrap_or_default()
 }
@@ -90,7 +110,7 @@ fn leaving_the_home_folder_question_makes_nothing() {
         [&["q"][..], &["Escape"], &["Enter", "Enter"], &["j", "C-c"]].iter().enumerate()
     {
         let screen = Screen::open(&fixture, &format!("s{i}"), &home);
-        screen.shows("This is your home folder");
+        screen.shows("Are you sure you want to open mesimon here?");
         assert_eq!(listing(&home), before, "asked before anything is made");
         for key in *keys {
             screen.press(key);
@@ -113,9 +133,9 @@ fn choosing_it_makes_the_home_folder_a_board() {
     let home = fixture.dir.join("home");
     let _paths = fixture.paths(&home);
     let screen = Screen::open(&fixture, "a", &home);
-    screen.shows("This is your home folder");
+    screen.shows("Are you sure you want to open mesimon here?");
     screen.press("j");
-    screen.shows("› Make a board of my home folder");
+    screen.shows("› Yes");
     screen.press("Enter");
     screen.shows("How do you usually work?");
     assert!(home.join(".mesimon/board").is_dir());
@@ -128,15 +148,17 @@ fn choosing_it_makes_the_home_folder_a_board() {
 }
 
 /// `mkdir demo && cd demo && mesimon`, and the same after `git init`: Setup
-/// says agents share the folder, Enter twice opens the board on the shared
-/// checkout, and the folder's git is as the person left it.
+/// offers no pull requests, Enter twice opens the board on the shared
+/// checkout, and the first ticket is said to run there: Esc makes none and
+/// remembers nothing, Enter goes on to its title, and the next ticket is
+/// not asked about. The folder's git is as the person left it.
 #[test]
 fn a_fresh_folder_opens_on_the_shared_checkout() {
     if !require_tmux() {
         return;
     }
     let fixture = TestFixture::new("first-run");
-    for (name, says) in [("demo", "no git here"), ("empty", "no commits yet")] {
+    for (name, says) in [("demo", "needs a git repository"), ("empty", "needs a first commit")] {
         let root = fixture.dir.join(name);
         std::fs::create_dir_all(&root).unwrap();
         if name == "empty" {
@@ -145,12 +167,33 @@ fn a_fresh_folder_opens_on_the_shared_checkout() {
         let _paths = fixture.paths(&root);
         let screen = Screen::open(&fixture, name, &root);
         screen.shows("How do you usually work?");
-        screen.shows(&format!("{says} ∙ agents share this folder: no worktrees, diffs or merging"));
+        screen.shows(says);
         screen.press("Enter");
         screen.shows("Your board is ready");
         screen.press("Enter");
         let answered = |t: &String| !t.contains("setup_pending") && t.contains("shared_checkout");
         wait_until_says(WAIT, "Setup's answers on disk", || columns_file(&root), answered);
+        let notice = "Tickets here run on the shared checkout.";
+        screen.press("o");
+        screen.shows(notice);
+        screen.press("Escape");
+        screen.hides(notice);
+        assert!(!columns_file(&root).contains("shared_folder_seen"), "Esc remembers nothing");
+        assert_eq!(titles(&root), Vec::<String>::new(), "and makes nothing");
+        screen.press("o");
+        screen.shows(notice);
+        screen.press("Enter");
+        screen.hides(notice);
+        for (n, title) in ["first", "second"].iter().enumerate() {
+            if n > 0 {
+                screen.press("o");
+            }
+            screen.press(title);
+            screen.press("Enter");
+            wait_until_says(WAIT, title, || titles(&root), |t| t.len() == n + 1);
+        }
+        assert_eq!(titles(&root), ["first", "second"], "every letter typed is in the title");
+        assert!(columns_file(&root).contains("shared_folder_seen = true"));
         assert_untouched(&root, name == "empty");
         screen.press("C-c");
         screen.shows("left 0");

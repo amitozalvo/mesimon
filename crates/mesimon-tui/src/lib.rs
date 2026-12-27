@@ -794,11 +794,13 @@ fn blank_primary_screen() -> Result<()> {
 
 /// The first run's Setup (T-816) armed and opened, with the walk of the
 /// boards open on this machine (T-733) it lists for "Like another board"
-/// (T-1532). `probes` lets it ask git and the forge's CLI.
+/// (T-1532). `probes` lets it, and the notice before the first ticket
+/// (T-2134), ask git, and Setup the forge's CLI.
 pub(crate) fn arm_first_run(app: &mut App, walk: crate::boards::Scanner, probes: bool) {
     // The walk first: Setup takes it when it opens, and one opened
     // without it lists no board (round 1, B1).
     app.board_scanner = Some(walk);
+    app.folder_probe = probes.then_some(mesimon_daemon::worktree::folder);
     app.setup_armed = true;
     app.setup_probes = probes;
     app.open_setup();

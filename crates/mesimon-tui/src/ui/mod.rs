@@ -25,6 +25,7 @@ mod remote;
 mod search;
 mod settings;
 mod setup;
+mod shared_folder;
 mod tagpicker;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -478,6 +479,9 @@ fn draw_app_dialogs(f: &mut Frame, app: &App) {
     }
     if matches!(app.mode, Mode::Brief { .. }) {
         brief::draw(f, app);
+    }
+    if let Mode::SharedFolder { folder } = app.mode {
+        shared_folder::draw(f, app, folder);
     }
     if matches!(app.mode, Mode::CrownOffer { .. } | Mode::CrownPlaybook { .. }) {
         crown_offer::draw(f, app);

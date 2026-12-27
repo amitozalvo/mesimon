@@ -73058,18 +73058,29 @@ read it again on the daemon, so a Setup finished before the probe answered lands
 A root that is no repository but holds some is `Worktrees`, as since T-368, one with an unborn
 child included. An orphan branch beside a default branch that has commits is `Worktrees` too.
 
-**Setup** (`Setup::notice`) says it on every page, in rows that fit 80 columns, and sends the shared
-checkout. With no repository, *With pull requests* is quiet and nothing merges through pull
-requests; with no commits it stays, since the forge may already be there. *Like another board*
-takes columns, tags and settings; its board workspace becomes the shared checkout and a copied
-column that asks for a worktree follows the board (`share_columns`).
+**Setup** sends the shared checkout and says nothing about it. *With pull requests* is quiet in both
+folders: there is no branch to send. *Like another board* takes columns, tags and settings; its
+board workspace becomes the shared checkout, a copied column that asks for a worktree follows the
+board (`share_columns`), and its row no longer names "worktree per ticket" there, nor does Import's.
+
+**The notice** (`Mode::SharedFolder`, `App::open_ticket`) is the first `o` on such a board. It comes
+before the title field, so no typed word can be lost. Enter sends `AckSharedFolder`, which sets
+`Board::shared_folder_seen` in `columns.toml`, and opens the field; Esc sends nothing. The folder is
+read again on each `o` until it answers `Worktrees`, so a first commit ends the notice too, and a
+checkout shared by choice in a repository never shows it. A board from before this, in such a
+folder, shows it once. A ticket filed by an agent, by the phone or with `y` (duplicate) does not ask.
 
 **The home folder** (`crate::home`) is asked about before `Client::connect`, because the daemon's
-start is what makes `.mesimon/`. *Quit* is under the cursor. It is asked until a board is there.
+start is what makes `.mesimon/`. *No* is under the cursor. It is asked until a board is there.
 
 **Refuted.**
-- *"Worktrees become available in Settings."* There is no such Settings row since T-1053: the row
-  is each column's *New tickets › Workspace*, so that is what the line names.
+- *Explain the shared checkout in Setup.* The first build put one or two lines under every page's
+  question, and the home folder's screen opened with a paragraph. The person, on the pictures: "too
+  verbose right now". Setup went quiet, the notice took the explanation to the moment it matters,
+  and the home folder's screen starts with its question.
+- *"Worktrees become available in Settings", or by themselves.* The board keeps the shared checkout
+  after a first commit, and there is no such Settings row since T-1053: it is each column's *New
+  tickets › Workspace*, so the notice names that.
 - *Fix it in Setup alone.* Setup asks for a worktree until its probe answers, and the first Enter
   can beat it. The daemon already corrected a folder with no repository; it now corrects one with
   no commits.

@@ -21,9 +21,10 @@
 //! columns and tags; the daemon reads the file again when it applies.
 //!
 //! A folder with no git repository, or one with no commit yet, can cut no
-//! worktree (T-2134): there Setup answers the shared checkout, says so in
-//! one line on every page (`Setup::notice`), and offers no pull requests
-//! where there is no repository. It never runs `git init` and never commits.
+//! worktree (T-2134): there Setup answers the shared checkout and offers no
+//! pull requests, without a word on why; the board says it once, before the
+//! first ticket (`App::open_ticket`). It never runs `git init` and never
+//! commits.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -362,8 +363,6 @@ impl Setup {
         if self.blocked() {
             return Some("the board chosen is no longer open ∙ h goes back to choose again".into());
         }
-        // A worktree needs a commit to cut it from (round 2 polish, T-2134).
-        let copies = !self.facts.shared();
         if let Some(src) = self.like().then(|| self.source()).flatten() {
             let p = self.parts;
             let name = mesimon_core::text::scrub_cells(&src.name, false);
@@ -373,20 +372,21 @@ impl Setup {
                 [a, b] => format!("{a} and {b}"),
                 [a, b, c, ..] => format!("{a}, {b} and {c}"),
             };
+            // Where no worktree can be cut, the board says so before the
+            // first ticket (T-2134).
+            if self.facts.shared() {
+                return Some(format!("{what} from {name}"));
+            }
             // Its settings say where a ticket works: a board that shares its
             // checkout gives no ticket a copy of its own (round 1).
-            let own =
-                copies && (!p.settings || src.board.workspace == Some(WorkspaceStrategy::Worktree));
+            let own = !p.settings || src.board.workspace == Some(WorkspaceStrategy::Worktree);
             let works =
                 if own { "each ticket in its own copy" } else { "tickets share the checkout" };
             return Some(format!("{what} from {name} ∙ {works}"));
         }
-        if !copies {
-            // No branch of its own to merge or bring up to date: `notice`
-            // says where the work happens.
-            return self
-                .team()
-                .then(|| format!("work goes to {} for review first", self.words().2));
+        if self.facts.shared() {
+            // No branch of its own to merge or bring up to date.
+            return None;
         }
         let fix = if self.team() {
             format!("agents keep their {}s up to date", self.words().1)
@@ -394,22 +394,6 @@ impl Setup {
             "you merge finished work into main with m".to_string()
         };
         Some(format!("{fix} ∙ each ticket in its own copy"))
-    }
-
-    /// Why agents share this folder and what that leaves out (T-2134), on
-    /// every page; nothing where a ticket gets a worktree of its own. Each
-    /// row fits the narrowest page drawn at 80 columns.
-    pub fn notice(&self) -> &'static [&'static str] {
-        match self.facts.folder {
-            Some(Folder::NoRepo) => {
-                &["no git here ∙ agents share this folder: no worktrees, diffs or merging"]
-            }
-            Some(Folder::NoCommits) => &[
-                "no commits yet ∙ agents share this folder: no worktrees, diffs or merging",
-                "after a first commit, each column's Workspace setting turns worktrees on",
-            ],
-            Some(Folder::Worktrees) | None => &[],
-        }
     }
 
     pub fn options(&self) -> Vec<Opt> {
@@ -429,13 +413,17 @@ impl Setup {
                     true => o("alone", "On my own", "agents work right in this folder"),
                     false => o("alone", "On my own", "you merge finished work into main with m"),
                 },
-                match self.facts.no_repo() {
+                match self.facts.folder {
                     // Nothing here to push for review (T-2134).
-                    true => Opt {
+                    Some(Folder::NoRepo) => Opt {
                         off: true,
                         ..o("team", &format!("With {noun}s"), "needs a git repository")
                     },
-                    false => o(
+                    Some(Folder::NoCommits) => Opt {
+                        off: true,
+                        ..o("team", &format!("With {noun}s"), "needs a first commit")
+                    },
+                    Some(Folder::Worktrees) | None => o(
                         "team",
                         &format!("With {noun}s"),
                         &format!("work goes to {site} for review first"),
@@ -501,7 +489,7 @@ impl Setup {
                     o(
                         "settings",
                         &format!("{} Board settings", dot(self.parts.settings)),
-                        &crate::boards::settings_words(b, true),
+                        &crate::boards::settings_words(b, true, !self.facts.shared()),
                     ),
                 ]
             }
@@ -576,10 +564,10 @@ impl Setup {
 
     /// The answer to the first page is pull requests: under the cursor
     /// while it is on screen, the one given after. Not sure is on your own,
-    /// and so is any answer where there is no repository, one given before
+    /// and so is any answer where no worktree can be cut, one given before
     /// the probe answered included.
     fn team(&self) -> bool {
-        self.pick(Ask::Work) == "team" && !self.facts.no_repo()
+        self.pick(Ask::Work) == "team" && !self.facts.shared()
     }
 
     /// The board's columns: a plain board on your own, the pull request
@@ -1040,71 +1028,65 @@ mod tests {
         );
     }
 
-    /// Where no worktree can be cut (round 2 polish, T-2134) Setup answers
-    /// the shared checkout on either road, says why on every page in rows
-    /// that fit 80 columns, and never says a branch is merged.
+    /// Where no worktree can be cut (T-2134) Setup answers the shared
+    /// checkout and stays as short as anywhere: no line under the question,
+    /// and no worktree promised by a copied board's settings either.
     #[test]
-    fn a_folder_without_worktrees_shares_the_checkout_and_says_why() {
-        for (folder, why) in
-            [(Folder::NoRepo, "no git here"), (Folder::NoCommits, "no commits yet")]
-        {
+    fn a_folder_without_worktrees_shares_the_checkout_quietly() {
+        for folder in [Folder::NoRepo, Folder::NoCommits] {
             let mut s = setup();
             s.facts.folder = Some(folder);
             for page in 0..2 {
-                assert!(s.notice()[0].starts_with(why), "page {page}: {:?}", s.notice());
-                assert!(s.notice().iter().all(|l| l.width() <= 74), "{:?}", s.notice());
                 let said = s.options().iter().map(|o| o.detail.clone()).collect::<String>();
                 assert!(!said.contains("into main"), "page {page}: {said}");
-                assert_eq!(s.status(), None, "page {page}: the notice says it");
+                assert_eq!(s.status(), None, "page {page}");
                 assert_eq!(s.outcome().workspace, WorkspaceStrategy::SharedCheckout);
                 s.next().expect("on my own");
             }
             let mut s = setup_with_boards();
-            s.facts.folder = Some(folder);
             s.cursor = LIKE;
             s.next().expect("like");
-            s.next().expect("billing");
+            s.cursor_step(true).expect("mesimon");
+            s.next().expect("mesimon, a worktree board");
+            assert!(s.options()[2].detail.contains("worktree per ticket"), "where it is true");
+            s.facts.folder = Some(folder);
+            assert!(!s.options()[2].detail.contains("worktree"), "{}", s.options()[2].detail);
             s.next().expect("parts");
-            assert!(
-                s.status().is_some_and(|l| l.ends_with("tickets share the checkout")),
-                "{:?}",
-                s.status()
-            );
-            assert!(s.notice()[0].starts_with(why), "and why, though billing has worktrees");
+            assert_eq!(s.status().as_deref(), Some("columns, tags and settings from mesimon"));
             assert_eq!(s.outcome().workspace, WorkspaceStrategy::SharedCheckout);
         }
         // A folder that holds repositories, or a repository with commits.
         let mut s = setup();
         s.facts.folder = Some(Folder::Worktrees);
-        assert!(s.notice().is_empty());
         assert_eq!(s.outcome().workspace, WorkspaceStrategy::Worktree);
     }
 
-    /// No repository, no pull requests (T-2134): the answer is quiet, one
-    /// given before the probe answered counts as on your own, and a copied
-    /// pull request board merges nowhere either. A repository with no
-    /// commits keeps the answer: its forge may already be there.
+    /// No branch, no pull requests (T-2134): the answer is quiet, and one
+    /// given before the probe answered counts as on your own. With no
+    /// repository a copied pull request board merges nowhere either.
     #[test]
-    fn a_folder_with_no_repository_offers_no_pull_requests() {
-        let mut s = setup();
-        s.cursor = 1;
-        s.next().expect("with pull requests, before the probe");
-        assert_eq!(s.outcome().merge_into, MergeInto::PullRequests);
-        let (tx, rx) = mpsc::channel();
-        s.probe = Some(rx);
-        tx.send(Learned::Folder(Folder::NoRepo)).unwrap();
-        assert!(s.tick().expect("tick"), "the folder is told before the forge answers");
-        let o = s.outcome();
-        assert_eq!((o.template, o.merge_into), (Template::Kanban, MergeInto::Main));
-        s.go(0).expect("back");
-        s.cursor = 1;
-        assert!(s.options()[1].off, "nothing to push for review");
-        s.next().expect("enter");
-        assert_eq!(s.at, 0, "Enter on a quiet answer stays");
-        s.facts.folder = Some(Folder::NoCommits);
-        assert!(!s.options()[1].off);
-        assert_eq!(s.outcome().merge_into, MergeInto::PullRequests);
-
+    fn a_folder_without_worktrees_offers_no_pull_requests() {
+        for (folder, needs) in [
+            (Folder::NoRepo, "needs a git repository"),
+            (Folder::NoCommits, "needs a first commit"),
+        ] {
+            let mut s = setup();
+            s.cursor = 1;
+            s.next().expect("with pull requests, before the probe");
+            assert_eq!(s.outcome().merge_into, MergeInto::PullRequests);
+            let (tx, rx) = mpsc::channel();
+            s.probe = Some(rx);
+            tx.send(Learned::Folder(folder)).unwrap();
+            assert!(s.tick().expect("tick"), "the folder is told before the forge answers");
+            let o = s.outcome();
+            assert_eq!((o.template, o.merge_into), (Template::Kanban, MergeInto::Main));
+            s.go(0).expect("back");
+            s.cursor = 1;
+            assert!(s.options()[1].off, "nothing to push for review");
+            assert_eq!(s.options()[1].detail, needs);
+            s.next().expect("enter");
+            assert_eq!(s.at, 0, "Enter on a quiet answer stays");
+        }
         let mut s = setup_with_boards();
         s.facts.folder = Some(Folder::NoRepo);
         s.cursor = LIKE;

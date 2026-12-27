@@ -321,6 +321,9 @@ pub enum Scope {
     /// pick is live; a key it does not bind is the surface's, so nothing
     /// else stops working.
     Link,
+    /// The notice before the first ticket in a folder no worktree can be cut
+    /// from (T-2134): Enter goes on to the ticket, Esc makes none.
+    SharedFolder,
     /// Step 1 of the starter `CROWN.md` offer (`♛ CROWN`, T-1554): reached on
     /// `^o` when neither `CROWN.md` exists yet (while `crown_offer` is on).
     CrownOffer,
@@ -347,7 +350,7 @@ impl Scope {
     /// Every scope, for the validators. Beside the enum so a new variant is
     /// added here in the same edit; `scope_list_is_complete` catches the one
     /// that is not.
-    pub const ALL: [Scope; 52] = [
+    pub const ALL: [Scope; 53] = [
         Scope::Global,
         Scope::Board,
         Scope::Ticket,
@@ -400,6 +403,7 @@ impl Scope {
         Scope::AsideChord,
         Scope::Remote,
         Scope::RemoteField,
+        Scope::SharedFolder,
     ];
 
     /// The scope a key falls through to when this one does not bind it.
@@ -416,6 +420,7 @@ impl Scope {
             | Scope::Sections
             | Scope::Prompts
             | Scope::Brief
+            | Scope::SharedFolder
             | Scope::CrownOffer
             | Scope::CrownPlaybook
             | Scope::Releases
@@ -497,6 +502,7 @@ impl Scope {
             Scope::Cost => "COST",
             Scope::Usage => "USAGE",
             Scope::Brief => "AGENT BRIEF",
+            Scope::SharedFolder => "SHARED CHECKOUT",
             Scope::CrownOffer => "CROWN",
             Scope::CrownPlaybook => "CROWN PLAYBOOK",
             Scope::Releases => "RELEASES",
@@ -5539,6 +5545,32 @@ static BRIEF: &[Binding] = &[
         // Not "back": this dialog is a question, and Esc's answer is "not
         // now" — different from `i`'s "not ever", and it has to read so.
         hint: |_| "not now",
+        avail: always,
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: false,
+        prio: 250,
+    },
+];
+
+/// The shared checkout notice's two answers (T-2134).
+static SHARED_FOLDER: &[Binding] = &[
+    Binding {
+        keys: &[Key::Enter],
+        verb: Verb::Act,
+        show: "enter",
+        hint: |_| "create ticket",
+        avail: always,
+        class: Class::Plain,
+        group: Group::Sessions,
+        mutates: true,
+        prio: 10,
+    },
+    Binding {
+        keys: &[Key::Char('q'), Key::Esc],
+        verb: Verb::Back,
+        show: "esc",
+        hint: |_| "cancel",
         avail: always,
         class: Class::Plain,
         group: Group::Navigate,
@@ -10859,6 +10891,7 @@ pub fn bindings(scope: Scope) -> &'static [Binding] {
         Scope::Cost => COST,
         Scope::Usage => USAGE,
         Scope::Brief => BRIEF,
+        Scope::SharedFolder => SHARED_FOLDER,
         Scope::CrownOffer => CROWN_OFFER,
         Scope::CrownPlaybook => CROWN_PLAYBOOK,
         Scope::Releases => RELEASES,
@@ -11442,6 +11475,7 @@ mod tests {
                 Scope::AsideChord => 49,
                 Scope::Remote => 50,
                 Scope::RemoteField => 51,
+                Scope::SharedFolder => 52,
             }
         }
         for (i, s) in Scope::ALL.iter().enumerate() {

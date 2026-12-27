@@ -54,10 +54,6 @@ pub(super) fn draw(f: &mut Frame, app: &App) {
     if let Some(words) = setup.status() {
         lines.push(Line::from(Span::styled(truncate(&words, w), theme.dim2())));
     }
-    // Why agents share this folder, where they must (T-2134).
-    for words in setup.notice() {
-        lines.push(Line::from(Span::styled(truncate(words, w), theme.dim1())));
-    }
     if setup.ask().is_none() {
         if let Some(agents) = app.shell_env.installed_agents.as_deref() {
             let tier = app.new_ticket_tier();

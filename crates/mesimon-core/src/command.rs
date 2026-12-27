@@ -1086,6 +1086,10 @@ pub enum Command {
     SetBoardWorkspace {
         workspace: crate::board::WorkspaceStrategy,
     },
+    /// The person confirmed the notice before their first ticket in a folder
+    /// no worktree can be cut from (`Board::shared_folder_seen`, T-2134).
+    /// Local only: it is what the person has read.
+    AckSharedFolder,
     /// Setup's answers, all at once (T-816): the template's columns (kept
     /// as they are on a board that already has a ticket), where branches
     /// land, where a ticket works, what an agent may do on its card, and the
@@ -2390,6 +2394,7 @@ impl Command {
             | PromoteMain
             | ApplySetup { .. }
             | SetBoardWorkspace { .. }
+            | AckSharedFolder
             | SetCrownArchives { .. }
             | SetCrownWatches { .. }
             | SetCrownContext { .. }

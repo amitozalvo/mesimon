@@ -4266,6 +4266,12 @@ pub struct Board {
     /// `Command::ApplySetup`, the skip included.
     #[serde(default, skip_serializing_if = "is_false")]
     pub setup_pending: bool,
+    /// The person read, and confirmed, that tickets here run on the shared
+    /// checkout because no worktree can be cut from this folder (T-2134):
+    /// the TUI asks before the first ticket until this is set. Set only by
+    /// `Command::AckSharedFolder`, never copied from another board.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub shared_folder_seen: bool,
     /// Where a ticket works when neither its composer nor its column chose
     /// (T-816): stamped onto the ticket at mint, like a column's. `None` is
     /// the shared checkout, every board before Setup; Setup writes a
@@ -4395,6 +4401,7 @@ impl Default for Board {
             default_tier: None,
             helpers: Vec::new(),
             setup_pending: false,
+            shared_folder_seen: false,
             workspace: None,
         }
     }
@@ -5911,6 +5918,7 @@ impl Board {
             default_tier: self.default_tier.clone(),
             helpers: self.helpers.clone(),
             setup_pending: self.setup_pending,
+            shared_folder_seen: self.shared_folder_seen,
             workspace: self.workspace,
         };
         (board, archived.len(), generation)

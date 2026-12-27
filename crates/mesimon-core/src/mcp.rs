@@ -2825,6 +2825,8 @@ pub fn agent_allows(cmd: &Command) -> bool {
         | Command::ApplySetupLike { .. }
         | Command::ImportBoard { .. }
         | Command::SetBoardWorkspace { .. }
+        // T-2134: what the person has read is theirs to say.
+        | Command::AckSharedFolder
         // T-590: the crown taking a card off the board is the person's
         // gesture handed over. Only the person may hand it over.
         | Command::SetCrownArchives { .. }
@@ -5847,6 +5849,7 @@ mod tests {
             Command::SetMergeInto { into: crate::board::MergeInto::PullRequests },
             Command::PromoteMain,
             Command::SetBoardWorkspace { workspace: crate::board::WorkspaceStrategy::Worktree },
+            Command::AckSharedFolder,
             Command::ApplySetup {
                 template: crate::board::Template::PullRequests,
                 noun: "PR".into(),
