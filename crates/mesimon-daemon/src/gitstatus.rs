@@ -181,9 +181,11 @@ fn commits(repo: &Path, range: &str, count: u32) -> Option<Vec<GitCommit>> {
 /// empty because the root has no HEAD to name.
 pub fn sample(root: &Path) -> RepoGit {
     let mut g = sample_one(root);
-    // Asked of a folder that may cut none, so a repository with commits
-    // costs nothing more (T-2134).
-    if !g.sampled || g.no_worktree {
+    // Whether a worktree can be cut is `worktree::folder`'s to say, by the
+    // root's own `.git` and the repositories in it (T-2134): the status above
+    // also answers for a plain folder somewhere inside another repository.
+    // A root that is a repository with commits needs no second look.
+    if !g.sampled || g.no_worktree || !root.join(".git").exists() {
         g.no_worktree = crate::worktree::folder(root) != crate::worktree::Folder::Worktrees;
     }
     let repos = census(root);
@@ -628,6 +630,14 @@ mod tests {
         assert!(!sample(dir.path()).no_worktree, "a folder that holds one");
         git(&root, &["commit", "-q", "--allow-empty", "-m", "first"]);
         assert!(!sample(&root).no_worktree, "a first commit");
+        // A plain folder inside that repository is none of its own, however
+        // far git would look up for one.
+        let inside = root.join("notes");
+        std::fs::create_dir_all(&inside).unwrap();
+        let read = sample(&inside);
+        assert!(read.sampled && read.no_worktree, "a folder in someone else's repository");
+        git(&inside, &["init", "-q", "-b", "main", "api"]);
+        assert!(!sample(&inside).no_worktree, "it holds one now");
     }
 
     /// T-1532, round 4: a `.gitmodules` past the census's bound still

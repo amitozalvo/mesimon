@@ -374,3 +374,48 @@ fn a_folder_of_repositories_keeps_its_worktrees() {
     assert!(tree.join("api/a.txt").is_file() && tree.join("web/a.txt").is_file());
     assert!(!h.repo.join(".git").exists(), "the folder itself is still no repository");
 }
+
+/// A plain folder somewhere inside a repository with commits is no repository
+/// of its own: git finds the parent's from there, and the board does not use
+/// it. The first agent runs in the folder, and the parent gains no branch and
+/// no worktree.
+#[test]
+fn a_plain_folder_inside_a_repository_leaves_the_parent_alone() {
+    let stage = |fixture: &TestFixture, root: &Path| {
+        let parent = &fixture.dir;
+        git(parent, &["init", "-q", "-b", "main"]);
+        std::fs::write(parent.join("parent.txt"), "hello\n").unwrap();
+        git(parent, &["add", "parent.txt"]);
+        git(parent, &["commit", "-q", "-m", "parent"]);
+        std::fs::write(root.join("notes.txt"), "never added\n").unwrap();
+    };
+    let stub = claude_stub("#!/bin/sh\ncat >/dev/null\n");
+    let Some(h) = Harness::boot_staged("first-inside", Some(&stub), &[], stage) else { return };
+    let mut c = h.client("first-inside");
+    assert!(matches!(c.request(setup()), Response::Ok));
+    let parent = |args: &[&str]| git(&h.dir, args);
+    let refs = ["for-each-ref"];
+    let trees = ["worktree", "list", "--porcelain"];
+    let before = (parent(&refs), parent(&trees));
+
+    // The board's own reading of git, which starts used to go by.
+    let mut read = None;
+    wait_until(WAIT, "the git sample", || {
+        if let Response::Board { git, .. } = c.request(Command::Snapshot) {
+            read = git.sampled.then_some(git.no_worktree);
+        }
+        read.is_some()
+    });
+    assert_eq!(read, Some(true), "no worktree can be cut here");
+
+    let id = c.create_ticket("scope");
+    let session = c.spawn_claude(id);
+    let cwd = PathBuf::from(c.record(session).cwd).canonicalize().unwrap();
+    assert_eq!(cwd, h.repo.canonicalize().unwrap(), "in the board's folder");
+    assert!(cwd.join("notes.txt").is_file(), "beside the person's file");
+    assert!(wt_of(&mut c, id).is_none());
+    let shared = Some(WorkspaceStrategy::SharedCheckout);
+    assert_eq!(c.board().ticket(id).unwrap().workspace, shared);
+    assert_eq!((parent(&refs), parent(&trees)), before, "the parent repository is untouched");
+    assert!(!h.repo.join(".git").exists());
+}

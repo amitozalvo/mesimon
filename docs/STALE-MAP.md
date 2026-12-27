@@ -73057,6 +73057,11 @@ Setup's probe reads it to know whether to offer pull requests, `apply_setup` rea
 daemon, and every start is made on a fresh reading.
 A root that is no repository but holds some is `Worktrees`, as since T-368, one with an unborn
 child included. An orphan branch beside a default branch that has commits is `Worktrees` too.
+A plain folder somewhere inside another repository is `NoRepo`: the root's own `.git` and the
+repositories in it decide, never the one git finds further up. The git sample took that one at first,
+so once it landed the first ticket got a branch and a worktree of the parent, without the folder's
+own files. `gitstatus::sample` now asks `worktree::folder` for every root with no `.git`. Before
+T-2134 such a board cut the parent's worktrees; one already cut stays.
 
 **Worktrees stay on, and the start falls back.** Setup, *Like another board*, an import and
 `SetBoardWorkspace` keep `Worktree` in such a folder. A start whose ticket asks for a worktree that
