@@ -8152,6 +8152,13 @@ async function mailPromptFlow(browser, engineName, size, viewport) {
     assert.match(liveSent.text, /^See \[Image #1\]\(mesimon-attachment:pic-\d+\) \[Image #2\]\(mesimon-attachment:pic-\d+\)$/);
     await until(page, () => !document.querySelector(".composer-pics") && !document.querySelector("#prompt").value);
     assert(await page.locator("#sending-row").isHidden());
+    // Its row lands: nothing can refuse it now, and its pictures' numbers
+    // are free again (T-2143). Until then an older host's are kept too.
+    await page.evaluate((text) => {
+      fixture.transcript = [...(fixture.transcript || []), { at: (fixture.transcript?.at(-1)?.at || 0) + 10_000, kind: "prompt", text }];
+      fixture.update();
+    }, liveSent.text);
+    await until(page, () => !document.querySelector("#chat .chat-ghost"));
 
     // 2. Away (asleep) on a named computer ("WSL"): Attach still offers
     // pictures without cached capability flags, #away-what names WSL, Send
@@ -24459,6 +24466,84 @@ async function notSentFlow(browser, engineName, size, viewport) {
     await drawn(bubble, "helper uncertain");
     await bubble.getByRole("button", { name: "Discard" }).click();
     await bubble.waitFor({ state: "detached" });
+
+    // Queued words are one message whatever is pressed on their row: taken
+    // back they leave no bubble, sent now and refused late they leave one.
+    const seat = async (session) => {
+      await page.locator(`#agent-switcher .agent-pill[data-session="${session}"]`).click();
+      await until(page, (s) => document.querySelector(".composer-area")?.dataset.session === s, session);
+    };
+    // Nothing sent earlier, on either seat, is left to refuse.
+    const landAll = async (session) => {
+      await seat(session);
+      await page.evaluate((session) => {
+        const rows = fixture.transcripts[session];
+        const held = new Set(rows.map((r) => r.text));
+        for (const p of fixture.prompts) if (p.session === session && !held.has(p.text)) {
+          rows.push({ at: rows.at(-1).at + 1000, kind: "prompt", text: p.text });
+          held.add(p.text);
+        }
+        Object.assign(fixture.tickets[0].helpers[0], { state: "working", doing: "Bash cargo test" });
+        fixture.update();
+      }, session);
+      await until(page, () => !document.querySelector("#chat .chat-ghost"));
+    };
+    for (const session of ["h-astra", "session-0"]) {
+      await landAll("session-0");
+      await landAll("h-astra");
+      await seat(session);
+      await page.locator("#prompt-mode").selectOption("queue");
+      const row = page.locator("#queued-row");
+      // The host settles every receipt of one delivery alike, and the page's
+      // clock passes its next check.
+      const settled = (status) => page.evaluate((status) => {
+        for (const key of Object.keys(fixture.outcomes)) fixture.outcomes[key] = { status };
+        fixture.receipt = status;
+        const now = Date.now;
+        Date.now = () => now() + 11_000;
+      }, status);
+      const put = async (words) => {
+        await settle(session === "session-0" ? "queued" : "submitted");
+        await page.evaluate(() => { fixture.receipt = "queued"; });
+        await send(words);
+        await row.waitFor();
+        await page.waitForTimeout(510);
+      };
+      await put("Take this one back");
+      await row.getByRole("button", { name: "Take back" }).click();
+      await row.waitFor({ state: "hidden" });
+      await settled("rejected");
+      await page.waitForTimeout(2500);
+      assert.equal(await bubble.count(), 0, `${session}: taken back, it is only in the box`);
+      assert.equal(await prompt.inputValue(), "Take this one back");
+      assert(await page.locator("#returned-row").isHidden());
+
+      await put("Send this one now");
+      await row.getByRole("button", { name: "Send now" }).click();
+      await row.waitFor({ state: "hidden" });
+      assert.equal(await page.locator("#chat .chat-ghost").filter({ hasText: "Send this one now" }).count(), 1);
+      await settled("rejected");
+      await bubble.waitFor();
+      await settled("rejected");
+      await page.waitForTimeout(2500);
+      assert.equal(await bubble.count(), 1, `${session}: one message, one bubble`);
+      assert.equal(await line(bubble), "Not sent Try again");
+      await page.evaluate(() => { fixture.receipt = "submitted"; });
+      await settle("submitted");
+      const sentSoFar = (await prompts()).length;
+      await bubble.getByRole("button", { name: "Try again" }).click();
+      await bubble.waitFor({ state: "detached" });
+      assert.equal((await prompts()).length, sentSoFar + 1);
+      await prompt.fill("");
+      await page.evaluate(() => {
+        fixture.receipt = undefined;
+        fixture.outcomes = {};
+        Object.assign(fixture.tickets[0].helpers[0], { queued: undefined, queue: undefined });
+        fixture.tickets[0].queued = undefined;
+        fixture.update();
+      });
+      await page.locator("#prompt-mode").selectOption("steer");
+    }
 
     // 5. Cut off mid-send, then the computer away: the one says nobody can
     // tell yet, the next waits, and the kept failure's Try again stays, off.

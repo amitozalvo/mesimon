@@ -18,7 +18,7 @@ import { ANSWER_MAX_BYTES, answerLines, byteCount, linkCode, noteLimit, oneLine 
 import { Peeks, shelfItem } from "./shelf.js";
 import { onPhone } from "./viewport.js";
 import { Cluster, TIES, cardSessions, claimsOf, groupBoards, isMoment, joinRosters, ledgerOf, membersOf, mergeBoards, mergePeers, mergeShelves, ownSeats, pairingsOf, peerSeenAt, peersOf, reroutes, withClaims } from "./cluster.js";
-import { PromptMail, waitingLetter, trackingLetter } from "./letters.js";
+import { PromptMail, landingLetter, waitingLetter, trackingLetter } from "./letters.js";
 import { paintBar, wornTheme } from "./themes.js";
 
 const narrow = () => typeof matchMedia === "function" && matchMedia("(max-width: 700px)").matches;
@@ -317,6 +317,7 @@ export class Store {
     this.version = 0;
     this.boards = new Map();
     this.sessions = new Sessions();
+    this.sessions.onRetire = (operation) => this.retire(operation);
     this.live = false;
     // A live board lost its connection and is getting it back, what its host
     // could do when live, and until when the loss goes unsaid (T-2087).
@@ -1041,6 +1042,7 @@ export class Store {
       if (this.mailbox?.ready) this.mailReady({ peekAgain: false });
       this.restoreReturned();
       this.pollLetters(Date.now());
+      for (const item of this.promptMail.forBoard(board)) if (landingLetter(item)) this.landWords(this.letterEntry(item));
     }
     this.sync();
   }
@@ -1690,7 +1692,13 @@ export class Store {
   // miss or refusal is about the lookup; only delivery/rejected on this
   // exact grant and command can give the words back.
   pollSubmitted(session, receipt, now) {
-    if (!receipt.checksLeft || receipt.landed || now < receipt.nextCheck || !this.online || document.hidden) return;
+    // Its pictures are kept as long as it can still be refused (T-2143),
+    // the last check's answer included.
+    if (receipt.landed || (!receipt.checksLeft && now >= receipt.nextCheck)) {
+      dropPictures(receipt);
+      return;
+    }
+    if (!receipt.checksLeft || now < receipt.nextCheck || !this.online || document.hidden) return;
     const connection = () => this.cluster.host(receipt.host)?.conn ||
       (receipt.host === this.active?.pin.board ? this.base : undefined);
     const host = connection();
@@ -1873,13 +1881,7 @@ export class Store {
     } else if (status === "submitted") {
       item.submittedAt ??= now;
       item.status = status;
-      const entry = this.letterEntry(item);
-      // Without a saved cursor, an identical old row proves nothing.
-      if (entry && item.conversation != null && item.from != null) {
-        const receipt = { ...item, op: "prompt", wireText: item.text.trim() };
-        land({ receipt, chat: entry.chat, chatPendingTail: entry.chatPendingTail });
-        if (receipt.landed) this.promptMail.remove(item.id);
-      }
+      this.landWords(this.letterEntry(item));
       if (now - item.submittedAt >= LATE_STATUS_MS * LATE_STATUS_LIMIT) this.promptMail.remove(item.id);
     } else if (trackingLetter({ status })) item.status = status;
     else item.status = "unknown";
@@ -1898,6 +1900,7 @@ export class Store {
       // The prompt's receipt and the answer's (T-568), each asked after
       // while no request about it is on its way.
       for (const receipt of [session.receipt, session.answer, ...(session.earlierAnswers || []), ...(session.ghosts || [])]) {
+        if (receipt?.taken) continue;
         if (receipt?.operation) {
           this.pollPrompt(session, receipt, now);
           continue;
@@ -4161,7 +4164,7 @@ export class Store {
       if (entry.chat && (entry.chatAt || 0) >= item.at) return;
       entry.chat = mergePage(undefined, {}, item.page);
       entry.chatPendingTail = undefined;
-      land(entry);
+      this.landWords(entry);
       this.placeLines(entry);
       entry.chatAt = item.at;
       entry.chatError = "";
@@ -6670,7 +6673,7 @@ export class Store {
         this.placeLines(entry);
         entry.chatAt = Date.now();
         entry.chatError = "";
-        land(entry);
+        this.landWords(entry);
         this.landWake(entry);
       }
       this.sync();
@@ -6698,7 +6701,10 @@ export class Store {
       if (command !== undefined) {
         if (!source || this.goneHost(key) || (inc === undefined && this.cluster.size > 1) ||
           !this.sessions.reply(session, reply, command, inc, source.entry?.pin)) return;
-        if (reply.result === "taken_back") this.wakeTaken(session, reply.text);
+        if (reply.result === "taken_back") {
+          this.wakeTaken(session, reply.text);
+          this.letterTaken(session, reply.text);
+        }
         this.tell(session);
       } else if (reply.result === "rejected" && original?.body.op === "transcript" && session) {
         session.chatOlder = false;
@@ -7083,7 +7089,7 @@ export class Store {
     // kept to come back to the composer.
     const words = current.queued ?? "";
     if (id !== undefined) {
-      this.sessions.sent(entry, id, c.incarnation, op, words, words, c.entry?.pin);
+      this.sessions.sent(entry, id, c.incarnation, op, words, words, c.entry?.pin, this.queuedLetter(entry, words));
       if (op === "send_now") this.trackPrompt(entry, c, id);
     } else return this.refuse(entry, "Delivery unknown. Check the agent before trying again.");
     this.sync();
@@ -7593,9 +7599,35 @@ export class Store {
       item.envelope = undefined;
       return false;
     }
-    this.sessions.fail(entry, { op: "prompt", id: item.id, incarnation: "letter", text: item.text, mode: "queue" }, "rejected", why);
+    this.sessions.fail(entry, { op: "prompt", id: item.id, incarnation: "letter", text: item.text, wireText: asPrompt(item.text), mode: "queue" }, "rejected", why);
     this.promptMail.remove(item.id);
     return true;
+  }
+  // The letter whose words the host's queue holds for this agent.
+  queuedLetter(entry, words) {
+    const item = this.promptMail.of(entry.board, entry.ticket, entry.session);
+    return trackingLetter(item) && item.status !== "submitted" && asPrompt(item.text) === asPrompt(words) ? item : undefined;
+  }
+  // Taken back at the queue, they are the box's again (T-2143).
+  letterTaken(entry, words) {
+    const item = this.queuedLetter(entry, words);
+    if (!item) return;
+    this.promptMail.remove(item.id);
+    this.persistPrompt(item);
+  }
+  // The conversation this page holds, asked for the rows of what was sent:
+  // live, or by a letter while the terminal was away.
+  landWords(entry) {
+    if (!entry) return;
+    const letters = this.promptMail.items.filter((i) => i.board === entry.board && i.ticket === entry.ticket &&
+      i.session === entry.session && landingLetter(i));
+    for (const i of letters) i.wireText = asPrompt(i.text);
+    const seen = letters.map((i) => i.claimed?.size);
+    land(entry, letters);
+    letters.forEach((i, n) => {
+      if (i.landed) this.promptMail.remove(i.id);
+      if (i.landed || i.claimed?.size !== seen[n]) this.persistPrompt(i);
+    });
   }
   giveBack(item, reason = TAKEN_BACK) {
     item.reason = reason;

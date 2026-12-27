@@ -96,7 +96,10 @@ export const reasonText = (reason) =>
 // drawn as a ghost under the last row until its own transcript row lands.
 // Queued words are the queued row's; a refused or lost prompt is the delivery line's.
 const GHOSTLY = ["awaiting_delivery", "submitted", "input_sent"];
-export const ghostly = (r) => !!r && !r.taken && !r.dropped && ["prompt", "send_now"].includes(r.op) && GHOSTLY.includes(r.status);
+// A Send now of this page's own queued words is a second receipt for one
+// delivery (T-2143): until the host takes it, the first alone is drawn.
+const seconds = (r) => !!r?.original && !r.accepted;
+export const ghostly = (r) => !!r && !r.taken && !r.dropped && !seconds(r) && ["prompt", "send_now"].includes(r.op) && GHOSTLY.includes(r.status);
 export const sentPrompt = (entry) => {
   const r = entry?.receipt;
   return ghostly(r) ? r : undefined;
@@ -196,6 +199,10 @@ const sessionKey = (board, ticketId, session) => JSON.stringify([board, ticketId
 
 export class Sessions {
   constructor() {
+    // Told the operation of a delivery that is over, so that sending its
+    // words again is a new one.
+    this.onRetire = () => {};
+    this.order = 0;
     this.entries = new Map();
     this.targets = new Map();
   }
@@ -291,7 +298,7 @@ export class Sessions {
     const home = this.homeOf(entry);
     const chat = home.chatPendingTail || home.chat;
     // What was sent before it and is still on its way stays above it.
-    Object.assign(message, { failed: true, status, why, session: message.session || entry.session, pictures: message.pictures || [],
+    Object.assign(message, { failed: true, failedAt: ++this.order, status, why, session: message.session || entry.session, pictures: message.pictures || [],
       behind: ghostsOf(entry).filter(r => r !== message),
       stood: { conversation: chat?.conversation, after: chat?.end } });
     if (!home.failed.includes(message)) home.failed.push(message);
@@ -332,7 +339,13 @@ export class Sessions {
             entry.delivery = unconfirmed;
             continue;
           }
-          if (isMessage(receipt)) {
+          // What was queued is asked after on its own receipt, whatever
+          // became of the press on it (T-2143).
+          if (receipt.original) {
+            if (entry.latest === receipt) entry.delivery = "";
+            continue;
+          }
+          if (isMessage(receipt) && receipt.text) {
             this.strand(entry, receipt);
             receipt.lost = true;
             entry.latest = receipt;
@@ -357,7 +370,57 @@ export class Sessions {
       if (session !== entry.session) entry.review = true;
     } else entry.returned = { text, session };
   }
-  sent(entry, id, incarnation, op = "prompt", text = entry.draft, wireText = text, pin) {
+  // This page's own words waiting at the host, by the words it holds.
+  queuedOf(entry, words) {
+    return [entry.receipt, ...(entry.ghosts || [])].findLast(r => r && r.op === "prompt" && !r.taken && !r.landed &&
+      ["queued", "awaiting_delivery"].includes(r.status) && r.wireText === words);
+  }
+  // Out of every list, its delivery over or another receipt's.
+  retireReceipt(entry, receipt) {
+    receipt.taken = true;
+    receipt.waiting = receipt.unresolved = receipt.lost = false;
+    entry.ghosts = entry.ghosts?.filter(r => r !== receipt);
+    if (receipt.failed) this.unfail(receipt);
+    this.onRetire(receipt.operation);
+    return receipt.pictures?.splice(0) || [];
+  }
+  // Words a take back returned (T-2143): the box has them, pictures and
+  // all, so what they were queued as says nothing more. Its own refusal can
+  // have come first, as a bubble.
+  takeBack(entry, receipt, text) {
+    const words = asPrompt(text || "");
+    const known = receipt.original?.wireText === words ? receipt.original : this.queuedOf(entry, words);
+    const late = this.homeOf(entry).failed.findLast(m => m.failedAt > receipt.order && m.wireText === words);
+    // Sent again, or discarded, from that bubble before this answer.
+    if (!late && known?.failedAt && !known.failed) return;
+    const own = late || known;
+    if (own) entry.pictures.push(...this.retireReceipt(entry, own));
+    const draft = own ? own.text : text;
+    this.retain(entry, draft);
+    if (entry.draft === draft) entry.pinnedDraft = draft;
+  }
+  // A Send now the host took is the delivery from here (T-2143): it has the
+  // words, pictures, delivery and tier they were queued with.
+  adopt(entry, receipt) {
+    const { original } = receipt;
+    // A letter keeps its own record, which outlives a reload.
+    if (original.op !== "prompt") {
+      original.nextCheck = 0;
+      receipt.taken = true;
+      receipt.waiting = receipt.unresolved = false;
+      return;
+    }
+    // Over already: its row landed, or it was sent again or discarded.
+    if (original.landed || (original.failedAt && !original.failed)) {
+      this.retireReceipt(entry, receipt);
+      return;
+    }
+    const { text, wireText, mode, tier } = original;
+    Object.assign(receipt, { text, wireText, mode, tier, edited: true, stranded: true, pictures: this.retireReceipt(entry, original) });
+  }
+  // `original` is what a queue action acts on: a receipt of this page's, or
+  // the letter that carried the words.
+  sent(entry, id, incarnation, op = "prompt", text = entry.draft, wireText = text, pin, original) {
     const chat = entry.chatPendingTail || entry.chat;
     const receipt = {
       id,
@@ -374,14 +437,16 @@ export class Sessions {
       conversation: chat?.conversation,
       from: chat?.end ?? 0,
       wireText: asPrompt(wireText),
+      order: ++this.order,
     };
+    if (op === "take_back" || op === "send_now") receipt.original = this.queuedOf(entry, receipt.wireText) || original;
     const before = entry[slotOf(op)];
     // A retry after loss can beat the original choice's status reply.
     if (before?.answers && before.unresolved) (entry.earlierAnswers ||= []).push(before);
     // Queue actions have their own receipts. Even a refused take-back must
     // leave the original operation (and its pictures) available to poll.
     if (slotOf(op) === "receipt" && !before?.landed &&
-        (ghostly(before) || (before?.operation && before.status === "queued")))
+        (ghostly(before) || (before?.op === "prompt" && before.status === "queued" && !before.taken)))
       (entry.ghosts ||= []).push(before);
     entry[slotOf(op)] = entry.latest = receipt;
     entry.delivery = "Sending…";
@@ -416,8 +481,7 @@ export class Sessions {
       receipt.waiting = receipt.unresolved = false;
       receipt.taken = true;
       if (said) entry.delivery = "Taken back. Edit or discard the prompt.";
-      this.retain(entry, reply.text);
-      if (entry.draft === reply.text) entry.pinnedDraft = reply.text;
+      this.takeBack(entry, receipt, reply.text);
       return true;
     }
     // A queued prompt already cleared its composer when first accepted.
@@ -433,7 +497,8 @@ export class Sessions {
     receipt.unresolved = receipt.waiting;
     // A Send now the host refused left its words in the queue, where their
     // own row still shows them.
-    const fails = receipt.op === "prompt" || (receipt.op === "send_now" && (receipt.accepted || status === "unknown"));
+    const fails = !!receipt.text && !seconds(receipt) &&
+      (receipt.op === "prompt" || (receipt.op === "send_now" && (receipt.accepted || status === "unknown")));
     const failed = fails && ["unknown", "rejected"].includes(status);
     receipt.lost = false;
     if (failed) this.strand(entry, receipt);
@@ -468,18 +533,23 @@ export class Sessions {
       // After loss a reviewed copy may already be in use on another seat.
       for (const other of this.entries.values())
         for (const p of other.pictures) spent.delete(p);
-      if (receipt.operation) receipt.pictures = [...spent];
-      else for (const p of spent) p.thumb?.close?.();
+      receipt.pictures = [...spent];
     }
-    if (accepted) {
+    if (accepted && !(seconds(receipt) && status === "queued")) {
+      if (seconds(receipt)) this.adopt(entry, receipt);
       receipt.accepted = true;
       receipt.restored = false;
+      // Kept for a late refusal while one can still be heard.
+      if (status === "submitted" && !receipt.operation && !receipt.checksLeft) this.letGo(receipt.pictures?.splice(0) || []);
     }
     if (failed) {
       entry.ghosts = entry.ghosts?.filter(r => r !== receipt);
       // Its own row is in the conversation: it arrived, whoever lost count.
       if (status === "unknown" && receipt.landed) this.letGo(receipt.pictures?.splice(0) || []);
       else this.fail(entry, receipt, status, status === "rejected" ? reply.message || reply.reason || "" : "");
+    } else if (receipt.original && !receipt.accepted) {
+      // Refused, or nobody can tell: the queued words are as they were.
+      if (said && status === "unknown") entry.delivery = "";
     } else if (["unknown", "rejected"].includes(status)) {
       if (receipt.pictures?.length) entry.pictures.push(...receipt.pictures.splice(0));
       if (receipt.edited && entry.reading) entry.returned = { text: receipt.text, session: entry.session };

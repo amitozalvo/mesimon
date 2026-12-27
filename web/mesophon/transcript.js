@@ -772,14 +772,16 @@ function matchesSend(receipt, row, conversation) {
 
 // Reconcile both held pages, including a tail parked beside a reader scrolled
 // up. A repeated poll or backfill may bring the same offsets in fresh objects.
-export function land(entry) {
+// `letters` are the away letters to this agent that may have arrived: like a
+// direct send nobody could account for, asked last.
+export function land(entry, letters = []) {
   // A queued send's row can beat its submission receipt.
   const waiting = awaitingRows(entry);
   // One nobody could account for arrived after all if its row is here
   // (T-2143). Asked last: a second send of the same words claims its own.
   const unsure = (entry.failed || []).filter(r => r.status === "unknown" && r.conversation != null && r.from != null);
-  if (!waiting.length && !unsure.length) return;
-  const asked = [...waiting, ...unsure];
+  if (!waiting.length && !unsure.length && !letters.length) return;
+  const asked = [...waiting, ...unsure, ...letters];
   for (const page of [entry.chat, entry.chatPendingTail]) {
     if (!page) continue;
     for (const row of withActs(page, page.rows)) {
@@ -796,6 +798,8 @@ export function land(entry) {
       for (const other of duplicates) (other.claimed ??= new Set()).add(key);
     }
   }
+  // Nothing can refuse it now.
+  for (const r of waiting) if (r.landed) dropPictures(r);
   entry.ghosts = waiting.filter(r => r !== entry.receipt && !r.landed);
   if (unsure.some(r => r.landed)) {
     for (const r of unsure) if (r.landed) dropPictures(r);

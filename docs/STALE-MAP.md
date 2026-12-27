@@ -72961,3 +72961,17 @@ too. Nothing repeats it now; the same words typed live before the host answers s
 first operation, so such a host runs them once. (2) *Give the words back to the box as well*: two
 copies, one press from sending twice. (3) *A failed message keeps the byte it failed at*: one sent
 just before it lands later and would stand under it, so it moves below that row (`behind`).
+
+**After a cold review, three more rules.**
+- **Queued words are one delivery, however many receipts it has** (`takeBack`, `adopt`,
+  `sessions.js`). The host answers the send and a Send now of it alike, so two owners drew two
+  bubbles. Until the host takes a Send now, the queued receipt alone is drawn; once it does, the
+  Send now has its words, pictures, delivery and tier, and the first asks nothing more. A Take back
+  retires what it took back, also when that one's refusal is heard first, and the same words sent
+  again are a new operation. An away letter keeps its own record, which outlives a reload. A refused
+  Send now or Take back of this page's own queued words no longer copies them to the box.
+- **An older host's send keeps its pictures** until its row lands, it is refused, or the late checks
+  end (`pollSubmitted`). They were let go at "submitted", so Try again sent `[Image #1]` alone.
+- **An uncertain away letter goes when its row lands** (`landWords`, `store.js`), after a reload too,
+  where it used to hold the message box until discarded. It is asked last, and remembers the rows
+  another message claimed (`claimed`, kept with the letter).

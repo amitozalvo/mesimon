@@ -5463,7 +5463,8 @@ for (const result of ["submitted", "queued", "unknown", "rejected", "lost", "edi
     } else {
       assert.equal(next.draft, result === "edited" ? "new words" : "");
       assert(!next.review);
-      assert.deepEqual(closed, [0], "detach the inheriting entry before closing the bitmap");
+      // Queued words can still be refused, pictures and all (T-2143).
+      assert.deepEqual(closed, result === "queued" ? [] : [0], "detach the inheriting entry before closing the bitmap");
     }
   });
 }
@@ -17150,4 +17151,287 @@ test("Try again keeps how the message was sent, whatever the box says now", t =>
   assert.deepEqual([last("prompt").body.text, last("prompt").body.queued], ["later", true]);
   last("prompt").reply({ result: "delivery", status: "submitted" });
   assert.equal(target.draft, "a new thought");
+});
+
+// Queued words of this page's own, with a picture, on the ticket's agent or a
+// helper, at a host that answers by operation or an older one that answers by
+// command alone. `box.settle` answers every status asked of the queued words,
+// as the host does: the send and the Send now are one delivery there.
+function queuedBox(t, seat, modern = true) {
+  const box = seat === "main" ? phoneWrites(t) : helperBox(t);
+  const { store, base, last } = box;
+  base.features = base.features.filter((f) => f !== "delivery_outcome_v1");
+  if (modern) base.features.push("delivery_outcome_v1");
+  base.features.push("ask_pictures");
+  const e = store.entry;
+  let closed = 0;
+  const image = { n: 1, bytes: new Uint8Array([1]), thumb: { close: () => closed++ } };
+  e.pictures = [image];
+  e.draft = "[Image #1] look";
+  e.mode = "queue";
+  const wire = "[Image #1](mesimon-attachment:pic) look";
+  store.sendPrompt(e, wire, ["pic"], false);
+  const sent = last("prompt");
+  sent.reply({ result: "delivery", status: "queued" });
+  const hold = (over) => seat === "main"
+    ? store.onReply(boardOf([card("x", working("s"), over)])) : box.at({ ...REVIEWER, ...over });
+  hold({ queue: { entry: 7 }, queued: wire });
+  let clock = Date.now();
+  const settle = (status, reason) => {
+    clock += 10_001;
+    store.receipts(clock);
+    const asked = [...base.pending].filter(([, p]) => p.body.op === "status");
+    for (const [id, p] of asked) {
+      base.pending.delete(id);
+      const reply = { result: "delivery", status, reason };
+      if (typeof p.context === "function") p.context(reply);
+      else store.onReply(reply, p, id);
+    }
+    return asked.length;
+  };
+  return { ...box, e, image, wire, sent, settle, hold, closed: () => closed };
+}
+
+for (const seat of ["main", "helper"]) for (const modern of [true, false]) {
+  const where = `${seat}, ${modern ? "by operation" : "an older host"}`;
+  for (const first of ["the take back's answer", "the queued words' own refusal"]) test(`Queue then Take back leaves no bubble, whichever is heard first: ${first} (${where}, T-2143)`, t => {
+    const { store, base, last, e, image, sent, settle, hold, closed } = queuedBox(t, seat, modern);
+    store.queueAction("take_back");
+    if (first !== "the take back's answer") {
+      settle("rejected", "taken back");
+      assert.equal(e.failed.length, 1);
+    }
+    last("take_back").reply({ result: "taken_back", text: sent.body.text });
+    hold({});
+    for (let i = 0; i < 3; i++) settle("rejected", "taken back");
+    assert.deepEqual([e.failed, strandedOf(e), e.returned], [[], [], undefined]);
+    assert.deepEqual([e.draft, e.pictures, closed()], ["[Image #1] look", [image], 0]);
+    // The same words again are a delivery of their own.
+    e.sendUntil = undefined;
+    store.sendPrompt(e, sent.body.text, ["pic"], false);
+    assert.notEqual(last("prompt").operation, sent.operation);
+    assert.equal(base.sent.filter((r) => r.op === "prompt").length, 2);
+  });
+
+  test(`Queue then Send now is one delivery: refused late it is one bubble, sent again once (${where}, T-2143)`, async t => {
+    const { store, base, last, e, image, sent, settle, hold, closed } = queuedBox(t, seat, modern);
+    base.answersUploads = true;
+    store.queueAction("send_now");
+    assert.deepEqual(ghostsOf(e), [], "the queued row has them until the host takes it");
+    last("send_now").reply({ result: "delivery", status: "submitted" });
+    hold({});
+    assert.deepEqual(ghostsOf(e).map((r) => r.text), ["[Image #1] look"], "one on its way");
+    assert.ok(settle("submitted") >= 1);
+    for (let i = 0; i < 3; i++) settle("rejected", "the agent ended");
+    assert.deepEqual(e.failed.map((m) => [m.text, m.status, m.pictures, m.mode]), [["[Image #1] look", "rejected", [image], "queue"]]);
+    assert.deepEqual([e.draft, closed()], ["", 0]);
+    e.sendUntil = undefined;
+    await store.resendMessage(e, e.failed[0]);
+    const again = last("prompt");
+    assert.equal(again.body.uploads.length, 1);
+    assert.notEqual(again.operation, sent.operation);
+    assert.deepEqual(e.failed, [], "nothing left to send twice");
+    again.reply({ result: "delivery", status: "submitted" });
+    for (let i = 0; i < 3; i++) settle("submitted");
+    assert.deepEqual(e.failed, []);
+    assert.equal(base.sent.filter((r) => r.op === "prompt").length, 2);
+  });
+
+  test(`a Send now refused or unheard leaves the queued words one owner (${where}, T-2143)`, t => {
+    for (const answer of [{ result: "rejected", message: "the queued words changed" }, { result: "delivery", status: "unknown" }]) {
+      const { store, last, e, settle, closed } = queuedBox(t, seat, modern);
+      store.queueAction("send_now");
+      last("send_now").reply(answer);
+      assert.deepEqual([e.draft, e.failed, strandedOf(e)], ["", [], []], "still in the queue, and nowhere else");
+      settle("submitted");
+      assert.equal(ghostsOf(e).length, 1);
+      for (let i = 0; i < 3; i++) settle("rejected", "the agent ended");
+      assert.deepEqual(e.failed.map((m) => [m.text, m.pictures.length]), [["[Image #1] look", 1]]);
+      assert.equal(closed(), 0);
+    }
+  });
+}
+
+for (const seat of ["main", "helper"]) test(`a connection lost under Send now draws the queued words once (${seat}, T-2143)`, t => {
+  const { store, base, e, settle } = queuedBox(t, seat);
+  store.queueAction("send_now");
+  base.pending.clear();
+  store.sessions.lost();
+  assert.deepEqual([strandedOf(e), e.draft], [[], ""]);
+  settle("submitted");
+  assert.equal(ghostsOf(e).length, 1);
+  for (let i = 0; i < 3; i++) settle("rejected", "the agent ended");
+  assert.equal(e.failed.length, 1);
+});
+
+for (const seat of ["main", "helper"]) test(`an older host's late refusal gives the picture back to Try again (${seat}, T-2143)`, async t => {
+  const box = seat === "main" ? phoneWrites(t) : helperBox(t);
+  const { store, base, last } = box;
+  base.features = base.features.filter((f) => f !== "delivery_outcome_v1").concat("ask_pictures");
+  base.answersUploads = true;
+  const e = store.entry;
+  for (const end of ["rejected", "submitted", "landed"]) {
+    let closed = 0;
+    e.pictures = [{ n: 1, bytes: new Uint8Array([1]), thumb: { close: () => closed++ } }];
+    e.draft = "[Image #1]";
+    e.sendUntil = undefined;
+    e.chat = { conversation: "c", rows: [], floor: null, end: 5 };
+    await store.sendPicturedPrompt(e, e.pictures, false);
+    const { text } = last("prompt").body;
+    last("prompt").reply({ result: "delivery", status: "submitted" });
+    assert.equal(closed, 0, "it can still be refused");
+    let now = Date.now();
+    const poll = (status) => {
+      now += 10_001;
+      store.receipts(now);
+      const asked = [...base.pending.values()].some((p) => p.body.op === "status");
+      if (asked) last("status").reply({ result: "delivery", status });
+      return asked;
+    };
+    assert.equal(poll("submitted"), true);
+    if (end === "rejected") {
+      poll("rejected");
+      assert.deepEqual([e.failed.length, closed], [1, 0]);
+      const uploads = base.sent.filter((r) => r.op === "upload").length;
+      e.sendUntil = undefined;
+      await store.resendMessage(e, e.failed[0]);
+      assert.ok(base.sent.filter((r) => r.op === "upload").length > uploads, "the picture went up again");
+      assert.equal(last("prompt").body.uploads.length, 1);
+      last("prompt").reply({ result: "delivery", status: "unknown" });
+      store.discardMessage(e.failed[0]);
+    } else if (end === "landed") {
+      e.chat.rows.push({ at: 6, kind: "prompt", text });
+      land(e);
+    } else {
+      let last = 0;
+      while (last < 40 && poll("submitted")) last++;
+      assert.equal(last, 29, "thirty checks, the first above");
+    }
+    assert.equal(closed, 1, `let go once it is over: ${end}`);
+    assert.deepEqual(e.failed, []);
+  }
+});
+
+// An away letter to one agent, submitted by its host and then lost sight of.
+async function lostLetter(t, seat) {
+  const box = seat === "main" ? phoneWrites(t) : helperBox(t);
+  const { store, base, entry } = box;
+  entry.collects = true;
+  if (seat === "main") base.features.push("delivery_outcome_v1");
+  store.rememberOutcomes(entry.pin.board, base);
+  const e = store.entry;
+  e.chat = { conversation: "c", rows: [], floor: null, end: 40 };
+  base.online = store.live = false;
+  store.setDraft("written on the train");
+  store.submitPrompt();
+  const item = store.letterOf(store.currentTicket);
+  store.onPromptMail({ kind: "deposited" }, item);
+  base.online = store.live = true;
+  store.onPromptReply(item, { result: "delivery", status: "queued" });
+  for (const status of ["submitted", "unknown"]) {
+    store.receipts(item.nextCheck);
+    box.last("status").reply({ result: "delivery", status });
+  }
+  assert.equal(item.status, "unknown");
+  const page = (rows) => store.onReply({ result: "transcript", conversation: "c", from: 40, end: 90, rows },
+    { body: { op: "transcript", ticket: "x", session: e.session, after: 40 }, context: e.key }, 900);
+  const reload = async () => {
+    const saved = store.promptMail.stored(item.board);
+    store.promptMail.purge(item.board);
+    store.promptsLoaded.clear();
+    store.storage.readPrompts = async () => ({ items: JSON.parse(JSON.stringify(saved)) });
+    await store.restorePrompts(item.board);
+    return store.promptMail.get(item.id);
+  };
+  return { ...box, e, item, page, reload };
+}
+
+for (const seat of ["main", "helper"]) test(`an away letter nobody could account for goes when its row lands, a reload between (${seat}, T-2143)`, async t => {
+  const { store, item, page, reload } = await lostLetter(t, seat);
+  const restored = await reload();
+  assert.equal(restored.status, "unknown");
+  assert.ok(store.letterOf(store.currentTicket), "it still stands, and holds the next");
+  page([{ at: 30, kind: "prompt", text: "written on the train" }, { at: 50, kind: "prompt", text: "something else" }]);
+  assert.ok(store.promptMail.get(item.id), "an older row, or another's, proves nothing");
+  page([{ at: 60, kind: "prompt", text: "written on the train" }]);
+  assert.equal(store.promptMail.get(item.id), undefined);
+  assert.equal(store.letterOf(store.currentTicket), undefined, "Send is free");
+  assert.deepEqual(store.promptMail.stored(item.board), []);
+  assert.equal(await reload(), undefined);
+});
+
+for (const seat of ["main", "helper"]) test(`a letter's row already on the page settles it as it is restored (${seat}, T-2143)`, async t => {
+  const { store, e, item, reload } = await lostLetter(t, seat);
+  e.chat.rows.push({ at: 60, kind: "prompt", text: "written on the train" });
+  assert.equal(await reload(), undefined);
+  assert.equal(store.promptMail.get(item.id), undefined);
+});
+
+test("one row settles one message: a direct send of a lost letter's words claims its own, a reload included (T-2143)", async t => {
+  const { store, last, e, item, page, reload } = await lostLetter(t, "main");
+  e.sendUntil = undefined;
+  store.sendPrompt(e, "written on the train", [], false, undefined, undefined, "written on the train");
+  last("prompt").reply({ result: "delivery", status: "submitted" });
+  page([{ at: 60, kind: "prompt", text: "written on the train" }]);
+  assert.deepEqual(ghostsOf(e), []);
+  assert.equal((await reload())?.status, "unknown");
+  page([{ at: 60, kind: "prompt", text: "written on the train" }]);
+  assert.ok(store.promptMail.get(item.id), "that row was the other's");
+  page([{ at: 70, kind: "prompt", text: "written on the train" }]);
+  assert.equal(store.promptMail.get(item.id), undefined);
+});
+
+for (const op of ["take_back", "send_now"]) for (const seat of ["main", "helper"]) test(`${op} on a letter's queued words leaves it one record (${seat}, T-2143)`, async t => {
+  const { store, last, e, item } = (() => {
+    const box = seat === "main" ? phoneWrites(t) : helperBox(t);
+    const { store, base, entry } = box;
+    entry.collects = true;
+    if (seat === "main") base.features.push("delivery_outcome_v1");
+    store.rememberOutcomes(entry.pin.board, base);
+    base.online = store.live = false;
+    store.setDraft("from away");
+    store.submitPrompt();
+    const item = store.letterOf(store.currentTicket);
+    store.onPromptMail({ kind: "deposited" }, item);
+    base.online = store.live = true;
+    store.onPromptReply(item, { result: "delivery", status: "queued" });
+    const over = { queue: { entry: 7 }, queued: "from away" };
+    if (seat === "main") store.onReply(boardOf([card("x", working("s"), over)]));
+    else box.at({ ...REVIEWER, ...over });
+    return { ...box, item, e: store.entry };
+  })();
+  store.queueAction(op);
+  if (op === "take_back") {
+    last(op).reply({ result: "taken_back", text: "from away" });
+    assert.equal(store.promptMail.get(item.id), undefined);
+    assert.deepEqual([e.draft, e.failed], ["from away", []]);
+    store.receipts(Date.now() + 20_000);
+    assert.deepEqual(e.failed, []);
+  } else {
+    last(op).reply({ result: "delivery", status: "submitted" });
+    assert.deepEqual([ghostsOf(e), e.failed], [[], []], "the letter's own line has them");
+    store.receipts(Date.now() + 20_000);
+    last("status").reply({ result: "delivery", status: "rejected", reason: "the agent ended" });
+    store.receipts(Date.now() + 40_000);
+    assert.deepEqual(e.failed.map((m) => m.text), ["from away"]);
+  }
+});
+
+test("an older host's picture is let go though its last check was cut off (T-2143)", t => {
+  const { store, base, last, target } = phoneWrites(t);
+  let closed = 0;
+  target.pictures = [{ n: 1, thumb: { close: () => closed++ } }];
+  target.draft = "[Image #1]";
+  store.sendPrompt(target, target.draft, ["id"], false);
+  last("prompt").reply({ result: "delivery", status: "submitted" });
+  target.receipt.checksLeft = 1;
+  const at = target.receipt.nextCheck;
+  store.receipts(at);
+  assert.equal(target.receipt.checksLeft, 0);
+  store.receipts(at + 1);
+  assert.equal(closed, 0, "its answer can still refuse it");
+  base.pending.clear();
+  base.incarnation = "another";
+  store.receipts(at + 10_001);
+  assert.equal(closed, 1);
 });
