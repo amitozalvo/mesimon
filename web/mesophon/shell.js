@@ -5,8 +5,8 @@ import { html, useEffect, useLayoutEffect, useRef, useState } from "./html.js";
 import { Icon, Tick } from "./icons.js";
 import { Shin } from "./shin.js";
 import { swipeAway, swipeBack } from "./swipe.js";
-import { NowList, BoardList, FindList, SentList, ColumnTabs, lastSeen } from "./lists.js";
-import { Detail, HostChips } from "./detail.js";
+import { NowList, BoardList, FindList, SentList, ColumnTabs, lastSeen, useBoardColumnMotion } from "./lists.js";
+import { Detail, HostChips, isFirstTicketTab } from "./detail.js";
 import { needsYou } from "./board.js";
 import { NewTicket, QuickNew, StartSheet, CardSheet, AwaySheet } from "./compose.js";
 import { NoteSheet } from "./notepad.js";
@@ -648,34 +648,6 @@ function Sidebar({ store, bp }) {
     </aside>`;
 }
 
-// A swipe across the phone's Board (T-624): mostly sideways and long enough
-// to mean it, one finger. A swipe to the left brings the next column.
-const SWIPE = 56;
-function useSwipe(on, step) {
-  const from = useRef(null);
-  if (!on) return {};
-  // Spelled in lowercase: Preact lowercases an event's name only where the
-  // element has the `on…` property, and a browser without touch lacks it.
-  return {
-    ontouchstart: (e) => {
-      const t = e.touches.length === 1 ? e.touches[0] : null;
-      from.current = t && { x: t.clientX, y: t.clientY };
-    },
-    ontouchend: (e) => {
-      const start = from.current;
-      from.current = null;
-      const t = e.changedTouches[0];
-      if (!start || !t || e.touches.length) return;
-      const dx = t.clientX - start.x;
-      const dy = t.clientY - start.y;
-      if (Math.abs(dx) >= SWIPE && Math.abs(dx) > 2 * Math.abs(dy)) step(dx < 0 ? 1 : -1);
-    },
-    ontouchcancel: () => {
-      from.current = null;
-    },
-  };
-}
-
 function WorkList({ store, bp }) {
   const board = store.board;
   const phone = bp === "phone";
@@ -683,6 +655,7 @@ function WorkList({ store, bp }) {
   const mode = phone && rawMode === "sent" ? "find" : rawMode;
   const sent = mode === "sent" || (phone && mode === "find") ? store.sentCount : 0;
   const list = useRef();
+  const colMotion = useBoardColumnMotion(store, board, phone && mode === "board", list);
   // A page narrowed to a phone folds Sent into Find and shows no search field
   // outside Find, so any unseen filter words go (`Store.setMode` alike).
   useLayoutEffect(() => {
@@ -753,7 +726,6 @@ function WorkList({ store, bp }) {
           ? "tickets"
           : `${sent} sent`;
   const loading = store.screen === "shell" && store.active && !board;
-  const swipe = useSwipe(mode === "board" && phone && !!board, (step) => store.stepColumn(step));
   return html`<section id="work-list" aria-label="Work list" inert=${(phone && store.detailOpen) || undefined}>
     <div class="list-tools">
       <div class="list-heading">
@@ -766,17 +738,20 @@ function WorkList({ store, bp }) {
       ${(mode === "find" || (mode !== "sent" && !phone)) && html`<label class="search"><${Icon} name="search" size=${16} /><span class="sr-only">Find a ticket</span>
             <input id="search" type="search" placeholder=${mode === "find" ? (phone ? "A ticket, a key, a word" : "A ticket, a key, or something to do") : "Find a ticket…"} value=${board?.search || ""}
               onInput=${(e) => store.setSearch(e.currentTarget.value)} /></label>`}
-      ${mode === "board" && phone && board && html`<${ColumnTabs} store=${store} board=${board} />`}
+      ${mode === "board" && phone && board && html`<${ColumnTabs} store=${store} board=${board} motion=${colMotion} />`}
     </div>
-    <nav id="tickets" aria-label=${mode === "sent" ? "Sent tickets" : "Tickets"} ref=${list} ...${swipe}
+    <nav id="tickets" aria-label=${mode === "sent" ? "Sent tickets" : "Tickets"} ref=${list}
       onScroll=${(e) => {
-        if (board && e.currentTarget.getClientRects().length) board.scroll[mode] = e.currentTarget.scrollTop;
+        if (board && e.currentTarget.getClientRects().length) {
+          board.scroll[mode] = e.currentTarget.scrollTop;
+          colMotion.onListScroll(e.currentTarget.scrollTop);
+        }
       }}>
       ${board
         ? mode === "agents"
           ? html`<${NowList} store=${store} board=${board} live=${store.live} phone=${phone} />`
           : mode === "board"
-            ? html`<${BoardList} store=${store} board=${board} bp=${bp} />`
+            ? html`<${BoardList} store=${store} board=${board} bp=${bp} motion=${colMotion} />`
             : mode === "find"
               ? html`<${FindList} store=${store} board=${board} phone=${phone} />`
               : html`<${SentList} store=${store} board=${board} />`
@@ -850,10 +825,7 @@ function Shell({ store, bp, hidden }) {
     detail.addEventListener("transitionend", onEnd);
     const cleanupSwipe = swipeBack(shell, detail, {
       isOpen: () => store.detailOpen && !state.dismissing,
-      canStart: () => {
-        const t = store.currentTicket;
-        return !t || !!store.viewOf(t) || store.paneAt(t) === 0;
-      },
+      canStart: () => isFirstTicketTab(store, store.currentTicket),
       onDragStart: () => {
         clearTimers();
         state.dismissing = false;

@@ -16,7 +16,7 @@ import { Store } from "./store.js";
 import { Connection } from "./connection.js";
 import { Mailbox, PushControl } from "./mailbox.js";
 import { chatGeometry, chatScrollStep, enterSends, FADE_PX, keyboardUp, pressAllowed, sameSeat, TAP_WAIT_MS, viewportVars } from "./viewport.js";
-import { BACK_BEZEL, BACK_ZONE, swipeBack } from "./swipe.js";
+import { BACK_BEZEL, BACK_ZONE, mixTrackMark, swipeBack, swipeTrack } from "./swipe.js";
 const ticket = (id, session) => ({
   id,
   key: id,
@@ -17434,4 +17434,225 @@ test("an older host's picture is let go though its last check was cut off (T-214
   base.incarnation = "another";
   store.receipts(at + 10_001);
   assert.equal(closed, 1);
+});
+
+test("phone swipeTrack and mixTrackMark interpolate tab markers, clamp edges, yield to scroll/mouse/dialogs, and respect reduced motion (T-2139)", () => {
+  // 1. Marker interpolation across variable-width tabs matches compare.html's mix + Math.round lit rule.
+  const rects = [
+    { x: 10, y: 0, w: 56, h: 44 },
+    { x: 68, y: 0, w: 84, h: 44 },
+    { x: 154, y: 0, w: 72, h: 44 },
+  ];
+  assert.deepEqual(mixTrackMark(rects, -0.4), { x: 10, y: 0, w: 56, h: 44, lit: 0, p: 0 });
+  const mid = mixTrackMark(rects, 0.4);
+  assert(Math.abs(mid.x - (10 * 0.6 + 68 * 0.4)) < 1e-6);
+  assert(Math.abs(mid.w - (56 * 0.6 + 84 * 0.4)) < 1e-6);
+  assert.equal(mid.lit, 0);
+  const pastHalf = mixTrackMark(rects, 0.6);
+  assert.equal(pastHalf.lit, 1);
+  assert.deepEqual(mixTrackMark(rects, 4.2), { x: 154, y: 0, w: 72, h: 44, lit: 2, p: 2 });
+
+  // 2. swipeTrack gesture harness.
+  let isPhone = true;
+  let isReduced = false;
+  let dialogOpen = false;
+  let docHidden = false;
+  let shellSlide = "";
+  let index = 1;
+  let count = 4;
+  let allowDir = () => true;
+  const winListeners = new Map();
+  const docListeners = new Map();
+  const hostListeners = new Map();
+  const add = (map) => (type, fn) => {
+    if (!map.has(type)) map.set(type, new Set());
+    map.get(type).add(fn);
+  };
+  const remove = (map) => (type, fn) => map.get(type)?.delete(fn);
+  const fire = (map, type, event = {}) => {
+    for (const fn of [...(map.get(type) || [])]) fn({ type, ...event });
+  };
+  const timers = [];
+  const doc = {
+    get hidden() { return docHidden; },
+    querySelector: (sel) => (sel === "dialog[open]" && dialogOpen ? {} : null),
+    addEventListener: add(docListeners),
+    removeEventListener: remove(docListeners),
+  };
+  const win = {
+    matchMedia: (q) => ({
+      matches: q === "(max-width: 700px)" ? isPhone : q === "(prefers-reduced-motion: reduce)" ? isReduced : false,
+    }),
+    getComputedStyle: (el) => ({ overflowX: el._overflowX || "visible" }),
+    setTimeout: (fn) => { timers.push(fn); return timers.length; },
+    clearTimeout: (id) => { if (timers[id - 1]) timers[id - 1] = null; },
+    addEventListener: add(winListeners),
+    removeEventListener: remove(winListeners),
+  };
+  doc.defaultView = win;
+  const shellEl = { get dataset() { return { slide: shellSlide }; } };
+  let captured = null;
+  const host = {
+    offsetWidth: 375,
+    ownerDocument: doc,
+    getBoundingClientRect: () => ({ left: 0, top: 100, width: 375, height: 640 }),
+    closest: (sel) => (sel === "#shell" ? shellEl : null),
+    setPointerCapture: (id) => { captured = id; },
+    releasePointerCapture: (id) => { if (captured === id) captured = null; },
+    addEventListener: add(hostListeners),
+    removeEventListener: remove(hostListeners),
+  };
+  const plainTarget = { nodeType: 1, closest: () => null, parentElement: host };
+  const events = [];
+  let lastDrag = null;
+  const cleanup = swipeTrack(host, {
+    getIndex: () => index,
+    getCount: () => count,
+    exclude: ".column-tabs, .composer-area",
+    allowDir: (dx) => allowDir(dx),
+    onDragStart: (i) => events.push(`start:${i}`),
+    onDrag: (d) => { lastDrag = d; },
+    onCommit: ({ step, from, to }) => events.push(`commit:${step}:${from}->${to}`),
+    onSnap: (atOrigin) => events.push(`snap:${atOrigin}`),
+    onCancel: () => events.push("cancel"),
+    onStep: (step, to) => {
+      index = to;
+      events.push(`step:${step}->${to}`);
+    },
+  });
+
+  const ptr = (type, x, y, at, extra = {}) =>
+    fire(hostListeners, type, {
+      pointerId: 7,
+      pointerType: "touch",
+      isPrimary: true,
+      button: type === "pointermove" ? -1 : 0,
+      clientX: x,
+      clientY: y,
+      timeStamp: at,
+      target: plainTarget,
+      ...extra,
+    });
+
+  // Non-interference: mouse, tablet (>700px), open dialog, #shell[data-slide="drag"], excluded strip, text field, and scrollable code block.
+  ptr("pointerdown", 240, 300, 10, { pointerType: "mouse" });
+  ptr("pointermove", 60, 300, 40, { pointerType: "mouse" });
+  ptr("pointerup", 60, 300, 70, { pointerType: "mouse" });
+  isPhone = false;
+  ptr("pointerdown", 240, 300, 100);
+  ptr("pointermove", 60, 300, 130);
+  ptr("pointerup", 60, 300, 160);
+  isPhone = true;
+  dialogOpen = true;
+  ptr("pointerdown", 240, 300, 200);
+  ptr("pointermove", 60, 300, 230);
+  ptr("pointerup", 60, 300, 260);
+  dialogOpen = false;
+  shellSlide = "drag";
+  ptr("pointerdown", 240, 300, 300);
+  ptr("pointermove", 60, 300, 330);
+  ptr("pointerup", 60, 300, 360);
+  shellSlide = "";
+  const excluded = { nodeType: 1, closest: (s) => (s.includes(".column-tabs") ? {} : null), parentElement: host };
+  ptr("pointerdown", 240, 300, 400, { target: excluded });
+  ptr("pointermove", 60, 300, 430, { target: excluded });
+  ptr("pointerup", 60, 300, 460, { target: excluded });
+  const scroller = { nodeType: 1, scrollLeft: 0, scrollWidth: 600, clientWidth: 300, _overflowX: "auto", ownerDocument: doc, parentElement: host, closest: () => null };
+  ptr("pointerdown", 240, 300, 500, { target: scroller });
+  ptr("pointermove", 80, 300, 530, { target: scroller }); // dx < 0 while scroller can scroll right -> yields!
+  ptr("pointerup", 80, 300, 560, { target: scroller });
+  // Vertical scroll yields.
+  ptr("pointerdown", 200, 300, 600);
+  ptr("pointermove", 188, 260, 630);
+  ptr("pointerup", 188, 200, 660);
+  assert.deepEqual(events, []);
+  assert.equal(lastDrag, null);
+
+  // Once horizontal scroller is at left edge (scrollLeft === 0) and user drags RIGHT (dx > 0), scroller cannot scroll left so track takes it!
+  ptr("pointerdown", 100, 300, 700, { target: scroller });
+  ptr("pointermove", 230, 302, 760, { target: scroller }); // dx = +130 >= 90 -> commits index 1 -> 0
+  assert(Math.abs(lastDrag.p - (1 - 130 / 375)) < 1e-4);
+  ptr("pointerup", 230, 302, 780, { target: scroller });
+  assert.deepEqual(events, ["start:1", "commit:-1:1->0", "step:-1->0"]);
+  assert.equal(index, 0);
+
+  // Clamping at first stop (index = 0, dx > 0 -> offset clamped to 0, p = 0, snaps at origin).
+  events.length = 0;
+  ptr("pointerdown", 120, 300, 900);
+  ptr("pointermove", 240, 300, 950);
+  assert.equal(lastDrag.offset, 0);
+  assert.equal(lastDrag.p, 0);
+  ptr("pointerup", 240, 300, 980);
+  assert.deepEqual(events, ["start:0", "snap:true"]);
+  assert.equal(index, 0);
+
+  // Short slow drag (< 24% of 375 = 90 px) snaps back, and synchronous burst (dt < 12 ms) does not misclassify as flick.
+  events.length = 0;
+  ptr("pointerdown", 250, 300, 1000);
+  ptr("pointermove", 195, 302, 1004); // dx = -55 in 4 ms (< 12 ms floor!)
+  ptr("pointerup", 195, 302, 1006);
+  assert.deepEqual(events, ["start:0", "snap:false"]);
+  assert.equal(index, 0);
+  let kbdPrevented = false;
+  fire(hostListeners, "click", { detail: 0, preventDefault: () => { kbdPrevented = true; }, stopPropagation: () => {} });
+  assert.equal(kbdPrevented, false);
+  let ptrPrevented = false;
+  fire(hostListeners, "click", { detail: 1, preventDefault: () => { ptrPrevented = true; }, stopPropagation: () => {} });
+  assert.equal(ptrPrevented, true);
+
+  // Fast flick (dx = -54 over 45 ms -> vx = -1.2) commits 0 -> 1, and reversal before release cancels into snap!
+  events.length = 0;
+  ptr("pointerdown", 250, 300, 2000);
+  ptr("pointermove", 220, 300, 2020);
+  ptr("pointermove", 196, 300, 2045);
+  ptr("pointerup", 196, 300, 2050);
+  assert.deepEqual(events, ["start:0", "commit:1:0->1", "step:1->1"]);
+  assert.equal(index, 1);
+
+  events.length = 0;
+  ptr("pointerdown", 250, 300, 2200);
+  ptr("pointermove", 110, 300, 2240); // dx = -140
+  ptr("pointermove", 145, 300, 2290); // pulled back right: vx = +35 / 50 = +0.7 > 0.2
+  ptr("pointerup", 145, 300, 2305);
+  assert.deepEqual(events, ["start:1", "snap:false"]);
+  assert.equal(index, 1);
+
+  // Fallback TouchEvent without pointerdown (legacy touchstart + touchend) steps past 56px and clamps past last stop.
+  index = 3;
+  events.length = 0;
+  fire(hostListeners, "touchstart", { touches: [{ identifier: 2, clientX: 240, clientY: 300, target: plainTarget }], timeStamp: 3000 });
+  fire(hostListeners, "touchend", { touches: [], changedTouches: [{ identifier: 2, clientX: 100, clientY: 300 }], timeStamp: 3050 });
+  assert.deepEqual(events, [], "no step past last stop");
+  fire(hostListeners, "touchstart", { touches: [{ identifier: 2, clientX: 100, clientY: 300, target: plainTarget }], timeStamp: 3100 });
+  fire(hostListeners, "touchend", { touches: [], changedTouches: [{ identifier: 2, clientX: 220, clientY: 304 }], timeStamp: 3150 });
+  assert.deepEqual(events, ["step:-1->2"]);
+
+  // Interrupts (pointercancel, multi-touch, blur, visibilitychange, and swipeBack claiming #shell[data-slide="drag"]) abort cleanly.
+  for (const interrupt of [
+    () => ptr("pointercancel", 150, 300, 4040),
+    () => fire(hostListeners, "touchstart", { touches: [{}, {}] }),
+    () => fire(winListeners, "blur"),
+    () => { docHidden = true; fire(docListeners, "visibilitychange"); docHidden = false; },
+    () => { shellSlide = "drag"; ptr("pointermove", 140, 300, 4040); shellSlide = ""; },
+  ]) {
+    events.length = 0;
+    ptr("pointerdown", 250, 300, 4000);
+    ptr("pointermove", 160, 300, 4025);
+    interrupt();
+    assert.deepEqual(events, ["start:2", "cancel"]);
+    assert.equal(captured, null);
+  }
+
+  // Reduced motion skips drag/commit callbacks and steps instantaneously on release.
+  events.length = 0;
+  lastDrag = null;
+  isReduced = true;
+  ptr("pointerdown", 260, 300, 5000);
+  ptr("pointermove", 100, 300, 5060);
+  assert.deepEqual(events, []);
+  assert.equal(lastDrag, null);
+  ptr("pointerup", 100, 300, 5080);
+  assert.deepEqual(events, ["step:1->3"]);
+
+  cleanup();
 });

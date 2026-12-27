@@ -325,34 +325,96 @@ export function guardPresses(win, store) {
     return here.filter(({ node }) => node !== control && !node.contains(control) && !control.contains(node) && !under.has(node));
   }
 
-  // While a phone ticket slides in, out or back (`#shell[data-slide]`),
+  // While a phone ticket slides in, out or back (`#shell[data-slide]`, T-2132)
+  // or a phone Board column / Ticket tab track slides horizontally
+  // (`.column-track[data-sliding]`, `.detail-tabs-track[data-sliding]`, T-2139),
   // controls inside the destination plane ride that plane's `translateX` into
-  // their settled rest seats without changing layout, while the leaving plane
-  // is already inert (`T-2132`). Measuring the destination plane in its
-  // settled rest frame starts its 500 ms sit-still clock at the navigation tap
-  // rather than after the 320 ms slide, and leaves real layout shifts guarded.
+  // their settled rest seats without changing layout, while leaving/off-track
+  // planes are inert. Measuring the destination plane in its settled rest
+  // frame starts its 500 ms sit-still clock at the navigation commit rather
+  // than after the ~300 ms slide, and leaves real layout shifts guarded.
   function slideState() {
     const shell = doc.getElementById?.("shell");
-    const kind = shell?.dataset.slide;
-    if (!kind) return null;
+    if (!shell) return null;
+    const shellKind = shell.dataset.slide;
+    const colTrack = shell.querySelector?.(".column-track[data-sliding]");
+    const tabTrack = shell.querySelector?.(".detail-tabs-track[data-sliding]");
+    if (!shellKind && !colTrack && !tabTrack) return null;
     return {
       shell,
+      shellKind,
       detailActive: shell.dataset.detail === "true",
       left: shell.getBoundingClientRect().left,
+      colTrack,
+      tabTrack,
       planes: new Map(),
     };
   }
   function planeInfo(slide, el) {
     if (!slide || !el || !slide.shell.contains(el)) return { active: true, tx: 0 };
-    const plane = el.closest("#detail, #work-list, #board-header");
-    if (!plane) return { active: true, tx: 0 };
-    let info = slide.planes.get(plane);
-    if (!info) {
-      const active = (plane.id === "detail") === slide.detailActive;
-      info = { active, tx: active ? plane.getBoundingClientRect().left - slide.left : 0 };
-      slide.planes.set(plane, info);
+    let tx = 0;
+    let clipL = 0;
+    let clipR = win.innerWidth;
+    if (slide.shellKind) {
+      const plane = el.closest("#detail, #work-list, #board-header");
+      if (plane) {
+        let info = slide.planes.get(plane);
+        if (!info) {
+          const active = (plane.id === "detail") === slide.detailActive;
+          info = { active, tx: active ? plane.getBoundingClientRect().left - slide.left : 0 };
+          slide.planes.set(plane, info);
+        }
+        if (!info.active) return { active: false, tx: 0, clipL, clipR };
+        tx += info.tx;
+      }
     }
-    return info;
+    if (slide.colTrack && slide.colTrack.contains(el)) {
+      const col = el.closest(".column");
+      if (col) {
+        let info = slide.planes.get(col);
+        if (!info) {
+          const active = col.getAttribute("aria-hidden") !== "true";
+          const vp = slide.colTrack.parentElement;
+          const vr = vp.getBoundingClientRect();
+          info = {
+            active,
+            tx: active ? col.getBoundingClientRect().left - vr.left : 0,
+            clipL: vr.left - ox,
+            clipR: vr.right - ox,
+          };
+          slide.planes.set(col, info);
+        }
+        if (!info.active) return { active: false, tx: 0, clipL: info.clipL, clipR: info.clipR };
+        const baseTx = tx;
+        tx += info.tx;
+        clipL = info.clipL - baseTx;
+        clipR = info.clipR - baseTx;
+      }
+    }
+    if (slide.tabTrack && slide.tabTrack.contains(el)) {
+      const page = el.closest(".detail-tab-page");
+      if (page) {
+        let info = slide.planes.get(page);
+        if (!info) {
+          const active = !page.classList.contains("detail-tab-peer");
+          const vp = slide.tabTrack.parentElement;
+          const vr = vp.getBoundingClientRect();
+          info = {
+            active,
+            tx: active ? page.getBoundingClientRect().left - vr.left : 0,
+            clipL: vr.left - ox,
+            clipR: vr.right - ox,
+          };
+          slide.planes.set(page, info);
+        }
+        if (!info.active) return { active: false, tx: 0, clipL: info.clipL, clipR: info.clipR };
+        const baseTx = tx;
+        tx += info.tx;
+        clipL = info.clipL - baseTx;
+        clipR = info.clipR - baseTx;
+      }
+    }
+    return { active: true, tx, clipL, clipR };
   }
 
   function look(stamp = clock()) {
@@ -437,13 +499,13 @@ export function guardPresses(win, store) {
     for (const [node, rec] of recs) {
       const b = rec.box, before = rec.parts, parts = [], covers = new Map();
       if (b) {
-        const { tx } = planeFor(node);
+        const { tx, clipL = 0, clipR = view.r } = planeFor(node);
         const nx = Math.min(3, Math.ceil((b.r - b.l) / 120)), ny = Math.min(3, Math.ceil((b.b - b.t) / 120));
         const w = (b.r - b.l) / nx, h = (b.b - b.t) / ny;
         for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) {
           const part = { l: b.l + i * w, t: b.t + j * h, r: b.l + (i + 1) * w, b: b.t + (j + 1) * h };
           const mx = (part.l + part.r) / 2, my = (part.t + part.b) / 2, gx = mx + tx;
-          if (tx && (gx < 0 || gx >= view.r)) {
+          if (tx && (gx < clipL || gx >= clipR)) {
             const over = doc.elementFromPoint(mx + ox, my + oy);
             const blocked = !!over && !slide.shell.contains(over);
             part.mine = false;

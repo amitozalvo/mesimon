@@ -14,6 +14,7 @@ import { copyText } from "./markdown.js";
 import { answerBusy, forCard, cardKey, permissionClosed, receiptTick } from "./sessions.js";
 import { RECENT_MS, helperCardState, omittedWords, needsYou } from "./board.js";
 import { helperRecipient, sessionAgent } from "./store.js";
+import { mixTrackMark, swipeTrack } from "./swipe.js";
 
 const clock = (at) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 export const lastSeen = (board) => (board?.receivedAt ? clock(board.receivedAt) : "");
@@ -655,20 +656,23 @@ const dropBefore = (column, y) => {
   return null;
 };
 
-// Phone: one column at a time. Tablet: columns stacked. Desktop: side by
-// side, and there a card drags to another column or to another place in its
-// own (T-530). Everywhere, the line on the ticket's page moves it.
-export function BoardList({ store, board, bp }) {
+// Phone: one column at a time, in a finger-following horizontal track (T-2139).
+// Tablet: columns stacked. Desktop: side by side, and there a card drags to
+// another column or to another place in its own (T-530). Everywhere, the line
+// on the ticket's page moves it.
+export function BoardList({ store, board, bp, motion }) {
   const [drop, setDrop] = useState(null);
   const drags = bp === "desktop" && store.canEdit("move");
   // A phone's Board card is its Inbox card, column and all (T-2130).
   const phone = bp === "phone";
   const tickets = board.visible();
-  const columns = bp === "phone" ? board.columns.filter((c) => c === board.column) : board.columns;
+  const columns = board.columns;
+  const activeIdx = Math.max(0, columns.indexOf(board.column));
   if (!tickets.length && board.search) return html`<p class="empty">No tickets match your search.</p>`;
   if (!board.tickets.length && !store.sent.waiting(store.active?.pin.board).length)
     return html`<${NoTickets} store=${store} />`;
-  return html`<div class=${bp === "desktop" ? "kanban" : bp === "phone" ? "stack single" : "stack"}>${columns.map((column) => {
+  const list = columns.map((column, idx) => {
+    const active = !phone || idx === activeIdx;
     const group = tickets.filter((t) => t.column === column);
     const ghosts = store.sent.waiting(store.active?.pin.board).filter((i) => i.column === column);
     // What the column is for shows on the title's hover (T-506), so every
@@ -699,7 +703,8 @@ export function BoardList({ store, board, bp }) {
           },
         }
       : {};
-    return html`<section class=${`column${here ? " drop-target" : ""}`} key=${column} aria-label=${column} ...${over}>
+    return html`<section class=${`column${here ? " drop-target" : ""}`} key=${column} aria-label=${column}
+      aria-hidden=${phone ? String(!active) : undefined} inert=${(phone && !active) || undefined} ...${over}>
       <h3 class="column-label" title=${about || undefined}><span>${column}</span><span class="group-count">${group.length}</span></h3>
       ${bp === "phone" && about && html`<p class="column-note" dir="auto">${about}</p>`}
       <div class=${`cards${here && here.before === null ? " drop-end" : ""}`}>
@@ -709,7 +714,10 @@ export function BoardList({ store, board, bp }) {
       ${store.filesHere && !board.closedColumns.includes(column) && html`<button data-press=${"add:" + column} type="button" class="add-to-column" data-column=${column}
         onClick=${() => store.openComposer(column)}><${Icon} name="plus" size=${16} /><span>${bp === "phone" ? `New ticket in ${column}` : `Add to ${column}`}</span></button>`}
     </section>`;
-  })}</div>${board.omitted > 0 && html`<p class="empty" id="omitted">${omittedWords(board.omitted)}</p>`}`;
+  });
+  return html`${phone
+    ? html`<div class="column-viewport"><div class="stack single column-track" ref=${motion?.trackRef} style=${{ "--col": activeIdx }}>${list}</div></div>`
+    : html`<div class=${bp === "desktop" ? "kanban" : "stack"}>${list}</div>`}${board.omitted > 0 && html`<p class="empty" id="omitted">${omittedWords(board.omitted)}</p>`}`;
 }
 
 const dayOf = (at) => {
@@ -872,38 +880,322 @@ export function SentList({ store, board, phone = false }) {
   </div>`;
 }
 
-export function ColumnTabs({ store, board }) {
-  // A swipe can bring a column whose tab is out of sight: keep it in view.
-  const strip = useRef();
-  const syncFade = (node) => {
-    if (!node) return;
-    const left = node.scrollLeft > 2;
-    const right = node.scrollWidth - node.clientWidth - node.scrollLeft > 2;
-    const next = left && right ? "both" : left ? "left" : right ? "right" : "";
-    if (next) node.dataset.fade = next;
-    else delete node.dataset.fade;
+function syncColumnFade(node) {
+  if (!node) return;
+  const left = node.scrollLeft > 2;
+  const right = node.scrollWidth - node.clientWidth - node.scrollLeft > 2;
+  const next = left && right ? "both" : left ? "left" : right ? "right" : "";
+  if (next) node.dataset.fade = next;
+  else delete node.dataset.fade;
+}
+
+function measureColumnTabs(strip) {
+  if (!strip) return [];
+  return [...strip.querySelectorAll(".column-tab")].map((el) => ({
+    x: el.offsetLeft,
+    y: el.offsetTop,
+    w: el.offsetWidth,
+    h: el.offsetHeight,
+    el,
+  }));
+}
+
+function applyColumnMarker(strip, rects, p, scrollMode = "none") {
+  if (!strip || !rects.length) return;
+  const m = mixTrackMark(rects, p);
+  if (!m) return;
+  strip.style.setProperty("--mark-x", `${m.x.toFixed(2)}px`);
+  strip.style.setProperty("--mark-y", `${m.y.toFixed(2)}px`);
+  strip.style.setProperty("--mark-w", `${m.w.toFixed(2)}px`);
+  strip.style.setProperty("--mark-h", `${m.h.toFixed(2)}px`);
+  rects.forEach((r, i) => {
+    if (i === m.lit) r.el.dataset.lit = "true";
+    else delete r.el.dataset.lit;
+  });
+  if (scrollMode !== "none") {
+    const pad = 16;
+    const maxScroll = Math.max(0, strip.scrollWidth - strip.clientWidth);
+    let want = strip.scrollLeft;
+    if (m.x - pad < want) want = Math.max(0, m.x - pad);
+    else if (m.x + m.w + pad > want + strip.clientWidth) want = Math.min(maxScroll, m.x + m.w + pad - strip.clientWidth);
+    if (Math.abs(want - strip.scrollLeft) > 0.5) {
+      if (scrollMode === "smooth" && typeof strip.scrollTo === "function") strip.scrollTo({ left: want, behavior: "smooth" });
+      else strip.scrollLeft = want;
+    }
+    syncColumnFade(strip);
+  }
+}
+
+const COL_SLIDE_MS = 340;
+
+export function useBoardColumnMotion(store, board, active, listRef) {
+  const stripRef = useRef(null);
+  const trackRef = useRef(null);
+  const stateRef = useRef({
+    timer: 0,
+    wasActive: false,
+    wasBoardId: undefined,
+    wasCol: undefined,
+    wasIdx: 0,
+    lastScroll: 0,
+    pendingDrag: null,
+  });
+
+  const reset = () => {
+    const st = stateRef.current;
+    clearTimeout(st.timer);
+    st.timer = 0;
+    const track = trackRef.current;
+    if (track) {
+      delete track.dataset.sliding;
+      track.style.removeProperty("--col-drag");
+      track.style.removeProperty("--col-scroll");
+      track.style.removeProperty("--leave-scroll");
+      for (const col of track.children) {
+        delete col.dataset.origin;
+        delete col.dataset.leaving;
+      }
+    }
+    const strip = stripRef.current;
+    if (strip) {
+      delete strip.dataset.sliding;
+      for (const btn of strip.querySelectorAll(".column-tab[data-lit]")) delete btn.dataset.lit;
+    }
   };
+
+  useLayoutEffect(() => {
+    const host = listRef.current;
+    if (!active || !host || !board) {
+      reset();
+      return;
+    }
+    const settleAfter = (ms = COL_SLIDE_MS) => {
+      const st = stateRef.current;
+      clearTimeout(st.timer);
+      st.timer = setTimeout(() => {
+        st.timer = 0;
+        reset();
+      }, ms);
+    };
+    const onEnd = (event) => {
+      const track = trackRef.current;
+      const strip = stripRef.current;
+      const mark = strip?.querySelector(".column-mark");
+      if (event.propertyName !== "transform") return;
+      if (event.target !== track && event.target !== mark) return;
+      if (track?.dataset.sliding === "drag" || strip?.dataset.sliding === "drag") return;
+      reset();
+    };
+    host.addEventListener("transitionend", onEnd);
+    const cleanup = swipeTrack(host, {
+      getIndex: () => Math.max(0, board.columns.indexOf(board.column)),
+      getCount: () => board.columns.length,
+      exclude: ".column-tabs",
+      onDragStart: (idx) => {
+        const st = stateRef.current;
+        clearTimeout(st.timer);
+        st.timer = 0;
+        st.pendingDrag = null;
+        const scroll = host.scrollTop || 0;
+        const track = trackRef.current;
+        if (track) {
+          for (const col of track.children) {
+            delete col.dataset.origin;
+            delete col.dataset.leaving;
+          }
+          if (track.children[idx]) track.children[idx].dataset.origin = "true";
+          track.dataset.sliding = "drag";
+          track.style.setProperty("--col", String(idx));
+          track.style.setProperty("--col-drag", "0px");
+          track.style.setProperty("--col-scroll", `${scroll}px`);
+          track.style.removeProperty("--leave-scroll");
+        }
+        const strip = stripRef.current;
+        if (strip) {
+          strip.dataset.sliding = "drag";
+          applyColumnMarker(strip, measureColumnTabs(strip), idx, "none");
+        }
+      },
+      onDrag: ({ offset, p }) => {
+        trackRef.current?.style.setProperty("--col-drag", `${offset.toFixed(2)}px`);
+        const strip = stripRef.current;
+        if (strip) applyColumnMarker(strip, measureColumnTabs(strip), p, "instant");
+      },
+      onCommit: ({ from, to, offset, width }) => {
+        stateRef.current.pendingDrag = { from, to, offset, width, scroll: host.scrollTop || 0 };
+      },
+      onSnap: (atOrigin, { index }) => {
+        if (atOrigin) {
+          reset();
+          return;
+        }
+        const track = trackRef.current;
+        if (track) {
+          track.dataset.sliding = "snap";
+          track.style.setProperty("--col-drag", "0px");
+        }
+        const strip = stripRef.current;
+        if (strip) {
+          strip.dataset.sliding = "move";
+          applyColumnMarker(strip, measureColumnTabs(strip), index, "smooth");
+        }
+        settleAfter(260);
+      },
+      onCancel: reset,
+      onStep: (_step, nextIdx) => {
+        const nextCol = board.columns[nextIdx];
+        if (nextCol !== undefined) store.setColumn(nextCol);
+      },
+    });
+    return () => {
+      host.removeEventListener("transitionend", onEnd);
+      cleanup();
+      reset();
+    };
+  }, [store, board, active, listRef]);
+
+  const activeBoardId = store.active?.pin.board;
+  const colsKey = board ? board.columns.join("\n") : "";
+  useLayoutEffect(() => {
+    const st = stateRef.current;
+    const strip = stripRef.current;
+    const track = trackRef.current;
+    const host = listRef.current;
+    if (!active || !board) {
+      st.wasActive = false;
+      st.wasBoardId = activeBoardId;
+      st.wasCol = board?.column;
+      st.wasIdx = board ? Math.max(0, board.columns.indexOf(board.column)) : 0;
+      st.pendingDrag = null;
+      reset();
+      return;
+    }
+    const idx = Math.max(0, board.columns.indexOf(board.column));
+    const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const freshMount = !st.wasActive || st.wasBoardId !== activeBoardId;
+    const prevCol = st.wasCol;
+    const prevIdx = st.wasIdx;
+    const dragCommit = st.pendingDrag;
+    st.pendingDrag = null;
+    st.wasActive = true;
+    st.wasBoardId = activeBoardId;
+    st.wasCol = board.column;
+    st.wasIdx = idx;
+
+    const snapStripIntoView = () => {
+      const tab = strip?.querySelector('[aria-pressed="true"]');
+      if (strip && tab) {
+        const left = tab.getBoundingClientRect().left - strip.getBoundingClientRect().left + strip.scrollLeft;
+        const pad = 16;
+        if (left - pad < strip.scrollLeft) strip.scrollLeft = Math.max(0, left - pad);
+        else if (left + tab.offsetWidth + pad > strip.scrollLeft + strip.clientWidth)
+          strip.scrollLeft = left + tab.offsetWidth + pad - strip.clientWidth;
+      }
+      syncColumnFade(strip);
+    };
+
+    if (freshMount || reduced || prevCol === board.column) {
+      if (freshMount || reduced) {
+        st.lastScroll = host?.scrollTop || 0;
+        reset();
+      }
+      track?.style.setProperty("--col", String(idx));
+      snapStripIntoView();
+      return;
+    }
+
+    const fromIdx = prevIdx >= 0 && prevIdx < board.columns.length ? prevIdx : idx;
+    const leaveScroll = dragCommit ? dragCommit.scroll : st.lastScroll;
+    st.lastScroll = 0;
+    if (host) host.scrollTop = 0;
+    const width = dragCommit?.width || host?.getBoundingClientRect?.().width || host?.clientWidth || 0;
+    const rects = measureColumnTabs(strip);
+
+    clearTimeout(st.timer);
+    if (track && width > 0) {
+      for (const col of track.children) {
+        delete col.dataset.origin;
+        delete col.dataset.leaving;
+      }
+      if (fromIdx !== idx && track.children[fromIdx]) {
+        track.children[fromIdx].dataset.leaving = "true";
+        track.style.setProperty("--leave-scroll", `${leaveScroll}px`);
+      } else {
+        track.style.removeProperty("--leave-scroll");
+      }
+      track.style.removeProperty("--col-scroll");
+      const startDrag = dragCommit ? (idx - fromIdx) * width + dragCommit.offset : (idx - fromIdx) * width;
+      track.dataset.sliding = "drag";
+      track.style.setProperty("--col", String(idx));
+      track.style.setProperty("--col-drag", `${startDrag.toFixed(2)}px`);
+    } else if (track) {
+      track.style.setProperty("--col", String(idx));
+    }
+
+    if (strip && rects.length) {
+      const p0 = dragCommit && width > 0 ? Math.max(0, Math.min(rects.length - 1, fromIdx - dragCommit.offset / width)) : fromIdx;
+      strip.dataset.sliding = "drag";
+      applyColumnMarker(strip, rects, p0, "none");
+    }
+
+    void track?.offsetWidth;
+    void strip?.offsetWidth;
+
+    if (track && width > 0) {
+      track.dataset.sliding = "move";
+      track.style.setProperty("--col-drag", "0px");
+    }
+    if (strip && rects.length) {
+      strip.dataset.sliding = "move";
+      applyColumnMarker(strip, rects, idx, "smooth");
+    } else {
+      snapStripIntoView();
+    }
+
+    st.timer = setTimeout(() => {
+      st.timer = 0;
+      reset();
+    }, COL_SLIDE_MS);
+  }, [active, activeBoardId, board?.column, colsKey]);
+
+  return {
+    stripRef,
+    trackRef,
+    onListScroll: (scrollTop) => {
+      if (active && trackRef.current?.dataset.sliding !== "move") stateRef.current.lastScroll = scrollTop;
+    },
+  };
+}
+
+export function ColumnTabs({ store, board, motion }) {
+  // A swipe can bring a column whose tab is out of sight: keep it in view.
+  const ownStrip = useRef();
+  const strip = motion?.stripRef || ownStrip;
   useLayoutEffect(() => {
     const node = strip.current;
-    const tab = node?.querySelector('[aria-pressed="true"]');
-    if (tab) {
-      const left = tab.getBoundingClientRect().left - node.getBoundingClientRect().left + node.scrollLeft;
-      const pad = 16;
-      if (left - pad < node.scrollLeft) node.scrollLeft = left - pad;
-      else if (left + tab.offsetWidth + pad > node.scrollLeft + node.clientWidth)
-        node.scrollLeft = left + tab.offsetWidth + pad - node.clientWidth;
+    if (!motion) {
+      const tab = node?.querySelector('[aria-pressed="true"]');
+      if (tab) {
+        const left = tab.getBoundingClientRect().left - node.getBoundingClientRect().left + node.scrollLeft;
+        const pad = 16;
+        if (left - pad < node.scrollLeft) node.scrollLeft = left - pad;
+        else if (left + tab.offsetWidth + pad > node.scrollLeft + node.clientWidth)
+          node.scrollLeft = left + tab.offsetWidth + pad - node.clientWidth;
+      }
     }
-    syncFade(node);
+    syncColumnFade(node);
     if (!node || typeof ResizeObserver !== "function") return;
-    const watch = new ResizeObserver(() => syncFade(node));
+    const watch = new ResizeObserver(() => syncColumnFade(node));
     watch.observe(node);
     return () => watch.disconnect();
-  }, [board.column, board.columns.join("\n")]);
+  }, [board.column, board.columns.join("\n"), !!motion]);
   const shown = board.visible();
-  return html`<div class="column-tabs" role="group" aria-label="Column" ref=${strip} onScroll=${(e) => syncFade(e.currentTarget)}>${board.columns.map((column) => {
-    const count = shown.filter((t) => t.column === column).length;
-    return html`<button data-press=${"column:" + column} type="button" class="column-tab" data-column=${column} aria-pressed=${String(column === board.column)}
-      title=${board.columnDescriptions[column] || undefined}
-      onClick=${() => store.setColumn(column)}><span>${column}</span><span class="group-count">${count}</span></button>`;
-  })}</div>`;
+  return html`<div class="column-tabs" role="group" aria-label="Column" ref=${strip} onScroll=${(e) => syncColumnFade(e.currentTarget)}>
+    <span class="column-mark" aria-hidden="true"></span>
+    ${board.columns.map((column) => {
+      const count = shown.filter((t) => t.column === column).length;
+      return html`<button data-press=${"column:" + column} type="button" class="column-tab" data-column=${column} aria-pressed=${String(column === board.column)}
+        title=${board.columnDescriptions[column] || undefined}
+        onClick=${() => store.setColumn(column)}><span>${column}</span><span class="group-count">${count}</span></button>`;
+    })}</div>`;
 }

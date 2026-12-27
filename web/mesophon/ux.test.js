@@ -421,7 +421,7 @@ function fixture() {
         ...this.seat(),
         result: "board",
         title: "Mesimon",
-        columns: ["TODO", "IN PROGRESS", "DONE"],
+        columns: this.columns || ["TODO", "IN PROGRESS", "DONE"],
         // The seat's tickets are on each computer; their agents are not.
         tickets: this.peer ? [...this.tickets, ...this.peer.tickets.map((t) => ({ ...t, agent: null }))] : this.tickets,
         ...(this.archived?.length ? { archived: this.archived } : {}),
@@ -2133,6 +2133,14 @@ async function notesFlow(browser, engineName, size, viewport) {
     await page.locator("#tab-chat, #tab-terminal").first().click();
     await at(0);
     await fingerSwipe(page.locator(".panes"), -200);
+    if (size === "phone") {
+      // Approved Slice 9 (T-2139): swiping sideways on a phone ticket page moves
+      // across #ticket-tabs (Terminal -> Notes list on a multi-note ticket), while
+      // open note reader pages (at > 0) and wider layouts step .panes via swipePanes.
+      await page.locator("#notes-list").waitFor();
+      assert.equal(await page.locator("#tab-notes").getAttribute("aria-selected"), "true");
+      await page.locator("#notes-list .note-row").first().click();
+    }
     await at(1);
     assert.match(await named(), /Description/);
     await until(page, () => /read well on a phone/.test(document.querySelector('.pane-note[aria-hidden="false"]').textContent));
@@ -5401,7 +5409,15 @@ async function chatFlow(browser, engineName, size, viewport) {
         .filter((r) => r.width && (r.left < pane.left - 0.5 || r.right > pane.right + 0.5)).length +
         (scroll.scrollWidth > scroll.clientWidth ? 1 : 0);
     }), 0, "nothing past the pane's edges");
-    if (engineName === "chromium") assert.equal(await touchSwipe(page, chat, -160), false, "the swipe is the page's");
+    if (engineName === "chromium") {
+      assert.equal(await touchSwipe(page, chat, -160), false, "the swipe is the page's");
+      if (size === "phone") {
+        // Approved Slice 9 (T-2139): a phone's leftward swipe on Chat steps to Terminal, and a rightward swipe returns to Chat.
+        await until(page, () => document.querySelector("#tab-terminal")?.getAttribute("aria-selected") === "true");
+        assert.equal(await touchSwipe(page, page.locator("#preview"), 160), false, "the return swipe is the page's");
+        await until(page, () => document.querySelector("#tab-chat")?.getAttribute("aria-selected") === "true" && !document.querySelector(".detail-tabs-track")?.dataset.sliding);
+      }
+    }
     // A mouse's sideways drag marks the words instead (T-2009).
     const line = chat.locator(".chat-reply p").last();
     const whole = await line.textContent();
@@ -9904,6 +9920,285 @@ async function slideFlow(browser, engineName) {
     await page.locator("#back").click();
     await until(page, () => !document.querySelector("#shell").dataset.slide && document.querySelector("#shell").dataset.detail === "false");
 
+    // 3j. Slice 9 (T-2139): Board columns & Ticket tabs follow the finger on phone,
+    // with sliding highlight markers, non-stacked data-wait, and unoccluded warning strips.
+    await page.evaluate(() => {
+      const now = Date.now();
+      fixture.columns = ["TODO", "IN PROGRESS", "REVIEW", "DONE"];
+      if (!fixture.tickets.some((t) => t.id === "ticket-col-todo")) {
+        fixture.tickets.push(
+          { id: "ticket-col-todo", key: "T-71", title: "Todo column card", column: "TODO", tags: [{ group: 1, name: "FEATURE", tint: 3 }], agent: null },
+          { id: "ticket-col-rev", key: "T-72", title: "Review column card", column: "REVIEW", tags: [{ group: 1, name: "BUG", tint: 0 }], agent: null },
+          { id: "ticket-col-done", key: "T-73", title: "Done column card", column: "DONE", tags: [], agent: null },
+        );
+      }
+      fixture.notes["ticket-0"] = [
+        { id: "desc-0", name: "Description", by: "you", at: now - 3600000, rev: 1, text: "# Slice 9\n\nTabs and columns follow your finger." },
+        { id: "plan-9", name: "Motion notes", by: "agent", at: now - 1200000, rev: 1, text: "# Motion notes\n\nSecond note page." },
+      ];
+      fixture.stampNotes();
+      fixture.update();
+    });
+    const dragOn = (hostSel, pts, endType = "pointerup", stepMs = 0, pointerType = "touch") =>
+      page.evaluate(
+        async ([sel, points, end, delay, pType]) => {
+          const host = document.querySelector(sel);
+          const target = document.elementFromPoint(points[0][0], points[0][1]) || host;
+          const patched = [];
+          for (const el of document.querySelectorAll("#detail, #tickets, .detail-tabs-viewport, .panes")) {
+            patched.push([el, el.setPointerCapture, el.releasePointerCapture]);
+            el.setPointerCapture = () => {};
+            el.releasePointerCapture = () => {};
+          }
+          try {
+            const fire = (el, type, [x, y]) =>
+              el.dispatchEvent(
+                new PointerEvent(type, {
+                  bubbles: true,
+                  cancelable: true,
+                  pointerId: 31,
+                  pointerType: pType,
+                  isPrimary: true,
+                  button: type === "pointermove" ? -1 : 0,
+                  clientX: x,
+                  clientY: y,
+                }),
+              );
+            fire(target, "pointerdown", points[0]);
+            for (const pt of points.slice(1)) {
+              if (delay > 0) await new Promise((r) => setTimeout(r, delay));
+              fire(target, "pointermove", pt);
+            }
+            await new Promise((r) => requestAnimationFrame(r));
+            const colTrack = document.querySelector(".column-track");
+            const colStrip = document.querySelector(".column-tabs");
+            const colMark = colStrip?.querySelector(".column-mark");
+            const tabTrack = document.querySelector(".detail-tabs-track");
+            const tabStrip = document.querySelector("#ticket-tabs");
+            const tabMark = tabStrip?.querySelector(".ticket-tab-mark");
+            const sample = {
+              shellSlide: document.querySelector("#shell").dataset.slide || "",
+              colSliding: colTrack?.dataset.sliding || "",
+              colLeft: colTrack ? Math.round(colTrack.getBoundingClientRect().left * 10) / 10 : null,
+              colStripSliding: colStrip?.dataset.sliding || "",
+              colLit: colStrip?.querySelector('.column-tab[data-lit="true"]')?.dataset.column || "",
+              colMark: colMark && colStrip
+                ? {
+                    x: Math.round((colMark.getBoundingClientRect().left - colStrip.getBoundingClientRect().left + colStrip.scrollLeft) * 10) / 10,
+                    w: Math.round(colMark.getBoundingClientRect().width * 10) / 10,
+                    opacity: parseFloat(getComputedStyle(colMark).opacity || "0"),
+                  }
+                : null,
+              tabSliding: tabTrack?.dataset.sliding || "",
+              tabDrag: tabTrack?.style.getPropertyValue("--tab-drag") || "",
+              tabStripSliding: tabStrip?.dataset.sliding || "",
+              tabLit: tabStrip?.querySelector('button[data-lit="true"]')?.id || "",
+              peerCount: document.querySelectorAll(".detail-tab-peer").length,
+              tabMark: tabMark && tabStrip
+                ? {
+                    x: Math.round((tabMark.getBoundingClientRect().left - tabStrip.getBoundingClientRect().left) * 10) / 10,
+                    w: Math.round(tabMark.getBoundingClientRect().width * 10) / 10,
+                    opacity: parseFloat(getComputedStyle(tabMark).opacity || "0"),
+                  }
+                : null,
+            };
+            if (end) {
+              if (delay > 0) await new Promise((r) => setTimeout(r, delay));
+              fire(target, end, points.at(-1));
+            }
+            return sample;
+          } finally {
+            for (const [el, s, r] of patched) {
+              el.setPointerCapture = s;
+              el.releasePointerCapture = r;
+            }
+          }
+        },
+        [hostSel, pts, endType, stepMs, pointerType],
+      );
+
+    // Open Board mode and verify finger-following column drag + interpolated .column-mark.
+    await pressMode(page, "board");
+    await page.locator('.column-tab[data-column="TODO"]').click();
+    await until(page, () => !document.querySelector(".column-track")?.dataset.sliding && document.querySelector('.column-tab[aria-pressed="true"]')?.dataset.column === "TODO");
+
+    // Edge clamping at first column (TODO): rightward drag stays clamped at 0.
+    const todoEdge = await dragOn("#tickets", [[120, 420], [180, 420], [260, 420]], "pointerup");
+    assert.equal(todoEdge.colLeft, 0, `first column clamps rightward drag at 0: ${JSON.stringify(todoEdge)}`);
+    assert.equal(await page.locator('.column-tab[aria-pressed="true"]').getAttribute("data-column"), "TODO");
+
+    // Vertical scroll yield & mouse drag non-interference on Board.
+    const boardVert = await dragOn("#tickets", [[200, 460], [194, 420], [188, 340]], "pointerup");
+    assert.equal(boardVert.colSliding, "", "vertical scroll intent does not slide Board columns");
+    const boardMouse = await dragOn("#tickets", [[260, 420], [180, 420], [80, 420]], "pointerup", 0, "mouse");
+    assert.equal(boardMouse.colSliding, "", "mouse drag does not slide Board columns");
+    assert.equal(await page.locator('.column-tab[aria-pressed="true"]').getAttribute("data-column"), "TODO");
+
+    // Open dialog non-interference on Board.
+    await page.locator("#new-ticket-fab").click();
+    await page.locator("#new-ticket-sheet[open]").waitFor();
+    const boardDialog = await dragOn("#tickets", [[260, 420], [160, 420], [60, 420]], "pointerup");
+    assert.equal(boardDialog.colSliding, "", "open modal dialog blocks column swipe");
+    await page.locator("#new-ticket-sheet").getByRole("button", { name: "Cancel", exact: true }).click();
+    await page.locator("#new-ticket-sheet").waitFor({ state: "hidden" });
+
+    // Mid-drag finger tracking + interpolated .column-mark between TODO and IN PROGRESS, then commit on release.
+    const colRects = await page.evaluate(() =>
+      [...document.querySelectorAll(".column-tabs .column-tab")].map((b) => ({ x: b.offsetLeft, w: b.offsetWidth })),
+    );
+    const colMid = await dragOn("#tickets", [[300, 420], [230, 422], [150, 424]], null, 30); // dx = -150 on 375px (f = 0.4)
+    assert.equal(colMid.colSliding, "drag");
+    assert(Math.abs(colMid.colLeft - -150) <= 2, `Board track follows finger 1:1 at -150px: ${JSON.stringify(colMid)}`);
+    assert.equal(colMid.colStripSliding, "drag");
+    assert.equal(colMid.colMark.opacity, 1);
+    const expectColX = colRects[0].x * 0.6 + colRects[1].x * 0.4;
+    const expectColW = colRects[0].w * 0.6 + colRects[1].w * 0.4;
+    assert(
+      Math.abs(colMid.colMark.x - expectColX) <= 2.5 && Math.abs(colMid.colMark.w - expectColW) <= 2.5,
+      `Board marker interpolates x/w (${JSON.stringify(colMid.colMark)} vs ${expectColX.toFixed(1)}/${expectColW.toFixed(1)})`,
+    );
+    assert.equal(colMid.colLit, "TODO", "label ink stays on TODO before midpoint");
+    // Continue past midpoint (-225px, f = 0.6) -> label ink lights IN PROGRESS, then release commits.
+    const colPast = await page.evaluate(() => {
+      const t = document.querySelector("#tickets");
+      t.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, cancelable: true, pointerId: 31, pointerType: "touch", isPrimary: true, button: -1, clientX: 75, clientY: 425 }));
+      const lit = document.querySelector('.column-tabs .column-tab[data-lit="true"]')?.dataset.column || "";
+      t.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, pointerId: 31, pointerType: "touch", isPrimary: true, button: 0, clientX: 75, clientY: 425 }));
+      return lit;
+    });
+    assert.equal(colPast, "IN PROGRESS", "label ink switches to IN PROGRESS past midpoint");
+    await until(page, () => !document.querySelector(".column-track")?.dataset.sliding && document.querySelector('.column-tab[aria-pressed="true"]')?.dataset.column === "IN PROGRESS");
+
+    // Short cancelled drag on IN PROGRESS snaps back without opening card or re-arming 500ms data-wait.
+    await page.waitForTimeout(540);
+    assert.equal(await page.evaluate(() => document.querySelector('.ticket[data-id="ticket-0"]').hasAttribute("data-wait")), false);
+    const colShort = await dragOn("#tickets", [[240, 420], [210, 421], [188, 422]], "pointerup", 65); // dx = -52 < 90, slow
+    assert.equal(colShort.colSliding, "drag");
+    assert.equal(
+      await page.evaluate(() => document.querySelector('.ticket[data-id="ticket-0"]').hasAttribute("data-wait")),
+      false,
+      "short snapped column drag does not re-arm 500ms data-wait on seated cards",
+    );
+    await until(page, () => !document.querySelector(".column-track")?.dataset.sliding);
+    assert.equal(await page.locator('.column-tab[aria-pressed="true"]').getAttribute("data-column"), "IN PROGRESS");
+    assert.equal(await page.evaluate(() => document.querySelector("#shell").dataset.detail), "false");
+
+    // Warning strip (#connection.strip) stays visible & clickable above Board columns mid-slide.
+    await page.evaluate(() => {
+      fixture.refuseBoard = "response exceeds the browser preview limit";
+      fixture.reply({ result: "changed" });
+    });
+    await until(page, () => !!document.querySelector("#connection.strip"));
+    await dragOn("#tickets", [[260, 420], [200, 420], [140, 420]], null);
+    const boardStripMid = await page.evaluate(() => {
+      const strip = document.querySelector("#connection.strip");
+      const list = document.querySelector("#work-list");
+      const sr = strip.getBoundingClientRect();
+      const lr = list.getBoundingClientRect();
+      const hit = document.elementFromPoint(sr.left + sr.width / 2, sr.top + sr.height / 2);
+      document.querySelector("#tickets").dispatchEvent(
+        new PointerEvent("pointercancel", { bubbles: true, cancelable: true, pointerId: 31, pointerType: "touch", isPrimary: true, button: 0, clientX: 140, clientY: 420 }),
+      );
+      fixture.refuseBoard = undefined;
+      fixture.update();
+      return { h: Math.round(sr.height), clear: lr.top >= sr.bottom - 1, owns: strip.contains(hit) };
+    });
+    assert.deepEqual(boardStripMid, { h: boardStripMid.h, clear: true, owns: true });
+    assert(boardStripMid.h >= 34);
+    await until(page, () => !document.querySelector("#connection.strip"));
+
+    // Post-column-slide tap responsiveness: tapping REVIEW tab glides over ~300ms, and its card drops data-wait within ~580ms of the tap.
+    await page.locator('.column-tab[data-column="REVIEW"]').click();
+    await page.waitForTimeout(580);
+    assert.equal(
+      await page.evaluate(() => document.querySelector('.ticket[data-id="ticket-col-rev"]').hasAttribute("data-wait")),
+      false,
+      "incoming column card dropped data-wait within ~580 ms of column switch",
+    );
+    // Edge clamping at last column (DONE).
+    await page.locator('.column-tab[data-column="DONE"]').click();
+    await until(page, () => !document.querySelector(".column-track")?.dataset.sliding);
+    await dragOn("#tickets", [[260, 420], [180, 420], [90, 420]], "pointerup");
+    assert.equal(await page.locator('.column-tab[aria-pressed="true"]').getAttribute("data-column"), "DONE", "clamped at last column");
+
+    // Open ticket-0 and verify Ticket tabs (#ticket-tabs) tap slide, finger-following drag, marker interpolation,
+    // coexistence with swipeBack (only on first tab) and swipePanes (note reader at > 0), and non-stacked data-wait.
+    await page.locator('.column-tab[data-column="IN PROGRESS"]').click();
+    await page.locator('.ticket[data-id="ticket-0"]').click();
+    await until(page, () => !document.querySelector("#shell").dataset.slide && document.querySelector("#shell").dataset.detail === "true");
+    await page.locator("#tab-chat").click();
+    await until(page, () => !document.querySelector(".detail-tabs-track")?.dataset.sliding);
+
+    const tabRects = await page.evaluate(() =>
+      ["tab-chat", "tab-terminal", "tab-notes", "tab-details"].map((id) => {
+        const b = document.getElementById(id);
+        return { id, x: b.offsetLeft, w: b.offsetWidth };
+      }),
+    );
+    // Finger-follow drag from Chat -> Terminal (-150px, f = 0.4): peer preview mounts without duplicate IDs, marker interpolates.
+    const tabMid = await dragOn(".detail-tabs-viewport", [[300, 380], [225, 382], [150, 384]], null, 30);
+    assert.equal(tabMid.tabSliding, "drag");
+    assert.equal(tabMid.peerCount, 1, "neighboring tab preview mounts beside active tab");
+    assert.equal(tabMid.tabMark.opacity, 1);
+    const expectTabX = tabRects[0].x * 0.6 + tabRects[1].x * 0.4;
+    const expectTabW = tabRects[0].w * 0.6 + tabRects[1].w * 0.4;
+    assert(
+      Math.abs(tabMid.tabMark.x - expectTabX) <= 2.5 && Math.abs(tabMid.tabMark.w - expectTabW) <= 2.5,
+      `Ticket tab marker interpolates x/w (${JSON.stringify(tabMid.tabMark)} vs ${expectTabX.toFixed(1)}/${expectTabW.toFixed(1)})`,
+    );
+    const dupIdsMid = await page.evaluate(() => {
+      const seen = new Set(), dups = [];
+      for (const el of document.querySelectorAll("[id]")) {
+        if (!el.id) continue;
+        if (seen.has(el.id)) dups.push(el.id);
+        seen.add(el.id);
+      }
+      const host = document.querySelector(".detail-tabs-viewport");
+      host.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, cancelable: true, pointerId: 31, pointerType: "touch", isPrimary: true, button: -1, clientX: 70, clientY: 385 }));
+      host.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, pointerId: 31, pointerType: "touch", isPrimary: true, button: 0, clientX: 70, clientY: 385 }));
+      return dups;
+    });
+    assert.deepEqual(dupIdsMid, [], "zero duplicate DOM IDs while two ticket tabs slide side-by-side");
+    await until(page, () => !document.querySelector(".detail-tabs-track")?.dataset.sliding && document.querySelector("#tab-terminal")?.getAttribute("aria-selected") === "true");
+
+    // Swipe Terminal -> Notes list, then Notes list -> Details, then clamp at Details left drag.
+    await dragOn(".detail-tabs-viewport", [[300, 380], [180, 382], [60, 384]], "pointerup", 20);
+    await until(page, () => !document.querySelector(".detail-tabs-track")?.dataset.sliding && document.querySelector("#tab-notes")?.getAttribute("aria-selected") === "true");
+    assert.equal(await page.locator("#notes-list").isVisible(), true);
+    assert.equal(await page.locator("#prompt").count(), 0, "Notes list keeps zero #prompt at rest");
+    await dragOn(".detail-tabs-viewport", [[300, 380], [180, 382], [60, 384]], "pointerup", 20);
+    await until(page, () => !document.querySelector(".detail-tabs-track")?.dataset.sliding && document.querySelector("#tab-details")?.getAttribute("aria-selected") === "true");
+    const detailsClamp = await dragOn(".detail-tabs-viewport", [[300, 380], [200, 380], [100, 380]], "pointerup");
+    assert.equal(detailsClamp.tabDrag, "0.00px", "last ticket tab clamps leftward drag at 0");
+
+    // Rightward drag from x = 40 (inside 16..144px left zone) while on Details steps back to Notes instead of closing ticket!
+    const fromLeftOnDetails = await dragOn(".detail-tabs-viewport", [[40, 380], [130, 382], [250, 384]], "pointerup", 20);
+    assert.equal(fromLeftOnDetails.shellSlide, "", "swipeBack yields on non-first ticket tabs");
+    await until(page, () => !document.querySelector(".detail-tabs-track")?.dataset.sliding && document.querySelector("#tab-notes")?.getAttribute("aria-selected") === "true");
+    assert.equal(await page.evaluate(() => document.querySelector("#shell").dataset.detail), "true");
+
+    // Open note 1/2 from #notes-list: swipePanes still walks 1/2 -> 2/2 -> 1/2!
+    await page.locator("#notes-list .note-row").first().click();
+    await until(page, () => document.querySelector("#detail .pane-track")?.style.getPropertyValue("--pane") === "1");
+    await dragOn(".panes", [[300, 380], [190, 380], [70, 380]], "pointerup", 20);
+    await until(page, () => document.querySelector("#detail .pane-track")?.style.getPropertyValue("--pane") === "2");
+    await dragOn(".panes", [[70, 380], [190, 380], [300, 380]], "pointerup", 20);
+    await until(page, () => document.querySelector("#detail .pane-track")?.style.getPropertyValue("--pane") === "1");
+
+    // Post-tab-slide tap responsiveness: tapping Details tab glides over ~300ms, and #details-rename drops data-wait within ~580ms!
+    await page.locator("#tab-details").click();
+    await page.waitForTimeout(580);
+    assert.equal(
+      await page.evaluate(() => document.querySelector("#details-rename")?.hasAttribute("data-wait") ?? false),
+      false,
+      "Details control dropped data-wait within ~580 ms of tab tap",
+    );
+    await page.locator("#tab-chat").click();
+    await until(page, () => !document.querySelector(".detail-tabs-track")?.dataset.sliding);
+    await page.locator("#back").click();
+    await until(page, () => !document.querySelector("#shell").dataset.slide && document.querySelector("#shell").dataset.detail === "false");
+    await pressMode(page, "agents");
+
     // 4. prefers-reduced-motion: reduce switches instantaneously with zero transition delay or slide frames.
     await page.emulateMedia({ reducedMotion: "reduce" });
     await page.locator('.ticket[data-id="ticket-0"]').first().click();
@@ -9920,6 +10215,14 @@ async function slideFlow(browser, engineName) {
       };
     });
     assert.deepEqual(reducedOpen, { detail: "true", slide: "", left: 0, dur: 0, delay: 0 });
+    await page.locator("#tab-details").click();
+    const reducedTab = await page.evaluate(() => ({
+      tabSliding: document.querySelector(".detail-tabs-track")?.dataset.sliding || "",
+      stripSliding: document.querySelector("#ticket-tabs")?.dataset.sliding || "",
+      selected: document.querySelector("#tab-details")?.getAttribute("aria-selected"),
+    }));
+    assert.deepEqual(reducedTab, { tabSliding: "", stripSliding: "", selected: "true" }, "reduced motion switches ticket tabs instantly");
+    await page.locator("#tab-chat").click();
     await page.locator("#back").click();
     await until(page, () => document.querySelector("#shell").dataset.detail === "false");
     const reducedClosed = await page.evaluate(() => ({

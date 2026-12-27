@@ -72975,3 +72975,52 @@ just before it lands later and would stand under it, so it moves below that row 
 - **An uncertain away letter goes when its row lands** (`landWords`, `store.js`), after a reload too,
   where it used to hold the message box until discarded. It is asked last, and remembers the rows
   another message claimed (`claimed`, kept with the letter).
+## Phone tabs and Board columns follow the finger (T-2139, T-2119 slice 9, 2026-12-27)
+
+Slice 9 of the `T-1890` / `T-2119` redesign, matching `compare.html` (`#slice-9`) on
+`@media (max-width: 700px)` while keeping tablet, desktop, and bottom `#modes` (`Inbox`,
+`Board`, `Find`) unchanged:
+
+- **Gesture primitive & marker interpolation (`web/mesophon/swipe.js` `swipeTrack`, `mixTrackMark`).**
+  Primary touch/pen horizontal drags (`|dx| >= 10` and `|dx| >= 1.5 * |dy|`) move the track 1:1,
+  interpolate the highlight pill's position and width across variable-width tab buttons
+  (`lit = Math.round(p)` at the midpoint), clamp cleanly at the first and last stops, commit past
+  `min(96px, 0.24 * width)` or a flick (`dt >= 12 ms`, `|vx| >= 0.42` px/ms, unless reversed),
+  swallow trailing synthetic pointer clicks (`detail !== 0`, `50 ms` timer), and support legacy
+  `touchstart`/`touchend` dispatch (`navigationFlow`). Yields to vertical scroll, mouse drags,
+  `dialog[open]`, `#shell[data-slide="drag"]`, text inputs, excluded header/composer/pill strips,
+  and horizontally scrollable descendants (`overflow-x: auto|scroll`) that have room to scroll in
+  the swipe direction; aborts cleanly on `pointercancel`, `touchcancel`, multi-touch, `blur`, and
+  `visibilitychange`; and steps in `0 ms` with no drag translation under
+  `prefers-reduced-motion: reduce`.
+- **Board columns & Ticket tabs (`web/mesophon/lists.js` `BoardList`, `ColumnTabs`, `useBoardColumnMotion`; `web/mesophon/detail.js` `Detail`, `TicketTabs`, `ticketTabStops`, `isFirstTicketTab`; `web/mesophon/shell.js` `WorkList`, `Shell`; `web/mesophon/viewport.js` `guardPresses`; `web/mesophon/style.css` Slice 9).**
+  Replaces phone `useSwipe`'s instant column snap with `.column-viewport > .column-track` and a
+  sliding `--pri` `.column-mark` (auto-scrolling `.column-tabs` and keeping `data-fade` current,
+  collapsing inactive `aria-hidden="true"` `inert` columns at rest so `#tickets.scrollHeight`
+  reflects only the active column, and offsetting outgoing scrolled columns via `--col-scroll` /
+  `--leave-scroll`). On `#detail`, phone tab taps and horizontal body drags slide across enabled
+  `#ticket-tabs` (`Chat`, `Terminal`, `Notes`, `Details`) with a sliding `--s2`
+  `.ticket-tab-mark` and an `inert`, ID-stripped `.detail-tab-peer` mounted only while
+  `[data-sliding]` is active. `swipeBack` (`16–144 px` left drag) runs only on the first enabled
+  ticket tab (`isFirstTicketTab`), so rightward drags on `Terminal`, `Notes`, or `Details` step
+  back to the previous ticket tab, while `swipePanes` continues walking open note reader pages
+  (`at > 0`, listening on `.detail-tabs-viewport` on phone) and tablet/desktop panes.
+  `guardPresses` measures active `.column-track[data-sliding]` and
+  `.detail-tabs-track[data-sliding]` planes in their settled rest frame (`tx` and horizontal
+  `[clipL, clipR]`), starting the `500 ms` sit-still clock at commit rather than stacking after
+  the `300 ms` slide and adding `0 ms` wait on cancelled snap-backs. `notesFlow` and `chatFlow`
+  on `size === "phone"` reflect the intentional Slice 9 tab step from `Terminal` / `Chat`.
+
+**Refuted.** (1) *Keeping all four `#detail` tab views permanently mounted side-by-side at rest*:
+left `#prompt` in the DOM while viewing `Notes` or `Details` (breaking `notesFlow`'s zero-composer
+invariant and duplicating `#prompt` / `#preview` IDs); mounting an `inert` ID-stripped
+`.detail-tab-peer` only during `[data-sliding]` preserves single-view resting DOM and zero
+duplicate IDs. (2) *Painting the resting active tab fill exclusively via `.column-mark` /
+`.ticket-tab-mark`*: ancestor background walks in 15-theme contrast checks inspect the button's
+own resting `backgroundColor`; engaging the sliding marker only while `[data-sliding]` is set
+keeps resting computed styles and reduced-motion rendering identical. (3) *Listening for phone
+`swipePanes` only on `.panes`*: touches landing near the left edge while `.detail-tab-page` was
+still gliding in hit `.detail-tabs-viewport` outside `.panes` (`slideFlow:3g`); listening on
+`.detail-tabs-viewport` on phone catches note-reader swipes mid-transition. (4) *Horizontal swipe
+across bottom `#modes` (`Inbox / Board / Find`)*: absent from `compare.html` Slice 9 and conflicts
+with Board column swipes; `#modes` stays tap-only with zero drift.

@@ -2699,7 +2699,7 @@ select {
   border-radius: 18px;
   background: var(--s1);
 }
-#agent-state {
+#agent-state, .agent-state {
   flex: 1;
   min-width: 160px;
   color: var(--ink2);
@@ -7690,7 +7690,7 @@ button.set-row:hover :is(.set-value, .set-label small) { color: var(--ink2); }
 .composer { border: 0; border-radius: var(--r-box); padding: 8px 10px 8px 14px; box-shadow: 0 0 0 1px var(--line); }
 .composer:focus-within { box-shadow: 0 0 0 1.5px var(--line2); }
 .composer[data-shell="true"], .composer[data-shell="true"]:focus-within { box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--err) 70%, transparent); }
-#prompt { min-height: 44px; margin: 0; padding: 11px 0; }
+#prompt, .composer textarea { min-height: 44px; margin: 0; padding: 11px 0; }
 .chip-pick, .hand-chip-pill { border: 0; background: var(--s2); }
 .chip-pick { color: var(--ink); }
 .chip-pick select { min-width: 44px; margin: calc((var(--pill) - 44px) / 2) 0; font-size: 0.875rem; background-image: linear-gradient(45deg, transparent 50%, var(--ink2) 50%), linear-gradient(135deg, var(--ink2) 50%, transparent 50%); }
@@ -8527,7 +8527,200 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
 /* ---- end slice 8 ---------------------------------------------------------- */
 
 /* ==== T-1890 slice 9: Phone motion: tabs, columns and the moving marker ==== */
+.column-mark,
+.ticket-tab-mark {
+  display: none;
+  pointer-events: none;
+}
+@media (max-width: 700px) {
+  .column-tabs,
+  #detail .ticket-tabs {
+    position: relative;
+  }
+  .column-tab,
+  #detail .ticket-tabs button {
+    position: relative;
+    z-index: 1;
+  }
+  .column-mark,
+  #detail .ticket-tab-mark {
+    display: block;
+    position: absolute;
+    top: 0;
+    left: 0;
+    z-index: 0;
+    width: var(--mark-w, 0px);
+    height: var(--mark-h, 44px);
+    border-radius: var(--r-pill);
+    transform: translate(var(--mark-x, 0px), var(--mark-y, 0px));
+    opacity: 0;
+    pointer-events: none;
+  }
+  .column-mark {
+    background: var(--pri);
+  }
+  #detail .ticket-tab-mark {
+    background: var(--s2);
+  }
+  .column-tabs[data-sliding] .column-mark,
+  #detail .ticket-tabs[data-sliding] .ticket-tab-mark {
+    opacity: 1;
+  }
+  .column-tabs[data-sliding="drag"] .column-mark,
+  #detail .ticket-tabs[data-sliding="drag"] .ticket-tab-mark {
+    transition: none;
+  }
+  .column-tabs[data-sliding="move"] .column-mark,
+  #detail .ticket-tabs[data-sliding="move"] .ticket-tab-mark {
+    transition:
+      transform 0.3s var(--slide-ease, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      width 0.3s var(--slide-ease, cubic-bezier(0.2, 0.8, 0.2, 1));
+  }
+  .column-tabs[data-sliding] .column-tab {
+    background: var(--s1);
+    color: var(--ink2);
+    transition: color 0.2s;
+  }
+  .column-tabs[data-sliding] .column-tab .group-count {
+    color: inherit;
+  }
+  .column-tabs[data-sliding] .column-tab[data-lit="true"] {
+    color: var(--pri-ink);
+  }
+  .column-tabs[data-sliding] .column-tab[data-lit="true"] .group-count {
+    color: inherit;
+    opacity: 1;
+  }
+  #detail .ticket-tabs[data-sliding] button {
+    background: transparent;
+    color: var(--ink2);
+    font-weight: 400;
+    transition: color 0.2s;
+  }
+  #detail .ticket-tabs[data-sliding] button:disabled {
+    color: var(--ink3);
+  }
+  #detail .ticket-tabs[data-sliding] button[data-lit="true"] {
+    color: var(--ink);
+    font-weight: 500;
+  }
 
+  /* Board columns horizontal track on phone */
+  #shell[data-mode="board"] #tickets {
+    overflow-x: clip;
+    padding-inline: 0;
+  }
+  #shell[data-mode="board"] #tickets > :not(.column-viewport) {
+    margin-inline: 16px;
+  }
+  .column-viewport {
+    width: 100%;
+    min-width: 0;
+    overflow-x: clip;
+    touch-action: pan-y pinch-zoom;
+  }
+  .column-track {
+    --col: 0;
+    --col-drag: 0px;
+    display: flex;
+    flex-direction: row;
+    align-items: flex-start;
+    gap: 0;
+    width: 100%;
+    transform: translateX(calc(var(--col, 0) * -100% + var(--col-drag, 0px)));
+  }
+  .column-track > .column {
+    flex: 0 0 100%;
+    width: 100%;
+    min-width: 0;
+    padding-inline: 16px;
+  }
+  .column-track:not([data-sliding]) > .column[aria-hidden="true"] {
+    height: 0;
+    overflow: hidden;
+    visibility: hidden;
+    pointer-events: none;
+  }
+  .column-track[data-sliding="drag"] {
+    transition: none;
+  }
+  .column-track[data-sliding="drag"] > .column:not([data-origin="true"]) {
+    transform: translateY(var(--col-scroll, 0px));
+  }
+  .column-track[data-sliding="move"] {
+    transition: transform 0.3s var(--slide-ease, cubic-bezier(0.2, 0.8, 0.2, 1));
+  }
+  .column-track[data-sliding="move"] > .column[data-leaving="true"] {
+    transform: translateY(calc(-1 * var(--leave-scroll, 0px)));
+  }
+  .column-track[data-sliding="snap"] {
+    transition: transform 0.24s var(--slide-ease, cubic-bezier(0.2, 0.8, 0.2, 1));
+  }
+  .column-track[data-sliding="snap"] > .column:not([data-origin="true"]) {
+    transform: translateY(var(--col-scroll, 0px));
+  }
+
+  /* Ticket tabs horizontal track on phone */
+  .detail-tabs-viewport {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    touch-action: pan-y pinch-zoom;
+  }
+  .detail-tabs-track {
+    --tab-drag: 0px;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    transform: translateX(var(--tab-drag, 0px));
+  }
+  .detail-tabs-track[data-sliding="drag"] {
+    transition: none;
+  }
+  .detail-tabs-track[data-sliding="move"] {
+    transition: transform 0.3s var(--slide-ease, cubic-bezier(0.2, 0.8, 0.2, 1));
+  }
+  .detail-tabs-track[data-sliding="snap"] {
+    transition: transform 0.24s var(--slide-ease, cubic-bezier(0.2, 0.8, 0.2, 1));
+  }
+  .detail-tab-page {
+    flex: 1;
+    width: 100%;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .detail-tab-peer {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    background: var(--bg);
+  }
+  .detail-tab-peer[data-dir="next"] {
+    transform: translateX(100%);
+  }
+  .detail-tab-peer[data-dir="prev"] {
+    transform: translateX(-100%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .column-mark,
+  #detail .ticket-tab-mark,
+  .column-track,
+  .detail-tabs-track {
+    transition: none;
+  }
+}
 /* ---- end slice 9 ---------------------------------------------------------- */
 
 /* ==== T-1890 slice 10: Phone motion: sheets, cards and rows ================ */
@@ -8954,7 +9147,7 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
   padding: 12px 8px;
   background: none;
 }
-.agent-unstarted #agent-state {
+.agent-unstarted :is(#agent-state, .agent-state) {
   flex: none;
   min-width: 0;
   font-size: 0.9375rem;

@@ -16,7 +16,7 @@ import { DetailsPane, ShellNote, editScope, useTapPause } from "./compose.js";
 import { letterWords, waitingLetter, trackingLetter } from "./letters.js";
 import { copyText } from "./markdown.js";
 import { KEYS_TEXT_MAX_BYTES, helperRecipient, hostState } from "./store.js";
-import { swipeAway, swipePanes } from "./swipe.js";
+import { mixTrackMark, swipeAway, swipePanes, swipeTrack } from "./swipe.js";
 import { enterSends, keepAtEnd, onPhone } from "./viewport.js";
 import { Pill } from "./pill.js";
 
@@ -39,11 +39,68 @@ const screenRows = (text) => {
   );
 };
 
+export function ticketTabStops(store, ticket, panes = ticket ? store.panesOf(ticket) : []) {
+  if (!ticket) return [];
+  const paneCount = Math.max(0, panes.length - 1);
+  const helperChosen = store.viewingHelper(ticket);
+  const screen = store.screenShown(ticket);
+  const stops = [];
+  if (store.chatCapable) {
+    stops.push({
+      key: "chat",
+      id: "tab-chat",
+      activate: () => {
+        store.showPane(ticket.id, 0);
+        store.setOutputView("chat");
+      },
+    });
+  }
+  if (!helperChosen && (screen || !store.chatCapable)) {
+    stops.push({
+      key: "terminal",
+      id: "tab-terminal",
+      activate: () => {
+        store.showPane(ticket.id, 0);
+        store.setOutputView("raw");
+      },
+    });
+  }
+  if (paneCount > 0) {
+    stops.push({
+      key: "notes",
+      id: "tab-notes",
+      activate: () => (paneCount > 1 ? store.showView(ticket.id, "notes") : store.showPane(ticket.id, 1)),
+    });
+  }
+  stops.push({
+    key: "details",
+    id: "tab-details",
+    activate: () => store.showView(ticket.id, "details"),
+  });
+  return stops;
+}
+
+export function currentTicketTabKey(store, ticket, at = ticket ? store.paneAt(ticket) : 0, view = store.viewOf(ticket)) {
+  if (view === "details") return "details";
+  if (view === "notes" || at > 0) return "notes";
+  return store.chatShown ? "chat" : "terminal";
+}
+
+export function isFirstTicketTab(store, ticket) {
+  if (!ticket) return true;
+  const view = store.viewOf(ticket);
+  const at = store.paneAt(ticket);
+  if (!view && at > 0) return false;
+  const stops = ticketTabStops(store, ticket);
+  if (!stops.length) return true;
+  return stops[0].key === currentTicketTabKey(store, ticket, at, view);
+}
+
 // The ticket page's tabs (T-1208): the conversation, the agent's own
 // terminal screen, and the notes. A parked agent's conversation is still
 // its file, but its screen is gone, and away the screen is the terminal's
 // to show (T-698): there the Terminal tab is off.
-function TicketTabs({ store, ticket, panes, at }) {
+function TicketTabs({ store, ticket, panes, at, tabsRef }) {
   const chat = store.chatShown;
   const paneCount = panes.length - 1;
   const notes = panes.reduce((n, p) => n + (p.kind === "unread" ? p.count : p.kind === "transcript" ? 0 : 1), 0);
@@ -64,7 +121,8 @@ function TicketTabs({ store, ticket, panes, at }) {
   const onChat = !view && at === 0 && chat;
   const waiting = onChat ? 0 : store.handStops.filter((h) => !h.closed_by).length;
   const helperChosen = store.viewingHelper(ticket);
-  return html`<nav id="ticket-tabs" class="ticket-tabs" role="tablist" aria-label="Ticket">
+  return html`<nav id="ticket-tabs" class="ticket-tabs" role="tablist" aria-label="Ticket" ref=${tabsRef}>
+    <span class="ticket-tab-mark" aria-hidden="true"></span>
     ${store.chatCapable && html`<button id="tab-chat" type="button" role="tab" aria-selected=${String(onChat)} class=${onChat ? "on" : ""}
       onClick=${() => show("chat")}>Chat${waiting > 0 && html`<span class="tab-count tab-count-hand" aria-label=${`${waiting} ${waiting === 1 ? "hand" : "hands"} waiting`}><${Icon} name="hand" size=${12} width=${2.4} />${waiting}</span>`}</button>`}
     ${!helperChosen && tab("tab-terminal", !view && at === 0 && !chat, "Terminal", () => show("raw"), !screen && store.chatCapable)}
@@ -226,8 +284,8 @@ function StoppedLine({ store, ticket }) {
   </div>`;
 }
 
-function Output({ store, ticket, entry, live, agentRow }) {
-  const chat = store.chatShown;
+function Output({ store, ticket, entry, live, agentRow, chatMode }) {
+  const chat = chatMode ?? store.chatShown;
   const ref = useRef();
   const shown = useRef();
   useLayoutEffect(() => {
@@ -1016,6 +1074,41 @@ function PaneBar({ store, ticket, panes, at }) {
   </div>`;
 }
 
+const TAB_SLIDE_MS = 340;
+
+function measureTicketTabStops(nav, stops) {
+  if (!nav) return [];
+  return stops.map((s) => {
+    const el = nav.querySelector(`#${s.id}`);
+    return el
+      ? { x: el.offsetLeft, y: el.offsetTop, w: el.offsetWidth, h: el.offsetHeight, el, key: s.key }
+      : { x: 0, y: 0, w: 0, h: 44, el: null, key: s.key };
+  });
+}
+
+function applyTicketTabMarker(nav, rects, p) {
+  if (!nav || !rects.length) return;
+  const m = mixTrackMark(rects, p);
+  if (!m) return;
+  nav.style.setProperty("--mark-x", `${m.x.toFixed(2)}px`);
+  nav.style.setProperty("--mark-y", `${m.y.toFixed(2)}px`);
+  nav.style.setProperty("--mark-w", `${m.w.toFixed(2)}px`);
+  nav.style.setProperty("--mark-h", `${m.h.toFixed(2)}px`);
+  for (const btn of nav.querySelectorAll("button[data-lit]")) delete btn.dataset.lit;
+  if (rects[m.lit]?.el) rects[m.lit].el.dataset.lit = "true";
+}
+
+function PeerTabSlot({ dir, children }) {
+  const ref = useRef();
+  useLayoutEffect(() => {
+    const node = ref.current;
+    if (!node) return;
+    for (const el of node.querySelectorAll("[id]")) el.removeAttribute("id");
+  });
+  return html`<div class="detail-tab-page detail-tab-peer" data-dir=${dir > 0 ? "next" : "prev"}
+    ref=${ref} aria-hidden="true" inert=${true}>${children}</div>`;
+}
+
 export function Detail({ store, bp }) {
   const ticket = store.currentTicket;
   const entry = store.entry;
@@ -1039,14 +1132,253 @@ export function Detail({ store, bp }) {
   const panes = ticket ? store.panesOf(ticket) : [{ kind: "transcript", name: "Transcript" }];
   const at = ticket ? store.paneAt(ticket) : 0;
   const phone = bp === "phone";
+  const view = store.viewOf(ticket);
   const track = useRef();
+  const tabsRef = useRef(null);
+  const tabViewportRef = useRef(null);
+  const tabTrackRef = useRef(null);
   useLayoutEffect(() => {
     const node = track.current;
-    if (!node || !ticket) return;
-    return swipePanes(node, (step) => store.showPane(ticket.id, at + step), { canPrev: !phone || at > 0 });
-  }, [ticket?.id, at, phone]);
+    const host = phone ? tabViewportRef.current || node : node;
+    if (!node || !host || !ticket) return;
+    if (phone && (view || at === 0)) return;
+    return swipePanes(node, (step) => store.showPane(ticket.id, at + step), {
+      host,
+      exclude: phone ? ".detail-head, .ticket-tabs, .agent-switcher, .pane-bar, .composer-area, .keys-area, #needs-sheet" : undefined,
+      canPrev: !phone || at > 0,
+      canNext: !phone || at < panes.length - 1,
+    });
+  }, [ticket?.id, at, view, panes.length, phone]);
+
+  const [peerSlide, setPeerSlide] = useState(null);
+  const tabMotionRef = useRef({
+    timer: 0,
+    wasTicketId: ticket?.id,
+    wasOpen: store.detailOpen,
+    wasTabKey: ticket ? currentTicketTabKey(store, ticket, at, view) : "chat",
+    pendingDrag: null,
+  });
+
+  const stops = ticket ? ticketTabStops(store, ticket, panes) : [];
+  const activeTabKey = ticket ? currentTicketTabKey(store, ticket, at, view) : "chat";
+
+  const clearTabDom = () => {
+    const st = tabMotionRef.current;
+    clearTimeout(st.timer);
+    st.timer = 0;
+    const tr = tabTrackRef.current;
+    if (tr) {
+      delete tr.dataset.sliding;
+      tr.style.removeProperty("--tab-drag");
+    }
+    const nav = tabsRef.current;
+    if (nav) {
+      delete nav.dataset.sliding;
+      for (const btn of nav.querySelectorAll("button[data-lit]")) delete btn.dataset.lit;
+    }
+  };
+
+  useLayoutEffect(() => {
+    const host = tabViewportRef.current;
+    if (!phone || !host || !ticket) {
+      clearTabDom();
+      setPeerSlide(null);
+      return;
+    }
+    const getStops = () => ticketTabStops(store, ticket, store.panesOf(ticket));
+    const getIdx = () => {
+      const list = getStops();
+      const key = currentTicketTabKey(store, ticket, store.paneAt(ticket), store.viewOf(ticket));
+      const found = list.findIndex((s) => s.key === key);
+      return found >= 0 ? found : 0;
+    };
+    const resetAll = () => {
+      clearTabDom();
+      setPeerSlide(null);
+    };
+    const settleAfter = (ms = TAB_SLIDE_MS) => {
+      const st = tabMotionRef.current;
+      clearTimeout(st.timer);
+      st.timer = setTimeout(() => {
+        st.timer = 0;
+        resetAll();
+      }, ms);
+    };
+    const onEnd = (event) => {
+      const tr = tabTrackRef.current;
+      const nav = tabsRef.current;
+      const mark = nav?.querySelector(".ticket-tab-mark");
+      if (event.propertyName !== "transform") return;
+      if (event.target !== tr && event.target !== mark) return;
+      if (tr?.dataset.sliding === "drag" || nav?.dataset.sliding === "drag") return;
+      resetAll();
+    };
+    host.addEventListener("transitionend", onEnd);
+    const cleanup = swipeTrack(host, {
+      getIndex: getIdx,
+      getCount: () => getStops().length,
+      exclude: ".detail-head, .ticket-tabs, .agent-switcher, .pane-bar, .composer-area, .keys-area, #needs-sheet",
+      allowDir: (dx) => {
+        const curView = store.viewOf(ticket);
+        const curAt = store.paneAt(ticket);
+        const curPanes = store.panesOf(ticket);
+        if (!curView && curAt > 0) {
+          if (dx > 0) return false;
+          if (curAt < curPanes.length - 1) return false;
+        }
+        const idx = getIdx();
+        if (idx === 0 && dx > 0) return false;
+        return true;
+      },
+      onDragStart: (idx) => {
+        const st = tabMotionRef.current;
+        clearTimeout(st.timer);
+        st.timer = 0;
+        st.pendingDrag = null;
+        const tr = tabTrackRef.current;
+        if (tr) {
+          tr.dataset.sliding = "drag";
+          tr.style.setProperty("--tab-drag", "0px");
+        }
+        const nav = tabsRef.current;
+        if (nav) {
+          nav.dataset.sliding = "drag";
+          applyTicketTabMarker(nav, measureTicketTabStops(nav, getStops()), idx);
+        }
+      },
+      onDrag: ({ offset, index, p }) => {
+        const list = getStops();
+        const dir = offset < 0 ? 1 : offset > 0 ? -1 : 0;
+        const peer = dir !== 0 ? list[index + dir] : null;
+        if (peer?.key === "terminal") store.preview();
+        else if (peer?.key === "notes") store.loadNotes();
+        setPeerSlide((prev) => {
+          if (!peer) return null;
+          if (prev?.key === peer.key && prev?.dir === dir) return prev;
+          return { key: peer.key, dir };
+        });
+        const tr = tabTrackRef.current;
+        if (tr) {
+          tr.dataset.sliding = "drag";
+          tr.style.setProperty("--tab-drag", `${offset.toFixed(2)}px`);
+        }
+        const nav = tabsRef.current;
+        if (nav) {
+          nav.dataset.sliding = "drag";
+          applyTicketTabMarker(nav, measureTicketTabStops(nav, list), p);
+        }
+      },
+      onCommit: ({ from, to, offset, width }) => {
+        const list = getStops();
+        tabMotionRef.current.pendingDrag = {
+          fromKey: list[from]?.key,
+          fromIdx: from,
+          toIdx: to,
+          offset,
+          width,
+        };
+      },
+      onSnap: (atOrigin, { index }) => {
+        if (atOrigin) {
+          resetAll();
+          return;
+        }
+        const tr = tabTrackRef.current;
+        if (tr) {
+          tr.dataset.sliding = "snap";
+          tr.style.setProperty("--tab-drag", "0px");
+        }
+        const nav = tabsRef.current;
+        if (nav) {
+          nav.dataset.sliding = "move";
+          applyTicketTabMarker(nav, measureTicketTabStops(nav, getStops()), index);
+        }
+        settleAfter(260);
+      },
+      onCancel: resetAll,
+      onStep: (_step, nextIdx) => {
+        const list = getStops();
+        list[nextIdx]?.activate();
+      },
+    });
+    return () => {
+      host.removeEventListener("transitionend", onEnd);
+      cleanup();
+      clearTabDom();
+    };
+  }, [store, ticket?.id, phone]);
+
+  const stopsKey = stops.map((s) => s.key).join(",");
+  useLayoutEffect(() => {
+    const st = tabMotionRef.current;
+    const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const sameTicket = st.wasTicketId === ticket?.id && st.wasOpen && store.detailOpen;
+    const prevKey = st.wasTabKey;
+    const dragCommit = st.pendingDrag;
+    st.pendingDrag = null;
+    st.wasTicketId = ticket?.id;
+    st.wasOpen = store.detailOpen;
+    st.wasTabKey = activeTabKey;
+
+    if (!phone || !ticket || !store.detailOpen || reduced || !sameTicket) {
+      clearTabDom();
+      if (peerSlide) setPeerSlide(null);
+      return;
+    }
+    if (prevKey === activeTabKey) return;
+
+    const toIdx = stops.findIndex((s) => s.key === activeTabKey);
+    const fromIdx = stops.findIndex((s) => s.key === prevKey);
+    if (toIdx < 0 || fromIdx < 0 || toIdx === fromIdx) {
+      clearTabDom();
+      setPeerSlide(null);
+      return;
+    }
+
+    const host = tabViewportRef.current;
+    const tr = tabTrackRef.current;
+    const nav = tabsRef.current;
+    const width = dragCommit?.width || host?.getBoundingClientRect?.().width || host?.clientWidth || 0;
+    const forward = toIdx > fromIdx;
+    const peerDir = forward ? -1 : 1;
+    const startDrag = dragCommit
+      ? (forward ? width + dragCommit.offset : dragCommit.offset - width)
+      : (forward ? width : -width);
+
+    clearTimeout(st.timer);
+    setPeerSlide({ key: prevKey, dir: peerDir });
+    if (tr && width > 0) {
+      tr.dataset.sliding = "drag";
+      tr.style.setProperty("--tab-drag", `${startDrag.toFixed(2)}px`);
+    }
+    const rects = measureTicketTabStops(nav, stops);
+    if (nav && rects.length) {
+      const p0 = dragCommit && width > 0
+        ? Math.max(0, Math.min(rects.length - 1, fromIdx - dragCommit.offset / width))
+        : fromIdx;
+      nav.dataset.sliding = "drag";
+      applyTicketTabMarker(nav, rects, p0);
+    }
+
+    void tr?.offsetWidth;
+    void nav?.offsetWidth;
+
+    if (tr && width > 0) {
+      tr.dataset.sliding = "move";
+      tr.style.setProperty("--tab-drag", "0px");
+    }
+    if (nav && rects.length) {
+      nav.dataset.sliding = "move";
+      applyTicketTabMarker(nav, rects, toIdx);
+    }
+    st.timer = setTimeout(() => {
+      st.timer = 0;
+      clearTabDom();
+      setPeerSlide(null);
+    }, TAB_SLIDE_MS);
+  }, [phone, ticket?.id, store.detailOpen, activeTabKey, stopsKey]);
+
   const anim = animOf(active);
-  const view = store.viewOf(ticket);
   const agentRow = !!active && !view && at === 0 && store.chatShown;
   const details = view === "details";
   // What Details says before its choices: who holds the seat and since
@@ -1080,6 +1412,118 @@ export function Detail({ store, bp }) {
   // The other tickets that need you, counted on a phone's Back (T-2141).
   const others = phone && ticket ? store.needsElsewhere.filter((row) => !row.here).length : 0;
   const shin = active && html`<span class="detail-shin"><${Shin} scale=${2} anim=${anim} /></span>`;
+
+  const renderTranscriptSection = (chatMode) => {
+    const row = !!active && chatMode;
+    return html`<section class="pane pane-transcript" aria-label="Transcript" aria-hidden="false">
+      <div class="detail-scroll">
+        <${CrownLine} store=${store} ticket=${ticket} />
+        ${ticket && html`<${HostAsleep} store=${store} ticket=${ticket} />`}
+        ${store.stopped(ticket) && !hostAsleep && html`<${StoppedLine} store=${store} ticket=${ticket} />`}
+        ${active?.startup_notice && html`<p class="agent-line" role="status">${active.startup_notice}</p>`}
+        ${!isHelper && agent?.state === "stopping" && html`<div id="stopping-line" class="agent-line stopping-line" role="status">
+          <p><${Icon} name="spinner" size=${15} width=${2.4} cls="spin" /><b>Stopping…</b></p>
+          <p class="stopped-why">${agent.provider} is stopping. Words typed below wait here until it has stopped; then Resume or Start fresh takes them.</p>
+        </div>`}
+        ${seatOpen && html`<div class=${unstarted ? "agent-line agent-unstarted" : "agent-line"} role="group" aria-label="Agent">
+          <p id="agent-state" class="agent-state">${unstarted ? "No agent on this ticket yet. Write what it should do, or start on the title." : seatWords(store, agent)}</p>
+          ${store.startsAgents && store.steady && html`<${StartButton} store=${store} ticket=${ticket} />`}
+          ${store.startsAgents && store.steady && html`<${HostPick} store=${store} ticket=${ticket} />`}
+        </div>`}
+        ${ticket && !isHelper && !(agent && chatMode) && html`<${StartReceipt} item=${start} agent=${agent} />`}
+        ${ticket && !active && html`<${TicketHands} store=${store} ticket=${ticket} />`}
+        <${Output} store=${store} ticket=${ticket} entry=${entry} live=${live} agentRow=${row} chatMode=${chatMode} />
+        ${!ticket && html`<div class="detail-empty"><${Shin} size="medium" scale=${4} /><p>Pick a ticket to read its agent’s output and send it a prompt.</p></div>`}
+      </div>
+    </section>`;
+  };
+
+  const renderPeerTab = (tabKey) => {
+    if (!ticket) return null;
+    if (tabKey === "details") {
+      return html`
+        <${AgentSwitcher} store=${store} ticket=${ticket} />
+        <section class="details-scroll" aria-label="Details">
+          <${DetailsPane} key=${`peer:${ticket.id}`} store=${store} ticket=${ticket} facts=${facts} phone=${phone} shin=${shin} saved=${saved} />
+        </section>`;
+    }
+    if (tabKey === "notes") {
+      if (panes.length - 1 > 1) {
+        return html`<section class="details-scroll" aria-label="Notes">
+          <${NotesList} store=${store} ticket=${ticket} panes=${panes} />
+        </section>`;
+      }
+      if (panes[1]) {
+        return html`
+          <${AgentSwitcher} store=${store} ticket=${ticket} />
+          <${PaneBar} store=${store} ticket=${ticket} panes=${panes} at=${1} />
+          <div class="panes">
+            <div class="pane-track" style=${{ "--pane": 0 }}>
+              <section class="pane pane-note" aria-label=${panes[1].name}>
+                <${NotePane} store=${store} ticket=${ticket} pane=${panes[1]} shown=${false} />
+              </section>
+            </div>
+          </div>
+          <${Composer} store=${store} ticket=${ticket} entry=${entry} live=${live} agentRow=${false} />`;
+      }
+    }
+    const chatMode = tabKey === "chat";
+    return html`
+      <${AgentSwitcher} store=${store} ticket=${ticket} />
+      <div class="panes">
+        <div class="pane-track" style=${{ "--pane": 0 }}>
+          ${renderTranscriptSection(chatMode)}
+        </div>
+      </div>
+      ${!chatMode && store.keysDrawn(ticket)
+        ? html`<${KeyBar} store=${store} ticket=${ticket} />`
+        : html`<${Composer} store=${store} ticket=${ticket} entry=${entry} live=${live} agentRow=${!!active && chatMode} />`}`;
+  };
+
+  const activeBody = html`
+    ${ticket && (!view || details) && html`<${AgentSwitcher} store=${store} ticket=${ticket} />`}
+    ${ticket && at > 0 && !view && html`<${PaneBar} store=${store} ticket=${ticket} panes=${panes} at=${at} />`}
+    ${details && html`<section id="details" class="details-scroll" aria-label="Details">
+      <${DetailsPane} key=${ticket.id} store=${store} ticket=${ticket} facts=${facts} phone=${phone} shin=${shin} saved=${saved} />
+    </section>`}
+    ${view === "notes" && html`<section id="notes" class="details-scroll" aria-label="Notes">
+      <${NotesList} store=${store} ticket=${ticket} panes=${panes} />
+    </section>`}
+    <div class="panes" ref=${track} hidden=${!!view}>
+      <div class="pane-track" style=${{ "--pane": at }}>
+        <section class="pane pane-transcript" aria-label="Transcript" aria-hidden=${String(at !== 0)} inert=${at !== 0 || undefined}>
+          <div class="detail-scroll">
+            <${CrownLine} store=${store} ticket=${ticket} />
+            ${ticket && html`<${HostAsleep} store=${store} ticket=${ticket} />`}
+            ${store.stopped(ticket) && !hostAsleep && html`<${StoppedLine} store=${store} ticket=${ticket} />`}
+            ${active?.startup_notice && html`<p class="agent-line" role="status">${active.startup_notice}</p>`}
+            ${!isHelper && agent?.state === "stopping" && html`<div id="stopping-line" class="agent-line stopping-line" role="status">
+              <p><${Icon} name="spinner" size=${15} width=${2.4} cls="spin" /><b>Stopping…</b></p>
+              <p class="stopped-why">${agent.provider} is stopping. Words typed below wait here until it has stopped; then Resume or Start fresh takes them.</p>
+            </div>`}
+            ${seatOpen && html`<div class=${unstarted ? "agent-line agent-unstarted" : "agent-line"} role="group" aria-label="Agent">
+              <p id="agent-state" class="agent-state">${unstarted ? "No agent on this ticket yet. Write what it should do, or start on the title." : seatWords(store, agent)}</p>
+              ${store.startsAgents && store.steady && html`<${StartButton} store=${store} ticket=${ticket} />`}
+              ${store.startsAgents && store.steady && html`<${HostPick} store=${store} ticket=${ticket} />`}
+            </div>`}
+            ${ticket && !isHelper && !(agent && store.chatShown) && html`<${StartReceipt} item=${start} agent=${agent} />`}
+            ${ticket && !active && html`<${TicketHands} store=${store} ticket=${ticket} />`}
+            <${Output} store=${store} ticket=${ticket} entry=${entry} live=${live} agentRow=${agentRow} />
+            ${!ticket && html`<div class="detail-empty"><${Shin} size="medium" scale=${4} /><p>Pick a ticket to read its agent’s output and send it a prompt.</p></div>`}
+          </div>
+        </section>
+        ${ticket && panes.slice(1).map((pane, i) => html`<section class="pane pane-note" key=${pane.key} aria-label=${pane.name}
+            aria-hidden=${String(at !== i + 1)} inert=${at !== i + 1 || undefined}>
+          <${NotePane} store=${store} ticket=${ticket} pane=${pane} shown=${at === i + 1} />
+        </section>`)}
+      </div>
+    </div>
+    ${view
+      ? null
+      : ticket && at === 0 && !store.chatShown && store.keysDrawn(ticket)
+        ? html`<${KeyBar} store=${store} ticket=${ticket} />`
+        : html`<${Composer} store=${store} ticket=${ticket} entry=${entry} live=${live} agentRow=${agentRow} />`}`;
+
   return html`<article id="detail" aria-labelledby="selection" data-head=${open ? "open" : undefined}
     inert=${(phone && !store.detailOpen) || undefined}>
     <header class="detail-head">
@@ -1103,48 +1547,14 @@ export function Detail({ store, bp }) {
         aria-label=${`Actions for ${ticket.key}`} onClick=${() => store.openCardSheet(ticket.id)}><${Icon} name="more" size=${22} width=${3} /></button>`}
     </header>
     ${ticket && !phone && html`<${NeedsSheet} store=${store} />`}
-    ${ticket && html`<${TicketTabs} store=${store} ticket=${ticket} panes=${panes} at=${at} />`}
-    ${ticket && (!view || details) && html`<${AgentSwitcher} store=${store} ticket=${ticket} />`}
-    ${ticket && at > 0 && !view && html`<${PaneBar} store=${store} ticket=${ticket} panes=${panes} at=${at} />`}
-    ${details && html`<section id="details" class="details-scroll" aria-label="Details">
-      <${DetailsPane} key=${ticket.id} store=${store} ticket=${ticket} facts=${facts} phone=${phone} shin=${shin} saved=${saved} />
-    </section>`}
-    ${view === "notes" && html`<section id="notes" class="details-scroll" aria-label="Notes">
-      <${NotesList} store=${store} ticket=${ticket} panes=${panes} />
-    </section>`}
-    <div class="panes" ref=${track} hidden=${!!view}>
-      <div class="pane-track" style=${{ "--pane": at }}>
-        <section class="pane pane-transcript" aria-label="Transcript" aria-hidden=${String(at !== 0)} inert=${at !== 0 || undefined}>
-          <div class="detail-scroll">
-            <${CrownLine} store=${store} ticket=${ticket} />
-            ${ticket && html`<${HostAsleep} store=${store} ticket=${ticket} />`}
-            ${store.stopped(ticket) && !hostAsleep && html`<${StoppedLine} store=${store} ticket=${ticket} />`}
-            ${active?.startup_notice && html`<p class="agent-line" role="status">${active.startup_notice}</p>`}
-            ${!isHelper && agent?.state === "stopping" && html`<div id="stopping-line" class="agent-line stopping-line" role="status">
-              <p><${Icon} name="spinner" size=${15} width=${2.4} cls="spin" /><b>Stopping…</b></p>
-              <p class="stopped-why">${agent.provider} is stopping. Words typed below wait here until it has stopped; then Resume or Start fresh takes them.</p>
-            </div>`}
-            ${seatOpen && html`<div class=${unstarted ? "agent-line agent-unstarted" : "agent-line"} role="group" aria-label="Agent">
-              <p id="agent-state">${unstarted ? "No agent on this ticket yet. Write what it should do, or start on the title." : seatWords(store, agent)}</p>
-              ${store.startsAgents && store.steady && html`<${StartButton} store=${store} ticket=${ticket} />`}
-              ${store.startsAgents && store.steady && html`<${HostPick} store=${store} ticket=${ticket} />`}
-            </div>`}
-            ${ticket && !isHelper && !(agent && store.chatShown) && html`<${StartReceipt} item=${start} agent=${agent} />`}
-            ${ticket && !active && html`<${TicketHands} store=${store} ticket=${ticket} />`}
-            <${Output} store=${store} ticket=${ticket} entry=${entry} live=${live} agentRow=${agentRow} />
-            ${!ticket && html`<div class="detail-empty"><${Shin} size="medium" scale=${4} /><p>Pick a ticket to read its agent’s output and send it a prompt.</p></div>`}
+    ${ticket && html`<${TicketTabs} store=${store} ticket=${ticket} panes=${panes} at=${at} tabsRef=${tabsRef} />`}
+    ${phone
+      ? html`<div class="detail-tabs-viewport" ref=${tabViewportRef}>
+          <div class="detail-tabs-track" ref=${tabTrackRef}>
+            <div class="detail-tab-page">${activeBody}</div>
+            ${peerSlide && peerSlide.key !== activeTabKey && html`<${PeerTabSlot} key=${peerSlide.key} dir=${peerSlide.dir}>${renderPeerTab(peerSlide.key)}</${PeerTabSlot}>`}
           </div>
-        </section>
-        ${ticket && panes.slice(1).map((pane, i) => html`<section class="pane pane-note" key=${pane.key} aria-label=${pane.name}
-            aria-hidden=${String(at !== i + 1)} inert=${at !== i + 1 || undefined}>
-          <${NotePane} store=${store} ticket=${ticket} pane=${pane} shown=${at === i + 1} />
-        </section>`)}
-      </div>
-    </div>
-    ${view
-      ? null
-      : ticket && at === 0 && !store.chatShown && store.keysDrawn(ticket)
-        ? html`<${KeyBar} store=${store} ticket=${ticket} />`
-        : html`<${Composer} store=${store} ticket=${ticket} entry=${entry} live=${live} agentRow=${agentRow} />`}
+        </div>`
+      : activeBody}
   </article>`;
 }
