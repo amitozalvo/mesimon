@@ -17586,12 +17586,13 @@ test("phone swipeTrack and mixTrackMark interpolate tab markers, clamp edges, yi
   assert.deepEqual(events, ["start:0", "snap:true"]);
   assert.equal(index, 0);
 
-  // Short slow drag (< TRACK_FAR = 56 px) snaps back, and synchronous burst (dt < 12 ms) does not misclassify as flick.
+  // Strict > 56 px distance release rule (compare.html#slice-9 literal parity):
+  // <= 56 px snaps back even on a fast flick (e.g. -44 px over 30 ms, or exact -56 px), while >= 57 px commits!
   assert.equal(TRACK_FAR, 56);
   events.length = 0;
   ptr("pointerdown", 250, 300, 1000);
-  ptr("pointermove", 198, 302, 1004); // dx = -52 in 4 ms (< 12 ms floor, < 56 px)
-  ptr("pointerup", 198, 302, 1006);
+  ptr("pointermove", 206, 300, 1030); // dx = -44 fast flick -> still snaps back (< 56 px)!
+  ptr("pointerup", 206, 300, 1032);
   assert.deepEqual(events, ["start:0", "snap:false"]);
   assert.equal(index, 0);
   let kbdPrevented = false;
@@ -17601,31 +17602,19 @@ test("phone swipeTrack and mixTrackMark interpolate tab markers, clamp edges, yi
   fire(hostListeners, "click", { detail: 1, preventDefault: () => { ptrPrevented = true; }, stopPropagation: () => {} });
   assert.equal(ptrPrevented, true);
 
-  // Slow drag >= 56 px (e.g. -60 px over 220 ms, vx = -0.27 < TRACK_FLICK) commits cleanly (compare.html#slice-9 / T-624).
+  events.length = 0;
+  ptr("pointerdown", 250, 300, 1200);
+  ptr("pointermove", 194, 301, 1240); // dx = -56 (exact boundary) -> snaps back (compare.html requires > 56)
+  ptr("pointerup", 194, 301, 1260);
+  assert.deepEqual(events, ["start:0", "snap:false"]);
+  assert.equal(index, 0);
+
   events.length = 0;
   ptr("pointerdown", 250, 300, 1500);
   ptr("pointermove", 215, 301, 1600);
-  ptr("pointermove", 190, 302, 1720);
-  ptr("pointerup", 190, 302, 1730);
+  ptr("pointermove", 193, 302, 1720); // dx = -57 (> 56 px, slow) -> commits 0 -> 1!
+  ptr("pointerup", 193, 302, 1730);
   assert.deepEqual(events, ["start:0", "commit:1:0->1", "step:1->1"]);
-  assert.equal(index, 1);
-
-  // Fast flick (dx = -44 over 45 ms -> vx = -0.98 >= 0.42, |dx| >= 30) commits 1 -> 2, and reversal before release cancels into snap!
-  events.length = 0;
-  ptr("pointerdown", 250, 300, 2000);
-  ptr("pointermove", 225, 300, 2020);
-  ptr("pointermove", 206, 300, 2045);
-  ptr("pointerup", 206, 300, 2050);
-  assert.deepEqual(events, ["start:1", "commit:1:1->2", "step:1->2"]);
-  assert.equal(index, 2);
-  index = 1;
-
-  events.length = 0;
-  ptr("pointerdown", 250, 300, 2200);
-  ptr("pointermove", 110, 300, 2240); // dx = -140
-  ptr("pointermove", 145, 300, 2290); // pulled back right: vx = +35 / 50 = +0.7 > 0.2
-  ptr("pointerup", 145, 300, 2305);
-  assert.deepEqual(events, ["start:1", "snap:false"]);
   assert.equal(index, 1);
 
   // Mid-drag stop shrinkage / detail close: finish() re-reads live getCount()/getIndex() instead of stale press.count/press.index.

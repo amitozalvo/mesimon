@@ -72975,6 +72975,7 @@ just before it lands later and would stand under it, so it moves below that row 
 - **An uncertain away letter goes when its row lands** (`landWords`, `store.js`), after a reload too,
   where it used to hold the message box until discarded. It is asked last, and remembers the rows
   another message claimed (`claimed`, kept with the letter).
+
 ## Phone tabs and Board columns follow the finger (T-2139, T-2119 slice 9, 2026-12-27)
 
 Slice 9 of the `T-1890` / `T-2119` redesign, matching `compare.html` (`#slice-9`) on
@@ -72984,16 +72985,15 @@ Slice 9 of the `T-1890` / `T-2119` redesign, matching `compare.html` (`#slice-9`
 - **Gesture primitive & marker interpolation (`web/mesophon/swipe.js` `swipeTrack`, `mixTrackMark`).**
   Primary touch/pen horizontal drags (`|dx| >= 10` and `|dx| >= 1.5 * |dy|`) move the track 1:1,
   interpolate the highlight pill's position and width across variable-width tab buttons
-  (`lit = Math.round(p)` at the midpoint), clamp cleanly at the first and last stops, commit past
-  `56 px` (matching `compare.html#slice-9` and `T-624`, with `0.3s` commit and snap-back transitions)
-  or a flick (`dt >= 12 ms`, `|vx| >= 0.42` px/ms, unless reversed), re-read live `getCount()` /
-  `getIndex()` on release, swallow trailing synthetic pointer clicks (`detail !== 0`, `50 ms` timer),
-  and support legacy `touchstart`/`touchend` dispatch (`navigationFlow`). Yields to vertical scroll,
-  mouse drags, `dialog[open]`, `#shell[data-slide="drag"]`, text inputs, excluded header/composer/pill
-  strips, and horizontally scrollable descendants (`overflow-x: auto|scroll`) that have room to scroll
-  in the swipe direction; aborts cleanly on `pointercancel`, `touchcancel`, multi-touch, `blur`, and
-  `visibilitychange`; and steps in `0 ms` with no drag translation under
-  `prefers-reduced-motion: reduce`.
+  (`lit = Math.round(p)` at the midpoint), clamp cleanly at the first and last stops, commit strictly
+  past `56 px` (`|offset| > 56`, matching `compare.html#slice-9` with `0.3s` commit and snap-back
+  transitions), re-read live `getCount()` / `getIndex()` on release, swallow trailing synthetic
+  pointer clicks (`detail !== 0`, `50 ms` timer), and support legacy `touchstart`/`touchend` dispatch
+  (`navigationFlow`). Yields to vertical scroll, mouse drags, `dialog[open]`, `#shell[data-slide="drag"]`,
+  text inputs, excluded header/composer/pill strips, and horizontally scrollable descendants
+  (`overflow-x: auto|scroll`) that have room to scroll in the swipe direction; aborts cleanly on
+  `pointercancel`, `touchcancel`, multi-touch, `blur`, and `visibilitychange`; and steps in `0 ms`
+  with no drag translation under `prefers-reduced-motion: reduce`.
 - **Board columns & Ticket tabs (`web/mesophon/lists.js` `BoardList`, `ColumnTabs`, `useBoardColumnMotion`; `web/mesophon/detail.js` `Detail`, `TicketTabs`, `ticketTabStops`, `isFirstTicketTab`; `web/mesophon/shell.js` `WorkList`, `Shell`; `web/mesophon/viewport.js` `guardPresses`; `web/mesophon/style.css` Slice 9).**
   Replaces phone `useSwipe`'s instant column snap with `.column-viewport > .column-track` and a
   sliding `--pri` `.column-mark` (auto-scrolling `.column-tabs` and keeping `data-fade` current,
@@ -73004,7 +73004,9 @@ Slice 9 of the `T-1890` / `T-2119` redesign, matching `compare.html` (`#slice-9`
   stop does not change the active tab and deduping peer prefetch to once per drag) with a sliding
   `--s2` `.ticket-tab-mark` and an `inert`, ID-stripped `.detail-tab-peer` (backed by class twins for
   `#preview`/`.screen`, `#prompt`/`.prompt-input`, `#details`/`.details-view`, `#details-pane`/`.details-pane`,
-  `#latest`/`.latest`, `#keys-text`/`.keys-text`) mounted only while `[data-sliding]` is active.
+  `#latest`/`.latest`, `#keys-text`/`.keys-text`, and forwarding `chatMode` through `Output`, `CrownLine`,
+  `Composer`, and `AgentRow` so `T-2141` hand walkers and `T-2143` stranded rows match settled tabs)
+  mounted only while `[data-sliding]` is active.
   `swipeBack` (`16–144 px` left drag) runs only on the first enabled ticket tab (`isFirstTicketTab`),
   so rightward drags on `Terminal`, `Notes`, or `Details` step back to the previous ticket tab, while
   `swipePanes` continues walking open note reader pages (`at > 0`, gliding only `.pane-track` and the

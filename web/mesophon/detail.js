@@ -497,14 +497,40 @@ function lastSeenState(agent, waiting) {
   return (agent?.state || "idle").toLowerCase();
 }
 
+function paneShownFor(store, boardId, ticket, chatMode, onTranscriptPane) {
+  if (!ticket) return false;
+  if (chatMode === undefined) return store.paneOnScreen(boardId, ticket.id);
+  return !!onTranscriptPane && !!store.detailOpen && boardId === store.active?.pin.board && store.board?.current?.id === ticket.id;
+}
+
+function chatOnScreenFor(store, ticket, entry, active, chatMode, onTranscriptPane) {
+  if (!ticket) return false;
+  if (chatMode === undefined) return store.chatOnScreen(entry?.board, ticket.id);
+  return (
+    paneShownFor(store, entry?.board ?? store.active?.pin.board, ticket, chatMode, onTranscriptPane) &&
+    !!active &&
+    !!chatMode &&
+    (active.state !== "sleeping" || !!entry?.chat)
+  );
+}
+
+function handBarShownFor(store, ticket, entry, active, chatMode, onTranscriptPane) {
+  if (!ticket) return false;
+  if (chatMode === undefined) return store.handBarShown(ticket);
+  if (!store.handStops.length) return false;
+  return store.currentHands(ticket)
+    ? paneShownFor(store, store.active?.pin.board, ticket, chatMode, onTranscriptPane) && (!!chatMode || !active)
+    : chatOnScreenFor(store, ticket, entry, active, chatMode, onTranscriptPane);
+}
+
 // Chat's one thin line above the field (T-1996, T-2108): the mascot and its
 // label, with no bar between this line and the input. Away draws a translucent
 // mascot with `Last seen <state>`; crashed draws `X` eyes with `Crashed`;
 // closed by a person draws the normal face with `Ended`. Its hands are walked
 // from here (T-2141), with no agent on the ticket too.
-function AgentRow({ store, ticket, entry, running }) {
+function AgentRow({ store, ticket, entry, running, hands }) {
   const agent = store.activeAgent(ticket);
-  const stops = store.handBarShown(ticket) ? store.handStops : [];
+  const stops = (hands ?? store.handBarShown(ticket)) ? store.handStops : [];
   if (!agent && !stops.length) return null;
   const { state, doing } = agent || {};
   const isHelper = store.viewingHelper(ticket);
@@ -556,7 +582,7 @@ function AgentRow({ store, ticket, entry, running }) {
   </div>`;
 }
 
-function Composer({ store, ticket, entry, live, agentRow, chatMode }) {
+function Composer({ store, ticket, entry, live, agentRow, chatMode, onTranscriptPane = true }) {
   const isHelper = store.viewingHelper(ticket);
   const active = ticket ? store.activeAgent(ticket) : undefined;
   const hasSwitcher = ticket ? store.switcherAgents(ticket).length > 0 : false;
@@ -669,19 +695,21 @@ function Composer({ store, ticket, entry, live, agentRow, chatMode }) {
   const attaches = !!entry && !fieldOff && (pictures || !!agent || starts);
   const refused = !!entry?.delivery && entry.delivery === entry.refused;
   const tick = refused ? null : receiptTick(entry?.latest?.status);
+  const chatShown = chatMode ?? store.chatShown;
+  const paneShown = paneShownFor(store, entry?.board, ticket, chatMode, onTranscriptPane);
   // In the conversation a sent prompt is its ghost, then its own row
   // (T-626): no line says it was submitted. Nothing reads under the field
   // there (T-1312): a picture going up is a ring on its thumbnail, and the
   // rest is said in the conversation (`store.tell`).
-  const ghost = !refused && store.chatShown && !!sentPrompt(entry) && entry.latest === entry.receipt;
-  const chat = !!ticket && store.chatOnScreen(entry?.board, ticket.id);
+  const ghost = !refused && chatShown && !!sentPrompt(entry) && entry.latest === entry.receipt;
+  const chat = chatOnScreenFor(store, ticket, entry, active, chatMode, onTranscriptPane);
   // The field over its bar (T-1208): the picture, the delivery and the tier
   // as small pills, the arrow at the bar's end. Why Steer is off is the
   // Steer option's own words, and a tier switch's the tier's (T-1312).
   // Words that begin with `!` run as a shell command (T-1284).
   const shell = shellLine(draft);
   // Output renders Chat even on a sleeping seat without a cached page.
-  const drawsChat = active && store.chatShown && store.paneOnScreen(entry?.board, ticket.id);
+  const drawsChat = active && chatShown && paneShown;
   const passive = entry?.held || (mask && (entry.uploadingPrompt || entry.inheritedFrom || !drawsChat));
   // The field grows to its words (`field-sizing: content`); an engine
   // without it is measured by hand.
@@ -692,15 +720,14 @@ function Composer({ store, ticket, entry, live, agentRow, chatMode }) {
     node.style.height = "";
     node.style.height = `${node.scrollHeight}px`;
   }, [draft]);
-  const chatShown = chatMode ?? store.chatShown;
-  const hands = chatMode === undefined ? store.handBarShown(ticket) : !!chatMode && store.handStops.length > 0;
+  const hands = handBarShownFor(store, ticket, entry, active, chatMode, onTranscriptPane);
   const recipient = isHelper ? helperRecipient(active) : "";
   // Words for a helper that takes none now stay under its name (T-2109): to
   // read and copy, never sent to another.
   const keptWords = !!shut && !!draft.trim();
   // The conversation draws them where they stood (T-2143). Where there is
   // none on the page they stand over the mascot's line, as a waiting one does.
-  const stranded = active && store.chatShown ? [] : strandedOf(entry);
+  const stranded = active && chatShown ? [] : strandedOf(entry);
   const messagePlaceholder = hasSwitcher && agent ? `To ${agent.provider}…` : agent ? `Message ${agent.provider}…` : "";
   return html`<footer class="composer-area" data-session=${active?.session} data-acts-on=${ticket ? JSON.stringify(["composer", ticket.id, isHelper ? active?.session : undefined]) : undefined}>
     <p id="hand-said" class="sr-only" aria-live="polite">${hands ? store.handSaid || "" : ""}</p>
@@ -743,7 +770,7 @@ function Composer({ store, ticket, entry, live, agentRow, chatMode }) {
       <pre id="returned-text" class="returned-text" dir="auto">${entry?.returned?.text || ""}</pre>
       <button id="swap-returned" type="button" disabled=${sending} class="btn" onClick=${() => store.swapReturned()}>Swap with draft</button>
     </section>
-    ${(agentRow || hands) && html`<${AgentRow} store=${store} ticket=${ticket} entry=${entry} running=${running} />`}
+    ${(agentRow || hands) && html`<${AgentRow} store=${store} ticket=${ticket} entry=${entry} running=${running} hands=${hands} />`}
     <form id="prompt-form" onSubmit=${(e) => {
       e.preventDefault();
       const began = e.submitter?.id === "send" ? store.sendPress : undefined;
@@ -1580,7 +1607,7 @@ export function Detail({ store, bp }) {
             </section>
           </div>
         </div>
-        <${Composer} store=${store} ticket=${ticket} entry=${entry} live=${live} agentRow=${false} chatMode=${false} />`;
+        <${Composer} store=${store} ticket=${ticket} entry=${entry} live=${live} agentRow=${false} chatMode=${false} onTranscriptPane=${false} />`;
     }
     const chatMode = tabKey === "chat";
     return html`

@@ -347,7 +347,6 @@ export function swipeBack(shell, detail, { isOpen, canStart, onDragStart, onComm
 export const TRACK_SLOP = 10;
 export const TRACK_RATIO = 1.5;
 export const TRACK_FAR = 56;
-export const TRACK_FLICK = 0.42;
 const TOUCH_SNAP_SWIPE = TRACK_FAR;
 
 export function mixTrackMark(rects, p) {
@@ -433,14 +432,12 @@ export function swipeTrack(
     const rect = host.getBoundingClientRect?.() || { width: host.offsetWidth || 0 };
     const width = rect.width || host.offsetWidth || 0;
     if (width <= 0) return;
-    const t = Number.isFinite(timeStamp) ? timeStamp : 0;
     const index = Math.max(0, Math.min(count - 1, getIndex()));
     press = {
       via,
       id,
       x,
       y,
-      at: t,
       width,
       index,
       count,
@@ -449,11 +446,10 @@ export function swipeTrack(
       captured: false,
       reduced: reduced(),
       target,
-      samples: [[t, 0]],
     };
   };
 
-  const advance = (via, id, clientX, clientY, timeStamp) => {
+  const advance = (via, id, clientX, clientY) => {
     if (!press || press.via !== via || press.id !== id) return;
     if (shellDragging() || doc?.querySelector?.("dialog[open]")) {
       abort();
@@ -495,16 +491,13 @@ export function swipeTrack(
     const maxOffset = press.index > 0 ? press.width : 0;
     const offset = Math.max(minOffset, Math.min(maxOffset, dx));
     press.offset = offset;
-    const now = Number.isFinite(timeStamp) ? timeStamp : press.at;
-    press.samples.push([now, offset]);
-    while (press.samples.length > 2 && now - press.samples[0][0] > 90) press.samples.shift();
     if (!press.reduced) {
       const p = Math.max(0, Math.min(count - 1, press.index - offset / press.width));
       onDrag?.({ offset, width: press.width, index: press.index, p });
     }
   };
 
-  const finish = (via, id, clientX, clientY, timeStamp, cancelled) => {
+  const finish = (via, id, clientX, clientY, cancelled) => {
     if (!press || press.via !== via || press.id !== id) return;
     if (cancelled || shellDragging()) {
       abort();
@@ -523,7 +516,7 @@ export function swipeTrack(
         const dx = clientX - cur.x;
         const dy = clientY - cur.y;
         if (
-          Math.abs(dx) >= TOUCH_SNAP_SWIPE &&
+          Math.abs(dx) > TOUCH_SNAP_SWIPE &&
           Math.abs(dx) > 2 * Math.abs(dy) &&
           (!allowDir || allowDir(dx)) &&
           !canScrollHorizontally(cur.target, host, dx)
@@ -536,21 +529,9 @@ export function swipeTrack(
       return;
     }
     armSwallow();
-    const now = Number.isFinite(timeStamp) ? timeStamp : cur.at;
-    cur.samples.push([now, cur.offset]);
-    while (cur.samples.length > 2 && now - cur.samples[0][0] > 90) cur.samples.shift();
-    const [t0, x0] = cur.samples[0];
-    const dt = now - t0;
-    const vx = dt >= 12 ? (cur.offset - x0) / dt : 0;
     const dir = cur.offset < 0 ? 1 : cur.offset > 0 ? -1 : 0;
-    const pulledBack = (dir > 0 && vx > 0.2) || (dir < 0 && vx < -0.2);
     const next = curIdx + dir;
-    const commit =
-      dir !== 0 &&
-      !pulledBack &&
-      next >= 0 &&
-      next < count &&
-      (Math.abs(cur.offset) >= TRACK_FAR || (Math.abs(vx) >= TRACK_FLICK && Math.abs(cur.offset) >= TRACK_SLOP * 3));
+    const commit = dir !== 0 && next >= 0 && next < count && Math.abs(cur.offset) > TRACK_FAR;
     if (cur.reduced) {
       if (commit) onStep?.(dir, next, 0);
       return;
@@ -574,11 +555,11 @@ export function swipeTrack(
   };
 
   const move = (event) => {
-    advance("pointer", event.pointerId, event.clientX, event.clientY, event.timeStamp);
+    advance("pointer", event.pointerId, event.clientX, event.clientY);
   };
 
   const up = (event) => {
-    finish("pointer", event.pointerId, event.clientX, event.clientY, event.timeStamp, event.type !== "pointerup");
+    finish("pointer", event.pointerId, event.clientX, event.clientY, event.type !== "pointerup");
   };
 
   const touchStart = (event) => {
@@ -600,7 +581,7 @@ export function swipeTrack(
       return;
     }
     const t = [...(event.touches || [])].find((item) => (item.identifier ?? 0) === press.id) || event.touches?.[0];
-    if (t) advance("touch", press.id, t.clientX, t.clientY, event.timeStamp);
+    if (t) advance("touch", press.id, t.clientX, t.clientY);
   };
 
   const touchEnd = (event) => {
@@ -614,7 +595,7 @@ export function swipeTrack(
       abort();
       return;
     }
-    finish("touch", press.id, t.clientX, t.clientY, event.timeStamp, false);
+    finish("touch", press.id, t.clientX, t.clientY, false);
   };
 
   const click = (event) => {

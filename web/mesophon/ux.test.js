@@ -10414,6 +10414,100 @@ async function slideFlow(browser, engineName) {
     );
     await page.locator("#tab-chat").click();
     await until(page, () => !document.querySelector(".detail-tabs-track")?.dataset.sliding);
+
+    // Quick short flick (42 px <= 56 px over ~30 ms) snaps back rather than changing tabs (compare.html#slice-9 literal release rule).
+    await dragOn(".detail-tabs-viewport", [[260, 380], [236, 381], [218, 382]], "pointerup", 15);
+    await until(page, () => !document.querySelector(".detail-tabs-track")?.dataset.sliding);
+    assert.equal(await page.locator("#tab-chat").getAttribute("aria-selected"), "true", "short 42px flick snaps back on Chat");
+
+    // Open-hand walker parity between sliding Chat peer and settled Chat (Fable B3: 3 hands and 1 hand):
+    const sampleHandFooter = (rootSel) =>
+      page.evaluate((sel) => {
+        const root = document.querySelector(sel);
+        const foot = root?.querySelector(".composer-area");
+        const row = foot?.querySelector(".agent-row");
+        if (!root || !foot || !row) return null;
+        const rootR = root.getBoundingClientRect();
+        const footR = foot.getBoundingClientRect();
+        const rowR = row.getBoundingClientRect();
+        return {
+          walker: row.classList.contains("hand-walk"),
+          rowH: Math.round(rowR.height),
+          rowY: Math.round(rowR.top - rootR.top),
+          footH: Math.round(footR.height),
+          count: row.querySelector(".hand-walk-count")?.textContent || "",
+          words: row.querySelector(".agent-activity")?.textContent || "",
+          steps: row.querySelectorAll(".hand-walk-step").length,
+        };
+      }, rootSel);
+
+    for (const reasons of [["Pick format", "Confirm flag", "Ship it?"], ["Ship it?"]]) {
+      await page.evaluate((list) => {
+        const now = Date.now();
+        const t = fixture.tickets.find((x) => x.id === "ticket-0");
+        const session = t.agent.session;
+        t.agent = { ...t.agent, state: "idle", doing: undefined };
+        t.hand_board = "board-a";
+        t.hand = { reason: list[0], more: list.length - 1 };
+        t.person_hands = list.map((reason, idx) => ({
+          id: `b3-hand-${idx}`,
+          session,
+          asker: "claude",
+          kind: "question",
+          ms: now - (list.length - idx) * 30000,
+          revision: 1,
+          status: "open",
+          waits: true,
+          action: "answer_decision",
+          actions: ["answer", "clarify"],
+          reason,
+        }));
+        fixture.update();
+      }, reasons);
+      const wantCount = reasons.length > 1 ? `${reasons.length} of ${reasons.length}` : "";
+      const wantWords = reasons.length > 1 ? reasons.at(-1) : "Waiting for you";
+      await until(page, ([c, w]) => {
+        const row = document.querySelector(".detail-tab-page .agent-row");
+        return (
+          row?.classList.contains("hand-walk") &&
+          (row.querySelector(".hand-walk-count")?.textContent || "") === c &&
+          (row.querySelector(".agent-activity")?.textContent || "") === w
+        );
+      }, [wantCount, wantWords]);
+
+      const settledHandChat = await sampleHandFooter(".detail-tab-page");
+      assert.equal(settledHandChat.walker, true);
+      assert.equal(settledHandChat.rowH, 44);
+      assert.equal(settledHandChat.steps, reasons.length > 1 ? 2 : 0);
+
+      // Tap Terminal: leaving Chat peer must keep the exact 44px hand walker (0px footer jump!).
+      await page.locator("#tab-terminal").clickNow();
+      await page.evaluate(() => new Promise((r) => requestAnimationFrame(r)));
+      const leavingHandPeer = await sampleHandFooter(".detail-tab-peer");
+      assert.deepEqual(leavingHandPeer, settledHandChat, `leaving Chat peer matches settled Chat walker (${reasons.length} hand(s))`);
+      await until(page, () => !document.querySelector(".detail-tabs-track")?.dataset.sliding && document.querySelector("#tab-terminal")?.getAttribute("aria-selected") === "true");
+
+      // Drag Chat back in from Terminal (+120px): incoming Chat peer must also match settled Chat pixel-for-pixel!
+      await dragOn(".detail-tabs-viewport", [[80, 380], [140, 382], [200, 384]], null, 20);
+      const incomingHandPeer = await sampleHandFooter(".detail-tab-peer");
+      assert.deepEqual(incomingHandPeer, settledHandChat, `incoming Chat peer matches settled Chat walker (${reasons.length} hand(s))`);
+      await page.evaluate(() => {
+        const host = document.querySelector(".detail-tabs-viewport");
+        host.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, pointerId: 31, pointerType: "touch", isPrimary: true, button: 0, clientX: 200, clientY: 384 }));
+      });
+      await until(page, () => !document.querySelector(".detail-tabs-track")?.dataset.sliding && document.querySelector("#tab-chat")?.getAttribute("aria-selected") === "true");
+    }
+
+    await page.evaluate(() => {
+      const t = fixture.tickets.find((x) => x.id === "ticket-0");
+      delete t.hand;
+      delete t.hand_board;
+      delete t.person_hands;
+      t.agent = { ...t.agent, state: "working", doing: "Running checks" };
+      fixture.update();
+    });
+    await until(page, () => !document.querySelector(".detail-tab-page .agent-row")?.classList.contains("hand-walk"));
+
     await page.locator("#back").click();
     await until(page, () => !document.querySelector("#shell").dataset.slide && document.querySelector("#shell").dataset.detail === "false");
     await pressMode(page, "agents");
