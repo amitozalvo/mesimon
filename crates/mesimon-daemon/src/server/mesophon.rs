@@ -2507,7 +2507,7 @@ impl Daemon {
         let helper =
             request_helper_op(&command.request, &self.board).and_then(|(ticket, session, op)| {
                 match self.helper_target(&by, ticket, session, op) {
-                    Err(reply) => Some(reply),
+                    Err(refusal) => Some(refusal.into()),
                     Ok(Some(_))
                         if matches!(op, HelperOp::Dialog | HelperOp::Permission)
                             && helpers != HelperView::Answers =>
@@ -3719,7 +3719,7 @@ impl Daemon {
     ) -> Reply {
         let id = match self.answer_target(by, ticket, session, HelperOp::Dialog, shown) {
             Ok(id) => id,
-            Err(reply) => return reply,
+            Err(refusal) => return refusal.into(),
         };
         if authorize(by, &Action::PromptExisting, &Resource::Session { id }).denied() {
             return Reply::Revoked;
@@ -5453,7 +5453,7 @@ impl Daemon {
             .peers
             .iter()
             .filter(|(_, p)| p.hand_decision_v1.is_some())
-            .map(|(id, p)| (id.clone(), p.foreground.clone(), p.helper_alerts_v1))
+            .map(|(id, p)| (id.clone(), p.foreground, p.helper_alerts_v1))
             .collect();
         for change in changes {
             let is_helper = change.helper.is_some();
@@ -5687,7 +5687,7 @@ impl Daemon {
     ) -> Reply {
         let id = match self.answer_target(by, ticket, session, HelperOp::Permission, shown) {
             Ok(id) => id,
-            Err(reply) => return reply,
+            Err(refusal) => return refusal.into(),
         };
         if authorize(by, &Action::ApproveExisting, &Resource::Session { id }).denied() {
             return Reply::Revoked;
@@ -7774,7 +7774,7 @@ impl Daemon {
         };
         let helper = session.map(|s| self.helper_target(by, named, s, HelperOp::MailPrompt));
         let id = match helper {
-            Some(Err(refusal)) => return refusal,
+            Some(Err(refusal)) => return refusal.into(),
             Some(Ok(Some(id))) => id,
             _ => match mail_prompt_seat(&self.board, ticket, session) {
                 Ok(id) => id,
@@ -9690,7 +9690,7 @@ impl Daemon {
     /// session (`helper_agents_v1`, T-2108, Rev 3 §4.5): `control_target` stays
     /// primary-only, and any road not explicitly opened here stays closed.
     /// Returns `Ok(None)` when `session` is not a helper on this board,
-    /// `Ok(Some(id))` when the helper operation is admitted, and `Err(reply)`
+    /// `Ok(Some(id))` when the helper operation is admitted, and `Err(refusal)`
     /// when refused or unauthorized.
     fn helper_target(
         &self,
@@ -9698,7 +9698,7 @@ impl Daemon {
         ticket: &str,
         session: &str,
         op: HelperOp,
-    ) -> Result<Option<uuid::Uuid>, Reply> {
+    ) -> Result<Option<uuid::Uuid>, TargetRefusal> {
         let Ok(id) = uuid::Uuid::parse_str(session) else {
             return Ok(None);
         };
@@ -9709,17 +9709,17 @@ impl Daemon {
             return Ok(None);
         };
         if authorize(by, &Action::Read, &Resource::Session { id }).denied() {
-            return Err(Reply::Revoked);
+            return Err(TargetRefusal::Revoked);
         }
         let Ok(tid) = ulid::Ulid::from_string(ticket) else {
-            return Err(Reply::Rejected { message: "ticket unavailable".into() });
+            return Err(TargetRefusal::Rejected("ticket unavailable".into()));
         };
         if rec.ticket != tid || !rec.kind.is_agent() {
-            return Err(Reply::Rejected { message: "session is no longer available".into() });
+            return Err(TargetRefusal::Rejected("session is no longer available".into()));
         }
         let name = mesimon_core::text::scrub_text(role);
         let refuse = |why: &str| {
-            Err(Reply::Rejected { message: format!("{name} is a helper on this ticket: {why}") })
+            Err(TargetRefusal::Rejected(format!("{name} is a helper on this ticket: {why}")))
         };
         match op {
             HelperOp::Transcript | HelperOp::Foreground => Ok(Some(id)),
@@ -9727,7 +9727,7 @@ impl Daemon {
                 if self.helpers_standing(tid).any(|s| s.id == id) {
                     Ok(Some(id))
                 } else {
-                    Err(Reply::Rejected { message: "session is no longer available".into() })
+                    Err(TargetRefusal::Rejected("session is no longer available".into()))
                 }
             }
             HelperOp::Dialog | HelperOp::Permission => {
@@ -9766,8 +9766,8 @@ impl Daemon {
         rec: &SessionRecord,
         name: &str,
         op: HelperOp,
-    ) -> Result<(), Reply> {
-        let refuse = |message: String| Err(Reply::Rejected { message });
+    ) -> Result<(), TargetRefusal> {
+        let refuse = |message| Err(TargetRefusal::Rejected(message));
         let Some(t) = self.board.ticket(ticket).filter(|t| !t.is_archived()) else {
             return refuse("ticket unavailable".into());
         };
@@ -9778,7 +9778,7 @@ impl Daemon {
             (Action::PromptExisting, Resource::Session { id: rec.id })
         };
         if authorize(by, &action, &resource).denied() {
-            return Err(Reply::Revoked);
+            return Err(TargetRefusal::Revoked);
         }
         if self.standing_helper(ticket, rec.id).is_none() {
             return refuse(format!("{name} is gone: another has its place"));
@@ -9891,17 +9891,17 @@ impl Daemon {
         session: &str,
         op: HelperOp,
         shown: Option<&str>,
-    ) -> Result<uuid::Uuid, Reply> {
+    ) -> Result<uuid::Uuid, TargetRefusal> {
         if let Some(id) = self.helper_target(by, ticket, session, op)? {
             if shown.is_none() {
-                return Err(Reply::Rejected {
-                    message: "read this helper’s current card before answering".into(),
-                });
+                return Err(TargetRefusal::Rejected(
+                    "read this helper’s current card before answering".into(),
+                ));
             }
             return Ok(id);
         }
         self.control_target(ticket, session)
-            .ok_or_else(|| Reply::Rejected { message: "session changed".into() })
+            .ok_or_else(|| TargetRefusal::Rejected("session changed".into()))
     }
 
     fn control_target(&self, ticket: &str, session: &str) -> Option<uuid::Uuid> {
@@ -12718,6 +12718,22 @@ impl AwarenessChange {
                 deep_link,
             },
             alert: self.alert && unmuted,
+        }
+    }
+}
+
+/// Only these two replies can come from resolving a phone request's target.
+#[derive(Debug)]
+enum TargetRefusal {
+    Revoked,
+    Rejected(String),
+}
+
+impl From<TargetRefusal> for Reply {
+    fn from(refusal: TargetRefusal) -> Self {
+        match refusal {
+            TargetRefusal::Revoked => Self::Revoked,
+            TargetRefusal::Rejected(message) => Self::Rejected { message },
         }
     }
 }

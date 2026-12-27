@@ -10,6 +10,49 @@ A heading whose version ends `unstable.N` is an unstable build's. A stable
 release's notes cover every unstable build before it, and a stable build's
 `Release notes` list stable releases alone.
 
+## v0.1.0-beta.34 — 2026-12-27
+
+### Upgrade
+
+- **Update each paired computer to use helpers from your phone.** Press
+  `U` on the board to restart Mesimon. Existing boards and pairings work
+  as they are. Saved sessions can now mark an unsent brief as the crown’s.
+
+### Added
+
+- **Pick a helper on a ticket in Remote Control.** Read its chat, send
+  or queue a message, wake it, and answer its questions, plans, permission
+  requests and raised hands. Each helper keeps its own drafts and pictures.
+  You can leave a message while your computer is away.
+- **Tap a helper’s alert to open its conversation.** Reading one agent’s
+  chat still lets you hear from the others on the ticket.
+- **Review the crown’s setup proposal in chat.** On your phone, see what
+  would change, add a note, and approve or reject the proposal there.
+
+### Changed
+
+- **Swipe between Board columns and ticket tabs.** Drag from the left
+  edge to close a ticket. Inbox, Board and Find share a card layout.
+  Tap the round `+` to create a ticket and look under Find for Sent.
+- **Pair while Remote Control loads.** If your phone goes offline, the
+  connection indicator says so once.
+- **Retry a failed message in place.** Tap `Not sent · Try again` to
+  resend it with its pictures. If you see `Can’t tell if it arrived`,
+  check the conversation before sending another copy.
+- **Cards show the newest hand waiting for you.** On your phone, move
+  through open hands beside the mascot. The message box stays clear,
+  `Steer` hides while the agent is idle, and an empty ticket offers
+  `Start on the title`.
+
+### Fixed
+
+- **Enter skips settled hands with nothing more to show.**
+- **Claude Code returns to working** when it continues a turn after a
+  network error.
+- **agy has more time to start its board tools.** The crown hears when
+  an agent misses its first prompt, and `unsent` clears when the agent
+  takes a new one.
+
 ## v0.1.0-beta.33 — 2026-12-26
 
 ### Upgrade

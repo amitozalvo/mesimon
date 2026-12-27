@@ -73034,3 +73034,15 @@ rendering identical. (4) *Listening for phone `swipePanes` only on `.panes` or r
 missed `.panes`, and sliding `.detail-tabs-track` after `swipePanes` double-slid the transcript.
 (5) *Horizontal swipe across bottom `#modes` (`Inbox / Board / Find`)*: absent from `compare.html`
 Slice 9 and conflicts with Board column swipes; `#modes` stays tap-only with zero drift.
+
+## Prepare v0.1.0-beta.34 (T-2146, 2026-12-27)
+
+The 29 commits through `9a57059bb` bring helpers and the phone redesign to
+Remote Control. The optional `crown_launch` mark on unsent words defaults
+to false for older sessions.
+
+Pre-bump Clippy caught a full `Reply` in three target checks. Only revocation
+and rejection can come back from those checks, so `TargetRefusal` carries
+just those cases and converts at the reply boundary. The messages and
+authorization checks stay the same. The foreground value already copies,
+and the agy startup test now counts prompts by enumerating the two seats.

@@ -3807,8 +3807,8 @@ fn a_crowns_agy_starts_left_unsent_wake_it_and_its_ask_clears_them() {
     };
     let work = ticket(&mut c, "Start here");
     let checked = ticket(&mut c, "Check this");
-    let mut prompts = 0;
-    for (on, helper) in [(work, None), (checked, Some("Review".to_string()))] {
+    let seats = [(work, None), (checked, Some("Review".to_string()))];
+    for (prompts, (on, helper)) in seats.into_iter().enumerate() {
         let key = c.key_of(on);
         let as_crown = |c: &mut TestClient, act: HelperAct| {
             let seen = c.agent_read(crown, &key).unwrap().seen;
@@ -3828,7 +3828,7 @@ fn a_crowns_agy_starts_left_unsent_wake_it_and_its_ask_clears_them() {
         let sid = c.board().sessions.iter().find(|s| s.ticket == on).unwrap().id;
         let rec =
             |c: &mut TestClient| c.board().sessions.iter().find(|s| s.id == sid).unwrap().clone();
-        let nth = usize::from(helper.is_some()) + 1;
+        let nth = prompts + 1;
         wait_until(Duration::from_secs(20), "the crown is told its start took no words", || {
             told(nth)
         });
@@ -3857,7 +3857,6 @@ fn a_crowns_agy_starts_left_unsent_wake_it_and_its_ask_clears_them() {
                     && text.contains("Read the diff.") == helper.is_some()
             })
         });
-        prompts += 1;
         wait_until(Duration::from_secs(10), "the seat reads working", || {
             rec(&mut c).state_word() == "working"
         });

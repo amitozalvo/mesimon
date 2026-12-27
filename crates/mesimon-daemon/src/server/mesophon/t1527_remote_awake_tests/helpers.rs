@@ -63,7 +63,7 @@ fn terminal_only_requests_are_refused_by_helper_name() {
     let preview_req = ask(serde_json::json!({"op":"preview"}));
     let (_, _, preview_op) = request_helper_op(&preview_req, &d.board).unwrap();
     let refused = d.helper_target(&Principal::Local, &ticket, &session, preview_op);
-    assert!(matches!(refused, Err(Reply::Rejected { .. })), "{refused:?}");
+    assert!(matches!(refused, Err(TargetRefusal::Rejected(_))), "{refused:?}");
 
     let transcript_req = ask(serde_json::json!({"op":"transcript"}));
     let (_, _, transcript_op) = request_helper_op(&transcript_req, &d.board).unwrap();
@@ -512,13 +512,13 @@ fn helper_target_matrix_across_states_and_other_ticket_never_touches_primary() {
         // Foreground naming a helper is admitted on its own ticket under helper_alerts_v1 and refused on another ticket.
         let fg = d.helper_target(&Principal::Local, &t_str, &h_str, HelperOp::Foreground);
         if label == "other_ticket" {
-            assert!(matches!(fg, Err(Reply::Rejected { .. })), "{label} foreground: {fg:?}");
+            assert!(matches!(fg, Err(TargetRefusal::Rejected(_))), "{label} foreground: {fg:?}");
         } else {
             assert_eq!(fg.unwrap(), Some(HELPER), "{label} foreground");
         }
         let tr = d.helper_target(&Principal::Local, &t_str, &h_str, HelperOp::Transcript);
         if label == "other_ticket" {
-            assert!(matches!(tr, Err(Reply::Rejected { .. })), "{label} transcript: {tr:?}");
+            assert!(matches!(tr, Err(TargetRefusal::Rejected(_))), "{label} transcript: {tr:?}");
         } else {
             assert_eq!(tr.unwrap(), Some(HELPER), "{label} transcript");
         }
@@ -526,7 +526,7 @@ fn helper_target_matrix_across_states_and_other_ticket_never_touches_primary() {
         // Scoped TicketDetail is allowed while standing on own ticket, refused when replaced or on wrong ticket.
         let td = d.helper_target(&Principal::Local, &t_str, &h_str, HelperOp::TicketDetail);
         if label == "other_ticket" || replaced {
-            assert!(matches!(td, Err(Reply::Rejected { .. })), "{label} detail: {td:?}");
+            assert!(matches!(td, Err(TargetRefusal::Rejected(_))), "{label} detail: {td:?}");
         } else {
             assert_eq!(td.unwrap(), Some(HELPER), "{label} detail");
         }
@@ -542,7 +542,7 @@ fn helper_target_matrix_across_states_and_other_ticket_never_touches_primary() {
         ] {
             assert!(matches!(
                 d.helper_target(&Principal::Local, &t_str, &h_str, op),
-                Err(Reply::Rejected { .. })
+                Err(TargetRefusal::Rejected(_))
             ));
         }
         let refused_requests = [
