@@ -47,6 +47,10 @@ export function linked(text, ids) {
   return text.replace(TOKEN, (whole, n) => (ids.has(Number(n)) ? `${whole}(mesimon-attachment:${ids.get(Number(n))})` : whole));
 }
 
+// `text` at the length it will be saved at, before `pictures` have their
+// ids (T-2145): the host's are ULIDs, 26 characters each.
+export const asLinked = (text, pictures) => linked(text, new Map(pictures.map((p) => [p.n, "0".repeat(26)])));
+
 // `linked` taken back for the uploads in `ids`: a save that did not land
 // is a draft again, and its pictures are the draft's to send (T-1892).
 export function relinkable(text, ids) {

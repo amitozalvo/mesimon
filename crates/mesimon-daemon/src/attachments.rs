@@ -76,7 +76,9 @@ pub(crate) struct Uploads(HashMap<Ulid, Upload>);
 
 impl Uploads {
     pub fn prune(&mut self) {
-        self.0.retain(|_, u| u.owner.alive() && u.touched.elapsed() < Duration::from_secs(600));
+        self.0.retain(|_, u| {
+            u.held || (u.owner.alive() && u.touched.elapsed() < Duration::from_secs(600))
+        });
     }
 
     /// An interrupted phone draft starts again from byte zero. Reclaim its previous
@@ -304,10 +306,29 @@ impl Uploads {
         self.0.retain(|_, u| !u.owner.is(owner));
     }
 
-    pub fn hold(&mut self, ids: &[Ulid], held: bool) {
+    /// A delivery still under way has these: nothing lets them go but its
+    /// end, `committed` or `release`.
+    pub fn hold(&mut self, ids: &[Ulid]) {
         for id in ids {
             if let Some(upload) = self.0.get_mut(id) {
-                upload.held = held;
+                upload.held = true;
+            }
+        }
+    }
+
+    /// The delivery that held these failed for good. The desk sends the same
+    /// uploads again, with its ten minutes from now; a phone's Try again
+    /// uploads afresh, so its own leave its share (T-2145).
+    pub fn release(&mut self, ids: &[Ulid]) {
+        for id in ids {
+            match self.0.get_mut(id) {
+                Some(u) if matches!(u.owner, Owner::Stream(_)) => {
+                    u.held = false;
+                    u.touched = Instant::now();
+                }
+                _ => {
+                    self.0.remove(id);
+                }
             }
         }
     }
@@ -808,7 +829,7 @@ mod tests {
         let (mut uploads, _) = staged("new");
         assert!(next(&mut uploads, &["new"]).is_err());
         let (mut uploads, ids) = staged("old");
-        uploads.hold(&ids, true);
+        uploads.hold(&ids);
         assert!(next(&mut uploads, &["new"]).is_err());
         uploads.give_up(&phone, &ids);
         assert_eq!(uploads.0.len(), ids.len(), "nor does the phone's own word reach a held one");
@@ -818,6 +839,27 @@ mod tests {
         uploads.came_over(id, "gone");
         assert!(next(&mut uploads, &["new"]).is_err());
         assert!(uploads.0.contains_key(&id));
+    }
+
+    /// What a delivery holds outlives the idle rule (T-2145). Failed for
+    /// good, a phone's leave its share, and the desk's are its to send again.
+    #[test]
+    fn a_failed_delivery_frees_a_phones_uploads_and_not_the_desks() {
+        let mut uploads = Uploads::default();
+        let phone = Owner::Grant("aa".into());
+        let live = Arc::new(Mutex::new(UnixStream::pair().unwrap().0));
+        let desk = Owner::stream(&live);
+        let ids = [&phone, &desk].map(|o| uploads.chunk(o, None, None, 0, "AA==", false).unwrap());
+        uploads.hold(&ids);
+        for u in uploads.0.values_mut() {
+            u.touched -= Duration::from_secs(601);
+        }
+        uploads.prune();
+        assert_eq!(uploads.0.len(), 2, "held, neither is idle");
+        uploads.release(&ids);
+        uploads.prune();
+        assert_eq!(uploads.0.keys().collect::<Vec<_>>(), [&ids[1]]);
+        assert!(!uploads.0[&ids[1]].held);
     }
 
     /// The whole staging, a closed phone's tries included, never keeps a

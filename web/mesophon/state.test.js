@@ -11267,6 +11267,70 @@ test("a pictured send that fails, is called off or never leaves lets its uploads
   assert.equal(gone().length, before);
 });
 
+// The links the pictures add count (T-2145, Astra): 32 KiB of words with
+// eight pictures passes only without them, so nothing goes up at all.
+test("a note or a new ticket too long once its pictures are linked is said before they go up", async t => {
+  mockImageDecode(t);
+  const { store, base, last } = phoneWrites(t);
+  base.features.push("pictures", "filed_pictures", "discard_uploads_v1");
+  const ups = () => base.sent.filter((r) => r.op === "upload").length;
+  const eight = Array.from({ length: 8 }, (_, n) => ({ name: `${n}.png` }));
+  store.noteBook().listed("x", { notes: [{ id: "n", name: "summary", rev: 1 }], description: "Short" }, "one");
+  store.editNote("x", "n");
+  await store.addPictures(eight);
+  const tokens = store.noteDraft.text.slice("Short".length);
+  const links = 8 * "(mesimon-attachment:01JABCDEFGHJKMNPQRSTVWXYZ0)".length;
+  const fits = "a".repeat(32 * 1024 - tokens.length - links);
+  store.noteDraft.text = `${fits}a${tokens}`;
+  store.saveNote();
+  await flushMicrotasks();
+  assert.equal(store.noteDraft.error, "Notes must fit in 32 KiB.");
+  assert.equal(ups(), 0);
+  // One fewer byte goes, to exactly the limit.
+  store.setNoteText(`${fits}${tokens}`);
+  store.saveNote();
+  for (let n = 0; n < 8; n++) {
+    last("upload").reply({ result: "uploaded", upload: `01JABCDEFGHJKMNPQRSTVWXYZ${n}` });
+    await flushMicrotasks();
+  }
+  assert.equal(new TextEncoder().encode(last("write_note").body.text).length, 32 * 1024);
+  assert.equal(last("write_note").body.uploads.length, 8);
+
+  store.draft().title = "Long";
+  await store.addTicketPictures([{ name: "shot.png" }]);
+  store.composer.description = `${"a".repeat(32 * 1024 - 20)} [Image #1]`;
+  const before = ups();
+  store.sendTicket();
+  await flushMicrotasks();
+  assert.equal(store.composer.error, "Details must fit in 32 KiB.");
+  assert.equal(ups(), before);
+});
+
+// Uploaded for a save that did not leave: the sheet names them again on the
+// next Save, and lets them go once it closes or drops a picture.
+test("a closed note lets go the pictures its save had sent up, and never a stale save's", async t => {
+  mockImageDecode(t);
+  const { store, base, last } = phoneWrites(t);
+  base.features.push("pictures", "discard_uploads_v1");
+  const gone = () => base.sent.filter((r) => r.op === "discard_uploads").map((r) => r.uploads);
+  store.noteBook().listed("x", { notes: [{ id: "n", name: "summary", rev: 1 }], description: "Short" }, "one");
+  store.editNote("x", "n");
+  await store.addPictures([{ name: "a.png" }, { name: "b.png" }]);
+  const refused = t.mock.method(store, "sendNote", () => "Not saved: the connection dropped.");
+  store.saveNote();
+  for (const upload of ["one", "two"]) {
+    last("upload").reply({ result: "uploaded", upload });
+    await flushMicrotasks();
+  }
+  assert.equal(store.noteDraft.error, "Not saved: the connection dropped.");
+  assert.deepEqual(gone(), [], "the open sheet still names them");
+  refused.mock.restore();
+  store.removePicture(store.noteDraft.pictures[0].n);
+  assert.deepEqual(gone(), [["one"]]);
+  store.closeNoteSheet();
+  assert.deepEqual(gone(), [["one"], ["two"]]);
+});
+
 test("an older host is never asked to let an upload go, and is sent a JPEG as a PNG", async t => {
   mockImageDecode(t);
   const { store, target, last, base } = phoneWrites(t);

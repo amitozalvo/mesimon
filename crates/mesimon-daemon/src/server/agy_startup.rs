@@ -688,12 +688,30 @@ impl Daemon {
         title: Option<String>,
         outcome: LaunchOutcome,
     ) {
-        let LaunchOutcome { sent, held, after_paste } = outcome;
-        if let Some(effects) = receipt.and_then(|op| self.steer_effects.remove(&op)) {
+        let effects = receipt.and_then(|op| self.steer_effects.remove(&op)).unwrap_or_default();
+        if outcome.sent {
             for apply in effects {
-                apply(self, sent);
+                apply(self, true);
             }
+            return self.settle_agy_launch_input(id, token, receipt, title, outcome);
         }
+        // Not in: whether the words are parked to go again is settled first,
+        // for the effects that ask (T-2145).
+        self.settle_agy_launch_input(id, token, receipt, title, outcome);
+        for apply in effects {
+            apply(self, false);
+        }
+    }
+
+    fn settle_agy_launch_input(
+        &mut self,
+        id: Uuid,
+        token: Uuid,
+        receipt: Option<ulid::Ulid>,
+        title: Option<String>,
+        outcome: LaunchOutcome,
+    ) {
+        let LaunchOutcome { sent, held, after_paste } = outcome;
         if receipt.is_some_and(|r| self.owed.get(&id).is_none_or(|o| o.receipt_id != r)) {
             return;
         }

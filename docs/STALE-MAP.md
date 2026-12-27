@@ -73152,4 +73152,12 @@ reconnects within a send and Save mine may still name them, so they go only when
 (3) *Transcoding a JPEG to PNG for an old shim*: megabytes of work on the writer for a skew that a path
 already answers. (4) *The file road's `restart` op for pictures*: it replaces one upload, and a failed
 send of eight leaves several. (5) *Resuming an upload after the app was left*: out of scope by decision.
+(6) *Handing a failed delivery's uploads back to whoever staged them* (Astra, review): the desk sends the
+same ones again, and a phone's Try again uploads afresh, so eight photos refused after
+`awaiting_delivery` filled its share on a connection it had never left. `Uploads::release` keeps the
+desk's and drops a phone's. Words a hold parked before the paste are no failure: their pictures were
+deleted while they still waited to go, and are kept now; agy's launch settles before it tells its paste
+effects for that. What a delivery holds is outside the idle rule. (7) *Measuring a note after its
+pictures went up*: the links can pass 32 KiB, and the refused save left its uploads staged. It is
+measured with them first (`asLinked`), and a closed sheet lets go what a save that did not leave had sent.
 No rig case: no words an agent reads changed.

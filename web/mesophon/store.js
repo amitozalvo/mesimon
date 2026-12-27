@@ -12,7 +12,7 @@ import { Edits } from "./edits.js";
 import { NoteBook, NoteMail, NOTE_MAX_BYTES, firstRegularRow, isCrownId, isCrownRow, nameOf } from "./notes.js";
 import { extract, toggle as toggleBox } from "./summary.js";
 import { showAlert, showHandAlert, clearAlerts, pruneAlerts } from "./awareness.js";
-import { PICTURES_MAX, fileLabel, promptFile, promptMarkers, insertToken, linked, nextNumber, picture, pieceOf, pngBytes, relinkable, thumbOf, unlinked, withoutPicture } from "./pictures.js";
+import { PICTURES_MAX, asLinked, fileLabel, promptFile, promptMarkers, insertToken, linked, nextNumber, picture, pieceOf, pngBytes, relinkable, thumbOf, unlinked, withoutPicture } from "./pictures.js";
 import { handDone, handDraftContent, handSource, land, landTail, mergePage, newestOpen, nextVisit, tailAsk, walkFrom } from "./transcript.js";
 import { ANSWER_MAX_BYTES, answerLines, byteCount, linkCode, noteLimit, oneLine } from "./fields.js";
 import { Peeks, shelfItem } from "./shelf.js";
@@ -3817,6 +3817,12 @@ export class Store {
     const held = new Map(draft.pictures.map((p) => [p.n, p]));
     const pictures = unlinked(ticket.description).filter((n) => held.has(n)).map((n) => held.get(n));
     if (pictures.length) {
+      if (byteCount(asLinked(ticket.description, pictures)) > DESCRIPTION_MAX_BYTES) {
+        draft.waiting = false;
+        draft.error = "Details must fit in 32 KiB.";
+        this.emit();
+        return;
+      }
       if (!this.canFilePictures) {
         if (this.offersTicketPictures) Object.assign(draft, { waiting: true, error: "" });
         else Object.assign(draft, {
@@ -3843,14 +3849,7 @@ export class Store {
     if (!ids) return;
     const uploads = [...ids.values()];
     if (!current()) return this.giveUp(conn, uploads);
-    const description = linked(ticket.description, ids);
-    if (byteCount(description) > DESCRIPTION_MAX_BYTES) {
-      draft.error = "Details must fit in 32 KiB.";
-      this.giveUp(conn, uploads);
-      this.emit();
-      return;
-    }
-    this.fileTicket(board, draft, ticket, description, uploads, conn);
+    this.fileTicket(board, draft, ticket, linked(ticket.description, ids), uploads, conn);
   }
   // Sent live. Sent keeps the words as written, without the pictures'
   // links: the host lets a refused ticket's pictures go.
@@ -4948,6 +4947,7 @@ export class Store {
   closeNoteSheet() {
     if (!this.noteDraft) return;
     dropThumbs(this.noteDraft);
+    this.giveUpPut(this.noteDraft);
     this.noteDraft = undefined;
     this.emit();
   }
@@ -5015,6 +5015,8 @@ export class Store {
     return at;
   }
   removePicture(n) {
+    const draft = this.noteDraft;
+    if (draft && !draft.sending) this.giveUpPut(draft, draft.pictures.filter((p) => p.n === n));
     this.dropPicture(this.noteDraft, "text", n);
   }
   removeTicketPicture(n) {
@@ -5138,12 +5140,7 @@ export class Store {
       if (ids.has(p.n)) p.put = { id: ids.get(p.n), host, at };
       else ids.set(p.n, p.put.id);
     }
-    const text = linked(words, ids);
-    if (byteCount(text) > NOTE_MAX_BYTES) {
-      draft.error = "Notes must fit in 32 KiB.";
-      return this.emit();
-    }
-    this.finishSave(draft, text, [...ids.values()], conn);
+    this.finishSave(draft, linked(words, ids), [...ids.values()], conn);
   }
   // Delete asks once more, in place.
   deleteNote() {
@@ -5170,6 +5167,7 @@ export class Store {
     const held = new Map(draft.pictures.map((p) => [p.n, p]));
     const pictures = deleting ? [] : unlinked(text).filter((n) => held.has(n)).map((n) => held.get(n));
     if (pictures.length) {
+      if (byteCount(asLinked(text, pictures)) > NOTE_MAX_BYTES) return fail("Notes must fit in 32 KiB.");
       const conn = this.connection;
       if (!this.canAddPicturesOn(conn))
         return fail(this.attachmentRefusal("Pictures", { ticket: null, conn, feature: "pictures", onSend: true, mails: this.collects, verb: "Not saved", action: "save" }));
@@ -5197,6 +5195,7 @@ export class Store {
       return this.emit();
     }
     dropThumbs(draft);
+    this.giveUpPut(draft, draft.pictures.filter((p) => !uploads.includes(p.put?.id)));
     if (draft.replaces) {
       this.giveUpSave(this.noteMail.get(draft.replaces), uploads);
       this.noteMail.remove(draft.replaces);
@@ -5276,6 +5275,13 @@ export class Store {
     else if (status === "unknown") this.say("Save unknown. Check the note before saving again.");
     this.persistNotes(item.board);
     this.emit();
+  }
+  // Pictures an open note sent up in a save that did not leave, which it now
+  // drops (T-2145). Save mine still names the ones a stale save left.
+  giveUpPut(draft, pictures = draft.pictures) {
+    const stale = this.noteMail.get(draft.replaces)?.uploads || [];
+    for (const { put } of pictures)
+      if (put && !stale.includes(put.id)) this.giveUp(this.cluster.host(put.host)?.conn || this.connection, [put.id]);
   }
   // The pictures a stale save left with its computer for Save mine, but for
   // those the save that takes its place names.

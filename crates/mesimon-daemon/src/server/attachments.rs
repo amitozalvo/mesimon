@@ -98,15 +98,20 @@ impl Daemon {
         let response = send(self, text);
         if refused(&response) {
             let _ = attachments::discard_files(&self.paths, &key, &records);
-        } else if self.checking_steer(seat).is_some_and(|id| Some(id) != before) {
-            self.uploads.hold(uploads, true);
+        } else if let Some(receipt) = self.checking_steer(seat).filter(|r| Some(*r) != before) {
+            self.uploads.hold(uploads);
             let uploads = uploads.to_vec();
             self.after_paste(seat, move |d, pasted| {
-                if pasted {
+                // Stopped by a hold before the paste, the words are parked
+                // and still go (T-1672): their pictures are kept as any
+                // waiting words' are.
+                let parked =
+                    || d.owed.values().any(|o| o.receipt_id == receipt && o.parked.is_some());
+                if pasted || parked() {
                     d.uploads.committed(&uploads);
                 } else {
                     let _ = attachments::discard_files(&d.paths, &key, &records);
-                    d.uploads.hold(&uploads, false);
+                    d.uploads.release(&uploads);
                 }
             });
         } else {

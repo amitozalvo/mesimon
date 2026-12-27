@@ -27585,6 +27585,123 @@ exit 1
         }
     }
 
+    /// Eight photos staged over one connection (T-2145), a phone's whole share.
+    fn stage_eight_photos(b: &mut Bed, id: uuid::Uuid) -> Vec<String> {
+        use base64::Engine as _;
+        let mut photo = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(4, 5).write_to(&mut photo, image::ImageFormat::Jpeg).unwrap();
+        let data = base64::engine::general_purpose::STANDARD.encode(photo.into_inner());
+        let by = Principal::Paired { device: b.phone.id().to_hex(), grant: b.grant.to_hex() };
+        let ticket = b.d.board.session(id).unwrap().ticket;
+        let on = Some(ticket.to_string());
+        (0..8)
+            .map(|n| {
+                let up = (b.grant, "peer-1");
+                match b.d.control_upload(&by, up, on.as_deref(), None, None, None, 0, &data, true) {
+                    Reply::Uploaded { upload } => upload,
+                    other => panic!("photo {n}: {other:?}"),
+                }
+            })
+            .collect()
+    }
+
+    /// Sent with words the seat's worker has still to paste.
+    fn send_eight_photos(b: &mut Bed, id: uuid::Uuid, command: u64) {
+        let ids = stage_eight_photos(b, id);
+        let ticket = b.d.board.session(id).unwrap().ticket;
+        let words: String = ids
+            .iter()
+            .enumerate()
+            .map(|(n, id)| format!("[Image #{}](mesimon-attachment:{id}) ", n + 1))
+            .collect();
+        let (from, seat) = ((b.grant, b.phone.id(), command), SeatKey::primary(ticket));
+        let reply = b.d.control_pictured(b.grant, Some(seat), words, &ids, |d, text| {
+            d.control_steer(from, (seat, id), &text)
+        });
+        assert!(
+            matches!(&reply, Reply::Delivery { status, .. } if status == "awaiting_delivery"),
+            "{reply:?}"
+        );
+    }
+
+    fn photos_on_disk(b: &Bed, id: uuid::Uuid) -> usize {
+        let key = &b.d.board.ticket(b.d.board.session(id).unwrap().ticket).unwrap().short_key;
+        let photo = |e: &std::fs::DirEntry| e.path().extension().is_some_and(|x| x == "jpg");
+        std::fs::read_dir(crate::attachments::directory(&b.d.paths, key))
+            .map_or(0, |d| d.flatten().filter(photo).count())
+    }
+
+    /// A running Codex turn with the phone's channel live, and no pane.
+    fn running_codex_seat() -> (Bed, uuid::Uuid) {
+        let desk = DeviceKeys::generate();
+        let mut b = bed(&[&desk]);
+        assert!(take(&mut b.d, &current(&desk, BoardId::random())));
+        answer_until_live(&mut b);
+        b.d.queued.clear();
+        b.d.owed.clear();
+        let id = codex_phone_seat(&mut b);
+        b.d.codex_bound.remove(&id);
+        b.d.board.sessions[0].state = SessionState::Running;
+        let ticket = b.d.board.sessions[0].ticket;
+        let worker = super::super::queued_person_push_tests::worker_ticket;
+        b.d.board.tickets.push(worker(ticket, "TODO", "a"));
+        b.d.board.sessions[0].pending_submit = false;
+        b.d.codex_steers.insert(id, 0);
+        (b, id)
+    }
+
+    /// Refused after `awaiting_delivery` (T-2145, Astra): the photos leave
+    /// the disk and the phone's share, so Try again, which uploads afresh,
+    /// has room for all eight on the connection it never left.
+    #[test]
+    fn eight_photos_refused_late_go_again_on_the_same_connection() {
+        let (mut b, id) = running_codex_seat();
+        for command in [41, 42] {
+            send_eight_photos(&mut b, id, command);
+            assert_eq!(photos_on_disk(&b, id), 8, "kept before the words could arrive");
+            assert_eq!(heard(&b, b.grant, command), None);
+            finish_steer_worker(&mut b).expect_err("no pane to paste into");
+            assert_eq!(heard(&b, b.grant, command).as_deref(), Some("rejected"));
+            assert_eq!(photos_on_disk(&b, id), 0);
+        }
+    }
+
+    /// Stopped by a hold before its paste, the words are parked and still
+    /// go: their photos stay with the ticket, and leave the phone's share.
+    #[test]
+    fn photos_of_words_a_hold_parked_are_kept() {
+        use super::super::agy_startup::{HeldAt, LaunchOutcome};
+        for agy in [false, true] {
+            let (mut b, id) = running_codex_seat();
+            let token = uuid::Uuid::new_v4();
+            if agy {
+                let rec = &mut b.d.board.sessions[0];
+                rec.kind = SessionKind::Agy;
+                rec.agy_startup = Some(token);
+                rec.pane_key = Some("123:%2".into());
+            }
+            send_eight_photos(&mut b, id, 41);
+            let receipt = b.d.owed[&id].receipt_id;
+            if agy {
+                let held = LaunchOutcome {
+                    sent: false,
+                    held: Some(HeldAt::BeforePaste),
+                    after_paste: false,
+                };
+                b.d.agy_launch_input_done(id, token, Some(receipt), None, held);
+            } else {
+                b.d.steer_pasted(
+                    super::super::steer::Attempt::for_test(id, receipt),
+                    Err(super::super::REMOTE_CONTROL_HELD.into()),
+                );
+            }
+            assert!(b.d.owed[&id].parked.is_some(), "agy {agy}: still to go");
+            assert_eq!(heard(&b, b.grant, 41), None);
+            assert_eq!(photos_on_disk(&b, id), 8, "agy {agy}");
+            stage_eight_photos(&mut b, id);
+        }
+    }
+
     #[test]
     fn send_now_to_published_agy_waits_for_the_workers_grant_check() {
         let desk = DeviceKeys::generate();
