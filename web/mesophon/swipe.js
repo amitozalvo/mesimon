@@ -346,10 +346,9 @@ export function swipeBack(shell, detail, { isOpen, canStart, onDragStart, onComm
 // dialogs, text fields, horizontally scrollable boxes, and `#shell[data-slide]`.
 export const TRACK_SLOP = 10;
 export const TRACK_RATIO = 1.5;
-export const TRACK_FAR_FRAC = 0.24;
-export const TRACK_FAR_MAX = 96;
+export const TRACK_FAR = 56;
 export const TRACK_FLICK = 0.42;
-const TOUCH_SNAP_SWIPE = 56;
+const TOUCH_SNAP_SWIPE = TRACK_FAR;
 
 export function mixTrackMark(rects, p) {
   if (!rects?.length) return null;
@@ -511,8 +510,14 @@ export function swipeTrack(
       abort();
       return;
     }
+    const count = getCount();
+    if (count <= 1) {
+      abort();
+      return;
+    }
     const cur = press;
     press = undefined;
+    const curIdx = Math.max(0, Math.min(count - 1, getIndex()));
     if (!cur.axis) {
       if (via === "touch") {
         const dx = clientX - cur.x;
@@ -524,8 +529,8 @@ export function swipeTrack(
           !canScrollHorizontally(cur.target, host, dx)
         ) {
           const step = dx < 0 ? 1 : -1;
-          const next = cur.index + step;
-          if (next >= 0 && next < cur.count) onStep?.(step, next, 0);
+          const next = curIdx + step;
+          if (next >= 0 && next < count) onStep?.(step, next, 0);
         }
       }
       return;
@@ -538,24 +543,23 @@ export function swipeTrack(
     const dt = now - t0;
     const vx = dt >= 12 ? (cur.offset - x0) / dt : 0;
     const dir = cur.offset < 0 ? 1 : cur.offset > 0 ? -1 : 0;
-    const far = Math.min(TRACK_FAR_MAX, cur.width * TRACK_FAR_FRAC);
     const pulledBack = (dir > 0 && vx > 0.2) || (dir < 0 && vx < -0.2);
-    const next = cur.index + dir;
+    const next = curIdx + dir;
     const commit =
       dir !== 0 &&
       !pulledBack &&
       next >= 0 &&
-      next < cur.count &&
-      (Math.abs(cur.offset) >= far || (Math.abs(vx) >= TRACK_FLICK && Math.abs(cur.offset) >= TRACK_SLOP * 3));
+      next < count &&
+      (Math.abs(cur.offset) >= TRACK_FAR || (Math.abs(vx) >= TRACK_FLICK && Math.abs(cur.offset) >= TRACK_SLOP * 3));
     if (cur.reduced) {
       if (commit) onStep?.(dir, next, 0);
       return;
     }
     if (commit) {
-      onCommit?.({ step: dir, from: cur.index, to: next, offset: cur.offset, width: cur.width });
+      onCommit?.({ step: dir, from: curIdx, to: next, offset: cur.offset, width: cur.width });
       onStep?.(dir, next, cur.offset);
     } else {
-      onSnap?.(Math.abs(cur.offset) <= 1, { index: cur.index, offset: cur.offset, width: cur.width });
+      onSnap?.(Math.abs(cur.offset) <= 1, { index: curIdx, offset: cur.offset, width: cur.width });
     }
   };
 

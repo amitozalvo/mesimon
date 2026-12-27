@@ -16,7 +16,7 @@ import { Store } from "./store.js";
 import { Connection } from "./connection.js";
 import { Mailbox, PushControl } from "./mailbox.js";
 import { chatGeometry, chatScrollStep, enterSends, FADE_PX, keyboardUp, pressAllowed, sameSeat, TAP_WAIT_MS, viewportVars } from "./viewport.js";
-import { BACK_BEZEL, BACK_ZONE, mixTrackMark, swipeBack, swipeTrack } from "./swipe.js";
+import { BACK_BEZEL, BACK_ZONE, TRACK_FAR, mixTrackMark, swipeBack, swipeTrack } from "./swipe.js";
 const ticket = (id, session) => ({
   id,
   key: id,
@@ -17586,11 +17586,12 @@ test("phone swipeTrack and mixTrackMark interpolate tab markers, clamp edges, yi
   assert.deepEqual(events, ["start:0", "snap:true"]);
   assert.equal(index, 0);
 
-  // Short slow drag (< 24% of 375 = 90 px) snaps back, and synchronous burst (dt < 12 ms) does not misclassify as flick.
+  // Short slow drag (< TRACK_FAR = 56 px) snaps back, and synchronous burst (dt < 12 ms) does not misclassify as flick.
+  assert.equal(TRACK_FAR, 56);
   events.length = 0;
   ptr("pointerdown", 250, 300, 1000);
-  ptr("pointermove", 195, 302, 1004); // dx = -55 in 4 ms (< 12 ms floor!)
-  ptr("pointerup", 195, 302, 1006);
+  ptr("pointermove", 198, 302, 1004); // dx = -52 in 4 ms (< 12 ms floor, < 56 px)
+  ptr("pointerup", 198, 302, 1006);
   assert.deepEqual(events, ["start:0", "snap:false"]);
   assert.equal(index, 0);
   let kbdPrevented = false;
@@ -17600,14 +17601,24 @@ test("phone swipeTrack and mixTrackMark interpolate tab markers, clamp edges, yi
   fire(hostListeners, "click", { detail: 1, preventDefault: () => { ptrPrevented = true; }, stopPropagation: () => {} });
   assert.equal(ptrPrevented, true);
 
-  // Fast flick (dx = -54 over 45 ms -> vx = -1.2) commits 0 -> 1, and reversal before release cancels into snap!
+  // Slow drag >= 56 px (e.g. -60 px over 220 ms, vx = -0.27 < TRACK_FLICK) commits cleanly (compare.html#slice-9 / T-624).
   events.length = 0;
-  ptr("pointerdown", 250, 300, 2000);
-  ptr("pointermove", 220, 300, 2020);
-  ptr("pointermove", 196, 300, 2045);
-  ptr("pointerup", 196, 300, 2050);
+  ptr("pointerdown", 250, 300, 1500);
+  ptr("pointermove", 215, 301, 1600);
+  ptr("pointermove", 190, 302, 1720);
+  ptr("pointerup", 190, 302, 1730);
   assert.deepEqual(events, ["start:0", "commit:1:0->1", "step:1->1"]);
   assert.equal(index, 1);
+
+  // Fast flick (dx = -44 over 45 ms -> vx = -0.98 >= 0.42, |dx| >= 30) commits 1 -> 2, and reversal before release cancels into snap!
+  events.length = 0;
+  ptr("pointerdown", 250, 300, 2000);
+  ptr("pointermove", 225, 300, 2020);
+  ptr("pointermove", 206, 300, 2045);
+  ptr("pointerup", 206, 300, 2050);
+  assert.deepEqual(events, ["start:1", "commit:1:1->2", "step:1->2"]);
+  assert.equal(index, 2);
+  index = 1;
 
   events.length = 0;
   ptr("pointerdown", 250, 300, 2200);
@@ -17616,6 +17627,25 @@ test("phone swipeTrack and mixTrackMark interpolate tab markers, clamp edges, yi
   ptr("pointerup", 145, 300, 2305);
   assert.deepEqual(events, ["start:1", "snap:false"]);
   assert.equal(index, 1);
+
+  // Mid-drag stop shrinkage / detail close: finish() re-reads live getCount()/getIndex() instead of stale press.count/press.index.
+  events.length = 0;
+  index = 0;
+  count = 4;
+  ptr("pointerdown", 260, 300, 2500);
+  ptr("pointermove", 170, 300, 2540);
+  count = 3; // e.g., Terminal tab greyed out while open
+  ptr("pointerup", 170, 300, 2560);
+  assert.deepEqual(events, ["start:0", "commit:1:0->1", "step:1->1"]);
+  assert.equal(index, 1);
+
+  events.length = 0;
+  ptr("pointerdown", 260, 300, 2700);
+  ptr("pointermove", 170, 300, 2740);
+  count = 0; // e.g., detail closed mid-drag
+  ptr("pointerup", 170, 300, 2760);
+  assert.deepEqual(events, ["start:1", "cancel"]);
+  count = 4;
 
   // Fallback TouchEvent without pointerdown (legacy touchstart + touchend) steps past 56px and clamps past last stop.
   index = 3;

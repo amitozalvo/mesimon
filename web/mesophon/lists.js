@@ -1039,12 +1039,17 @@ export function useBoardColumnMotion(store, board, active, listRef) {
           strip.dataset.sliding = "move";
           applyColumnMarker(strip, measureColumnTabs(strip), index, "smooth");
         }
-        settleAfter(260);
+        settleAfter(COL_SLIDE_MS);
       },
       onCancel: reset,
       onStep: (_step, nextIdx) => {
+        const before = board.column;
         const nextCol = board.columns[nextIdx];
         if (nextCol !== undefined) store.setColumn(nextCol);
+        if (board.column === before) {
+          stateRef.current.pendingDrag = null;
+          reset();
+        }
       },
     });
     return () => {

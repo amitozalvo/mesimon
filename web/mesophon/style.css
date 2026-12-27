@@ -2612,7 +2612,7 @@ select {
 .panes .detail-scroll,
 .panes .note-pane,
 .panes .chat,
-.panes #preview,
+.panes :is(#preview, .screen),
 .panes .markdown [data-fits] {
   touch-action: pan-y pinch-zoom;
 }
@@ -2903,7 +2903,8 @@ select {
    pane's width, so a line the capture joined breaks where the pane broke it;
    at the floor a wider pane reflows at the panel's width instead, and a rule
    line is drawn as one row whatever the width. */
-#preview {
+#preview,
+.screen {
   --cols: 80;
   flex: 1;
   min-width: 0;
@@ -2964,26 +2965,26 @@ select {
    following: nothing below, nothing shown. */
 /* The pane clips at the composer. Keep Jump's shadow within the 12px
    below it so the shadow fades out with the conversation. */
-.chat + #latest {
+.chat + :is(#latest, .latest) {
   box-shadow: 0 2px 6px rgb(0 0 0 / 20%);
 }
-.output-body:has(> .chat:not([data-more="true"])) > #latest {
+.output-body:has(> .chat:not([data-more="true"])) > :is(#latest, .latest) {
   display: none;
 }
 /* Over a hand's control, nothing waiting, the pill is hidden (T-1888, the
    person's choice): its place is still read (`handInFoot`), so no layout and
    no row moves. */
-.output-body:has(> .chat[data-covers="true"]) > #latest {
+.output-body:has(> .chat[data-covers="true"]) > :is(#latest, .latest) {
   visibility: hidden;
 }
 /* The editor already fits its caret to the usable edge. A waiting Jump
    must not ask the browser to scroll the field another 56 px on input. */
-.output-body:has(> #latest:not([hidden])) > .chat[data-more="true"]:not([data-covers="true"]):not(:has(.decision-open :is(input, textarea):focus)) {
+.output-body:has(> :is(#latest, .latest):not([hidden])) > .chat[data-more="true"]:not([data-covers="true"]):not(:has(.decision-open :is(input, textarea):focus)) {
   scroll-padding-bottom: 56px;
 }
 /* Never fade over a hand's controls (T-1911, the person's choice): neither
    under a waiting page's pill nor beside the pill. */
-.output-body:has(> #latest:not([hidden])) > .chat[data-more="true"]:not([data-covers="true"]):not([data-hand-band="true"]) {
+.output-body:has(> :is(#latest, .latest):not([hidden])) > .chat[data-more="true"]:not([data-covers="true"]):not([data-hand-band="true"]) {
   -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 72px), transparent);
   mask-image: linear-gradient(to bottom, #000 calc(100% - 72px), transparent);
 }
@@ -3977,7 +3978,8 @@ button.chat-prompt {
   background: var(--s2);
 }
 .bubble pre,
-#returned-text {
+#returned-text,
+.returned-text {
   max-height: 96px;
   overflow: auto;
   margin: 0;
@@ -4017,7 +4019,8 @@ button.chat-prompt {
   color: var(--ink3);
   font-size: 0.8125rem;
 }
-#session-warning {
+#session-warning,
+.session-warning {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -4048,7 +4051,7 @@ button.chat-prompt {
 .composer[data-shell="true"]:focus-within {
   border-color: color-mix(in srgb, var(--err) 70%, transparent);
 }
-.composer[data-shell="true"] #prompt,
+.composer[data-shell="true"] :is(#prompt, .prompt-input),
 #start-prompt[data-shell="true"] {
   font-family: var(--mono);
 }
@@ -4101,7 +4104,8 @@ button.chat-prompt {
 .composer-pics {
   padding: 0 0 2px;
 }
-#prompt {
+#prompt,
+.prompt-input {
   width: 100%;
   min-height: 44px;
   max-height: 25vh;
@@ -4127,10 +4131,10 @@ button.chat-prompt {
 .composer .send:disabled {
   background-clip: content-box;
 }
-#prompt:focus {
+:is(#prompt, .prompt-input):focus {
   outline: none;
 }
-#prompt:disabled {
+:is(#prompt, .prompt-input):disabled {
   opacity: 0.6;
 }
 .composer:focus-within {
@@ -4222,7 +4226,8 @@ button.chat-prompt {
   background: var(--s3);
   color: var(--ink4);
 }
-#delivery {
+#delivery,
+.delivery-line {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -5079,7 +5084,8 @@ button.sent-bubble:hover {
   .composer-area {
     padding: 8px 12px 10px;
   }
-  #prompt {
+  #prompt,
+  .prompt-input {
     font-size: 1rem;
   }
   .mode-help {
@@ -5615,7 +5621,8 @@ button.sent-bubble:hover {
 .keys-prompt-attn {
   color: var(--attn);
 }
-#keys-text {
+#keys-text,
+.keys-text {
   flex: 1;
   min-width: 0;
   min-height: 44px;
@@ -6382,7 +6389,8 @@ input[type="checkbox"][role="switch"]:checked::before {
   }
   /* The room kept under the last line for Jump to latest is the screen's
      own on a short page. */
-  #preview {
+  #preview,
+  .screen {
     padding-top: 6px;
     padding-bottom: 6px;
   }
@@ -6431,7 +6439,8 @@ input[type="checkbox"][role="switch"]:checked::before {
     padding-top: 0;
     padding-bottom: 0;
   }
-  #preview {
+  #preview,
+  .screen {
     padding-top: 2px;
     padding-bottom: 2px;
   }
@@ -7587,7 +7596,7 @@ html { -webkit-tap-highlight-color: transparent; }
 /* Inline code and commands stay left-to-right; each markdown block picks its own paragraph direction. */
 code, kbd { direction: ltr; unicode-bidi: isolate; }
 .markdown :is(p, h4, .md-text) { unicode-bidi: plaintext; text-align: start; }
-.markdown-code, .need-code, .attention-code, #preview, #code, #keys-text, .md-raw { direction: ltr; }
+.markdown-code, .need-code, .attention-code, #preview, .screen, #code, #keys-text, .keys-text, .md-raw { direction: ltr; }
 .md-d1 { padding-left: 0; padding-inline-start: 18px; }
 .md-d2 { padding-left: 0; padding-inline-start: 36px; }
 .md-d3 { padding-left: 0; padding-inline-start: 54px; }
@@ -7681,7 +7690,7 @@ button.set-row:hover :is(.set-value, .set-label small) { color: var(--ink2); }
 .attention { box-shadow: none; }
 .note-rows { margin-inline: 0; border-radius: var(--r-group); background: var(--s1); overflow: hidden; }
 .note-row:hover { background: var(--s2); }
-#preview { border-radius: var(--r-card); }
+#preview, .screen { border-radius: var(--r-card); }
 .keys-area, .composer-area, .compose-foot { border-top: 0; }
 .key { border: 0; border-radius: 14px; background: var(--s1); font-size: 0.875rem; }
 
@@ -7690,7 +7699,7 @@ button.set-row:hover :is(.set-value, .set-label small) { color: var(--ink2); }
 .composer { border: 0; border-radius: var(--r-box); padding: 8px 10px 8px 14px; box-shadow: 0 0 0 1px var(--line); }
 .composer:focus-within { box-shadow: 0 0 0 1.5px var(--line2); }
 .composer[data-shell="true"], .composer[data-shell="true"]:focus-within { box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--err) 70%, transparent); }
-#prompt, .composer textarea { min-height: 44px; margin: 0; padding: 11px 0; }
+#prompt, .prompt-input { min-height: 44px; margin: 0; padding: 11px 0; }
 .chip-pick, .hand-chip-pill { border: 0; background: var(--s2); }
 .chip-pick { color: var(--ink); }
 .chip-pick select { min-width: 44px; margin: calc((var(--pill) - 44px) / 2) 0; font-size: 0.875rem; background-image: linear-gradient(45deg, transparent 50%, var(--ink2) 50%), linear-gradient(135deg, var(--ink2) 50%, transparent 50%); }
@@ -7767,7 +7776,7 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
   .headline, .need-question, .option-label { font-size: 0.9375rem; line-height: 1.4; }
   .headline-step { font-size: 0.8125rem; }
   .ticket-meta, .group-label, .set-head { font-size: 0.71875rem; letter-spacing: 0.07em; }
-  .chat-prompt, .chat-reply .markdown, .chat-hand-body, .note-pane-body .markdown, #prompt, .field input, .field textarea, .search input { font-size: 1.0625rem; line-height: 1.47; }
+  .chat-prompt, .chat-reply .markdown, .chat-hand-body, .note-pane-body .markdown, #prompt, .prompt-input, .field input, .field textarea, .search input { font-size: 1.0625rem; line-height: 1.47; }
   .chat-tool, .chat-doing, .chat-run { font-size: 0.875rem; }
   .btn { font-size: 1rem; }
   .btn-quiet { font-size: 0.9375rem; }
@@ -7780,7 +7789,7 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
   .chat { padding: 4px 16px 6px; }
   .composer-area { padding: 4px 12px; }
   .composer { gap: 2px; padding: 6px; border-radius: 26px; }
-  #prompt { margin: 0; padding: 9.5px 12px; }
+  #prompt, .prompt-input { margin: 0; padding: 9.5px 12px; }
   .helper-what { padding-inline-start: 12px; }
   :root[data-keyboard="up"] { --pill: 36px; --send: 36px; }
   :root[data-keyboard="up"] .chat { padding-block: 4px; }
@@ -7798,9 +7807,9 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
 .need[data-tint]::after,
 #shell:is([data-mode="agents"], [data-mode="find"]) #tickets .need[data-tint]::after { content: none; }
 /* Every control that waits wears data-wait (app.js); the buttons show it. */
-:is(.btn, .option, .send, #deny-why, .chat-hand-lower)[data-wait]:not(:disabled) { animation: tap-ready 0.5s linear both; }
+:is(.btn, .option, .send, #deny-why, .deny-why, .chat-hand-lower)[data-wait]:not(:disabled) { animation: tap-ready 0.5s linear both; }
 @media (prefers-reduced-motion: reduce) {
-  :is(.btn, .option, .send, #deny-why, .chat-hand-lower)[data-wait]:not(:disabled) { opacity: 0.35; }
+  :is(.btn, .option, .send, #deny-why, .deny-why, .chat-hand-lower)[data-wait]:not(:disabled) { opacity: 0.35; }
 }
 [data-wait]:active { transform: none; }
 @keyframes tap-ready { from { opacity: 0.35; } to { opacity: 1; } }
@@ -8153,7 +8162,7 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
   @container chat-page (max-height: 340px) {
     .ticket-tabs,
     .agent-switcher { display: none; }
-    #prompt { max-height: 44px; }
+    #prompt, .prompt-input { max-height: 44px; }
     .composer-area { gap: 4px; }
     .composer-area .agent-row { margin-bottom: 0; }
   }
@@ -8185,7 +8194,7 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
   .hand-more { font-size: 0.875rem; color: var(--ink2); }
 }
 @media (max-width: 700px) {
-  #latest { box-shadow: 0 8px 8px -2px rgba(0, 0, 0, 0.25); }
+  #latest, .latest { box-shadow: 0 8px 8px -2px rgba(0, 0, 0, 0.25); }
   .chat-hand { max-width: none; gap: 0; padding: 13px 14px 12px; border-inline-start: 0; border-radius: var(--r-group); background: var(--s1); scroll-margin: 12px; }
   .chat-hand-up { background: var(--s2); box-shadow: 0 0 0 1px var(--line2), 0 10px 26px rgba(0, 0, 0, 0.16); }
   .chat-hand::before { inset: 0; border-radius: inherit; }
@@ -8654,7 +8663,7 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
     transform: translateY(calc(-1 * var(--leave-scroll, 0px)));
   }
   .column-track[data-sliding="snap"] {
-    transition: transform 0.24s var(--slide-ease, cubic-bezier(0.2, 0.8, 0.2, 1));
+    transition: transform 0.3s var(--slide-ease, cubic-bezier(0.2, 0.8, 0.2, 1));
   }
   .column-track[data-sliding="snap"] > .column:not([data-origin="true"]) {
     transform: translateY(var(--col-scroll, 0px));
@@ -8688,7 +8697,10 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
     transition: transform 0.3s var(--slide-ease, cubic-bezier(0.2, 0.8, 0.2, 1));
   }
   .detail-tabs-track[data-sliding="snap"] {
-    transition: transform 0.24s var(--slide-ease, cubic-bezier(0.2, 0.8, 0.2, 1));
+    transition: transform 0.3s var(--slide-ease, cubic-bezier(0.2, 0.8, 0.2, 1));
+  }
+  .detail-tabs-track[data-sliding] .pane-track {
+    transition: none;
   }
   .detail-tab-page {
     flex: 1;
@@ -9068,8 +9080,8 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
     box-shadow: inset 0 0 0 1px var(--ink2);
   }
 
-  #details { padding-top: 4px; }
-  #details-pane { gap: 8px; }
+  #details, .details-view { padding-top: 4px; }
+  #details-pane, .details-pane { gap: 8px; }
   .detail-group {
     background: var(--s1);
     padding: 2px 14px;
@@ -9114,8 +9126,8 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
   /* An unbroken tag must wrap on both routes to the ticket's choices. */
   #card-sheet .compose-body { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
   :is(.detail-group, #card-sheet) :is(.choice, .tag-chip) { max-width: 100%; white-space: normal; }
-  #details-pane .choice input:not(:checked) + span::before,
-  #details-pane .tag-chip[aria-pressed="false"]::before { background: var(--s2); }
+  :is(#details-pane, .details-pane) .choice input:not(:checked) + span::before,
+  :is(#details-pane, .details-pane) .tag-chip[aria-pressed="false"]::before { background: var(--s2); }
   .detail-actions > * { margin: 0; gap: 0; }
   .detail-actions > :not(.archive-confirm) .btn { justify-content: flex-start; }
   .detail-actions .icon:last-child { margin-inline-start: auto; }

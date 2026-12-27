@@ -200,7 +200,7 @@ export function Attention({ store, ticket, agent = ticket?.agent, helper = false
       ${canAnswer && html`<div class="attention-actions">
         <button data-press="deny" type="button" class="btn" disabled=${closed}
           onClick=${() => send({ op: "permission", ...forCard(permission), decision: "deny" })}>Deny</button>
-        ${(!helper || (agent.promptable && features?.includes("helper_writes_v1"))) && html`<button id="deny-why" type="button" class="link-press" disabled=${closed}
+        ${(!helper || (agent.promptable && features?.includes("helper_writes_v1"))) && html`<button id="deny-why" type="button" class="link-press deny-why" disabled=${closed}
           onClick=${() => {
             if (send({ op: "permission", ...forCard(permission), decision: "deny" })) store.sayWhy();
           }}>Deny and say why</button>`}

@@ -9556,7 +9556,7 @@ async function slideFlow(browser, engineName) {
   });
   await context.addInitScript(fixture);
   await context.addInitScript(() => {
-    window.fixture.features.push("transcript", "notes");
+    window.fixture.features.push("transcript", "notes", "rename", "move", "tag", "park", "archive", "crown");
     localStorage.setItem("mesophon-view", "chat");
     window.cspViolations = [];
     document.addEventListener("securitypolicyviolation", (e) => window.cspViolations.push(e.violatedDirective));
@@ -10069,11 +10069,19 @@ async function slideFlow(browser, engineName) {
     assert.equal(colPast, "IN PROGRESS", "label ink switches to IN PROGRESS past midpoint");
     await until(page, () => !document.querySelector(".column-track")?.dataset.sliding && document.querySelector('.column-tab[aria-pressed="true"]')?.dataset.column === "IN PROGRESS");
 
-    // Short cancelled drag on IN PROGRESS snaps back without opening card or re-arming 500ms data-wait.
+    // Short cancelled drag on IN PROGRESS (< 56 px) snaps back over 0.3s without opening card or re-arming 500ms data-wait,
+    // while a slow 64 px drag (>= 56 px, matching compare.html#slice-9 / T-624) commits!
     await page.waitForTimeout(540);
     assert.equal(await page.evaluate(() => document.querySelector('.ticket[data-id="ticket-0"]').hasAttribute("data-wait")), false);
-    const colShort = await dragOn("#tickets", [[240, 420], [210, 421], [188, 422]], "pointerup", 65); // dx = -52 < 90, slow
+    const colShort = await dragOn("#tickets", [[240, 420], [214, 421], [192, 422]], null, 65); // dx = -48 < 56, slow
     assert.equal(colShort.colSliding, "drag");
+    const colSnapDur = await page.evaluate(() => {
+      const t = document.querySelector("#tickets");
+      t.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, pointerId: 31, pointerType: "touch", isPrimary: true, button: 0, clientX: 192, clientY: 422 }));
+      const tr = document.querySelector(".column-track");
+      return { sliding: tr?.dataset.sliding || "", dur: tr ? getComputedStyle(tr).transitionDuration : "" };
+    });
+    assert.deepEqual(colSnapDur, { sliding: "snap", dur: "0.3s" }, "Board snap-back uses compare.html's 0.3s transition");
     assert.equal(
       await page.evaluate(() => document.querySelector('.ticket[data-id="ticket-0"]').hasAttribute("data-wait")),
       false,
@@ -10082,6 +10090,11 @@ async function slideFlow(browser, engineName) {
     await until(page, () => !document.querySelector(".column-track")?.dataset.sliding);
     assert.equal(await page.locator('.column-tab[aria-pressed="true"]').getAttribute("data-column"), "IN PROGRESS");
     assert.equal(await page.evaluate(() => document.querySelector("#shell").dataset.detail), "false");
+
+    await dragOn("#tickets", [[240, 420], [208, 421], [176, 422]], "pointerup", 80); // dx = -64 >= 56, slow -> commits to REVIEW!
+    await until(page, () => !document.querySelector(".column-track")?.dataset.sliding && document.querySelector('.column-tab[aria-pressed="true"]')?.dataset.column === "REVIEW");
+    await dragOn("#tickets", [[176, 420], [208, 421], [240, 422]], "pointerup", 80); // dx = +64 >= 56, slow -> returns to IN PROGRESS!
+    await until(page, () => !document.querySelector(".column-track")?.dataset.sliding && document.querySelector('.column-tab[aria-pressed="true"]')?.dataset.column === "IN PROGRESS");
 
     // Warning strip (#connection.strip) stays visible & clickable above Board columns mid-slide.
     await page.evaluate(() => {
@@ -10135,8 +10148,14 @@ async function slideFlow(browser, engineName) {
         return { id, x: b.offsetLeft, w: b.offsetWidth };
       }),
     );
-    // Finger-follow drag from Chat -> Terminal (-150px, f = 0.4): peer preview mounts without duplicate IDs, marker interpolates.
-    const tabMid = await dragOn(".detail-tabs-viewport", [[300, 380], [225, 382], [150, 384]], null, 30);
+    // Finger-follow drag from Chat -> Terminal (-150px, f = 0.4): peer preview mounts without duplicate IDs,
+    // dedupes wire prefetch across 20+ held pointermoves, and matches settled Terminal styles pixel-for-pixel!
+    const asksBeforeTermDrag = await page.evaluate(() => fixture.transcriptAsks.length);
+    const heldPts = [[300, 380]];
+    for (let step = 1; step <= 20; step++) heldPts.push([300 - step * 7.5, 380 + (step % 3)]);
+    const tabMid = await dragOn(".detail-tabs-viewport", heldPts, null, 8);
+    const asksAfterTermDrag = await page.evaluate(() => fixture.transcriptAsks.length);
+    assert(asksAfterTermDrag - asksBeforeTermDrag <= 1, `held tab drag fires <= 1 transcript ask (got ${asksAfterTermDrag - asksBeforeTermDrag})`);
     assert.equal(tabMid.tabSliding, "drag");
     assert.equal(tabMid.peerCount, 1, "neighboring tab preview mounts beside active tab");
     assert.equal(tabMid.tabMark.opacity, 1);
@@ -10146,6 +10165,26 @@ async function slideFlow(browser, engineName) {
       Math.abs(tabMid.tabMark.x - expectTabX) <= 2.5 && Math.abs(tabMid.tabMark.w - expectTabW) <= 2.5,
       `Ticket tab marker interpolates x/w (${JSON.stringify(tabMid.tabMark)} vs ${expectTabX.toFixed(1)}/${expectTabW.toFixed(1)})`,
     );
+    const sampleScreen = (rootSel) =>
+      page.evaluate((sel) => {
+        const el = document.querySelector(`${sel} .screen`);
+        if (!el) return null;
+        const cs = getComputedStyle(el);
+        const r = el.getBoundingClientRect();
+        return {
+          bg: cs.backgroundColor,
+          color: cs.color,
+          font: cs.fontFamily,
+          fontSize: cs.fontSize,
+          padTop: cs.paddingTop,
+          padLeft: cs.paddingLeft,
+          radius: cs.borderTopLeftRadius,
+          w: Math.round(r.width),
+          h: Math.round(r.height),
+        };
+      }, rootSel);
+    const peerScreenStyle = await sampleScreen(".detail-tab-peer");
+    assert(peerScreenStyle && peerScreenStyle.bg !== "rgba(0, 0, 0, 0)", "peer Terminal screen wears dark panel background");
     const dupIdsMid = await page.evaluate(() => {
       const seen = new Set(), dups = [];
       for (const el of document.querySelectorAll("[id]")) {
@@ -10160,14 +10199,72 @@ async function slideFlow(browser, engineName) {
     });
     assert.deepEqual(dupIdsMid, [], "zero duplicate DOM IDs while two ticket tabs slide side-by-side");
     await until(page, () => !document.querySelector(".detail-tabs-track")?.dataset.sliding && document.querySelector("#tab-terminal")?.getAttribute("aria-selected") === "true");
+    const settledScreenStyle = await sampleScreen(".detail-tab-page");
+    assert.deepEqual(peerScreenStyle, settledScreenStyle, "peer Terminal screen matches settled #preview pixel-for-pixel");
 
-    // Swipe Terminal -> Notes list, then Notes list -> Details, then clamp at Details left drag.
+    // Drag partway right from Terminal toward Chat (+44 px < 56 px): verify peer Chat .prompt-input parity AND 0.3s snap-back!
+    await dragOn(".detail-tabs-viewport", [[140, 380], [164, 381], [184, 382]], null, 60);
+    const samplePrompt = (rootSel) =>
+      page.evaluate((sel) => {
+        const el = document.querySelector(`${sel} .prompt-input`);
+        if (!el) return null;
+        const cs = getComputedStyle(el);
+        const r = el.getBoundingClientRect();
+        return {
+          bg: cs.backgroundColor,
+          fontSize: cs.fontSize,
+          lineHeight: cs.lineHeight,
+          padTop: cs.paddingTop,
+          padLeft: cs.paddingLeft,
+          borderTop: cs.borderTopWidth,
+          resize: cs.resize,
+          w: Math.round(r.width),
+          h: Math.round(r.height),
+        };
+      }, rootSel);
+    const peerPromptStyle = await samplePrompt(".detail-tab-peer");
+    const tabSnapDur = await page.evaluate(() => {
+      const host = document.querySelector(".detail-tabs-viewport");
+      host.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, pointerId: 31, pointerType: "touch", isPrimary: true, button: 0, clientX: 184, clientY: 382 }));
+      const tr = document.querySelector(".detail-tabs-track");
+      return { sliding: tr?.dataset.sliding || "", dur: tr ? getComputedStyle(tr).transitionDuration : "" };
+    });
+    assert.deepEqual(tabSnapDur, { sliding: "snap", dur: "0.3s" }, "Ticket tab snap-back uses compare.html's 0.3s transition");
+    await until(page, () => !document.querySelector(".detail-tabs-track")?.dataset.sliding && document.querySelector("#tab-terminal")?.getAttribute("aria-selected") === "true");
+
+    // Swipe Terminal -> Notes list, then drag toward Details to compare peer vs settled Details styles & top padding.
     await dragOn(".detail-tabs-viewport", [[300, 380], [180, 382], [60, 384]], "pointerup", 20);
     await until(page, () => !document.querySelector(".detail-tabs-track")?.dataset.sliding && document.querySelector("#tab-notes")?.getAttribute("aria-selected") === "true");
     assert.equal(await page.locator("#notes-list").isVisible(), true);
     assert.equal(await page.locator("#prompt").count(), 0, "Notes list keeps zero #prompt at rest");
-    await dragOn(".detail-tabs-viewport", [[300, 380], [180, 382], [60, 384]], "pointerup", 20);
+    await dragOn(".detail-tabs-viewport", [[300, 380], [220, 382], [160, 384]], null, 25);
+    const sampleDetails = (rootSel) =>
+      page.evaluate((sel) => {
+        const root = document.querySelector(sel);
+        const view = root?.querySelector(".details-view");
+        const pane = root?.querySelector(".details-pane");
+        const group = root?.querySelector(".detail-group");
+        if (!root || !view || !pane || !group) return null;
+        const vcs = getComputedStyle(view);
+        const pcs = getComputedStyle(pane);
+        const gcs = getComputedStyle(group);
+        return {
+          padTop: vcs.paddingTop,
+          gap: pcs.rowGap,
+          groupBg: gcs.backgroundColor,
+          groupRadius: gcs.borderTopLeftRadius,
+          groupTopOffset: Math.round(group.getBoundingClientRect().top - root.getBoundingClientRect().top),
+        };
+      }, rootSel);
+    const peerDetailsStyle = await sampleDetails(".detail-tab-peer");
+    await page.evaluate(() => {
+      const host = document.querySelector(".detail-tabs-viewport");
+      host.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, cancelable: true, pointerId: 31, pointerType: "touch", isPrimary: true, button: -1, clientX: 60, clientY: 384 }));
+      host.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, pointerId: 31, pointerType: "touch", isPrimary: true, button: 0, clientX: 60, clientY: 384 }));
+    });
     await until(page, () => !document.querySelector(".detail-tabs-track")?.dataset.sliding && document.querySelector("#tab-details")?.getAttribute("aria-selected") === "true");
+    const settledDetailsStyle = await sampleDetails(".detail-tab-page");
+    assert.deepEqual(peerDetailsStyle, settledDetailsStyle, "peer Details matches settled #details/#details-pane with zero padding jump");
     const detailsClamp = await dragOn(".detail-tabs-viewport", [[300, 380], [200, 380], [100, 380]], "pointerup");
     assert.equal(detailsClamp.tabDrag, "0.00px", "last ticket tab clamps leftward drag at 0");
 
@@ -10177,21 +10274,143 @@ async function slideFlow(browser, engineName) {
     await until(page, () => !document.querySelector(".detail-tabs-track")?.dataset.sliding && document.querySelector("#tab-notes")?.getAttribute("aria-selected") === "true");
     assert.equal(await page.evaluate(() => document.querySelector("#shell").dataset.detail), "true");
 
-    // Open note 1/2 from #notes-list: swipePanes still walks 1/2 -> 2/2 -> 1/2!
+    // Open note 1/2 from #notes-list: swipePanes walks 1/2 -> 2/2 -> 1/2 -> Chat (0) without restarting a second tab slide,
+    // and swiping left from the last note (2/2) to Details keeps note 2/2 in the outgoing peer without double-sliding!
     await page.locator("#notes-list .note-row").first().click();
     await until(page, () => document.querySelector("#detail .pane-track")?.style.getPropertyValue("--pane") === "1");
     await dragOn(".panes", [[300, 380], [190, 380], [70, 380]], "pointerup", 20);
     await until(page, () => document.querySelector("#detail .pane-track")?.style.getPropertyValue("--pane") === "2");
-    await dragOn(".panes", [[70, 380], [190, 380], [300, 380]], "pointerup", 20);
+    // Swipe left from last note (2/2) into Details: outgoing peer renders note 2/2 (not #notes-list).
+    await dragOn(".detail-tabs-viewport", [[300, 380], [190, 382], [70, 384]], null, 20);
+    const releaseLastNote = await page.evaluate(async () => {
+      const host = document.querySelector(".detail-tabs-viewport");
+      host.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, pointerId: 31, pointerType: "touch", isPrimary: true, button: 0, clientX: 70, clientY: 384 }));
+      await new Promise((r) => requestAnimationFrame(r));
+      const peer = document.querySelector(".detail-tab-peer");
+      return {
+        sliding: document.querySelector(".detail-tabs-track")?.dataset.sliding || "",
+        peerHasNote: !!peer?.querySelector(".pane-note"),
+        peerBar: peer?.querySelector(".pane-bar")?.getAttribute("data-pane") || "",
+        peerHasList: !!peer?.querySelector(".notes-list"),
+      };
+    });
+    assert.deepEqual(releaseLastNote, { sliding: "move", peerHasNote: true, peerBar: "2", peerHasList: false }, "last note glides out cleanly into Details");
+    await until(page, () => !document.querySelector(".detail-tabs-track")?.dataset.sliding && document.querySelector("#tab-details")?.getAttribute("aria-selected") === "true");
+    // Return to note 1/2 and walk swipePanes back to Chat (at: 1 -> 0): .detail-tabs-track must NOT double-slide!
+    await page.locator("#tab-notes").click();
+    await until(page, () => !document.querySelector(".detail-tabs-track")?.dataset.sliding);
+    await page.locator("#notes-list .note-row").first().click();
     await until(page, () => document.querySelector("#detail .pane-track")?.style.getPropertyValue("--pane") === "1");
+    const paneToChat = await page.evaluate(async () => {
+      const host = document.querySelector(".detail-tabs-viewport");
+      const target = document.querySelector(".pane-note") || host;
+      const origSet = host.setPointerCapture;
+      const origRel = host.releasePointerCapture;
+      host.setPointerCapture = () => {};
+      host.releasePointerCapture = () => {};
+      try {
+        const fire = (type, x, y) =>
+          target.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 41, pointerType: "touch", isPrimary: true, button: type === "pointermove" ? -1 : 0, clientX: x, clientY: y }));
+        fire("pointerdown", 60, 380);
+        await new Promise((r) => setTimeout(r, 20));
+        fire("pointermove", 180, 380);
+        await new Promise((r) => setTimeout(r, 20));
+        fire("pointermove", 300, 380);
+        fire("pointerup", 300, 380);
+        await new Promise((r) => requestAnimationFrame(r));
+        return {
+          paneVar: document.querySelector("#detail .pane-track")?.style.getPropertyValue("--pane") || "",
+          tabTrackSliding: document.querySelector(".detail-tabs-track")?.dataset.sliding || "",
+          peerCount: document.querySelectorAll(".detail-tab-peer").length,
+          navSliding: document.querySelector("#ticket-tabs")?.dataset.sliding || "",
+        };
+      } finally {
+        host.setPointerCapture = origSet;
+        host.releasePointerCapture = origRel;
+      }
+    });
+    assert.deepEqual(
+      paneToChat,
+      { paneVar: "0", tabTrackSliding: "", peerCount: 0, navSliding: "move" },
+      "swipePanes back to transcript glides only .pane-track and tab marker without restarting .detail-tabs-track",
+    );
+    await until(page, () => !document.querySelector("#ticket-tabs")?.dataset.sliding && document.querySelector("#tab-terminal")?.getAttribute("aria-selected") === "true");
+    await page.locator("#tab-chat").click();
+    await until(page, () => !document.querySelector(".detail-tabs-track")?.dataset.sliding && document.querySelector("#tab-chat")?.getAttribute("aria-selected") === "true");
+    const settledPromptStyle = await samplePrompt(".detail-tab-page");
+    assert.deepEqual(peerPromptStyle, settledPromptStyle, "peer Chat .prompt-input matches settled #prompt pixel-for-pixel");
 
-    // Post-tab-slide tap responsiveness: tapping Details tab glides over ~300ms, and #details-rename drops data-wait within ~580ms!
-    await page.locator("#tab-details").click();
-    await page.waitForTimeout(580);
+    // Live agent state transitions while open (Fable B1):
+    // 1) Open working -> agent sleeps while open (Terminal greys out) -> swipe left on Chat steps cleanly to Notes without wedging or flipping mesophon-view to raw!
+    await page.evaluate(() => {
+      const t = fixture.tickets.find((x) => x.id === "ticket-0");
+      t.agent = { ...t.agent, state: "sleeping" };
+      fixture.update();
+    });
+    await until(page, () => document.querySelector("#tab-terminal")?.disabled === true);
+    await dragOn(".detail-tabs-viewport", [[300, 380], [210, 382], [120, 384]], "pointerup", 25);
+    await until(page, () => !document.querySelector(".detail-tabs-track")?.dataset.sliding && document.querySelector("#tab-notes")?.getAttribute("aria-selected") === "true");
+    const afterSleepSwipe = await page.evaluate(() => ({
+      sliding: document.querySelector(".detail-tabs-track")?.dataset.sliding || "",
+      tabDrag: document.querySelector(".detail-tabs-track")?.style.getPropertyValue("--tab-drag") || "",
+      savedView: localStorage.getItem("mesophon-view") || "chat",
+      notesVisible: !!document.querySelector("#notes-list")?.getClientRects().length,
+    }));
+    assert.deepEqual(afterSleepSwipe, { sliding: "", tabDrag: "", savedView: "chat", notesVisible: true }, "sleeping while open skips greyed Terminal cleanly without wedging");
+
+    // 2) Close and reopen while asleep, then agent wakes while open (Terminal enables) -> 72 px swipe left (>= 56 px) lands on Terminal!
+    await page.locator("#back").click();
+    await until(page, () => !document.querySelector("#shell").dataset.slide && document.querySelector("#shell").dataset.detail === "false");
+    await page.locator('.ticket[data-id="ticket-0"]').click();
+    await until(page, () => !document.querySelector("#shell").dataset.slide && document.querySelector("#shell").dataset.detail === "true");
+    assert.equal(await page.evaluate(() => document.querySelector("#tab-terminal")?.disabled), true);
+    await page.evaluate(() => {
+      const t = fixture.tickets.find((x) => x.id === "ticket-0");
+      t.agent = { ...t.agent, state: "working", doing: "Running tests" };
+      fixture.update();
+    });
+    await until(page, () => document.querySelector("#tab-terminal")?.disabled === false);
+    await dragOn(".detail-tabs-viewport", [[260, 380], [224, 381], [188, 382]], "pointerup", 70); // dx = -72 (>= 56 px, slow)
+    await until(page, () => !document.querySelector(".detail-tabs-track")?.dataset.sliding && document.querySelector("#tab-terminal")?.getAttribute("aria-selected") === "true");
+
+    // 3) Agent sleeps mid-drag while finger is held on Chat -> releasing lands cleanly on Notes with composer never wedged off-screen.
+    await page.locator("#tab-chat").click();
+    await until(page, () => !document.querySelector(".detail-tabs-track")?.dataset.sliding && document.querySelector("#tab-chat")?.getAttribute("aria-selected") === "true");
+    await dragOn(".detail-tabs-viewport", [[300, 380], [220, 382], [150, 384]], null, 25);
+    await page.evaluate(() => {
+      const t = fixture.tickets.find((x) => x.id === "ticket-0");
+      t.agent = { ...t.agent, state: "sleeping" };
+      fixture.update();
+    });
+    await until(page, () => document.querySelector("#tab-terminal")?.disabled === true);
+    await page.evaluate(() => {
+      const host = document.querySelector(".detail-tabs-viewport");
+      host.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, pointerId: 31, pointerType: "touch", isPrimary: true, button: 0, clientX: 150, clientY: 384 }));
+    });
+    await until(page, () => !document.querySelector(".detail-tabs-track")?.dataset.sliding && document.querySelector("#tab-notes")?.getAttribute("aria-selected") === "true");
+    await page.evaluate(() => {
+      const t = fixture.tickets.find((x) => x.id === "ticket-0");
+      t.agent = { ...t.agent, state: "working", doing: "Running checks" };
+      fixture.update();
+    });
+    await until(page, () => document.querySelector("#tab-terminal")?.disabled === false);
+
+    // Post-tab-slide tap responsiveness: tapping Details tab glides over ~300ms, mounts visible #details-rename with data-wait, and drops data-wait within ~580ms!
+    await page.locator("#tab-details").clickNow();
+    await page.waitForTimeout(60);
+    const detailsInitial = await page.evaluate(() => {
+      const btn = document.querySelector("#details-rename");
+      return btn ? { rects: btn.getClientRects().length, waiting: btn.hasAttribute("data-wait") } : null;
+    });
+    assert(detailsInitial && detailsInitial.rects > 0 && detailsInitial.waiting === true, `#details-rename mounted and initially guarded: ${JSON.stringify(detailsInitial)}`);
+    await page.waitForTimeout(520);
     assert.equal(
-      await page.evaluate(() => document.querySelector("#details-rename")?.hasAttribute("data-wait") ?? false),
-      false,
-      "Details control dropped data-wait within ~580 ms of tab tap",
+      await page.evaluate(() => {
+        const btn = document.querySelector("#details-rename");
+        return btn ? btn.getClientRects().length > 0 && !btn.hasAttribute("data-wait") : false;
+      }),
+      true,
+      "visible #details-rename control dropped data-wait within ~580 ms of tab tap",
     );
     await page.locator("#tab-chat").click();
     await until(page, () => !document.querySelector(".detail-tabs-track")?.dataset.sliding);
