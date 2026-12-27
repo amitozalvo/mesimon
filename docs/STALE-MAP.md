@@ -72922,6 +72922,9 @@ read only what stands outside the composer, and the strip was inside. It now rea
 `#prompt` too, and fails with a strip put back.
 (3) *With the keyboard up the line takes no touch*: it is 28 px, but the page then has a hole in it;
 `clip-path` keeps its 44 px button to those 28 px, off the hand's answer above.
+(4) *Every idle seat reads as asking* (review): a helper was kept from "Waiting for you", so its one
+hand, scrolled away, left a bare "Idle". A helper now waits on its own session's hands, and the hand
+icon hides only when the line does say "Waiting for you".
 
 **Tests that moved.** The bar's selectors and "3/3" became the line's and "3 of 3"; a phone reads the
 others' count on Back. `delayedReceiptSendWalk` uses a window 19 px shorter: the conversation gained

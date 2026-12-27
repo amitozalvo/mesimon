@@ -17302,10 +17302,78 @@ async function handsFlow(browser, engineName, size, viewport) {
   }
 }
 
+// An idle helper's one hand, scrolled out of sight (T-2141 review): the line
+// is all that tells of it, beside the ticket's agent or with no agent there.
+async function helperHandCue(browser, engineName, size, viewport, alone) {
+  const context = await browser.newContext({ viewport: size === "phone" ? { width: 393, height: 851 } : viewport,
+    hasTouch: size !== "desktop", colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block" });
+  await context.addInitScript(fixture);
+  await context.addInitScript(handsFixture);
+  await context.addInitScript((alone) => {
+    fixture.features.push("helper_agents_v1", "helper_answers_v1", "helper_writes_v1", "delivery_outcome_v1");
+    const t = fixture.tickets[0], main = t.agent.session;
+    t.agent.state = "idle";
+    t.helpers = [{ session: "helper-a", name: "reviewer", provider: "codex", tier: "Astra", state: "idle", since: Date.now() - 8000, promptable: true }];
+    if (alone) delete t.agent;
+    fixture.conversations = { "helper-a": "conv-a" };
+    // Raised beside an early row of the helper's own page.
+    fixture.transcripts = { "helper-a": fixture.transcript.slice(-8).filter((row) => row.kind !== "tool") };
+    fixture.cueHand = { id: "help", ms: fixture.transcripts["helper-a"][0].ms + 1000, kind: "plain", status: "open", waits: true, action: "lower",
+      revision: 1, session: "helper-a", asker: "codex", reason: "The export drops a column" };
+    fixture.mainSession = main;
+    t.hand_board = "board-a";
+    t.person_hands = [fixture.cueHand];
+  }, alone);
+  const { page, errors } = await fixturePage(context);
+  const what = alone ? "a lone helper" : "a helper beside the agent";
+  const words = page.locator(".agent-row .agent-activity");
+  const hands = (list) => page.evaluate((list) => {
+    fixture.tickets[0].person_hands = list.map((over) => ({ ...fixture.cueHand, ...over }));
+    fixture.update();
+  }, list);
+  try {
+    await page.goto(origin);
+    await pairPage(page);
+    await page.locator('.ticket[data-id="ticket-0"]').first().click();
+    if (!alone) await page.locator('#agent-switcher [data-session="helper-a"]').click();
+    await page.locator('#chat [data-hand="help"]').waitFor();
+    await page.locator("#chat").evaluate((n) => { n.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: 900 })); n.scrollTop = n.scrollHeight; });
+    await until(page, () => {
+      const row = document.querySelector('#chat [data-hand="help"]').getBoundingClientRect();
+      return row.bottom < document.querySelector("#chat").getBoundingClientRect().top;
+    });
+    await page.screenshot({ path: path.join(output, `${engineName}-${size}-helper-hand-cue${alone ? "-alone" : ""}.png`) });
+    assert.equal(await words.textContent(), "Waiting for you", `${what} says its hand waits`);
+    assert.equal(await page.locator(".agent-row .shin").getAttribute("data-anim"), "needs");
+    await noBarOverComposer(page, what);
+    await page.locator("#hand-walk-main").click();
+    await until(page, () => document.querySelector("#chat .chat-hand-target")?.dataset.hand === "help");
+    assert(await inView(page.locator('#chat [data-hand="help"] .chat-hand-body').first(), "#chat"), `${what}: the press shows it`);
+    // Another session's hand: the helper is idle, and the hand is still marked.
+    await hands([{ id: "other", session: await page.evaluate(() => fixture.mainSession), asker: "claude" }]);
+    await until(page, () => document.querySelector(".agent-activity")?.textContent === "Idle");
+    assert(await page.locator(".hand-walk-mark").isVisible(), `${what}: an idle line marks the open hand`);
+    if (!alone) {
+      // A helper that has gone keeps that word beside the count.
+      await hands([{}, { id: "other", session: await page.evaluate(() => fixture.mainSession), asker: "claude" }]);
+      await page.evaluate(() => { fixture.tickets[0].helpers = []; fixture.update(); });
+      await until(page, () => document.querySelector(".agent-activity")?.textContent.startsWith("Gone"));
+      assert.match(await page.locator(".hand-walk-count").textContent(), /of 2$/);
+    }
+    assert.deepEqual(errors, []);
+  } catch (error) {
+    await page.screenshot({ path: path.join(output, `${engineName}-${size}-helper-hand-cue-failure.png`) });
+    throw error;
+  } finally {
+    await context.close();
+  }
+}
+
 // Every kind of hand walked from the mascot's line (T-2141): the agent's own,
 // a helper's and two setup proposals, with nothing between that line and the
 // words. An agent that works, crashed or is out of reach keeps its own words.
 async function handWalkFlow(browser, engineName, size, viewport) {
+  for (const alone of [false, true]) await helperHandCue(browser, engineName, size, viewport, alone);
   const context = await browser.newContext({ viewport: size === "phone" ? { width: 393, height: 851 } : viewport, deviceScaleFactor: 2,
     hasTouch: size !== "desktop", colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block" });
   await context.addInitScript(fixture);
