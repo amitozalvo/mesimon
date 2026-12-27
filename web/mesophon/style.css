@@ -8368,21 +8368,27 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
   .workspace {
     display: contents;
   }
-  #work-list {
+  #work-list,
+  #detail {
     grid-area: main;
     min-width: 0;
     min-height: 0;
   }
   #detail {
-    position: absolute;
-    inset: 0;
-    z-index: 6;
     touch-action: pan-y pinch-zoom;
+  }
+  #shell[data-slide]:has(> #connection.strip) {
+    grid-template-areas:
+      "strip"
+      "head"
+      "main";
   }
   #shell[data-slide]::after {
     content: "";
     position: absolute;
     inset: 0;
+    grid-column: 1;
+    grid-row: 1 / 4;
     z-index: 5;
     background: #000;
     opacity: 0;
@@ -8394,8 +8400,17 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
     pointer-events: none;
   }
   #shell[data-slide] #detail {
+    position: absolute;
+    inset: 0;
+    grid-column: 1;
+    grid-row: 1 / 4;
+    z-index: 6;
     width: 100%;
     display: flex;
+  }
+  #shell[data-slide]:has(> #connection.strip)::after,
+  #shell[data-slide]:has(> #connection.strip) #detail {
+    grid-row: 2 / 4;
   }
   #shell[data-slide="from"] #board-header,
   #shell[data-slide="from"] #work-list {

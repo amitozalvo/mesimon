@@ -9500,9 +9500,9 @@ async function slideFlow(browser, engineName) {
     }));
   });
   const { page, errors } = await fixturePage(context);
-  const touchDrag = (steps, endType = "pointerup") =>
+  const touchDrag = (steps, endType = "pointerup", stepMs = 0) =>
     page.evaluate(
-      ([pts, endType]) => {
+      async ([pts, end, delay]) => {
         const detail = document.querySelector("#detail");
         const panes = detail.querySelector(".panes");
         const target = document.elementFromPoint(pts[0][0], pts[0][1]) || detail;
@@ -9527,7 +9527,10 @@ async function slideFlow(browser, engineName) {
               }),
             );
           fire(target, "pointerdown", pts[0]);
-          for (const pt of pts.slice(1)) fire(target, "pointermove", pt);
+          for (const pt of pts.slice(1)) {
+            if (delay > 0) await new Promise((r) => setTimeout(r, delay));
+            fire(target, "pointermove", pt);
+          }
           const samples = {
             slide: document.querySelector("#shell").dataset.slide || "",
             detailLeft: Math.round(detail.getBoundingClientRect().left * 10) / 10,
@@ -9535,7 +9538,10 @@ async function slideFlow(browser, engineName) {
             listLeft: Math.round(document.querySelector("#work-list").getBoundingClientRect().left * 10) / 10,
             scrimOpacity: parseFloat(getComputedStyle(document.querySelector("#shell"), "::after").opacity || "0"),
           };
-          if (endType) fire(target, endType, pts.at(-1));
+          if (end) {
+            if (delay > 0) await new Promise((r) => setTimeout(r, delay));
+            fire(target, end, pts.at(-1));
+          }
           return samples;
         } finally {
           detail.setPointerCapture = origSet;
@@ -9543,7 +9549,7 @@ async function slideFlow(browser, engineName) {
           if (panes) panes.setPointerCapture = origPaneSet;
         }
       },
-      [steps, endType],
+      [steps, endType, stepMs],
     );
   try {
     await page.goto(origin);
@@ -9665,18 +9671,46 @@ async function slideFlow(browser, engineName) {
     assert.equal(vertSample.slide, "", "vertical scroll intent does not trigger drag-back");
     assert.equal(vertSample.detailLeft, 0);
 
-    // 3c. Short horizontal drag (< 32% of 375 = 120 px) tracks 1:1, peeks list, and snaps back open.
-    const shortSample = await touchDrag([[36, 360], [56, 362], [96, 364]], "pointerup");
+    // 3c. Short horizontal drag (< 32% of 375 = 120 px) tracks 1:1, peeks list, snaps back open,
+    // and adds NO new 500 ms data-wait to controls already seated on #detail (P1 regression).
+    await page.waitForTimeout(540);
+    assert.equal(await page.evaluate(() => document.querySelector("#back").hasAttribute("data-wait")), false);
+    const shortSample = await touchDrag([[36, 360], [56, 362], [76, 363], [96, 364]], "pointerup", 65);
     assert.equal(shortSample.slide, "drag");
     assert(Math.abs(shortSample.detailLeft - 60) <= 1.5, `1:1 finger tracking at 60px: ${JSON.stringify(shortSample)}`);
     assert.equal(shortSample.listDisplay, "flex", "underlying list peeks during drag");
     assert(shortSample.listLeft < -70 && shortSample.listLeft > -95, `parallax offset during 60px drag: ${shortSample.listLeft}`);
     assert(shortSample.scrimOpacity > 0.35 && shortSample.scrimOpacity < 0.48, `dim scrim tracks drag: ${shortSample.scrimOpacity}`);
+    assert.equal(
+      await page.evaluate(() => document.querySelector("#back").hasAttribute("data-wait")),
+      false,
+      "short snapped drag does not re-arm 500ms data-wait on already-seated #back",
+    );
     await until(page, () => !document.querySelector("#shell").dataset.slide);
     assert.equal(await page.evaluate(() => document.querySelector("#shell").dataset.detail), "true", "short drag stays open");
     assert.equal(await page.evaluate(() => Math.round(document.querySelector("#detail").getBoundingClientRect().left)), 0);
+    assert.equal(await page.evaluate(() => document.querySelector("#back").hasAttribute("data-wait")), false);
 
-    // 3d. OS pointercancel mid-drag resets immediately with zero wedged half-open state.
+    // 3d. Ticket closed externally mid-drag + sub-threshold release clears immediately (no 280 ms ghost snap).
+    await touchDrag([[36, 360], [56, 360], [86, 360]], null, 65);
+    assert.equal(await page.evaluate(() => document.querySelector("#shell").dataset.slide), "drag");
+    const closedSnap = await page.evaluate(async () => {
+      window.dispatchEvent(new PopStateEvent("popstate", { state: { detail: false } }));
+      await new Promise((r) => requestAnimationFrame(r));
+      document.querySelector("#detail").dispatchEvent(
+        new PointerEvent("pointerup", { bubbles: true, cancelable: true, pointerId: 19, pointerType: "touch", isPrimary: true, button: 0, clientX: 86, clientY: 360 }),
+      );
+      return {
+        slide: document.querySelector("#shell").dataset.slide || "",
+        detail: document.querySelector("#shell").dataset.detail,
+        rects: document.querySelector("#detail").getClientRects().length,
+      };
+    });
+    assert.deepEqual(closedSnap, { slide: "", detail: "false", rects: 0 }, "closed ticket never enters 280ms snap");
+    await page.locator('.ticket[data-id="ticket-0"]').first().click();
+    await until(page, () => !document.querySelector("#shell").dataset.slide && document.querySelector("#shell").dataset.detail === "true");
+
+    // 3e. OS pointercancel mid-drag resets immediately with zero wedged half-open state.
     const cancelSample = await touchDrag([[36, 360], [80, 360], [186, 360]], "pointercancel");
     assert.equal(cancelSample.slide, "drag");
     assert(Math.abs(cancelSample.detailLeft - 150) <= 1.5);
@@ -9690,14 +9724,55 @@ async function slideFlow(browser, engineName) {
       "pointercancel leaves no wedged half-open transform",
     );
 
-    // 3e. On a note pane (at = 1), a rightward swipe steps back to Transcript instead of closing the ticket.
+    // 3f. P2 regression: page warning strip (#connection.strip) stays visible and unoccluded above #detail
+    // both at rest and during an active slide/drag.
+    await page.evaluate(() => {
+      fixture.refuseBoard = "response exceeds the browser preview limit";
+      fixture.reply({ result: "changed" });
+    });
+    await until(page, () => !!document.querySelector("#connection.strip"));
+    const measureStrip = () =>
+      page.evaluate(() => {
+        const strip = document.querySelector("#connection.strip");
+        const detail = document.querySelector("#detail");
+        const sr = strip.getBoundingClientRect();
+        const dr = detail.getBoundingClientRect();
+        const hit = document.elementFromPoint(sr.left + sr.width / 2, sr.top + sr.height / 2);
+        return {
+          stripH: Math.round(sr.height),
+          stripBottom: Math.round(sr.bottom),
+          detailTop: Math.round(dr.top),
+          stripOwnsHit: strip.contains(hit),
+        };
+      });
+    const stripRest = await measureStrip();
+    assert(
+      stripRest.stripH >= 34 && stripRest.detailTop >= stripRest.stripBottom - 1 && stripRest.stripOwnsHit,
+      `warning strip visible & unoccluded above open #detail at rest: ${JSON.stringify(stripRest)}`,
+    );
+    await touchDrag([[36, 360], [56, 360], [96, 360]], null);
+    const stripDrag = await measureStrip();
+    await page.evaluate(() => {
+      document.querySelector("#detail").dispatchEvent(
+        new PointerEvent("pointercancel", { bubbles: true, cancelable: true, pointerId: 19, pointerType: "touch", isPrimary: true, button: 0, clientX: 96, clientY: 360 }),
+      );
+      fixture.refuseBoard = undefined;
+      fixture.update();
+    });
+    assert(
+      stripDrag.stripH >= 34 && stripDrag.detailTop >= stripDrag.stripBottom - 1 && stripDrag.stripOwnsHit,
+      `warning strip visible & unoccluded above #detail mid-slide: ${JSON.stringify(stripDrag)}`,
+    );
+    await until(page, () => !document.querySelector("#connection.strip"));
+
+    // 3g. On a note pane (at = 1), a rightward swipe steps back to Transcript instead of closing the ticket.
     await page.locator("#tab-notes").click();
     await until(page, () => document.querySelector("#detail .pane-track")?.style.getPropertyValue("--pane") === "1");
     await touchDrag([[40, 360], [120, 360], [250, 360]], "pointerup");
     await until(page, () => document.querySelector("#detail .pane-track")?.style.getPropertyValue("--pane") === "0");
     assert.equal(await page.evaluate(() => document.querySelector("#shell").dataset.detail), "true", "note pane swipe returned to Chat without closing ticket");
 
-    // 3f. Full drag-back (>= 120 px) smoothly finishes sliding out without snapping back across history.back().
+    // 3h. Full drag-back (>= 120 px) smoothly finishes sliding out without snapping back across history.back().
     const dismissSample = await touchDrag([[36, 360], [96, 362], [176, 364], [236, 366]], "pointerup");
     assert.equal(dismissSample.slide, "drag");
     assert(Math.abs(dismissSample.detailLeft - 200) <= 1.5);
@@ -9706,6 +9781,59 @@ async function slideFlow(browser, engineName) {
     await until(page, () => !document.querySelector("#shell").dataset.slide && document.querySelector("#shell").dataset.detail === "false");
     assert.equal(await page.evaluate(() => !!history.state?.detail), false, "drag-back pops detail history entry cleanly");
     assert.equal(await page.evaluate(() => document.querySelector("#detail").getClientRects().length), 0);
+
+    // 3i. P1 regression: raw taps (without satStill) succeed at ~580 ms after open and after Back
+    // (no stacked 320ms + 500ms = 820ms wait), while unexpected layout shifts still wait 500ms.
+    await page.waitForTimeout(540);
+    const cardBox = await page.locator('.ticket[data-id="ticket-0"]').first().boundingBox();
+    await page.touchscreen.tap(cardBox.x + cardBox.width / 2, cardBox.y + cardBox.height / 2);
+    await until(page, () => document.querySelector("#shell").dataset.detail === "true");
+    await page.waitForTimeout(580);
+    assert.equal(
+      await page.evaluate(() => document.querySelector("#back").hasAttribute("data-wait")),
+      false,
+      "#back dropped data-wait within ~580 ms of opening",
+    );
+    const backBox = await page.locator("#back").boundingBox();
+    await page.touchscreen.tap(backBox.x + backBox.width / 2, backBox.y + backBox.height / 2);
+    await until(page, () => document.querySelector("#shell").dataset.detail === "false", undefined, 1500);
+    await page.waitForTimeout(580);
+    assert.equal(
+      await page.evaluate(() => {
+        const card = document.querySelector('.ticket[data-id="ticket-0"]');
+        const ctrl = card?.matches("button") ? card : card?.querySelector("button");
+        return ctrl.hasAttribute("data-wait");
+      }),
+      false,
+      "Inbox card control dropped data-wait within ~580 ms of Back",
+    );
+    const cardBox2 = await page.locator('.ticket[data-id="ticket-0"]').first().boundingBox();
+    await page.touchscreen.tap(cardBox2.x + cardBox2.width / 2, cardBox2.y + cardBox2.height / 2);
+    await until(page, () => document.querySelector("#shell").dataset.detail === "true", undefined, 1500);
+    await until(page, () => !document.querySelector("#shell").dataset.slide);
+    // Genuine layout shift inside open #detail still enforces the 500 ms sit-still guard.
+    await page.evaluate(() => {
+      Object.assign(fixture.tickets[0].agent, {
+        state: "needs attention",
+        permission: { request: "p-shift", tool: "Bash", input: { command: "echo ok" }, expires_at: Date.now() + 600000 },
+      });
+      fixture.update();
+    });
+    const approve = page.locator("#attention").getByRole("button", { name: "Approve once", exact: true });
+    await approve.waitFor();
+    await page.waitForTimeout(100);
+    assert.equal(await approve.evaluate((el) => el.hasAttribute("data-wait")), true, "unexpected permission arrival still arms data-wait");
+    const appBox = await approve.boundingBox();
+    await page.touchscreen.tap(appBox.x + appBox.width / 2, appBox.y + appBox.height / 2);
+    await page.waitForTimeout(60);
+    assert.equal(await page.evaluate(() => fixture.requests.some((r) => r.op === "permission" && r.request === "p-shift")), false, "early tap during layout-shift guard refused");
+    await page.evaluate(() => {
+      fixture.tickets[0].agent.state = "working";
+      delete fixture.tickets[0].agent.permission;
+      fixture.update();
+    });
+    await page.locator("#back").click();
+    await until(page, () => !document.querySelector("#shell").dataset.slide && document.querySelector("#shell").dataset.detail === "false");
 
     // 4. prefers-reduced-motion: reduce switches instantaneously with zero transition delay or slide frames.
     await page.emulateMedia({ reducedMotion: "reduce" });

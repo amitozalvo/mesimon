@@ -313,19 +313,54 @@ export function guardPresses(win, store) {
   }
 
   // What left this spot uncovered the control unless it is part of it, is
-  // around it, or still lies under it. `x` and `y` are on the glass.
-  function leftAt(control, x, y) {
+  // around it, or still lies under it. `x` and `y` are on the glass (in the
+  // control's settled plane frame while `#shell[data-slide]` moves it by `tx`).
+  function leftAt(control, x, y, tx = 0) {
     const here = gone.filter((g) => g.l <= x && x < g.r && g.t <= y && y < g.b);
     if (!here.length) return here;
-    const stack = doc.elementsFromPoint(x + ox, y + oy), top = stack.findIndex((el) => controlOf(el) === control);
+    const gx = x + ox + tx, gy = y + oy;
+    const stack = gx >= 0 && gx < win.innerWidth ? doc.elementsFromPoint(gx, gy) : [];
+    const top = stack.findIndex((el) => controlOf(el) === control);
     const under = new Set(top < 0 ? [] : stack.slice(top + 1));
     return here.filter(({ node }) => node !== control && !node.contains(control) && !control.contains(node) && !under.has(node));
+  }
+
+  // While a phone ticket slides in, out or back (`#shell[data-slide]`),
+  // controls inside the destination plane ride that plane's `translateX` into
+  // their settled rest seats without changing layout, while the leaving plane
+  // is already inert (`T-2132`). Measuring the destination plane in its
+  // settled rest frame starts its 500 ms sit-still clock at the navigation tap
+  // rather than after the 320 ms slide, and leaves real layout shifts guarded.
+  function slideState() {
+    const shell = doc.getElementById?.("shell");
+    const kind = shell?.dataset.slide;
+    if (!kind) return null;
+    return {
+      shell,
+      detailActive: shell.dataset.detail === "true",
+      left: shell.getBoundingClientRect().left,
+      planes: new Map(),
+    };
+  }
+  function planeInfo(slide, el) {
+    if (!slide || !el || !slide.shell.contains(el)) return { active: true, tx: 0 };
+    const plane = el.closest("#detail, #work-list, #board-header");
+    if (!plane) return { active: true, tx: 0 };
+    let info = slide.planes.get(plane);
+    if (!info) {
+      const active = (plane.id === "detail") === slide.detailActive;
+      info = { active, tx: active ? plane.getBoundingClientRect().left - slide.left : 0 };
+      slide.planes.set(plane, info);
+    }
+    return info;
   }
 
   function look(stamp = clock()) {
     ox = win.visualViewport?.offsetLeft || 0;
     oy = win.visualViewport?.offsetTop || 0;
-    const glass = (r) => ({ l: r.left - ox, t: r.top - oy, r: r.right - ox, b: r.bottom - oy });
+    const slide = slideState();
+    const planeFor = (el) => planeInfo(slide, el);
+    const glass = (r, tx = 0) => ({ l: r.left - ox - tx, t: r.top - oy, r: r.right - ox - tx, b: r.bottom - oy });
     const view = { l: 0, t: 0, r: win.innerWidth, b: win.innerHeight };
     // What an element's ancestors do to it: their scroll offsets summed,
     // whether one jumped, and the box they clip it to.
@@ -341,9 +376,10 @@ export function guardPresses(win, store) {
         const old = ranges.get(el);
         const jumped = !!old && (old[0] !== now[0] || old[1] !== now[1]) && old.some((v, i) => i > 1 && v !== now[i]);
         ranges.set(el, now);
+        const { tx } = planeFor(el);
         info = {
           sx: info.sx + now[0], sy: info.sy + now[1], jumped: info.jumped || jumped,
-          clip: info.clip && meet(info.clip, glass(el.getBoundingClientRect())),
+          clip: info.clip && meet(info.clip, glass(el.getBoundingClientRect(), tx)),
         };
       }
       memo.set(el, info);
@@ -354,7 +390,8 @@ export function guardPresses(win, store) {
     const sit = (el, key, shown = true) => {
       if (sits.has(el)) return sits.get(el);
       const r = shown ? el.getBoundingClientRect() : { left: 0, top: 0, right: 0, bottom: 0 };
-      const whole = glass(r), up = shown ? around(el.parentElement) : { sx: 0, sy: 0, jumped: false };
+      const { tx } = shown ? planeFor(el) : { tx: 0 };
+      const whole = glass(r, tx), up = shown ? around(el.parentElement) : { sx: 0, sy: 0, jumped: false };
       const seat = {
         key, cx: (whole.l + whole.r) / 2, cy: (whole.t + whole.b) / 2,
         w: shown ? el.offsetWidth || whole.r - whole.l : 0, h: shown ? el.offsetHeight || whole.b - whole.t : 0,
@@ -371,7 +408,7 @@ export function guardPresses(win, store) {
       if (drawn) fresh.add(node);
     };
     const leave = (node, rec) => {
-      if (drawn) for (const part of rec.parts) if (part.mine) gone.push({ ...part, node, at: stamp });
+      if (drawn) for (const part of rec.parts) if (part.mine || part.offSlide) gone.push({ ...part, node, at: stamp });
     };
     const found = new Set(doc.querySelectorAll(CONTROLS));
     for (const [node, rec] of recs) if (!found.has(node)) {
@@ -379,7 +416,7 @@ export function guardPresses(win, store) {
       recs.delete(node);
     }
     for (const node of found) {
-      const style = win.getComputedStyle(node), shown = style.visibility === "visible";
+      const style = win.getComputedStyle(node), shown = style.visibility === "visible" && planeFor(node).active;
       const { seat, box } = sit(shown ? pressBox(node, style) : node, pressKey(node, store), shown);
       let rec = recs.get(node);
       const kept = rec && sameSeat(rec.seat, seat);
@@ -400,11 +437,25 @@ export function guardPresses(win, store) {
     for (const [node, rec] of recs) {
       const b = rec.box, before = rec.parts, parts = [], covers = new Map();
       if (b) {
+        const { tx } = planeFor(node);
         const nx = Math.min(3, Math.ceil((b.r - b.l) / 120)), ny = Math.min(3, Math.ceil((b.b - b.t) / 120));
         const w = (b.r - b.l) / nx, h = (b.b - b.t) / ny;
         for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) {
           const part = { l: b.l + i * w, t: b.t + j * h, r: b.l + (i + 1) * w, b: b.t + (j + 1) * h };
-          const top = doc.elementFromPoint((part.l + part.r) / 2 + ox, (part.t + part.b) / 2 + oy);
+          const mx = (part.l + part.r) / 2, my = (part.t + part.b) / 2, gx = mx + tx;
+          if (tx && (gx < 0 || gx >= view.r)) {
+            const over = doc.elementFromPoint(mx + ox, my + oy);
+            const blocked = !!over && !slide.shell.contains(over);
+            part.mine = false;
+            part.offSlide = !blocked;
+            parts.push(part);
+            if (!blocked || over.contains(node)) continue;
+            let outer = over;
+            while (outer.parentElement && !outer.parentElement.contains(node)) outer = outer.parentElement;
+            covers.set(over, sit(over, "").seat).set(outer, sit(outer, "").seat);
+            continue;
+          }
+          const top = doc.elementFromPoint(gx + ox, my + oy);
           part.mine = controlOf(top) === node;
           parts.push(part);
           if (part.mine || !top || top.contains(node)) continue;
@@ -413,7 +464,8 @@ export function guardPresses(win, store) {
           covers.set(top, sit(top, "").seat).set(outer, sit(outer, "").seat);
         }
       }
-      const opened = same(rec.was, b) && before.length === parts.length && parts.some((part, i) => part.mine && !before[i].mine);
+      const opened = same(rec.was, b) && before.length === parts.length &&
+        parts.some((part, i) => part.mine && !before[i].mine && !before[i].offSlide);
       const bared = [...rec.covers].some(([el, seat]) => !el.isConnected || !sameSeat(seat, sit(el, "").seat));
       if (rec.since !== stamp && (opened || bared)) reseat(node, rec);
       else if (drawn && !waiting.has(node) && stamp - rec.since < TAP_WAIT_MS) fresh.add(node);
@@ -427,16 +479,17 @@ export function guardPresses(win, store) {
     // came to rest where Jump to latest had hidden, and looked ready (T-2091).
     for (const [node, rec] of recs) {
       let vacated = -Infinity;
-      for (const part of rec.parts) if (part.mine) for (const g of gone) {
+      const { tx } = rec.parts.length ? planeFor(node) : { tx: 0 };
+      for (const part of rec.parts) if (part.mine || part.offSlide) for (const g of gone) {
         const both = meet(part, g);
-        if (both) for (const left of leftAt(node, (both.l + both.r) / 2, (both.t + both.b) / 2)) vacated = Math.max(vacated, left.at);
+        if (both) for (const left of leftAt(node, (both.l + both.r) / 2, (both.t + both.b) / 2, tx)) vacated = Math.max(vacated, left.at);
       }
       if (vacated > Math.max(rec.since, rec.vacated) || (vacated > rec.since && !waiting.has(node))) fresh.add(node);
       rec.vacated = vacated;
     }
     // A control in sight wears the wait, and its fade starts over with it
     // (style.css, `tap-ready`).
-    for (const node of fresh) if (node.matches(VIEW) || !recs.get(node).parts.some((part) => part.mine)) fresh.delete(node);
+    for (const node of fresh) if (node.matches(VIEW) || !recs.get(node).parts.some((part) => part.mine || part.offSlide)) fresh.delete(node);
     const again = [...fresh].filter((node) => node.hasAttribute("data-wait"));
     for (const node of again) node.removeAttribute("data-wait");
     if (again.length) void doc.documentElement.offsetWidth;
@@ -481,8 +534,11 @@ export function guardPresses(win, store) {
     if (control.matches(VIEW)) return true;
     const rec = recs.get(control);
     if (!rec) return false;
-    const point = { x: x - ox, y: y - oy };
-    return pressAllowed(rec.since, leftAt(control, point.x, point.y), point, at);
+    const slide = slideState();
+    const { active, tx } = planeInfo(slide, control);
+    if (!active) return false;
+    const point = { x: x - ox - tx, y: y - oy };
+    return pressAllowed(rec.since, leftAt(control, point.x, point.y, tx), point, at);
   }
 
   // What a press covers: the point, and for a touch its contact's corners and

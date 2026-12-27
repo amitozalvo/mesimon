@@ -176,7 +176,24 @@ export function swipeBack(shell, detail, { isOpen, canStart, onDragStart, onComm
   const win = doc?.defaultView || globalThis;
   const phone = () => !!win.matchMedia?.("(max-width: 700px)").matches;
   const reduced = () => !!win.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-  let press, swallow = false;
+  let press, swallow = false, swallowTimer = 0;
+
+  const disarmSwallow = () => {
+    swallow = false;
+    if (swallowTimer) {
+      win.clearTimeout?.(swallowTimer);
+      swallowTimer = 0;
+    }
+  };
+
+  const armSwallow = () => {
+    disarmSwallow();
+    swallow = true;
+    swallowTimer = win.setTimeout?.(() => {
+      swallow = false;
+      swallowTimer = 0;
+    }, 50) || 0;
+  };
 
   const clearVars = () => {
     shell.style?.removeProperty?.("--detail-drag");
@@ -195,7 +212,7 @@ export function swipeBack(shell, detail, { isOpen, canStart, onDragStart, onComm
   };
 
   const down = (event) => {
-    swallow = false;
+    disarmSwallow();
     if (!event.isPrimary) {
       abort();
       return;
@@ -261,7 +278,7 @@ export function swipeBack(shell, detail, { isOpen, canStart, onDragStart, onComm
     const cur = press;
     press = undefined;
     if (!cur.axis) return;
-    swallow = true;
+    armSwallow();
     const now = Number.isFinite(event.timeStamp) ? event.timeStamp : cur.at;
     cur.samples.push([now, cur.offset]);
     while (cur.samples.length > 2 && now - cur.samples[0][0] > 90) cur.samples.shift();
@@ -287,8 +304,8 @@ export function swipeBack(shell, detail, { isOpen, canStart, onDragStart, onComm
   };
 
   const click = (event) => {
-    if (!swallow) return;
-    swallow = false;
+    if (!swallow || event.detail === 0) return;
+    disarmSwallow();
     event.preventDefault();
     event.stopPropagation();
   };
@@ -316,6 +333,7 @@ export function swipeBack(shell, detail, { isOpen, canStart, onDragStart, onComm
     detail.removeEventListener("click", click, true);
     win.removeEventListener?.("blur", abort);
     doc?.removeEventListener?.("visibilitychange", onVis);
+    disarmSwallow();
     abort();
   };
 }

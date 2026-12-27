@@ -10401,12 +10401,13 @@ function makeGuardHarness() {
   let now = 0, timerId = 0, observerCb;
   const listeners = new Map(), timers = [], nodes = [];
   const inside = (r, x, y) => r.left <= x && x < r.right && r.top <= y && y < r.bottom;
-  const under = (x, y) => nodes.filter((n) => !n.hidden && inside(n.hit || n.rect, x, y)).reverse();
+  const under = (x, y) => nodes.filter((n) => !n.hidden && n.pointerEvents !== "none" && inside(n.hit || n.rect, x, y)).reverse();
   const body = { parentElement: null, contains: () => true, closest: () => null };
   const docEl = { offsetWidth: 393 };
   const doc = {
     body,
     documentElement: docEl,
+    getElementById: (id) => nodes.find((n) => n.id === id) || null,
     querySelectorAll: () => nodes.filter((n) => n.control),
     elementFromPoint: (x, y) => under(x, y)[0] || null,
     elementsFromPoint: under,
@@ -10466,7 +10467,10 @@ function makeGuardHarness() {
       contains: (other) => { for (let cur = other; cur; cur = cur.parentElement) if (cur === node) return true; return false; },
       matches: (sel) => (sel.startsWith("button,") ? node.control : sel.startsWith("[role=tab]") ? node.tab : false),
       closest(sel) {
-        const want = sel === "[data-acts-on]" ? (n) => n.dataset?.actsOn : sel.startsWith("button,") ? (n) => n.control : () => false;
+        const want = sel === "[data-acts-on]" ? (n) => n.dataset?.actsOn
+          : sel === "#detail, #work-list, #board-header" ? (n) => n.id === "detail" || n.id === "work-list" || n.id === "board-header"
+          : sel.startsWith("button,") ? (n) => n.control
+          : () => false;
         for (let cur = node; cur; cur = cur.parentElement) if (want(cur)) return cur;
         return null;
       },
@@ -10779,6 +10783,123 @@ test("an Inbox card is pressed through the card its open button is stretched ove
   h.advance(3050);
   assert.equal(h.tap(...h.at(deny)), deny, "press feedback is not a move");
   assert.equal(deny.hasAttribute("data-wait"), false);
+});
+
+test("a phone ticket slide starts its 500 ms wait at the navigation tap without stacking after the 320 ms slide (T-2132)", () => {
+  const h = makeGuardHarness();
+  const shell = h.el({ id: "shell", control: false, rect: seatBox(0, 0, 393, 851) });
+  shell.dataset.detail = "false";
+  const list = h.el({ id: "work-list", parent: shell, control: false, rect: seatBox(0, 64, 393, 787) });
+  const card = h.el({ press: "open", actsOn: '["ticket","A"]', parent: list, rect: seatBox(16, 100, 361, 160) });
+  const detail = h.el({ id: "detail", parent: shell, control: false, hidden: true, rect: seatBox(0, 0, 393, 851) });
+  const back = h.el({ id: "back", parent: detail, rect: seatBox(12, 12, 44, 44) });
+  const send = h.el({ id: "send", actsOn: '["composer","A"]', parent: detail, rect: seatBox(337, 780, 44, 44) });
+  const shiftList = (tx) => {
+    const off = tx === null;
+    list.hidden = card.hidden = off;
+    list.rect = off ? seatBox(0, 0, 0, 0) : seatBox(tx, 64, 393, 787);
+    card.rect = off ? seatBox(0, 0, 0, 0) : seatBox(16 + tx, 100, 361, 160);
+  };
+  const shiftDetail = (tx) => {
+    const off = tx === null;
+    detail.hidden = back.hidden = send.hidden = off;
+    detail.rect = off ? seatBox(0, 0, 0, 0) : seatBox(tx, 0, 393, 851);
+    back.rect = off ? seatBox(0, 0, 0, 0) : seatBox(12 + tx, 12, 44, 44);
+    send.rect = off ? seatBox(0, 0, 0, 0) : seatBox(337 + tx, 780, 44, 44);
+  };
+  shiftDetail(null);
+  h.firstDraw();
+  h.advance(100);
+  assert.equal(h.tap(...h.at(card)), card);
+
+  // Opening a ticket slides #detail in from +393 px over 320 ms: wait finishes at 500 ms from tap, not 820 ms.
+  h.advance(1000);
+  shell.dataset.detail = "true";
+  shell.dataset.slide = "in";
+  shiftList(-40);
+  shiftDetail(320);
+  h.mutate();
+  h.advance(1016);
+  assert.equal(back.hasAttribute("data-wait"), true);
+  assert.equal(send.hasAttribute("data-wait"), true);
+  shiftList(-90);
+  shiftDetail(120);
+  h.mutate();
+  h.advance(1180);
+  shiftList(null);
+  shiftDetail(0);
+  delete shell.dataset.slide;
+  h.mutate();
+  h.advance(1336);
+  assert.equal(back.hasAttribute("data-wait"), true, "still within 500 ms of the open tap");
+  h.advance(1499);
+  assert.equal(h.tap(...h.at(back)), null);
+  assert.equal(h.tap(...h.at(send)), null);
+  h.advance(1500);
+  assert.equal(back.hasAttribute("data-wait"), false, "ready 500 ms after the open tap");
+  assert.equal(send.hasAttribute("data-wait"), false);
+  assert.equal(h.tap(...h.at(back)), back);
+  assert.equal(h.tap(...h.at(send)), send);
+
+  // A short snapped drag pushes #send partly past the right viewport edge and snaps back without re-arming data-wait.
+  h.advance(2000);
+  shell.dataset.slide = "drag";
+  shiftList(-100);
+  shiftDetail(48);
+  h.mutate();
+  h.advance(2050);
+  shell.dataset.slide = "snap";
+  shiftDetail(16);
+  h.mutate();
+  h.advance(2150);
+  shiftList(null);
+  shiftDetail(0);
+  delete shell.dataset.slide;
+  h.mutate();
+  h.advance(2296);
+  assert.equal(back.hasAttribute("data-wait"), false, "short snapped drag adds no fresh 500 ms wait");
+  assert.equal(send.hasAttribute("data-wait"), false);
+  assert.equal(h.tap(...h.at(back)), back);
+  assert.equal(h.tap(...h.at(send)), send);
+
+  // A genuine layout shift inside #detail still arms the 500 ms sit-still guard.
+  h.advance(3000);
+  send.rect = seatBox(337, 720, 44, 44);
+  h.mutate();
+  h.advance(3016);
+  assert.equal(send.hasAttribute("data-wait"), true);
+  assert.equal(back.hasAttribute("data-wait"), false);
+  assert.equal(h.tap(...h.at(send)), null);
+  h.advance(3500);
+  assert.equal(send.hasAttribute("data-wait"), false);
+  assert.equal(h.tap(...h.at(send)), send);
+
+  // Going Back slides #detail out over 320 ms while #work-list returns from -110 px: card is ready at 500 ms from Back.
+  h.advance(4000);
+  shell.dataset.detail = "false";
+  shell.dataset.slide = "out";
+  detail.pointerEvents = "none";
+  shiftList(-110);
+  shiftDetail(60);
+  h.mutate();
+  h.advance(4016);
+  assert.equal(card.hasAttribute("data-wait"), true);
+  shiftList(-30);
+  shiftDetail(290);
+  h.mutate();
+  h.advance(4200);
+  shiftList(0);
+  shiftDetail(null);
+  detail.pointerEvents = undefined;
+  delete shell.dataset.slide;
+  h.mutate();
+  h.advance(4336);
+  h.advance(4499);
+  assert.equal(card.hasAttribute("data-wait"), true);
+  assert.equal(h.tap(...h.at(card)), null);
+  h.advance(4500);
+  assert.equal(card.hasAttribute("data-wait"), false, "card ready 500 ms after Back, not 820 ms");
+  assert.equal(h.tap(...h.at(card)), card);
 });
 
 // Phone write identity (T-1950). Exercise the real store entry points and
@@ -16683,11 +16804,14 @@ test("phone swipeBack guards the OS bezel, locks rightward intent, resets on can
     addEventListener: add(docListeners),
     removeEventListener: remove(docListeners),
   };
+  const timers = [];
   const win = {
     matchMedia: (q) => ({
       matches: q === "(max-width: 700px)" ? isPhone : q === "(prefers-reduced-motion: reduce)" ? isReduced : false,
     }),
     getComputedStyle: (el) => ({ overflowX: el._overflowX || "visible" }),
+    setTimeout: (fn) => { timers.push(fn); return timers.length; },
+    clearTimeout: (id) => { if (timers[id - 1]) timers[id - 1] = null; },
     addEventListener: add(winListeners),
     removeEventListener: remove(winListeners),
   };
@@ -16787,9 +16911,22 @@ test("phone swipeBack guards the OS bezel, locks rightward intent, resets on can
   ptr("pointerup", 92, 304, 1280);
   assert.deepEqual(events, ["start", "snap:false"]);
   assert.equal(vars.size, 0);
+  let kbdStopped = false;
+  fire(detailListeners, "click", { detail: 0, preventDefault: () => { kbdStopped = true; }, stopPropagation: () => {} });
+  assert.equal(kbdStopped, false, "keyboard Enter click (detail === 0) after drag is not swallowed");
   let clickStopped = false;
-  fire(detailListeners, "click", { preventDefault: () => { clickStopped = true; }, stopPropagation: () => {} });
-  assert.equal(clickStopped, true, "synthetic click after drag is swallowed");
+  fire(detailListeners, "click", { detail: 1, preventDefault: () => { clickStopped = true; }, stopPropagation: () => {} });
+  assert.equal(clickStopped, true, "synthetic pointer click after drag is swallowed");
+
+  // Also expires on macrotask timer when no pointer click follows pointerup.
+  events.length = 0;
+  ptr("pointerdown", 32, 300, 1400);
+  ptr("pointermove", 92, 304, 1650);
+  ptr("pointerup", 92, 304, 1680);
+  for (const fn of timers.splice(0)) fn?.();
+  let laterStopped = false;
+  fire(detailListeners, "click", { detail: 1, preventDefault: () => { laterStopped = true; }, stopPropagation: () => {} });
+  assert.equal(laterStopped, false, "swallow clears on short timer when no click was synthesized");
 
   // 5. Drag past threshold, then pull back leftward -> keeps ticket open (snap).
   events.length = 0;

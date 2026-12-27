@@ -862,13 +862,9 @@ function Shell({ store, bp, hidden }) {
       },
       onCommit: (atEdge) => {
         clearTimers();
-        if (atEdge) {
-          resetSlide();
-          return;
-        }
         state.dismissing = true;
         shell.dataset.slide = "out";
-        settleAfter(SLIDE_MS);
+        settleAfter(atEdge ? 40 : SLIDE_MS);
         state.fallback = setTimeout(() => {
           state.fallback = 0;
           if (state.dismissing && store.detailOpen) {
@@ -880,7 +876,7 @@ function Shell({ store, bp, hidden }) {
       onSnap: (atOrigin) => {
         clearTimers();
         state.dismissing = false;
-        if (atOrigin) {
+        if (atOrigin || !store.detailOpen) {
           delete shell.dataset.slide;
           return;
         }

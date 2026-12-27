@@ -1023,15 +1023,15 @@ export function Detail({ store, bp }) {
   // the store's, so a swipe, the bar and Back agree.
   const panes = ticket ? store.panesOf(ticket) : [{ kind: "transcript", name: "Transcript" }];
   const at = ticket ? store.paneAt(ticket) : 0;
+  const phone = bp === "phone";
   const track = useRef();
   useLayoutEffect(() => {
     const node = track.current;
     if (!node || !ticket) return;
-    return swipePanes(node, (step) => store.showPane(ticket.id, at + step), { canPrev: at > 0 });
-  }, [ticket?.id, at]);
+    return swipePanes(node, (step) => store.showPane(ticket.id, at + step), { canPrev: !phone || at > 0 });
+  }, [ticket?.id, at, phone]);
   const anim = animOf(active);
   const view = store.viewOf(ticket);
-  const phone = bp === "phone";
   const agentRow = !!active && !view && at === 0 && store.chatShown;
   const details = view === "details";
   // What Details says before its choices: who holds the seat and since
