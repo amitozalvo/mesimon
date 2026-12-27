@@ -1,0 +1,24 @@
+╭─ mesimon › setup kanban-tui ─────────────────────────────────────────────────╮
+│                                                                              │
+│   How you work   Ready                                                       │
+│                                                                              │
+│  How do you usually work?                                                    │
+│  no commits yet ∙ agents share this folder: no worktrees, diffs or merging   │
+│  after a first commit, each column's Workspace setting turns worktrees on    │
+│                                                                              │
+│  › On my own  agents work right in this folder                               │
+│    With pull requests  work goes to GitHub for review first                  │
+│    I'm not sure  start simple: the same as on my own                         │
+│    Like another board  no other board is open: open it in mesimon, then co~  │
+│                                                                              │
+│  ╭─ preview ──────────────────────────────────────────────────────────────╮  │
+│  │ BOARD   mesimon › practice   1 ticket                                  │  │
+│  │                                                                        │  │
+│  │   TODO                     0 →    IN PROGRESS             1 →   0   0  │  │
+│  │                                                                        │  │
+│  │   o  new ticket                   ↓ 1 below                     R   D  │  │
+│  │                                                                 E   O  │  │
+│  │                                                                 V   N  │  │
+│  │                                                                        │  │
+│  ╰────────────────────────────────────────────────────────────────────────╯  │
+╰───────────────────────────── jk choose ∙ enter next ∙ s skip ∙ q quit setup ─╯

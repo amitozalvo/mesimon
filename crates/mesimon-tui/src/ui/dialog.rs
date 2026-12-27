@@ -19,7 +19,7 @@ use mesimon_core::keymap::{self, Scope};
 
 use crate::app::App;
 use crate::text::{marquee_offset, marquee_window, truncate};
-use crate::theme::Ramp;
+use crate::theme::{Ramp, Theme};
 
 use super::chrome;
 
@@ -154,7 +154,24 @@ pub(super) fn frame(
     ink: &Ramp,
     edges: Edges,
 ) -> Rect {
-    let theme = &app.theme;
+    let inner = bare_frame(f, &app.theme, area, surface, ink, edges);
+    if inner != area {
+        app.frames.borrow_mut().push(area);
+        app.hits.borrow_mut().open(area);
+    }
+    inner
+}
+
+/// `frame` without the board's record of it: for the one screen drawn
+/// before there is a board (`ui::home`, T-2134).
+pub(super) fn bare_frame(
+    f: &mut Frame,
+    theme: &Theme,
+    area: Rect,
+    surface: Option<Color>,
+    ink: &Ramp,
+    edges: Edges,
+) -> Rect {
     let ground = surface.or(theme.bg);
     f.render_widget(Clear, area);
     if let Some(bg) = ground {
@@ -211,8 +228,6 @@ pub(super) fn frame(
         Paragraph::new(side),
         Rect { x: area.x + area.width - 1, y: area.y + 1, width: 1, height: area.height - 2 },
     );
-    app.frames.borrow_mut().push(area);
-    app.hits.borrow_mut().open(area);
     Rect { x: area.x + 1, y: area.y + 1, width: area.width - 2, height: area.height - 2 }
 }
 

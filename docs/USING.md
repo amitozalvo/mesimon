@@ -162,7 +162,9 @@ curl -fsSL https://mesimon.dev/install.sh | sh -s -- --channel unstable
 
 ## The first run, step by step
 
-1. `cd` into a git repository that has at least one commit, and run `mesimon`.
+1. `cd` into your project and run `mesimon`. The steps below are for a git repository with at
+   least one commit. Any other folder works too, without the worktree, the diff and the merge:
+   see [A folder without git](#a-folder-without-git).
 2. The first time, Setup asks one question: how you work. Press `enter` for working on your
    own, then `enter` again to open the board. On your own, you merge finished work yourself.
 3. Press `o` and type a task as the title, for example *Add a --version flag and commit it*.
@@ -191,10 +193,25 @@ the key.
 `?` lists every key on the screen you are on. Closing the board does not stop your agents:
 [Stopping everything](#stopping-everything) says how to.
 
+### A folder without git
+
+A worktree is cut from a commit. In a folder with no git repository, or in a repository with no
+commits yet, Setup says so and puts new tickets on the shared checkout: agents work right in the
+folder, side by side, with no worktrees, diffs or merging. mesimon never runs `git init` and
+never commits for you. *With pull requests* needs a repository. *Like another board* copies the
+other board's columns, tags and settings, but not its worktrees.
+
+Once the repository has its first commit, turn worktrees on in each column you file tickets
+into: `enter` on the column's heading, then *New tickets › Workspace*. A folder that is not a
+repository itself but holds some gets worktrees from the start.
+
+Run in your home folder, mesimon asks first, because a board there takes in everything you have.
+Leaving is the answer under the cursor, and it makes nothing.
+
 ## On the board
 
 ```sh
-cd <a git repo>
+cd <your project>
 mesimon
 ```
 
@@ -205,9 +222,10 @@ own). The rest is set to the recommended choice. On your own, auto merge starts 
 finished branch yourself with `m`, and the header offers auto merge once a finished branch is
 waiting. With pull requests, auto merge stays on, where it only asks an agent to bring a pull
 request that fell behind main up to date; the forge does the merge, and the pull request board
-runs to merged. Either way each ticket gets its own worktree. `s` leaves the question on its default, on your own. `q` or `esc` leaves
-Setup with nothing applied, on the board as it starts, and Setup asks again the next time mesimon
-opens the folder; `ctrl-c` quits. Each of these is a setting afterwards: each column's
+runs to merged. Either way each ticket gets its own worktree, except in
+[a folder without git](#a-folder-without-git) or commits. `s` leaves the question on its default,
+on your own. `q` or `esc` leaves Setup with nothing applied, on the board as it starts, and Setup
+asks again the next time mesimon opens the folder; `ctrl-c` quits. Each of these is a setting afterwards: each column's
 *Workspace*, and *Behaviour › Merge into* and *Auto merge*. Agents get every board tool and the [agent brief](../README.md#three-promises); each
 column's *Tools* and *Agents › Agent brief* change that. *Settings › About* opens mesimon's
 project page.

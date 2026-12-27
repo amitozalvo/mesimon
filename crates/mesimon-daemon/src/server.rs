@@ -24873,7 +24873,7 @@ impl Daemon {
 
     /// `Command::SetBoardWorkspace` (T-816): the workspace a ticket is
     /// stamped with at mint when nothing closer chose. A worktree needs a
-    /// repository, so a folder with none is refused in words.
+    /// commit to cut it from, so a folder with none is refused in words.
     fn set_board_workspace(&mut self, workspace: WorkspaceStrategy) -> Response {
         if self.columns_barred {
             return Response::Err { message: self.barred_message("columns") };
@@ -24881,10 +24881,17 @@ impl Daemon {
         if workspace == WorkspaceStrategy::AdoptExisting {
             return Response::Err { message: "a board cannot adopt one worktree for all".into() };
         }
-        if workspace == WorkspaceStrategy::Worktree && !self.has_repo() {
-            return Response::Err {
-                message: "no git repository here to cut a worktree from".into(),
+        if workspace == WorkspaceStrategy::Worktree {
+            let refusal = match worktree::folder(&self.paths.repo_root) {
+                worktree::Folder::Worktrees => None,
+                worktree::Folder::NoRepo => Some("no git repository here to cut a worktree from"),
+                worktree::Folder::NoCommits => {
+                    Some("no commits here yet — make a first commit, then choose worktrees")
+                }
             };
+            if let Some(message) = refusal {
+                return Response::Err { message: message.into() };
+            }
         }
         let shared = workspace == WorkspaceStrategy::SharedCheckout;
         let now = if shared { None } else { Some(workspace) };
@@ -24893,11 +24900,6 @@ impl Daemon {
             self.persist_and_notify();
         }
         Response::Ok
-    }
-
-    /// A worktree can be cut here: the root is a repository, or holds some.
-    fn has_repo(&self) -> bool {
-        !self.repo_legs().is_empty()
     }
 
     /// The backfill (T-810): on a board that merges through pull requests,

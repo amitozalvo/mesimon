@@ -43,9 +43,8 @@ fn shown(folder: &std::path::Path, repo: &std::path::Path) -> String {
 fn setup_writes_the_board_once_and_keeps_a_ticket_s_columns() {
     let fixture = common::TestFixture::new("setup");
     let repo = fixture.dir.join("repo");
-    std::fs::create_dir_all(&repo).unwrap();
-    let init = std::process::Command::new("git").arg("-C").arg(&repo).args(["init", "-q"]).status();
-    assert!(init.unwrap().success(), "git init");
+    // With a commit: a worktree can be cut from it (T-2134).
+    init_repo(&repo, "a.txt", "hello\n");
     let paths = fixture.paths(&repo);
     let sock = paths.orch_sock();
     let cols_path = repo.join(".mesimon/board/columns.toml");
@@ -140,6 +139,64 @@ fn a_folder_with_no_repository_works_in_the_shared_checkout() {
     assert!(!board.setup_pending);
 }
 
+/// Another board's settings and columns ask for worktrees; a folder that
+/// can cut none takes the rest and shares its checkout (T-2134), the column
+/// that asked for a worktree itself included, so its first ticket starts.
+#[test]
+fn like_another_board_shares_a_folder_that_can_cut_no_worktree() {
+    for repository in [false, true] {
+        let fixture = common::TestFixture::new("setup-like-bare");
+        let repo = fixture.dir.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        if repository {
+            git(&repo, &["init", "-q"]);
+        }
+        let src = fixture.dir.join("mesimon");
+        let text = other_board(&src, &["DOING"], &[("BUG", 1)]);
+        let cols = src.join(".mesimon/board/columns.toml");
+        let text = text
+            .replace("order = \"1\"\n", "order = \"1\"\nworkspace = \"worktree\"\n")
+            .replace("next_key", "merge_into = \"pull_requests\"\nnext_key");
+        std::fs::write(&cols, &text).unwrap();
+        let sock = fixture.paths(&repo).orch_sock();
+        let _daemon = fixture.daemon(&repo);
+        wait_until(Duration::from_secs(5), "the daemon socket", || sock.exists());
+        let mut c = TestClient::connect(&sock);
+        let _ = c.request(Command::Hello {
+            version: mesimon_core::command::PROTOCOL_VERSION,
+            client: "setup".into(),
+        });
+        let read = mesimon_daemon::store::read_source(
+            &src.to_string_lossy(),
+            &std::fs::canonicalize(&repo).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(read.board.columns[0].settings.workspace, Some(WorkspaceStrategy::Worktree));
+        assert_eq!(read.board.merge_into, MergeInto::PullRequests);
+        let r = c.request(Command::ApplySetupLike {
+            template: Template::Kanban,
+            noun: "PR".into(),
+            merge_into: MergeInto::Main,
+            workspace: WorkspaceStrategy::Worktree,
+            agent_tools: AgentTools::Annotate,
+            like: Like {
+                folder: src.to_string_lossy().into_owned(),
+                parts: Parts::default(),
+                digest: shown(&src, &repo),
+            },
+            read: None,
+        });
+        assert!(matches!(r, Response::Ok), "{r:?}");
+        let board = board_of(c.request(Command::Snapshot));
+        assert_eq!(names(&board), ["DOING"]);
+        assert_eq!(board.workspace, Some(WorkspaceStrategy::SharedCheckout));
+        let shared = Some(WorkspaceStrategy::SharedCheckout);
+        assert_eq!(board.default_workspace_for("DOING"), shared, "repository: {repository}");
+        let merges = if repository { MergeInto::PullRequests } else { MergeInto::Main };
+        assert_eq!(board.merge_into, merges, "repository: {repository}");
+    }
+}
+
 /// A board folder with its own structure and no daemon: what Setup's "Like
 /// another board" and Settings' Import read (T-1532).
 fn other_board(dir: &std::path::Path, columns: &[&str], tags: &[(&str, u8)]) -> String {
@@ -169,9 +226,8 @@ fn other_board(dir: &std::path::Path, columns: &[&str], tags: &[(&str, u8)]) -> 
 fn like_another_board_and_import_copy_its_structure() {
     let fixture = common::TestFixture::new("setup-like");
     let repo = fixture.dir.join("repo");
-    std::fs::create_dir_all(&repo).unwrap();
-    let init = std::process::Command::new("git").arg("-C").arg(&repo).args(["init", "-q"]).status();
-    assert!(init.unwrap().success(), "git init");
+    // With a commit: a worktree can be cut from it (T-2134).
+    init_repo(&repo, "a.txt", "hello\n");
     let src = fixture.dir.join("mesimon");
     let src_text = other_board(&src, &["BACKLOG", "TODO", "DOING"], &[("BUG", 1), ("RESEARCH", 2)]);
     let narrow = fixture.dir.join("narrow");

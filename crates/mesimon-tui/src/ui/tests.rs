@@ -16885,6 +16885,97 @@ fn golden_setup_pull_requests() {
     golden("setup_ready_prs_120x30", &render(&setting_up("j\n"), 120, 30));
 }
 
+/// Setup's first page or, with `keys`, a later one, where the probe read
+/// the folder as `folder`.
+fn setting_up_in(folder: mesimon_daemon::worktree::Folder, keys: &str) -> App {
+    let mut app = setting_up("");
+    app.setup.as_mut().expect("setup").facts.folder = Some(folder);
+    // Down and up again lays the preview from the fact, as the probe does.
+    for c in format!("jk{keys}").chars() {
+        let code = if c == '\n' { KeyCode::Enter } else { KeyCode::Char(c) };
+        app.handle_key(code, KeyModifiers::NONE).expect("key");
+    }
+    app
+}
+
+/// Where no worktree can be cut (T-2134), Setup says why and what is left
+/// out in whole rows, on both pages and both sizes, and its preview's card
+/// wears no branch.
+#[test]
+fn golden_setup_where_agents_share_the_folder() {
+    use mesimon_daemon::worktree::Folder;
+    for (folder, name) in [(Folder::NoRepo, "no_git"), (Folder::NoCommits, "no_commits")] {
+        for (w, h) in [(80, 24), (120, 30)] {
+            let app = setting_up_in(folder, "");
+            let lines = render(&app, w, h);
+            for row in app.setup.as_ref().expect("setup").notice() {
+                assert!(lines.iter().any(|l| l.contains(row)), "cut: {row}\n{lines:#?}");
+            }
+            assert!(!lines.iter().any(|l| l.contains('⎇')), "no branch: {lines:#?}");
+            golden(&format!("setup_{name}_{w}x{h}"), &lines);
+        }
+        let ready = render(&setting_up_in(folder, "\n"), 80, 24);
+        golden(&format!("setup_{name}_ready_80x24"), &ready);
+    }
+}
+
+/// The home folder guard's screen (T-2134), leaving under the cursor, with
+/// no needs-you colour anywhere on it.
+#[test]
+fn golden_home_folder_warning() {
+    for (w, h) in [(80, 24), (120, 30)] {
+        let theme = Theme::new(Flavor::Graphite, Profile::TrueColor);
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).expect("test terminal");
+        terminal
+            .draw(|f| super::home::draw(f, &theme, &crate::home::Warning::default()))
+            .expect("draw");
+        let buffer = terminal.backend().buffer().clone();
+        assert!(buffer.content().iter().all(|c| c.fg != theme.attn && c.bg != theme.attn));
+        golden(&format!("home_warning_{w}x{h}"), &lines_of(&buffer));
+    }
+}
+
+/// `MESIMON_SETUP_FRAMES=<file> cargo test -p mesimon-tui setup_frames`
+/// writes the screens above as cells with their colours, for a picture.
+#[test]
+fn setup_frames_export() {
+    use mesimon_daemon::worktree::Folder;
+    let Some(path) = std::env::var_os("MESIMON_SETUP_FRAMES") else { return };
+    let mut out = Vec::new();
+    for (w, h) in [(80, 24), (120, 30)] {
+        let theme = Theme::new(Flavor::Graphite, Profile::TrueColor);
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).expect("test terminal");
+        terminal
+            .draw(|f| super::home::draw(f, &theme, &crate::home::Warning::default()))
+            .expect("draw");
+        let mut frames = vec![("home", terminal.backend().buffer().clone())];
+        for (folder, keys, name) in [
+            (Folder::NoRepo, "", "no-git"),
+            (Folder::NoRepo, "\n", "no-git-ready"),
+            (Folder::NoCommits, "", "no-commits"),
+            (Folder::NoCommits, "\n", "no-commits-ready"),
+        ] {
+            frames.push((name, cells(&setting_up_in(folder, keys), w, h)));
+        }
+        for (name, b) in frames {
+            let rgb = |c: Color| match c {
+                Color::Rgb(r, g, b) => serde_json::json!(format!("#{r:02x}{g:02x}{b:02x}")),
+                _ => serde_json::Value::Null,
+            };
+            let cells: Vec<_> = b
+                .content()
+                .iter()
+                .map(|c| {
+                    let bold = c.modifier.contains(Modifier::BOLD);
+                    serde_json::json!([c.symbol(), rgb(c.fg), rgb(c.bg), bold])
+                })
+                .collect();
+            out.push(serde_json::json!({"name": name, "w": w, "h": h, "cells": cells}));
+        }
+    }
+    std::fs::write(path, serde_json::to_string(&out).unwrap()).expect("write the frames");
+}
+
 /// Like another board (T-1532), with two boards open: the answer under
 /// the cursor, the board list, the three switches, and the ready page.
 #[test]

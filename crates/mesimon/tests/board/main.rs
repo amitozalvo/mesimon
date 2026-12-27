@@ -15,6 +15,7 @@ mod column_description_e2e;
 mod column_e2e;
 mod compose_e2e;
 mod exit_parks_e2e;
+mod first_run_e2e;
 mod focus_quiet_e2e;
 mod inactivity_park_e2e;
 mod m1_e2e;

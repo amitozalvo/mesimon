@@ -588,6 +588,42 @@ pub fn default_branch(repo: &Path) -> Result<String> {
     Ok(git_read(repo, &["rev-parse", "--abbrev-ref", "HEAD"])?.trim().to_string())
 }
 
+/// Whether a ticket's worktree can be cut in a board's folder (T-2134).
+/// Setup reads it to choose and say where agents work; the daemon reads it
+/// again when Setup's answers land, so the two cannot disagree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Folder {
+    /// A repository with commits, or a folder that holds repositories
+    /// (T-368): a ticket can have a worktree.
+    Worktrees,
+    /// No repository here, and none in the folders under it.
+    NoRepo,
+    /// A repository whose first commit is still to come.
+    NoCommits,
+}
+
+/// What `root` is. Reads only: nothing here initialises or commits.
+pub fn folder(root: &Path) -> Folder {
+    if !root.join(".git").exists() {
+        return if crate::gitstatus::census(root).is_empty() {
+            Folder::NoRepo
+        } else {
+            Folder::Worktrees
+        };
+    }
+    // Unborn is said only where git says it: HEAD names a branch, and
+    // neither HEAD nor the base a worktree is cut from has a commit. A git
+    // that will not answer (an ownership refusal) reads as before.
+    let on_branch = git_read(root, &["symbolic-ref", "--quiet", "HEAD"]).is_ok();
+    let born = || git_read(root, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok();
+    let base = || default_branch(root).is_ok_and(|b| !branch_tip(root, &b).is_empty());
+    if on_branch && !born() && !base() {
+        Folder::NoCommits
+    } else {
+        Folder::Worktrees
+    }
+}
+
 pub fn valid_branch_name(repo: &Path, branch: &str) -> bool {
     !branch.is_empty()
         && !branch.starts_with('-')
@@ -3477,6 +3513,36 @@ mod tests {
         assert!(!reconcile_interrupted(&repo, &mut bindings));
 
         std::fs::remove_dir_all(&repo).ok();
+    }
+
+    /// What Setup reads a folder as (T-2134): a plain folder and a
+    /// repository with no commits give no worktree, a folder that holds
+    /// repositories does, and looking makes no repository and no commit.
+    #[test]
+    fn a_folder_says_whether_a_worktree_can_be_cut_there() {
+        let Some(repo) = scratch_repo("folder-kind") else { return };
+        let run = |dir: &Path, args: &[&str]| {
+            let ok = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+            assert!(ok.status.success(), "{}", String::from_utf8_lossy(&ok.stderr));
+        };
+        assert_eq!(folder(&repo), Folder::Worktrees);
+        // An orphan branch beside a main that has commits is still cut there.
+        run(&repo, &["checkout", "-q", "--orphan", "fresh"]);
+        assert_eq!(folder(&repo), Folder::Worktrees);
+        run(&repo, &["branch", "-q", "-D", "main"]);
+        assert_eq!(folder(&repo), Folder::NoCommits);
+        std::fs::remove_dir_all(&repo).ok();
+
+        let dir = tempfile::tempdir().unwrap();
+        let plain = dir.path().join("demo");
+        std::fs::create_dir_all(plain.join("src")).unwrap();
+        assert_eq!(folder(&plain), Folder::NoRepo);
+        assert!(!plain.join(".git").exists(), "looking made no repository");
+        // A folder workspace: one child repository is enough, born or not.
+        std::fs::create_dir_all(plain.join("api")).unwrap();
+        run(&plain.join("api"), &["init", "-q"]);
+        assert_eq!(folder(&plain), Folder::Worktrees);
+        assert_eq!(folder(&plain.join("api")), Folder::NoCommits);
     }
 
     /// A repository with no commits, or one on no branch, is refused in

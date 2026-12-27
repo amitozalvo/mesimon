@@ -34,7 +34,7 @@ pub mod trace;
 // Also used by the paid relay's product tests, compiled from its own repository
 // beside this one: there `MESIMON_CORE_DIR` (its `.cargo/config.toml`) names
 // this checkout, and those tests build mesimon first.
-fn mesimon_binary() -> &'static str {
+pub fn mesimon_binary() -> &'static str {
     static BIN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     BIN.get_or_init(|| {
         if let Some(bin) = option_env!("CARGO_BIN_EXE_mesimon") {
@@ -243,6 +243,12 @@ impl TestFixture {
 
     pub fn remove_env(&self, key: &str) {
         self.env.borrow_mut().remove(key);
+    }
+
+    /// The environment a child is given, for a test that starts the real
+    /// binary in a terminal of its own (T-2134).
+    pub fn env(&self) -> std::collections::BTreeMap<String, String> {
+        self.env.borrow().clone()
     }
 }
 

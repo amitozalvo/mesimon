@@ -73046,3 +73046,33 @@ and rejection can come back from those checks, so `TargetRefusal` carries
 just those cases and converts at the reply boundary. The messages and
 authorization checks stay the same. The foreground value already copies,
 and the agy startup test now counts prompts by enumerating the two seats.
+## A first run needs no git step, and the home folder is asked about first (T-2134, 2026-12-27)
+
+The person approved it at 15:24: a new user in a plain folder, or after `git init`, met "no commits
+yet — make a first commit" on the first ticket, and `mesimon` run from `~` right after the
+installer made the home folder a board with Enter twice.
+
+**One reading of the folder.** `worktree::folder` answers `Worktrees`, `NoRepo` or `NoCommits`.
+Setup's probe reads it to choose and to say; `apply_setup`, an import and `set_board_workspace`
+read it again on the daemon, so a Setup finished before the probe answered lands the same.
+A root that is no repository but holds some is `Worktrees`, as since T-368, one with an unborn
+child included. An orphan branch beside a default branch that has commits is `Worktrees` too.
+
+**Setup** (`Setup::notice`) says it on every page, in rows that fit 80 columns, and sends the shared
+checkout. With no repository, *With pull requests* is quiet and nothing merges through pull
+requests; with no commits it stays, since the forge may already be there. *Like another board*
+takes columns, tags and settings; its board workspace becomes the shared checkout and a copied
+column that asks for a worktree follows the board (`share_columns`).
+
+**The home folder** (`crate::home`) is asked about before `Client::connect`, because the daemon's
+start is what makes `.mesimon/`. *Quit* is under the cursor. It is asked until a board is there.
+
+**Refuted.**
+- *"Worktrees become available in Settings."* There is no such Settings row since T-1053: the row
+  is each column's *New tickets › Workspace*, so that is what the line names.
+- *Fix it in Setup alone.* Setup asks for a worktree until its probe answers, and the first Enter
+  can beat it. The daemon already corrected a folder with no repository; it now corrects one with
+  no commits.
+- *Offer `git init` or a first commit from Setup.* Promise 1: mesimon makes neither.
+- *Read a git that will not answer as "no commits".* An ownership refusal fails every read, so
+  unborn is said only where `symbolic-ref HEAD` answers and no commit is behind it.

@@ -1,0 +1,30 @@
+╭─ mesimon › home folder ──────────────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                                                      │
+│  This is your home folder                                                                                            │
+│                                                                                                                      │
+│  A board belongs to one project. Made here, it takes in your whole home                                              │
+│  folder, and an agent you start works in all of it.                                                                  │
+│                                                                                                                      │
+│  Nothing has been made yet. To open a project instead, quit and run:                                                 │
+│                                                                                                                      │
+│    cd your-project                                                                                                   │
+│    mesimon                                                                                                           │
+│                                                                                                                      │
+│  › Quit  make nothing here                                                                                           │
+│    Make a board of my home folder  agents work in all of it                                                          │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────── jk choose ∙ enter done ∙ q quit ─╯

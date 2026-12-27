@@ -32,6 +32,7 @@ mod frame_clock;
 mod glide;
 mod glyphs;
 mod handover;
+mod home;
 mod layout;
 mod live;
 mod loader;
@@ -206,6 +207,19 @@ pub fn run(repo_root: &Path) -> Result<()> {
     };
     let inherited = matches!(mode, loader::Mode::Reload { .. });
     let (mut terminal, rich_keys) = init_terminal(!inherited)?;
+    // The home folder is asked about before the connect below, whose daemon
+    // makes `.mesimon/` (T-2134).
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    if !inherited && home::asks(repo_root, home.as_deref()) {
+        let make = home::ask(&mut terminal, &theme);
+        if !matches!(make, Ok(true)) {
+            restore_terminal()?;
+            make?;
+            eprintln!("mesimon: nothing made here ∙ cd into a project and run mesimon");
+            return Ok(());
+        }
+        quiet::clear(&mut terminal)?;
+    }
     let inks = loader::Inks::of(&theme);
     // After a `U` the old image's muted board stays around the dialog
     // (T-1120). A screen that cannot keep one (mono) is cleared instead: a

@@ -1,0 +1,30 @@
+╭─ mesimon › setup kanban-tui ─────────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                                                      │
+│   How you work   Ready                                                                                               │
+│                                                                                                                      │
+│  How do you usually work?                                                                                            │
+│  no git here ∙ agents share this folder: no worktrees, diffs or merging                                              │
+│                                                                                                                      │
+│  › On my own  agents work right in this folder                                                                       │
+│    With pull requests  needs a git repository                                                                        │
+│    I'm not sure  start simple: the same as on my own                                                                 │
+│    Like another board  no other board is open: open it in mesimon, then come back                                    │
+│                                                                                                                      │
+│  ╭─ preview ──────────────────────────────────────────────────────────────────────────────────────────────────────╮  │
+│  │ BOARD   mesimon › practice   1 ticket                                                                          │  │
+│  │                                                                                                                │  │
+│  │   TODO                 0 →    IN PROGRESS          1 →    REVIEW               0 →    DONE                0 →  │  │
+│  │                                                                                                                │  │
+│  │   o  new ticket               ⠋ Fix the login red~ now                                                         │  │
+│  │                                 Fixing it right here                                                           │  │
+│  │                                 in the folder.                                                                 │  │
+│  │                                                    T-1                                                         │  │
+│  │                                                                                                                │  │
+│  │                                                                                                                │  │
+│  │                                                                                                                │  │
+│  │                                                                                                                │  │
+│  │                                                                                                                │  │
+│  │                                                                                                                │  │
+│  │                                                                                                                │  │
+│  ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯  │
+╰───────────────────────────────────────────────────────────────────── jk choose ∙ enter next ∙ s skip ∙ q quit setup ─╯

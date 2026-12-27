@@ -16,6 +16,7 @@ mod dialog;
 pub(crate) mod diff;
 mod editor;
 mod help;
+pub(crate) mod home;
 mod menu;
 mod pick;
 mod prs;

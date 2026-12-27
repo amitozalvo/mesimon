@@ -4364,9 +4364,9 @@ impl App {
             }
             return Ok(());
         }
-        // Every ticket in its own worktree (T-1123): the recommended
-        // answer, no longer asked.
-        let workspace = mesimon_core::board::WorkspaceStrategy::Worktree;
+        // Every ticket in its own worktree (T-1123), no longer asked, or the
+        // folder itself where none can be cut (T-2134).
+        let workspace = o.workspace;
         // Every tool, always (T-850): a board with fewer is a choice for
         // Settings, not a question for someone who has not yet seen an
         // agent work.

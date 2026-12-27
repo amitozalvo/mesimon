@@ -17,9 +17,10 @@ impl Daemon {
     /// `Command::ApplySetupLike` (T-1532): Setup's answers in one turn. The
     /// template replaces the columns only while the board has no ticket (a
     /// phone may have filed one before the person reached Setup); a
-    /// worktree needs a repository to cut it from, so a folder with none
-    /// gets the shared checkout whatever was asked; the brief goes on, as
-    /// Setup showed it. Like another board, its structure is laid for what
+    /// worktree needs a commit to cut it from, so a folder with none gets
+    /// the shared checkout whatever was asked or copied, and one with no
+    /// repository gets no pull requests either (T-2134); the brief goes on,
+    /// as Setup showed it. Like another board, its structure is laid for what
     /// its switches bring: its columns in place of the template's (with
     /// their own agent rules), its tags in place of the starters, and its
     /// settings in place of Setup's answers. With every switch off it is
@@ -44,6 +45,10 @@ impl Daemon {
             None => None,
         };
         let empty = self.board.tickets.is_empty();
+        let folder = worktree::folder(&self.paths.repo_root);
+        let no_repo = folder == worktree::Folder::NoRepo;
+        let (template, merge_into) =
+            if no_repo { (Default::default(), MergeInto::Main) } else { (template, merge_into) };
         // Columns previewed onto an empty board cannot come as shown once
         // another client filed a ticket (round 2, B2): refused before any
         // rule changes, so the person chooses again, and no column is left
@@ -80,12 +85,17 @@ impl Daemon {
                 Err(message) => return Response::Err { message },
             };
             if parts.settings {
-                merge_into = src.board.merge_into.clone();
+                if !no_repo {
+                    merge_into = src.board.merge_into.clone();
+                }
                 workspace = src.board.workspace;
                 brief = src.board.system_prompt;
             }
+            if columns_come {
+                share_columns(&mut next, folder);
+            }
         }
-        next.workspace = self.workspace_here(workspace);
+        next.workspace = workspace_in(folder, workspace);
         next.system_prompt = brief;
         next.setup_pending = false;
         next.merge_into = merge_into;
@@ -118,21 +128,15 @@ impl Daemon {
                 Ok((next, _)) => next,
                 Err(message) => return Response::Err { message },
             };
+        let folder = worktree::folder(&self.paths.repo_root);
+        if parts.columns {
+            share_columns(&mut next, folder);
+        }
         if parts.settings {
-            next.workspace = self.workspace_here(src.board.workspace);
+            next.workspace = workspace_in(folder, src.board.workspace);
             next.merge_into = src.board.merge_into.clone();
         }
         self.commit_structure(next)
-    }
-
-    /// Where a ticket works, as asked, where this folder can give it: a
-    /// worktree needs a repository to cut it from.
-    fn workspace_here(&self, asked: Option<WorkspaceStrategy>) -> Option<WorkspaceStrategy> {
-        match asked {
-            Some(WorkspaceStrategy::SharedCheckout) | None => asked,
-            Some(_) if !self.has_repo() => Some(WorkspaceStrategy::SharedCheckout),
-            Some(w) => Some(w),
-        }
     }
 
     /// Setup's and an import's one way onto the board: where branches land
@@ -185,6 +189,31 @@ impl Daemon {
         }
         self.persist_and_notify();
         Response::Ok
+    }
+}
+
+/// Where a ticket works, as asked, where this folder can give it: a
+/// worktree needs a commit to cut it from (T-2134).
+fn workspace_in(
+    folder: worktree::Folder,
+    asked: Option<WorkspaceStrategy>,
+) -> Option<WorkspaceStrategy> {
+    match asked {
+        Some(WorkspaceStrategy::SharedCheckout) | None => asked,
+        Some(_) if folder != worktree::Folder::Worktrees => Some(WorkspaceStrategy::SharedCheckout),
+        Some(w) => Some(w),
+    }
+}
+
+/// Another board's columns laid in a folder that can cut no worktree: a
+/// column that asks for one follows the board instead (T-2134), or its first
+/// ticket would stop on a git step.
+fn share_columns(board: &mut Board, folder: worktree::Folder) {
+    if folder == worktree::Folder::Worktrees {
+        return;
+    }
+    for c in &mut board.columns {
+        c.settings.workspace.take_if(|w| *w == WorkspaceStrategy::Worktree);
     }
 }
 
