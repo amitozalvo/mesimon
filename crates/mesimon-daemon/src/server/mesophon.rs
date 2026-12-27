@@ -30138,6 +30138,77 @@ exit 1
         assert_eq!(saved, [Some(bare.clone()), Some(bare)]);
     }
 
+    /// T-2140: the crown's own launch words are superseded by the ask of its
+    /// that the seat took, and by nothing it refused.
+    #[test]
+    fn an_accepted_ask_supersedes_the_crowns_own_launch_words() {
+        use mesimon_core::board::Unsent;
+        for kind in [SessionKind::Claude, SessionKind::Codex] {
+            for text in ["", "start with the tests"] {
+                for accepted in [true, false] {
+                    let launch = Unsent {
+                        text: text.into(),
+                        brief: true,
+                        crown_launch: true,
+                        ..Default::default()
+                    };
+                    let (mut b, id, ticket, _) = manual_ask_fixture(kind);
+                    b.d.board.sessions[0].unsent = Some(launch.clone());
+                    park_manual_ask(&mut b, id, ticket, CROWN_Y);
+                    let sent = b.d.send_queued_ask(SeatKey::primary(ticket));
+                    assert!(matches!(sent, Response::Ok), "{sent:?}");
+                    manual_receipt(&mut b, id, CROWN_Y, accepted);
+                    assert_eq!(
+                        b.d.board.session(id).unwrap().unsent,
+                        (!accepted).then_some(launch),
+                        "{kind:?} accepted={accepted}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// T-2140: a launch's words parked for the mod's bridge go down as a new
+    /// delivery, still the crown's: one a hook drops is told to it, and its
+    /// next ask that is taken clears the mark.
+    #[test]
+    fn a_crowns_launch_the_mod_dropped_wakes_it_and_its_ask_clears_the_mark() {
+        use super::super::crownwake::WakeCause;
+        use super::super::{Ack, Owed, Parked};
+        let launched = || {
+            let (mut b, id, ticket, _) = manual_ask_fixture(SessionKind::Claude);
+            let words = Parked { text: "start here".into(), brief: true, title: false };
+            let mut owed = Owed::launch(SeatKey::primary(ticket), words, Ack::PROMPT);
+            (owed.mod_road, owed.next_press, owed.crown_launch) = (true, Some(now_ms()), true);
+            b.d.owed.insert(id, owed);
+            b.d.mod_bridge_up(id);
+            let frame = b.d.owed[&id].frame.clone().expect("sent down the mod");
+            (b, id, ticket, frame)
+        };
+        // Refused after a person's Esc, the same words are pasted instead.
+        let (mut b, id, _, frame) = launched();
+        paint_empty_claude_composer(&mut b);
+        submit_report(&mut b, id, &frame, "dropped", AFTER_STOP);
+        assert!(b.d.owed[&id].frame.is_none() && b.d.owed[&id].crown_launch);
+
+        let (mut b, id, ticket, frame) = launched();
+        submit_report(&mut b, id, &frame, "dropped", "blocked by a hook");
+
+        let told = |b: &Bed| -> Vec<String> {
+            let wakes = b.d.crown_wakes.iter().filter(|w| w.cause == WakeCause::Unstarted);
+            wakes.flat_map(|w| w.changed()).collect()
+        };
+        assert_eq!(told(&b), ["its agent is up, brief not sent: refused"]);
+        assert!(b.d.board.session(id).unwrap().unsent.as_ref().unwrap().crown_launch);
+
+        park_manual_ask(&mut b, id, ticket, CROWN_Y);
+        let sent = b.d.send_queued_ask(SeatKey::primary(ticket));
+        assert!(matches!(sent, Response::Ok), "{sent:?}");
+        manual_receipt(&mut b, id, CROWN_Y, true);
+        assert!(b.d.board.session(id).unwrap().unsent.is_none());
+        assert!(told(&b).is_empty(), "nothing left to say");
+    }
+
     #[test]
     fn review_resend_uncertain_idle_codex_ask_wakes_its_crown_once() {
         use crate::agents::codex::dispatch::{Outcome, Receipt};

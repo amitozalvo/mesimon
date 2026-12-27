@@ -25,25 +25,38 @@ pub(super) struct LaunchOutcome {
     pub(super) after_paste: bool,
 }
 
-const REGISTRY_WAIT: Duration = Duration::from_millis(2500);
+/// From `/mcp` typed to mesimon's tools listed. agy 1.6.4 took 0.3 to 1.5 s
+/// on four launches at load 22 (T-2140), so the 2.5 s it had left no room; a server
+/// that failed says `✗` and waits for none of it.
+const REGISTRY_WAIT_MS: u64 = 15_000;
 /// Cold `agy` startup runs `store.(*Manager).initAuth` (OAuth refresh and
 /// Eligibility Check) and background self-update before painting its composer;
 /// a single 30 s RPC retry inside `initAuth` outlasts the shared 30 s
 /// `COMPOSER_WAIT_MS` (`T-1505`: 33.32 s on cold wake).
 const BOOT_WAIT_MS: u64 = 90_000;
 
+fn wait_ms(raw: Option<String>, default: u64) -> u64 {
+    raw.and_then(|v| v.parse().ok()).filter(|&ms| ms > 0).unwrap_or(default)
+}
+
 fn boot_wait() -> Duration {
-    let ms = std::env::var("MESIMON_COMPOSER_WAIT_MS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .filter(|&ms| ms > 0)
-        .unwrap_or(BOOT_WAIT_MS);
-    Duration::from_millis(ms)
+    Duration::from_millis(wait_ms(std::env::var("MESIMON_COMPOSER_WAIT_MS").ok(), BOOT_WAIT_MS))
+}
+
+/// The variable is a test seam: an e2e cannot wait out the real one. It
+/// shortens the wait and never lengthens it.
+fn registry_wait() -> Duration {
+    registry_wait_of(std::env::var("MESIMON_REGISTRY_WAIT_MS").ok())
+}
+
+fn registry_wait_of(raw: Option<String>) -> Duration {
+    Duration::from_millis(wait_ms(raw, REGISTRY_WAIT_MS).min(REGISTRY_WAIT_MS))
 }
 
 fn initialize(tm: &TmuxBackend, seat: &AgyStage, boot_wait: Duration) -> Result<Publication> {
     drive_initialize(
         boot_wait,
+        registry_wait(),
         Instant::now,
         || seat.screen(tm),
         |k| seat.key(tm, k),
@@ -53,6 +66,7 @@ fn initialize(tm: &TmuxBackend, seat: &AgyStage, boot_wait: Duration) -> Result<
 
 fn drive_initialize(
     boot_wait: Duration,
+    registry_wait: Duration,
     mut now: impl FnMut() -> Instant,
     mut read_screen: impl FnMut() -> Result<mesimon_backend_tmux::InputScreen>,
     mut send_key: impl FnMut(RegistryKey) -> Result<()>,
@@ -87,7 +101,7 @@ fn drive_initialize(
         match view {
             View::Composer if empty => {
                 send_key(RegistryKey::List)?;
-                deadline = now() + REGISTRY_WAIT;
+                deadline = now() + registry_wait;
                 view = View::Command;
             }
             View::Command if !panel && composer::holds_only_as(composer::AGY, &screen, "/mcp") => {
@@ -526,6 +540,7 @@ impl Daemon {
             text: prompt.unwrap_or_default(),
             // A helper's prompt is its whole first turn (T-2033).
             brief: rec.role.is_none(),
+            crown_launch: rec.started_by.is_some(),
             ..Default::default()
         });
         rec.pending_submit = submit;
@@ -739,7 +754,13 @@ impl Daemon {
             } else if phone {
                 self.control_unsent(id);
             }
-            self.drop_owed(id);
+            if self.drop_owed(id).is_some_and(|o| o.crown_launch) {
+                if after_paste || held == Some(HeldAt::BeforeEnter) {
+                    self.hear_launch_unconfirmed(id, "stopped part-way, and its box may hold it");
+                } else {
+                    self.hear_launch_unsent(id, "its composer changed before the words went in");
+                }
+            }
         }
         self.settle_agy_clear(id);
         self.persist_and_notify();
@@ -767,9 +788,11 @@ impl Daemon {
             return;
         };
         let submit = std::mem::take(&mut rec.pending_submit);
+        let mut gave_up = false;
         match result {
             Ok((pane, outcome)) => {
                 rec.pane_key = Some(pane);
+                let crown_launch = rec.unsent.as_ref().is_some_and(|u| u.crown_launch);
                 let (ticket, seat) = (rec.ticket, rec.seat_key());
                 let brief = rec.role.is_none();
                 if rec.detail.as_deref() == Some("agy is starting") {
@@ -789,6 +812,7 @@ impl Daemon {
                             let parked = Parked { text, brief, title: brief };
                             let words = self.launch_words(ticket, &parked);
                             let mut owed = Owed::pasted(seat, Ack::PROMPT, now_ms());
+                            owed.crown_launch = crown_launch;
                             owed.resend_words = Some(words.clone());
                             owed.sent = Some(parked);
                             self.owed.insert(id, owed);
@@ -798,10 +822,9 @@ impl Daemon {
                             let parked = Parked { text: prompt.text.clone(), brief, title: brief };
                             let words = self.launch_words(ticket, &parked);
                             self.park(id, ticket, parked, Ack::PROMPT);
-                            self.owed
-                                .get_mut(&id)
-                                .expect("park recorded the prompt")
-                                .resend_words = Some(words);
+                            let owed = self.owed.get_mut(&id).expect("park recorded the prompt");
+                            owed.crown_launch = crown_launch;
+                            owed.resend_words = Some(words);
                         }
                         Some(_) => {
                             if let Some(t) = self.board.ticket(ticket) {
@@ -811,6 +834,7 @@ impl Daemon {
                     }
                 } else {
                     rec.detail = Some("agy tools unavailable ∙ launch unsent".into());
+                    gave_up = submit;
                 }
             }
             Err(error) => {
@@ -828,6 +852,9 @@ impl Daemon {
         // An assistant's start (T-2050) is `applied` from here, where its
         // pane is published, and failed where it was not.
         self.assistant_staged_settled(id);
+        if gave_up {
+            self.hear_launch_unsent(id, "agy did not list mesimon's tools in time");
+        }
         self.persist_and_notify();
     }
 }
@@ -861,7 +888,8 @@ pub(super) fn recover(tm: &TmuxBackend, board: &mut Board) -> Vec<String> {
             rec.set_state(SessionState::Exited { reason: ExitReason::Crashed });
             rec.pane_key = None;
         }
-        rec.pending_submit = false;
+        // The last daemon told nobody of a launch still under way (T-2140).
+        rec.unsent_handed_over = std::mem::take(&mut rec.pending_submit) && rec.unsent.is_some();
         rec.detail =
             Some("agy startup interrupted ∙ check the original pane before resending".into());
     }
@@ -871,6 +899,8 @@ pub(super) fn recover(tm: &TmuxBackend, board: &mut Board) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const REGISTRY_WAIT: Duration = Duration::from_millis(REGISTRY_WAIT_MS);
 
     #[test]
     fn late_receipt_checks_its_durable_dispatch_after_the_owed_window_or_restart() {
@@ -1054,6 +1084,7 @@ mod tests {
         let rule = "─".repeat(80);
         let got = drive_initialize(
             Duration::from_secs(30),
+            REGISTRY_WAIT,
             || clock.get(),
             || {
                 let mut lines = vec![rule.clone(), "> ".into(), rule.clone()];
@@ -1100,6 +1131,54 @@ mod tests {
             &[">  ✓ mesimon  Tools: accept_plan, answer_agent, archive_ticket, ask_agent, ask_board, +23 more", SENTRY],
             Publication::Ready,
         );
+    }
+
+    #[test]
+    fn the_registry_wait_s_override_only_shortens_it() {
+        let ms = |raw: &str| registry_wait_of(Some(raw.into()));
+        assert_eq!(ms("1500"), Duration::from_millis(1500));
+        for raw in ["15001", "18446744073709551615", "0", "soon"] {
+            assert_eq!(ms(raw), REGISTRY_WAIT, "{raw}");
+        }
+        assert_eq!(registry_wait_of(None), REGISTRY_WAIT);
+    }
+
+    /// The measured spread (T-2140): 0.3 to 1.5 s on an ordinary busy Mac, so
+    /// a start several times slower is still a start.
+    #[test]
+    fn registry_waits_out_a_slow_shim_under_load() {
+        use mesimon_backend_tmux::InputScreen;
+        use std::cell::Cell;
+        let base = Instant::now();
+        let (clock, last) = (Cell::new(base), Cell::new(None));
+        let rule = "─".repeat(80);
+        let got = drive_initialize(
+            Duration::from_secs(30),
+            REGISTRY_WAIT,
+            || clock.get(),
+            || {
+                let mut lines = vec![rule.clone(), "> ".into(), rule.clone()];
+                let mut cursor = (2, 1);
+                if last.get() == Some(RegistryKey::List) {
+                    (lines[1], cursor) = ("> /mcp".into(), (6, 1));
+                } else if last.get() == Some(RegistryKey::Enter) {
+                    let row = if clock.get() - base < Duration::from_secs(8) {
+                        ">  ⣷ mesimon  initializing..."
+                    } else {
+                        ">  ✓ mesimon  Tools: accept_plan, answer_agent, +26 more"
+                    };
+                    lines.extend(["MCP Servers", row, "Keyboard: esc Exit"].map(String::from));
+                    cursor = (0, 4);
+                }
+                Ok(InputScreen { lines, cursor: Some(cursor) })
+            },
+            |key| {
+                last.set(Some(key));
+                Ok(())
+            },
+            || clock.set(clock.get() + Duration::from_millis(50)),
+        );
+        assert_eq!(got.unwrap(), Publication::Ready);
     }
 
     #[test]
@@ -1169,6 +1248,7 @@ mod tests {
         let mut phase = 0usize;
         let got = drive_initialize(
             Duration::from_millis(BOOT_WAIT_MS),
+            REGISTRY_WAIT,
             || clock.get(),
             || {
                 let s = match phase {
@@ -1219,6 +1299,7 @@ mod tests {
         let sent_list = std::cell::Cell::new(false);
         let got = drive_initialize(
             Duration::from_secs(30),
+            REGISTRY_WAIT,
             || clock.get(),
             || {
                 Ok(if !sent_list.get() {
@@ -1247,6 +1328,7 @@ mod tests {
         let mut keys = Vec::new();
         let got = drive_initialize(
             Duration::from_millis(BOOT_WAIT_MS),
+            REGISTRY_WAIT,
             || clock.get(),
             || {
                 clock.set(clock.get() + Duration::from_secs(46));

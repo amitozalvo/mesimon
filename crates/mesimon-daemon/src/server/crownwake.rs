@@ -46,16 +46,19 @@
 //! directory (os error 2)`). No turn began, so no turn's end or
 //! `expect_secs` would ever say it, and the start's expectation goes with
 //! it. Words the mod took are no such evidence: they are the seat's though
-//! their ack never came. A seat a daemon restart finds dead so is told the
-//! same way, `found at a restart`, where the restart's own never-prompted
-//! reading (the resend's) says no prompt was taken while no daemon ran. A
-//! watched or held ticket's death is heard too. If a foreground turn was
-//! interrupted by the exit, its own wake names the exit reason (T-1378).
-//! A crash with no turn open is told as well (T-1975), `exited between
-//! turns (crashed, signal SIGKILL)`: how the process ended (`AgentEnd`) and,
-//! where several went within seconds, how many. The owed wakes wait
-//! `EXIT_GATHER_MS` for both. A park, a clean quit, a `/logout` and a
-//! person's kill or dismissal of an idle seat are told to nobody.
+//! their ack never came. And it says a start whose agent is up and whose
+//! launch words were given up on (T-2140: `its agent is up, brief not sent:
+//! …`, or `not confirmed` where the agent may have them): nothing it does
+//! would ever wake the crown. A seat a daemon restart
+//! finds dead so is told the same way, `found at a restart`, where the
+//! restart's own never-prompted reading (the resend's) says no prompt was
+//! taken while no daemon ran. A watched or held ticket's death is heard too.
+//! If a foreground turn was interrupted by the exit, its own wake names the
+//! exit reason (T-1378). A crash with no turn open is told as well (T-1975),
+//! `exited between turns (crashed, signal SIGKILL)`: how the process ended
+//! (`AgentEnd`) and, where several went within seconds, how many. The owed
+//! wakes wait `EXIT_GATHER_MS` for both. A park, a clean quit, a `/logout`
+//! and a person's kill or dismissal of an idle seat are told to nobody.
 //!
 //! And one that is no event at all (T-599): **lingering** — a worker it
 //! started has sat idle at its composer with background tasks running for
@@ -1557,7 +1560,7 @@ impl CrownWake {
     /// left nothing new to merge — never a checkout's HEAD, which that turn
     /// did not move. Nothing at all where git could not say. A wake owed
     /// across a restart says so last (T-602).
-    fn changed(&self) -> Vec<String> {
+    pub(super) fn changed(&self) -> Vec<String> {
         if let Some(detail) = &self.promotion {
             return vec![detail.clone()];
         }
@@ -1612,6 +1615,9 @@ impl CrownWake {
         out
     }
 }
+
+/// How `could not start` begins about a seat that is up (T-2140).
+const LAUNCH_UNSENT: &str = "its agent is up, ";
 
 /// A record the restart's reconcile just moved from live into `exited:
 /// crashed` whose launch words the last daemon handed over unsent (T-722)
@@ -4212,6 +4218,58 @@ impl Daemon {
         self.owe_said(crown, worker, WakeCause::Unstarted, |w| {
             w.unstarted = Some(why);
             w.helper = helper.to_string();
+        });
+    }
+
+    /// A seat a crown started is up and its launch words never went in
+    /// (T-2140): no turn began, so no turn's end or `expect_secs` would say
+    /// it. Read off the kept words, so a launch superseded meanwhile is no
+    /// news.
+    pub(super) fn hear_launch_unsent(&mut self, seat: uuid::Uuid, why: &str) {
+        self.hear_launch(seat, "not sent", why);
+    }
+
+    /// The same seat where the words may be in: sent, or pasted, and no turn
+    /// heard. The crown is told it is unknown, for sent again they may run
+    /// twice.
+    pub(super) fn hear_launch_unconfirmed(&mut self, seat: uuid::Uuid, why: &str) {
+        self.hear_launch(seat, "not confirmed", why);
+    }
+
+    fn hear_launch(&mut self, seat: uuid::Uuid, how: &str, why: &str) {
+        let Some(rec) = self.board.session(seat) else { return };
+        let Some(unsent) = rec.unsent_words().filter(|u| u.crown_launch) else { return };
+        let words = if unsent.brief { "brief" } else { "prompt" };
+        let Some((crown, worker)) = self.death_claim(rec) else { return };
+        self.hear_unstarted(crown, worker, format!("{LAUNCH_UNSENT}{words} {how}: {why}"));
+    }
+
+    /// The launches the last daemon left unsent and this one did not send
+    /// again, each told once: `unsent_handed_over` is this restart's own
+    /// mark. Only where nothing says the seat took a prompt while no daemon
+    /// ran (`found_dead_at_launch`'s rule).
+    pub(super) fn hear_launches_left_unsent(&mut self) {
+        let left: Vec<uuid::Uuid> = self
+            .board
+            .sessions
+            .iter()
+            .filter(|r| r.unsent_handed_over && r.unsent_words().is_some_and(|u| u.crown_launch))
+            .filter(|r| r.kind == SessionKind::Agy || super::never_prompted(r))
+            .filter(|r| crate::agents::adapter(r.kind).is_some_and(|a| a.history_missing(r)))
+            .map(|r| r.id)
+            .collect();
+        for seat in left {
+            self.hear_launch_unsent(seat, "the daemon restarted first");
+        }
+    }
+
+    /// `worker` took a prompt: a wake still owed to say its launch's words
+    /// did not go in says nothing the crown can use.
+    pub(super) fn launch_words_moot(&mut self, worker: SeatKey) {
+        self.consume_crown_news(worker, |w| {
+            w.cause == WakeCause::Unstarted
+                && w.to.is_none()
+                && w.unstarted.as_deref().is_some_and(|why| why.starts_with(LAUNCH_UNSENT))
         });
     }
 
@@ -10033,6 +10091,8 @@ pub(in crate::server) mod tests {
 
     /// A worker's seat on the bed's T-2, `Spawning` as a launch leaves it,
     /// started by the bed's crown, with the launch's words owed to it.
+    type Bed = crate::server::crownask::ledger_tests::Bed;
+
     fn launching(b: &mut crate::server::crownask::ledger_tests::Bed) -> uuid::Uuid {
         let seat = b.d.board.sessions[0].id;
         let rec = &mut b.d.board.sessions[0];
@@ -10890,6 +10950,185 @@ pub(in crate::server) mod tests {
         rec.transcript_path = Some(dir.join("never-written.jsonl").display().to_string());
         rec.kind = SessionKind::Codex;
         assert!(!found_dead_at_launch(true, rec), "a Codex seat has no never-prompted read");
+    }
+
+    /// A crown's agy start waiting for its tools, no pane published yet.
+    fn staged(name: &str, helper: bool, by_crown: bool) -> (Bed, uuid::Uuid, uuid::Uuid) {
+        let mut b = crate::server::crownask::ledger_tests::bed(name);
+        let token = uuid::Uuid::new_v4();
+        let crown = b.crown;
+        let rec = &mut b.d.board.sessions[0];
+        rec.kind = SessionKind::Agy;
+        rec.role = helper.then(|| "Review".into());
+        rec.started_by = by_crown.then_some(crown);
+        rec.state = SessionState::Idle { stop_reason: StopReason::Unknown };
+        (rec.agy_startup, rec.pending_submit, rec.pane_key) = (Some(token), true, None);
+        rec.unsent = Some(mesimon_core::board::Unsent {
+            text: if helper { "look at the diff".into() } else { String::new() },
+            brief: !helper,
+            crown_launch: by_crown,
+            ..Default::default()
+        });
+        let seat = rec.id;
+        (b, seat, token)
+    }
+
+    /// T-2140: a crown's agy seat that comes up with its launch words not
+    /// sent begins no turn, so nothing else would tell the crown. The ask
+    /// that recovers it takes the mark and the wake still owed with it, for
+    /// a ticket's own agent and a helper alike.
+    #[test]
+    fn a_staged_launch_left_unsent_wakes_the_crown_until_a_prompt_is_taken() {
+        use crate::server::agy_startup::Publication;
+        for (helper, word) in [(false, "brief not sent"), (true, "prompt not sent")] {
+            let (mut b, seat, token) = staged("staged-unsent", helper, true);
+            b.d.agy_published(seat, token, Ok(("357:%2".into(), Publication::Unsent)));
+            let key = b.d.board.session(seat).unwrap().seat_key();
+            let owed: Vec<_> = b.d.crown_wakes.iter().filter(|w| w.worker == key).collect();
+            assert_eq!(owed.len(), 1, "told once");
+            assert_eq!(owed[0].cause, WakeCause::Unstarted);
+            assert_eq!(
+                owed[0].changed(),
+                [format!("its agent is up, {word}: agy did not list mesimon's tools in time")]
+            );
+            assert_eq!(b.d.board.session(seat).unwrap().state_word(), "unsent");
+
+            // The crown's own ask goes in, and agy's hook says it was taken.
+            let mut ask = crate::server::Owed::pasted(key, crate::server::Ack::PROMPT, now_ms());
+            ask.ask = Some(ulid::Ulid(77));
+            ask.sent =
+                Some(crate::server::Parked { text: "go on".into(), brief: false, title: false });
+            ask.mark_sent(now_ms());
+            b.d.owed.insert(seat, ask);
+            b.d.ack_owed(seat, Some("go on"));
+            let rec = b.d.board.sessions.iter_mut().find(|s| s.id == seat).unwrap();
+            assert_eq!((&rec.unsent, rec.agy_startup), (&None, None));
+            rec.set_state(SessionState::Running);
+            assert_eq!(rec.state_word(), "working");
+            rec.set_state(SessionState::Idle { stop_reason: StopReason::EndTurn });
+            assert_eq!(rec.state_word(), "idle");
+            assert!(!b.d.crown_wakes.iter().any(|w| w.cause == WakeCause::Unstarted));
+        }
+
+        // A person's start is the person's: its card says it.
+        let (mut b, seat, token) = staged("staged-person", false, false);
+        b.d.agy_published(seat, token, Ok(("357:%2".into(), Publication::Unsent)));
+        assert!(b.d.crown_wakes.is_empty());
+    }
+
+    /// The composer changed between the tools' check and the paste.
+    #[test]
+    fn a_staged_launch_whose_paste_was_refused_wakes_the_crown() {
+        use crate::server::agy_startup::{LaunchOutcome, Publication};
+        let (mut b, seat, token) = staged("staged-refused", false, true);
+        b.d.steer_calls = Some(Vec::new());
+        b.d.agy_published(seat, token, Ok(("357:%2".into(), Publication::Ready)));
+        assert!(b.d.crown_wakes.is_empty(), "on its way");
+        let receipt = Some(b.d.owed[&seat].receipt_id);
+        let refused = LaunchOutcome { sent: false, held: None, after_paste: false };
+        b.d.agy_launch_input_done(seat, token, receipt, None, refused);
+        let wake = owed_for(&b.d, b.worker).expect("the crown is told");
+        assert_eq!(wake.cause, WakeCause::Unstarted);
+    }
+
+    fn told_unstarted(d: &Daemon) -> Vec<String> {
+        let unstarted = d.crown_wakes.iter().filter(|w| w.cause == WakeCause::Unstarted);
+        unstarted.flat_map(|w| w.changed()).collect()
+    }
+
+    /// A startup dialog was up at the publish, so the launch waits parked:
+    /// one whose box is still not ready past its wait is given up on.
+    #[test]
+    fn a_launch_parked_behind_a_dialog_wakes_the_crown_when_its_wait_runs_out() {
+        use crate::server::agy_startup::Publication;
+        for (by_crown, told) in [
+            (true, vec!["its agent is up, brief not sent: its box was not ready"]),
+            (false, vec![]),
+        ] {
+            let (mut b, seat, token) = staged("staged-dialog", false, by_crown);
+            b.d.agy_published(seat, token, Ok(("357:%2".into(), Publication::Dialog)));
+            let by = now_ms() + 1_000;
+            let owed = b.d.owed.get_mut(&seat).unwrap();
+            (owed.next_press, owed.ready_by) = (Some(0), Some(by));
+            b.d.settle_owed(by - 1);
+            assert!(b.d.owed.contains_key(&seat) && b.d.crown_wakes.is_empty(), "still waiting");
+            b.d.settle_owed(by);
+            let rec = b.d.board.session(seat).unwrap();
+            assert_eq!((rec.state_word(), rec.pending_submit), ("unsent", false));
+            assert!(!b.d.owed.contains_key(&seat));
+            assert_eq!(told_unstarted(&b.d), told, "by_crown={by_crown}");
+            b.d.settle_owed(by + 60_000);
+            assert_eq!(told_unstarted(&b.d), told, "told once");
+        }
+    }
+
+    /// The launch's Enter went and agy's prompt hook never came: the agent
+    /// may have the words, so the crown hears it as unknown, and a hook that
+    /// comes late takes the news back.
+    #[test]
+    fn a_launch_agy_never_confirmed_wakes_the_crown_as_unknown() {
+        use crate::server::agy_startup::{LaunchOutcome, Publication};
+        for (helper, words) in [(false, "brief"), (true, "prompt")] {
+            let (mut b, seat, token) = staged("staged-unacked", helper, true);
+            b.d.steer_calls = Some(Vec::new());
+            b.d.agy_published(seat, token, Ok(("357:%2".into(), Publication::Ready)));
+            let receipt = Some(b.d.owed[&seat].receipt_id);
+            let entered = LaunchOutcome { sent: true, held: None, after_paste: true };
+            b.d.agy_launch_input_done(seat, token, receipt, None, entered);
+            let at = b.d.owed[&seat].expires.unwrap();
+            b.d.settle_owed(at - 1);
+            assert!(b.d.crown_wakes.is_empty(), "its hook may still come");
+            b.d.settle_owed(at);
+            let told = format!(
+                "its agent is up, {words} not confirmed: sent, and no turn was heard to begin"
+            );
+            assert_eq!(told_unstarted(&b.d), [told]);
+            assert_eq!(b.d.board.session(seat).unwrap().state_word(), "unsent");
+
+            b.d.ack_owed(seat, None);
+            assert!(b.d.board.session(seat).unwrap().unsent.is_none());
+            assert!(told_unstarted(&b.d).is_empty(), "it began after all");
+        }
+
+        // Stopped after the paste let go: the box may hold the words.
+        let (mut b, seat, token) = staged("staged-part-way", false, true);
+        b.d.steer_calls = Some(Vec::new());
+        b.d.agy_published(seat, token, Ok(("357:%2".into(), Publication::Ready)));
+        let receipt = Some(b.d.owed[&seat].receipt_id);
+        let stopped = LaunchOutcome { sent: false, held: None, after_paste: true };
+        b.d.agy_launch_input_done(seat, token, receipt, None, stopped);
+        assert_eq!(
+            told_unstarted(&b.d),
+            ["its agent is up, brief not confirmed: stopped part-way, and its box may hold it"]
+        );
+    }
+
+    /// Every other road gives up through `mark_unsent`. A stopping daemon
+    /// only hands the words over: the next one tells what it does not send.
+    #[test]
+    fn a_crown_launch_given_up_on_wakes_the_crown_and_a_hand_over_waits_for_the_restart() {
+        let mut b = crate::server::crownask::ledger_tests::bed("launch-gave-up");
+        let seat = launching(&mut b);
+        b.d.owed.get_mut(&seat).unwrap().crown_launch = true;
+        let owed = b.d.drop_owed(seat).unwrap();
+        b.d.mark_unsent(seat, owed.unsent_source(), owed.parked, "its box was not ready");
+        assert!(b.d.board.session(seat).unwrap().unsent.as_ref().unwrap().crown_launch);
+        let wake = owed_for(&b.d, b.worker).expect("the crown is told");
+        assert_eq!(wake.changed(), ["its agent is up, brief not sent: its box was not ready"]);
+
+        let mut b = crate::server::crownask::ledger_tests::bed("launch-handed-over");
+        let seat = launching(&mut b);
+        b.d.owed.get_mut(&seat).unwrap().crown_launch = true;
+        assert!(b.d.hand_over_owed());
+        assert!(b.d.crown_wakes.is_empty(), "the next daemon may still send them");
+        b.d.board.sessions[0].kind = SessionKind::Agy;
+        b.d.hear_launches_left_unsent();
+        let wake = owed_for(&b.d, b.worker).expect("the crown is told");
+        assert_eq!(wake.changed(), ["its agent is up, brief not sent: the daemon restarted first"]);
+        b.d.crown_wakes.clear();
+        b.d.board.sessions[0].unsent_handed_over = false;
+        b.d.hear_launches_left_unsent();
+        assert!(b.d.crown_wakes.is_empty(), "an earlier restart's is old news");
     }
 
     #[test]

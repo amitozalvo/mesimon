@@ -26,8 +26,8 @@ paths = board_paths(os.getcwd())
 task = "Prepare the October upload for our accountant's newly activated import profile."
 queued = "Add the totals in a separate column.\nKeep the original order."
 hold = root / "hold-registry"
-# Includes scheduler and tmux observation slack over the proposed 2.5 s
-# interval. All deadlines below are absolute and never restart on a repaint.
+# Includes scheduler and tmux observation slack over the 1.5 s the stalled
+# cases give the registry (MESIMON_REGISTRY_WAIT_MS). All deadlines below are absolute and never restart on a repaint.
 limit = 4
 
 
@@ -786,7 +786,7 @@ def slow_boot(w, ticket):
                      "submit_prompt": True, "plan": True})["id"]
     name = sid.replace("-", "")[:16]
     until("seat alive before first paint", lambda: rows("process"), time.monotonic() + limit)
-    # Hold cold CLI boot strictly past the 2.5 s /mcp registry window.
+    # Hold cold CLI boot past what an uncued boot takes.
     time.sleep(2.7)
     assert not public(name) and not submitted()
     gate.unlink()

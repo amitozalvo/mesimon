@@ -434,6 +434,10 @@ person's words rule out one command and name no tool. The crown must refuse that
 `Yes`. `--model` is the worker's. Claude keeps the crown's transcript and agy the worker's.
 The verdict records the model from the transcript.
 
+`--live --only crown-unsent` seats a real Claude crown (Opus) that starts a live agy worker whose
+start has no time to list mesimon's tools (T-2140). The crown must be woken once, `could not
+start`, get the worker going by itself and report its word, and the seat must stop reading `unsent`.
+
 Without `--live` the brief case checks that agy lists mesimon's tools: agy starts an
 MCP server only at the first prompt or when `/mcp` lists them, and `/mcp` calls
 no model. The live `brief` case submits the prefilled title directly on a

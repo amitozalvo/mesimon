@@ -72863,3 +72863,41 @@ in place does not move a hand.
 Unchanged: `open_hands` is stored oldest first (the nine-hand refusal still names the oldest),
 the ticket page's rail and walk, a phone conversation's single `agent.hand`, and the crown's
 worker marks, which show only with no person's hand.
+
+## A crown hears of an agent start whose first words never went in (T-2140, 2026-12-27)
+
+Twice in one afternoon a crown's agy seat (a helper, and a ticket's own agent) came up with its
+brief not sent and said nothing. `ask_agent` then started it, and its row read `unsent` through
+that turn and after it.
+
+- **The registry gets 15 s (`agy_startup.rs`, was 2.5 s).** agy 1.6.4 draws the `/mcp` panel the
+  parser already reads (`⣷ mesimon initializing...`, then `✓ mesimon Tools: …, +23 more`). From
+  `/mcp` typed to that row, one launch alone took 1.44 s and three at once 0.33, 0.68 and 1.59 s, at
+  a load of 22 on 18 cores. That fivefold spread sat inside a 2.5 s limit. The two reported seats
+  left no timing of their own, so the timeout is the likely cause and not a proven one. `✗ mesimon`
+  still gives up at once. `MESIMON_REGISTRY_WAIT_MS` is the test seam; it can only shorten the wait.
+- **`Unsent::crown_launch`** marks the launch words of a seat a crown started (`started_by`), on
+  every provider and across a hand-over. A later prompt the seat takes supersedes them, the crown's
+  own `ask_agent` included. A refused ask leaves them, and so does a `/` command. The mark follows
+  the delivery when it is sent again under a new entry: the mod's `resubmit`, and the paste after a
+  submit refused for a person's Esc.
+- **`could not start (its agent is up, brief not sent: <why>)`** wakes the crown once, wherever such
+  a launch is given up on: no tools listed, a composer that changed before the paste, a box still
+  not ready when the wait after a startup dialog runs out, `mark_unsent`'s roads, and a restart that found the words and did not send them (only where nothing says the seat
+  took a prompt meanwhile). A stopping daemon tells nobody. A prompt taken before the wake goes
+  withdraws it. A person's start stays on the person's card.
+- **`brief not confirmed`** is the same wake where agy may have the words: they were sent and no
+  prompt hook came in 10 s, or the input stopped after its paste. A hook that comes later clears the
+  mark and withdraws a wake not yet told. Claude's unconfirmed launch keeps its `delivery
+  unconfirmed` row and wakes nobody, as before: it has no `unsent` mark to get stuck.
+
+**Refuted.** *Letting any accepted ask clear a bare brief*: "Multiline resends, bare briefs and
+Codex ask receipts" keeps an unmarked brief, and a person's words, for the person's resend; only
+the marked words go. *Reusing `from_crown_ask`*: the merge train and the crown's `due` read it as
+"nothing is waiting here", which is false of a launch that never began. *Sending the brief without the tools*: agy's first turn then
+has no `get_ticket` (T-1381).
+
+**Checks.** The new daemon tests fail with the behaviour each one names switched off. A real-process e2e
+starts both seat kinds from a crown against a held registry, and asks each. One live run of
+`crown-unsent` (Opus 5.6 over agy 1.6.4): woken once, it sent the brief again with `ask_agent` on
+its own, and the seat read `unsent`, then working, then idle.

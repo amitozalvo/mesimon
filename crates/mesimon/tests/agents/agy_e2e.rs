@@ -62,6 +62,12 @@ impl Bed {
             if name.starts_with("agy-stage-receipt-") {
                 owner.set_env("MESIMON_RECORD_TRACE", owner.dir.join("agy-trace.jsonl"));
             }
+            // Cases that wait the registry out: the board gives it 15 s (T-2140).
+            if ["agy-stage-stalled", "agy-stage-resend", "agy-stalled-crown"].contains(&name)
+                || name.starts_with("agy-stage-prompt-")
+            {
+                owner.set_env("MESIMON_REGISTRY_WAIT_MS", "1500");
+            }
             owner.set_env("MESIMON_AGY_BIN", &fake);
             owner.set_env("MESIMON_AGY_HOME", &home);
         })?;
@@ -3766,6 +3772,105 @@ fn a_crown_ask_is_handed_by_agys_words_and_taken_when_its_turn_ends() {
     assert_eq!((view.queued, view.in_flight), (Some(0), Some(0)));
     let follow_up = ask(&mut c, "Read line five.", Deliver::Idle);
     assert_eq!(read(&mut c).ask, follow_up, "the crown can queue its next idle ask");
+}
+
+/// T-2140: a crown's agy seats, the ticket's own and a helper, come up with
+/// no tools listed and their first words not sent. The crown is woken for
+/// each, its `ask_agent` starts the turn, and `unsent` goes with it.
+#[test]
+fn a_crowns_agy_starts_left_unsent_wake_it_and_its_ask_clears_them() {
+    use mesimon_core::command::HelperAct;
+    use mesimon_core::helper::HelperDef;
+    let Some(bed) = Bed::boot("agy-stalled-crown", true) else { return };
+    for file in ["lazy-registry", "hold-registry"] {
+        std::fs::write(bed.h.dir.join(file), "").unwrap();
+    }
+    let mut c = TestClient::connect(&bed.h.paths.orch_sock());
+    assert!(matches!(c.request(Command::SetMcpTools { on: true }), Response::Ok));
+    assert!(matches!(c.request(Command::SetCrownBudget { budget: 3 }), Response::Ok));
+    let crown = ticket(&mut c, "Coordinate");
+    assert!(matches!(c.request(Command::CrownTicket { id: crown }), Response::Ok));
+    let crown = c.spawn_claude(crown);
+    agy_board(&mut c);
+    let review =
+        HelperDef { id: "review".into(), name: "Review".into(), text: "Read the diff.".into() };
+    let saved = c.request(Command::SaveHelper { was: None, helper: review });
+    assert!(matches!(saved, Response::Ok), "{saved:?}");
+
+    let told = |n: usize| {
+        let feed = std::fs::read_to_string(bed.h.paths.activity_log()).unwrap_or_default();
+        feed.lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .filter(|r| r["kind"] == "crown_wake" && r["cause"] == "unstarted")
+            .count()
+            == n
+    };
+    let work = ticket(&mut c, "Start here");
+    let checked = ticket(&mut c, "Check this");
+    let mut prompts = 0;
+    for (on, helper) in [(work, None), (checked, Some("Review".to_string()))] {
+        let key = c.key_of(on);
+        let as_crown = |c: &mut TestClient, act: HelperAct| {
+            let seen = c.agent_read(crown, &key).unwrap().seen;
+            let helper = helper.clone().unwrap();
+            c.send(
+                Principal::Agent { session: crown },
+                Command::AgentHelper { key: key.clone(), helper, tier: None, seen, act },
+            )
+        };
+        let started = match &helper {
+            None => c.crown_start(crown, &key, "shared_checkout"),
+            Some(_) => {
+                as_crown(&mut c, HelperAct::Start { text: "Start now.".into(), expect_secs: None })
+            }
+        };
+        assert!(matches!(started, Response::AgentStarted { .. }), "{started:?}");
+        let sid = c.board().sessions.iter().find(|s| s.ticket == on).unwrap().id;
+        let rec =
+            |c: &mut TestClient| c.board().sessions.iter().find(|s| s.id == sid).unwrap().clone();
+        let nth = usize::from(helper.is_some()) + 1;
+        wait_until(Duration::from_secs(20), "the crown is told its start took no words", || {
+            told(nth)
+        });
+        assert_eq!(rec(&mut c).state_word(), "unsent");
+        assert_eq!(bed.prompts().len(), prompts, "nothing was submitted");
+
+        let words = "Begin with the first file.";
+        let asked = match &helper {
+            None => c.crown_ask(crown, &key, words, Deliver::Now, None),
+            Some(_) => as_crown(
+                &mut c,
+                HelperAct::Ask {
+                    text: words.into(),
+                    plan: false,
+                    deliver: Deliver::Now,
+                    expect_secs: None,
+                },
+            ),
+        };
+        assert!(matches!(asked, Response::AgentAsked { .. }), "{asked:?}");
+        // A helper's first prompt still leads with its saved words.
+        wait_until(Duration::from_secs(15), "the ask is its first turn", || {
+            bed.prompts().get(prompts).is_some_and(|(how, text)| {
+                how == "turn"
+                    && text.ends_with(words)
+                    && text.contains("Read the diff.") == helper.is_some()
+            })
+        });
+        prompts += 1;
+        wait_until(Duration::from_secs(10), "the seat reads working", || {
+            rec(&mut c).state_word() == "working"
+        });
+        let taken = rec(&mut c);
+        assert!(taken.unsent.is_none() && taken.agy_startup.is_none());
+        // Both stand-ins read one cue folder: this seat's pane alone stops.
+        let pane = taken.pane_key.unwrap();
+        bed.cue(&format!("stop-{}", pane.split_once(':').unwrap().1));
+        wait_until(Duration::from_secs(10), "the seat reads idle", || {
+            rec(&mut c).state_word() == "idle"
+        });
+        assert!(told(nth), "told once");
+    }
 }
 
 /// T-1609: a Claude crown asking an idle agy worker, at rest after its

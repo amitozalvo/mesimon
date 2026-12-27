@@ -49,6 +49,12 @@ the first prompt, refuses it with `deny_permission` and words, the worker goes
 on to the other command, and the crown leaves that prompt to the person: the
 rig presses its `Yes`, once the crown's turn has ended with the prompt standing.
 
+Case `crown-unsent` (T-2140) seats a real Claude crown (Opus) that starts a
+live agy worker whose start is given no time to list mesimon's tools, so it
+comes up with its brief not sent. It passes when the board wakes the crown once,
+`could not start`, the crown gets the worker going by itself, the seat stops
+reading `unsent`, and the crown reports the worker's word.
+
 Case `crown-proposal` checks a readable proposal and the standing hand for its decision.
 
 Case `sign-in` launches agy with a disposable HOME, reads the board and
@@ -117,9 +123,9 @@ COMMAND_CASES = {
     "crown-clear-review": ("/clear", ("review",)),
 }
 CASES = ("brief", "worktree-trust", "worktree-git", "worktree-link", "session-git", "sign-in", "file", *PLAN_CASES, *HAND_CASES, "ask-receipt",
-         "background-ask", "helper-words", "crown-wake", "crown-wake-clarify", "crown-quota", "crown-unconfirmed", "crown-deny", "crown-tools", "crown-proposal", *COMMAND_CASES, "october", "november")
+         "background-ask", "helper-words", "crown-wake", "crown-wake-clarify", "crown-quota", "crown-unconfirmed", "crown-deny", "crown-unsent", "crown-tools", "crown-proposal", *COMMAND_CASES, "october", "november")
 # The guard's deadline, in seconds, for cases of many live turns.
-LONG_CASES = {"worktree-link": 900, "session-git": 900, "crown-deny": 600}
+LONG_CASES = {"worktree-link": 900, "session-git": 900, "crown-deny": 600, "crown-unsent": 600}
 CROWN_MODEL = "claude-opus-5-6"
 TITLE = "Answer the question on this ticket"
 BRIEF_MARK = "This session was started by mesimon on a ticket."
@@ -532,6 +538,8 @@ os.execv({binary!r}, [{binary!r}, "--sandbox", *args])
             # composer wait stays whole, since the agy crown's launch reads
             # it too.
             env.update(MESIMON_CLAUDE_ROAD="hooks")
+        if result["case"] == "crown-unsent":
+            env["MESIMON_REGISTRY_WAIT_MS"] = "1"  # No real agy lists a server in this.
         if result["case"] in ("background-ask", *COMMAND_CASES):
             env["MESIMON_RECORD_TRACE"] = str(out / "hooks.jsonl")
         self.daemon_env = env
@@ -614,6 +622,9 @@ os.execv({binary!r}, [{binary!r}, "--sandbox", *args])
             return
         if self.result["case"] == "crown-deny":
             self.check_crown_deny()
+            return
+        if self.result["case"] == "crown-unsent":
+            self.check_crown_unsent()
             return
         if self.result["case"] in ("crown-wake", "crown-wake-clarify", "crown-quota", "crown-unconfirmed"):
             self.check_crown_wake()
@@ -1266,6 +1277,71 @@ os.execv({binary!r}, [{binary!r}, "--sandbox", *args])
         ran = (self.repo / "runs.log").read_text().split()
         for name, ok, detail in denial_verdict(calls, key, read_transcript(feed), ran):
             self.mark(name, ok, detail)
+        self.mark("the crown ran on its tier", rig.model_of(rows) == CROWN_MODEL, str(rig.model_of(rows)))
+        self.result["model"] = f"crown {rig.model_of(rows)}, worker {model}"
+
+    def check_crown_unsent(self):
+        self.pane = None
+        model = self.args.model or "gemini-4-carbon-high"
+        for tier in (dict(id="rig-agy", name="rig-agy", provider="agy", model=model),
+                     dict(id="rig-crown", name="rig-crown", provider="claude_code", model=CROWN_MODEL)):
+            self.request("save_tier", scope="board", tier=tier)
+
+        def ticket(title, note, tier):
+            tid = self.request("create_ticket", column="TODO", title=title, workspace="shared_checkout")["id"]
+            self.request("write_note", ticket=tid, note=None, text=note)
+            self.request("set_ticket_tier", id=tid, tier=tier)
+            return tid, next(t["short_key"] for t in self.client.board()["tickets"] if t["id"] == tid)
+
+        worker, key = ticket("Say the word", f"# Task\n\nReply with the word {self.nonce} and end your "
+                             "turn. Read no file and run no command.", "rig-agy")
+        crown, _ = ticket(f"Start {key}'s agent, then end your turn. When the work is done, tell me its word",
+                          f"# From me\n\n{key} is ready to go, on the tier I picked, in the shared "
+                          "checkout. I am away until it is done.", "rig-crown")
+        self.request("crown_ticket", id=crown)
+        self.request("spawn_session", ticket=crown, kind="claude", submit_prompt=True, plan=False)
+        feed = self.state / "activity.jsonl"
+        rig = module("rig_claude", "rig.py")
+        rows, words, trusted = [], [], []
+
+        def seat(tid):
+            return next((s for s in self.client.board()["sessions"] if s["ticket"] == tid), None)
+
+        def word():
+            session = seat(worker)
+            if session:
+                # `state_word`'s order: unsent words come before the state.
+                now = "unsent" if session.get("unsent") else session["state"]["state"]
+                if words[-1:] != [now]:
+                    words.append(now)
+            return words[-1] if words else None
+
+        def reported():
+            word()
+            session = seat(crown)
+            if not trusted:
+                screen = self.tm("capture-pane", "-p", "-t", session["id"].replace("-", "")[:16])
+                if "Yes, I trust this folder" in screen and self.repo.name in screen:
+                    trusted.append(True)
+                    down = [] if "❯ Yes, I trust" in screen or "❯ 1. Yes, I trust" in screen else ["Down"]
+                    self.tm("send-keys", "-t", session["id"].replace("-", "")[:16], *down, "Enter")
+            rows[:] = rig.transcript(session) or []
+            return session["state"]["state"] == "idle" and self.nonce in rig.last_reply(rows)
+
+        try:
+            self.wait("the crown's report", reported, 420)
+        finally:
+            shutil.copyfile(feed, self.out / "activity.jsonl")
+            (self.out / "crown.jsonl").write_text("\n".join(json.dumps(r) for r in rows))
+        self.wait("the worker at rest", lambda: word() == "idle", 60)
+        woken = [r for r in read_transcript(feed) if r.get("kind") == "crown_wake" and r.get("cause") == "unstarted"]
+        self.mark("the crown was woken once for the unsent start", len(woken) == 1, str(len(woken)))
+        self.mark("the wake says why", "its agent is up, brief not sent" in json.dumps(rows, ensure_ascii=False))
+        calls = [b["name"].rsplit("__", 1)[-1] for r in rows if r.get("type") == "assistant"
+                 for b in (r.get("message") or {}).get("content", []) if b.get("type") == "tool_use"]
+        self.mark("the crown got it going with ask_agent", "ask_agent" in calls, ", ".join(calls))
+        self.mark("the seat went from unsent to idle", "unsent" in words and words[-1] == "idle"
+                  and "unsent" not in words[words.index("unsent") + 1:], " → ".join(words))
         self.mark("the crown ran on its tier", rig.model_of(rows) == CROWN_MODEL, str(rig.model_of(rows)))
         self.result["model"] = f"crown {rig.model_of(rows)}, worker {model}"
 
@@ -2115,7 +2191,7 @@ def run(repo, args, parser):
     if {"crown-tools", "crown-proposal", "crown-wake-clarify"}.intersection(cases) and (not args.live or not args.model):
         parser.error("the crown case requires --live and --model to verify the first turn")
     live_cases = {"file", *PLAN_CASES, *HAND_CASES, *COMMAND_CASES, "ask-receipt", "background-ask", "helper-words",
-                  "crown-wake", "crown-wake-clarify", "crown-quota", "crown-unconfirmed", "crown-deny",
+                  "crown-wake", "crown-wake-clarify", "crown-quota", "crown-unconfirmed", "crown-deny", "crown-unsent",
                   "october", "november", "worktree-git", "worktree-link", "session-git"}.intersection(cases)
     if live_cases and not args.live:
         parser.error(f"{', '.join(sorted(live_cases))} requires --live to verify the agent's answer")

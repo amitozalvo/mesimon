@@ -625,8 +625,7 @@ fn payload(
     } else {
         let first = *items.first()?;
         let ticket_count = items.iter().map(|i| i.ticket).collect::<BTreeSet<_>>().len();
-        let agent_sessions: BTreeSet<Uuid> =
-            items.iter().filter_map(|i| i.session).collect();
+        let agent_sessions: BTreeSet<Uuid> = items.iter().filter_map(|i| i.session).collect();
         let multi_agent = ticket_count == 1 && agent_sessions.len() > 1;
         let item = if multi_agent {
             items.iter().copied().find(|i| i.session.is_some()).unwrap_or(first)
@@ -661,11 +660,7 @@ fn payload(
             let who = item
                 .helper
                 .as_deref()
-                .or_else(|| {
-                    item.session
-                        .and_then(|id| data.session(id))
-                        .map(|s| s.kind.word())
-                })
+                .or_else(|| item.session.and_then(|id| data.session(id)).map(|s| s.kind.word()))
                 .unwrap_or("agent");
             let more = agent_sessions.len() - 1;
             let body = if item.finished {
@@ -784,8 +779,15 @@ mod tests {
         ] {
             assert!(make(bad, false).is_none(), "{bad}");
         }
-        let first = Item { ticket, session: None, helper: None, reason: "One".into(), finished: false };
-        let other = Item { ticket: ulid::Ulid(2), session: None, helper: None, reason: "Two".into(), finished: false };
+        let first =
+            Item { ticket, session: None, helper: None, reason: "One".into(), finished: false };
+        let other = Item {
+            ticket: ulid::Ulid(2),
+            session: None,
+            helper: None,
+            reason: "Two".into(),
+            finished: false,
+        };
         let done = Item { finished: true, ..first.clone() };
         let later = Item { finished: true, ..other.clone() };
         let words = |name, items: &[&Item], hidden, test| {
@@ -838,7 +840,8 @@ mod tests {
     }
 
     #[test]
-    fn multi_agent_digest_picks_one_item_for_name_reason_and_link_and_respects_hide_details_and_session_foreground() {
+    fn multi_agent_digest_picks_one_item_for_name_reason_and_link_and_respects_hide_details_and_session_foreground(
+    ) {
         use mesimon_core::notify::push::Visible;
         use mesimon_core::tier::ActiveTier;
 
@@ -956,10 +959,13 @@ mod tests {
         );
 
         // Hide details hides board name, ticket title/key, helper name, and reason.
-        let hidden_str =
-            String::from_utf8(payload(page, board, "Simbly", &data, &legacy_pending, true, None).unwrap())
-                .unwrap();
-        for secret in ["Simbly", "Export CSV", "T-42", "reviewer", "Astra", "Fable", "PLAN", "PERMISSION"] {
+        let hidden_str = String::from_utf8(
+            payload(page, board, "Simbly", &data, &legacy_pending, true, None).unwrap(),
+        )
+        .unwrap();
+        for secret in
+            ["Simbly", "Export CSV", "T-42", "reviewer", "Astra", "Fable", "PLAN", "PERMISSION"]
+        {
             assert!(!hidden_str.contains(secret), "leaked {secret} in {hidden_str}");
         }
         let hidden_json: serde_json::Value = serde_json::from_str(&hidden_str).unwrap();
@@ -989,7 +995,9 @@ mod tests {
         for expected_prefix in ["Hand raised: ", "Snooze ended", "Your crown needs you"] {
             assert!(
                 all_items.iter().any(|i| {
-                    i.ticket == ticket && i.session.is_none() && i.reason.starts_with(expected_prefix)
+                    i.ticket == ticket
+                        && i.session.is_none()
+                        && i.reason.starts_with(expected_prefix)
                 }),
                 "expected ticket-level item (session: None) starting with {expected_prefix:?}"
             );

@@ -166,9 +166,7 @@ fn alerts_follow_session_ownership_and_helper_awareness_requires_helper_alerts_v
                         assert_eq!(item.reason.contains("Review"), id == HELPER);
                     }
                     let changes = d.awareness_changes();
-                    let [change] = &changes[..] else {
-                        panic!("{case}: {changes:?}")
-                    };
+                    let [change] = &changes[..] else { panic!("{case}: {changes:?}") };
                     assert_eq!(change.ticket, ticket);
                     assert_eq!(change.session, id);
                     assert_eq!(change.phase, api::Phase::of(&state));
@@ -288,9 +286,8 @@ fn helper_awareness_is_gated_by_helper_alerts_v1_and_foreground_suppresses_per_s
     // Helper B asks for permission (UNMUTED — watching A never suppresses B, and legacy_peer without session never suppresses helpers!),
     // Primary finishes a turn (muted because legacy_peer watches ticket without session).
     d.board.sessions[0].set_state(SessionState::RequiresAction { reason: Reason::Permission });
-    d.board.sessions[1].set_state(SessionState::Idle {
-        stop_reason: mesimon_core::board::StopReason::EndTurn,
-    });
+    d.board.sessions[1]
+        .set_state(SessionState::Idle { stop_reason: mesimon_core::board::StopReason::EndTurn });
     d.board.sessions[2].set_state(SessionState::RequiresAction { reason: Reason::Permission });
     d.control_awareness();
 
@@ -305,7 +302,10 @@ fn helper_awareness_is_gated_by_helper_alerts_v1_and_foreground_suppresses_per_s
             }
         }
     }
-    assert_eq!(legacy_frames, 1, "legacy peer without helper_alerts_v1 receives ONLY primary awareness");
+    assert_eq!(
+        legacy_frames, 1,
+        "legacy peer without helper_alerts_v1 receives ONLY primary awareness"
+    );
     assert_eq!(modern_frames, 3, "opted-in peer receives primary and both helper awareness frames");
 
     // Verify alert flags directly via AwarenessChange + Visible::covers_session.

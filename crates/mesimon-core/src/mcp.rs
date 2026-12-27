@@ -238,9 +238,12 @@ pub const CROWN_WAKES: &str = concat!(
      the ticket's brief is the person's, and start_agent once it is made tries again. So \
      does an agent the crown started that dies before its first turn: could not \
      start, with how it exited (its status, and a Codex runtime's own reason); get_ticket \
-     on it reads state exited, crashed. When a worker the crown started, watches or holds exits \
-     mid-turn, or crashes between turns, its wake names how it exited, as get_ticket does under \
-     exited: the exit status or the signal, and how many seats exited at once when it was not \
+     on it reads state exited, crashed. An agent the crown started that is up without its first \
+     words, which did not go in, wakes it as could not start too, with why; not confirmed there \
+     means they were sent and no turn was heard, so the agent may have them. get_ticket on it \
+     reads unsent until it takes a prompt, one of the crown's included. When a worker the crown \
+     started, watches or holds exits mid-turn, or crashes between turns, its wake names how it \
+     exited, as get_ticket does under exited: the exit status or the signal, and how many seats exited at once when it was not \
      alone. On an agent the crown started, exit_rows beside it carries its pane's last rows while \
      the board samples agents. A parked agent, one a person quits or logs out of, and an idle one \
      a person ends wake nobody. At restart the board \

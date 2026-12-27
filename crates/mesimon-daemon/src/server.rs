@@ -2247,6 +2247,7 @@ pub fn run(paths: Paths) -> Result<()> {
     for id in owed_handed {
         parked |= d.resend_after_restart(id);
     }
+    d.hear_launches_left_unsent();
     for rec in &mut d.board.sessions {
         parked |= std::mem::take(&mut rec.unsent_handed_over);
         // A seat parked by an older daemon may wake before its next snapshot.
@@ -3654,6 +3655,9 @@ struct AgyUnready {
 /// until the ack; a PASTED entry went in with its own Enter and only waits,
 /// `INFLIGHT_MS`, before the checkout stops counting it as busy.
 struct Owed {
+    /// The launch words of a seat a crown started (T-2140): should they never
+    /// go in, that crown is told.
+    crown_launch: bool,
     /// The browsers whose delivery these words are (T-1674, Carbon N2), each
     /// grant and device: kept past the phone's receipt, so keys that follow
     /// a refusal still cross no hold and no withdrawal.
@@ -3890,6 +3894,8 @@ enum UnsentSource {
     /// operation: never kept on the seat. `unsent` carries no binding, so a
     /// resend would send the words under none.
     Assistant((mesimon_team::crypto::BoardId, uuid::Uuid)),
+    /// The launch words of a seat a crown started (T-2140).
+    CrownLaunch,
     Other,
 }
 
@@ -3910,6 +3916,8 @@ impl Owed {
             UnsentSource::Assistant(ask)
         } else if self.ask.is_some() {
             UnsentSource::CrownAsk
+        } else if self.crown_launch {
+            UnsentSource::CrownLaunch
         } else if !self.ack.board_authored && self.resend_words.is_none() {
             UnsentSource::Person
         } else {
@@ -3970,6 +3978,7 @@ impl Owed {
     fn pasted(seat: impl Into<SeatKey>, ack: Ack, now: u64) -> Self {
         let seat = seat.into();
         Owed {
+            crown_launch: false,
             phone_grants: Vec::new(),
             receipt_id: ulid::Ulid::new(),
             codex_dispatch: None,
@@ -9088,6 +9097,24 @@ impl Daemon {
         words: Option<Parked>,
         why: &'static str,
     ) -> Option<&mut SessionRecord> {
+        let kept = self.keep_unsent(id, source, words, why).is_some();
+        // A staged agy launch kept its words before it began, so the slot
+        // is taken and the crown still has to hear it (T-2140).
+        if source == UnsentSource::CrownLaunch {
+            self.hear_launch_unsent(id, why);
+        }
+        self.board.sessions.iter_mut().find(|s| kept && s.id == id)
+    }
+
+    /// `mark_unsent` with nobody told: a stopping daemon's hand-over, whose
+    /// words the next one may still send.
+    fn keep_unsent(
+        &mut self,
+        id: uuid::Uuid,
+        source: UnsentSource,
+        words: Option<Parked>,
+        why: &'static str,
+    ) -> Option<&mut SessionRecord> {
         // An assistant's words (T-2062) are the ask's to settle, on every
         // road that gives up on a delivery, a timeout and a shutdown's
         // handover included: kept here they would outlive their binding
@@ -9121,6 +9148,7 @@ impl Daemon {
             text,
             brief,
             from_crown_ask: source == UnsentSource::CrownAsk,
+            crown_launch: source == UnsentSource::CrownLaunch,
             codex_resend: None,
         });
         Some(rec)
@@ -9155,7 +9183,7 @@ impl Daemon {
             .collect();
         let mut changed = false;
         for (id, source, words) in owed {
-            if let Some(rec) = self.mark_unsent(id, source, Some(words), "the daemon stopped first")
+            if let Some(rec) = self.keep_unsent(id, source, Some(words), "the daemon stopped first")
             {
                 rec.unsent_handed_over = true;
                 changed = true;
@@ -9196,6 +9224,7 @@ impl Daemon {
         let brief = unsent.brief;
         let parked = Parked { text: unsent.text, brief, title: brief };
         let mut owed = Owed::launch(self.seat_key_of(id, ticket), parked, Ack::PROMPT);
+        owed.crown_launch = unsent.crown_launch;
         owed.mod_road = self.on_mod_road(id);
         owed.next_press = Some(now_ms());
         // A recovery, not a person's resend (T-987): its Ctrl+C clears only
@@ -9231,7 +9260,9 @@ impl Daemon {
         let ticket = rec.ticket;
         let parked = Parked { text: unsent.text, brief: unsent.brief, title: unsent.brief };
         let ack = Ack { board_authored: rec.codex_board_submit, ..Ack::PROMPT };
-        self.owed.insert(id, Owed::launch(self.seat_key_of(id, ticket), parked, ack));
+        let mut owed = Owed::launch(self.seat_key_of(id, ticket), parked, ack);
+        owed.crown_launch = unsent.crown_launch;
+        self.owed.insert(id, owed);
         self.feed.board("daemon", "prompt_resent", Some(ticket));
         true
     }
@@ -9826,6 +9857,7 @@ impl Daemon {
             o.asked = from.asked;
             o.ask = from.ask;
             o.assistant = from.assistant;
+            o.crown_launch = from.crown_launch;
             o.receipt_id = from.receipt_id;
             o.resend_words.clone_from(&from.resend_words);
             for g in &from.phone_grants {
@@ -10238,6 +10270,7 @@ impl Daemon {
                             o.asked = owed.asked;
                             o.ask = owed.ask;
                             o.assistant = owed.assistant;
+                            o.crown_launch = owed.crown_launch;
                         }
                         if owed.notice {
                             self.notice_told(owed.receipt_id, true);
@@ -10509,17 +10542,23 @@ impl Daemon {
         let ask_entered = !awaiting_receipt
             && ahead.is_none()
             && self.owed.get(&id).is_some_and(|o| o.ask.is_some() && o.sent_at.is_some());
-        let mut changed = !board_prompt
+        let superseded = !board_prompt
             && rec
                 .unsent
                 .take_if(|u| {
-                    (!ask_entered
+                    // A crown's ask supersedes its own launch's words (T-2140),
+                    // never a person's, nor a brief of unknown owner.
+                    ((!ask_entered || u.crown_launch)
                         && !command
                         && u.superseded_by_person()
                         && !(u.codex_resend.is_some() && codex_submit_unconfirmed))
                         || confirmed.is_some_and(|o| o.resends(u))
                 })
                 .is_some();
+        let mut changed = superseded;
+        if superseded {
+            self.launch_words_moot(key);
+        }
         // A launch's words still parked on a Claude seat whose pane said its
         // `SessionStart` (the entry is armed), and that are not a crown ask's
         // (those took T-984's branch) nor a crown wake's (owed again below,
@@ -11093,6 +11132,14 @@ impl Daemon {
                     }
                     None => {
                         self.feed.board("automation", "paste_unacked", Some(owed.ticket));
+                        // agy keeps a launch's words until its prompt hook
+                        // says they were taken: none came (T-2140).
+                        if owed.crown_launch {
+                            self.hear_launch_unconfirmed(
+                                id,
+                                "sent, and no turn was heard to begin",
+                            );
+                        }
                         // A command's receipt is the box, not a prompt hook.
                         if self.session_kind(id) == SessionKind::Claude && !owed.screen_acked {
                             self.outlive(id, owed, aftermath::After::Unconfirmed);
@@ -11272,7 +11319,9 @@ impl Daemon {
                     if self.control_owns(id) {
                         self.control_unsent(id);
                     }
-                    self.drop_owed(id);
+                    if self.drop_owed(id).is_some_and(|o| o.crown_launch) {
+                        self.hear_launch_unsent(id, "its box was not ready");
+                    }
                     changed = true;
                 }
                 continue;
@@ -25939,6 +25988,7 @@ impl Daemon {
                 rec.pending_submit = true;
                 let words = Parked { text, brief: false, title: false };
                 let mut owed = Owed::launch(key, words, Ack::PROMPT);
+                owed.crown_launch = rec.started_by.is_some();
                 owed.mod_road = by_mod;
                 self.owed.insert(id, owed);
             }
@@ -25985,6 +26035,7 @@ impl Daemon {
                             Parked { text, brief: true, title: by_mod || agy },
                             Ack::PROMPT,
                         );
+                        owed.crown_launch = rec.started_by.is_some();
                         owed.mod_road = by_mod;
                         // The title in the box is the board's own (T-987).
                         if kind == SessionKind::Claude && !by_mod {

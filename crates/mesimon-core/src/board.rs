@@ -959,6 +959,12 @@ pub struct Unsent {
     /// ownership keep the protection given to a person's words.
     #[serde(default, skip_serializing_if = "is_false")]
     pub from_crown_ask: bool,
+    /// A crown's own launch words (T-2140): the brief, and what rode it, of a
+    /// seat its `start_agent` opened. Any later prompt the seat takes, the
+    /// crown's ask included, supersedes them. Older records with no mark keep
+    /// the protection given to a person's words.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub crown_launch: bool,
     /// Last explicit Codex prose resend of this offer. Retained on uncertainty so
     /// even an empty brief cannot become an automatic launch after handover.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -966,9 +972,10 @@ pub struct Unsent {
 }
 
 impl Unsent {
-    /// A fresh personal prompt may supersede a refused crown ask or a bare launch brief.
+    /// A fresh personal prompt may supersede a crown's words (a refused ask,
+    /// its launch) or a bare launch brief.
     pub fn superseded_by_person(&self) -> bool {
-        self.from_crown_ask || (self.brief && self.text.is_empty())
+        self.from_crown_ask || self.crown_launch || (self.brief && self.text.is_empty())
     }
 
     /// What the card, the ticket page and a banner say about it.
