@@ -314,22 +314,19 @@ function startLabel(store, ticket, asleep, stopped, words) {
   return words ? "Start agent with these words" : "Start agent on the ticket’s title";
 }
 
-// The hand bar (T-1598): the conversation's hands for the person, one line
-// at the head of the field's own box (T-1657). Its words show the selected
-// hand in the conversation; the steps walk older and newer, and stop at
-// either end. A hand lowered while the page is open stays, quiet, until the
-// page is left. Lower itself is only ever the hand's own button, where its
-// words are whole.
-const closedWord = (stop) => (stop.closed_by === "person" ? "lowered" : stop.closed_by === "agent" ? "withdrawn" : "closed");
-function HandBar({ store }) {
-  const stops = store.handStops;
+// The hands on the mascot's own line (T-2141; T-1598's bar over the field is
+// gone: nothing stands between this line and the input). Several say which
+// one is selected, its words and the steps to older and newer, which stop at
+// either end. One says what the line says already, and a press shows it. A
+// turn's words stay beside the count until a hand is shown, and come back as
+// the reader scrolls on; an agent that crashed or ended keeps its own.
+// Lower itself is only ever the hand's own button, where its words are whole.
+function HandWalk({ store, stops, words, asks, turn }) {
   const at = store.handIndex;
   const stop = stops[at];
   const many = stops.length > 1;
-  const waiting = stops.filter((h) => !h.closed_by).length;
-  const words = !waiting && many
-    ? `${stops.length} ${stops.every((h) => h.closed_by === "person") ? "lowered" : "closed"} · none waiting`
-    : stop.reason;
+  const said = many && (asks || (turn && store.entry?.handTarget === stop.id)) ? stop.reason : words;
+  const show = `Show hand ${at + 1} of ${stops.length}: ${stop.reason}`;
   // A step that reaches its end hands the focus to the other one, once the
   // page has drawn it on (it may have been off until this step).
   const handoff = useRef();
@@ -343,23 +340,19 @@ function HandBar({ store }) {
     if (end) handoff.current = other;
     store.stepHand(by);
   };
-  return html`<div id="hand-bar" class=${`hand-bar${stop.closed_by ? " hand-bar-quiet" : ""}`} role="group"
-      aria-label=${`Raised hands · ${waiting} waiting on you`}>
-    <button id="hand-bar-main" type="button" class="hand-bar-main" aria-label=${`Show hand ${at + 1} of ${stops.length}: ${stop.reason}`}
+  return html`<button id="hand-walk-main" type="button" class="hand-walk-main" aria-label=${said === stop.reason ? show : `${words}. ${show}`}
       onClick=${() => store.showHand(stop.id, "main")}>
-      <span class="hand-bar-mark" aria-hidden="true"><${Icon} name="hand" size=${14} width=${2.2} /></span>
-      ${many && html`<span class="hand-bar-count">${at + 1}/${stops.length}</span>`}
-      ${stop.closed_by && (waiting > 0 || !many) && html`<span class="hand-bar-state">· ${closedWord(stop)}</span>`}
-      <span class="hand-bar-words" dir="auto">${words}</span>
+      ${many ? html`<span class="hand-walk-count">${at + 1} of ${stops.length}</span>`
+        : !asks && html`<span class="hand-walk-mark" aria-hidden="true"><${Icon} name="hand" size=${14} width=${2.2} /></span>`}
+      <span key=${said} class=${turn && said === words ? "agent-activity agent-activity-live" : "agent-activity"} dir="auto">${said}</span>
     </button>
-    ${many && html`<button id="hand-older" type="button" class="hand-bar-step" aria-label="Older hand" disabled=${at === 0}
+    ${many && html`<button id="hand-older" type="button" class="hand-walk-step" aria-label="Older hand" disabled=${at === 0}
         onClick=${() => step(-1, "hand-newer")}><${Icon} name="chevronUp" size=${16} width=${2.2} /></button>
-      <button id="hand-newer" type="button" class="hand-bar-step" aria-label="Newer hand" disabled=${at === stops.length - 1}
-        onClick=${() => step(1, "hand-older")}><${Icon} name="chevronDown" size=${16} width=${2.2} /></button>`}
-  </div>`;
+      <button id="hand-newer" type="button" class="hand-walk-step" aria-label="Newer hand" disabled=${at === stops.length - 1}
+        onClick=${() => step(1, "hand-older")}><${Icon} name="chevronDown" size=${16} width=${2.2} /></button>`}`;
 }
 
-// The bar folded while the keyboard is up (T-1598): one press shows the
+// The steps folded while the keyboard is up (T-1598): one press shows the
 // selected hand, each next one the one before it, round to the newest. It
 // never takes the focus, so the field keeps it and the keyboard stays.
 function HandChip({ store }) {
@@ -385,7 +378,8 @@ function HandChip({ store }) {
       }}><span class="hand-chip-pill"><${Icon} name="hand" size=${14} width=${2.2} />${stops.length > 1 && html`<span>${at + 1}/${stops.length}</span>`}</span></button>`;
 }
 
-// What needs you elsewhere (T-1598): a mark in the ticket's header while
+// What needs you elsewhere (T-1598), beside a list: a phone counts it on
+// Back instead (T-2141), whose press is the way to it. A mark in the header while
 // another ticket waits on you, or, from an older host, another session's
 // hand on this one; a press lists them, and a row opens its ticket.
 function NeedsMark({ store }) {
@@ -433,29 +427,31 @@ function lastSeenState(agent, waiting) {
 // Chat's one thin line above the field (T-1996, T-2108): the mascot and its
 // label, with no bar between this line and the input. Away draws a translucent
 // mascot with `Last seen <state>`; crashed draws `X` eyes with `Crashed`;
-// closed by a person draws the normal face with `Ended`.
+// closed by a person draws the normal face with `Ended`. Its hands are walked
+// from here (T-2141), with no agent on the ticket too.
 function AgentRow({ store, ticket, entry, running }) {
   const agent = store.activeAgent(ticket);
-  if (!agent) return null;
-  const { state, doing } = agent;
+  const stops = store.handBarShown(ticket) ? store.handStops : [];
+  if (!agent && !stops.length) return null;
+  const { state, doing } = agent || {};
   const isHelper = store.viewingHelper(ticket);
-  const live = (store.hostLive(ticket) || (store.calm && store.hostSteady(ticket))) && !store.board.cached;
+  const live = !agent || ((store.hostLive(ticket) || (store.calm && store.hostSteady(ticket))) && !store.board.cached);
   // A hand can stay open while the agent carries on. The running turn
-  // keeps its words, and the hand bar still takes you to the question.
-  const waiting = !running && (waitsOnYou(agent) ||
+  // keeps its words, and the line's press still takes you to the question.
+  const waiting = !agent || !running && (waitsOnYou(agent) ||
     (!isHelper && state === "idle" && store.handStops.some(h => !h.closed_by)));
   const anim = waiting ? "needs" : state === "working" && doing === "thinking" ? "thinking" : animOf(agent);
   const turn = live && !waiting && state === "working";
   // The same reading as the live line's (T-1996), made on every draw so the
   // turn's start is marked even while the bar says something else.
-  const said = turnWords(store, entry, agent);
+  const said = agent && turnWords(store, entry, agent);
   const now = turn ? said : null;
   // A sleeping helper's wake (T-2109): waiting its turn, or on its way.
   const waking = isHelper && state === "sleeping" && (store.wakeWaits(ticket) ? "Waiting to wake" : startWaiting(store.seatStart(ticket)) && "Waking…");
-  const replaced = agent.gone && ticket.helpers?.some((h) => h.name === agent.name && h.tier === agent.tier && h.state !== "exited");
+  const replaced = agent?.gone && ticket.helpers?.some((h) => h.name === agent.name && h.tier === agent.tier && h.state !== "exited");
   const words = !live
     ? `Last seen ${lastSeenState(agent, waiting)}`
-    : agent.gone
+    : agent?.gone
       ? replaced ? "Gone · another has its place" : "Gone"
       : waking
       ? waking
@@ -472,8 +468,14 @@ function AgentRow({ store, ticket, entry, running }) {
                 : state
                   ? state.charAt(0).toUpperCase() + state.slice(1)
                   : "";
+  const shin = html`<${Shin} scale=${2} anim=${live ? anim : "stale"} />`;
+  if (stops.length)
+    return html`<div id="hand-walk" class="agent-row hand-walk" role="group" aria-label=${`Raised hands · ${stops.length} waiting on you`}>
+      ${shin}
+      <${HandWalk} store=${store} stops=${stops} words=${words} asks=${live && (waiting || state === "idle")} turn=${turn} />
+    </div>`;
   return html`<div class="agent-row">
-    <${Shin} scale=${2} anim=${live ? anim : "stale"} />
+    ${shin}
     <span key=${words} class=${turn ? "agent-activity agent-activity-live" : "agent-activity"} dir="auto">${words}</span>
   </div>`;
 }
@@ -659,7 +661,7 @@ function Composer({ store, ticket, entry, live, agentRow }) {
       <pre id="returned-text" dir="auto">${entry?.returned?.text || ""}</pre>
       <button id="swap-returned" type="button" disabled=${sending} class="btn" onClick=${() => store.swapReturned()}>Swap with draft</button>
     </section>
-    ${agentRow && html`<${AgentRow} store=${store} ticket=${ticket} entry=${entry} running=${running} />`}
+    ${(agentRow || hands) && html`<${AgentRow} store=${store} ticket=${ticket} entry=${entry} running=${running} />`}
     <form id="prompt-form" onSubmit=${(e) => {
       e.preventDefault();
       const began = e.submitter?.id === "send" ? store.sendPress : undefined;
@@ -674,7 +676,6 @@ function Composer({ store, ticket, entry, live, agentRow }) {
             ? `${asleep ? `Wake ${ticket.agent.provider}` : "Start an agent"} on ${ticket.key} with the first prompt`
             : "No agent selected"}</p>
       <div class="composer" data-starts=${String(starts)} data-shell=${String(shell)}>
-        ${hands && html`<${HandBar} store=${store} />`}
         <p id="session-warning" hidden=${!!mask || !entry?.review}>
           <span>Session changed. Review the retained draft before sending to this session.</span>
           <button id="review-draft" type="button" class="btn" onClick=${() => store.reviewDraft()}>Use draft for this session</button>
@@ -1067,11 +1068,14 @@ export function Detail({ store, bp }) {
   const [saved, pauseRename] = useTapPause();
   const open = !!ticket && opened === ticket.id;
   const setOpen = (on) => setOpened(on ? ticket.id : undefined);
+  // The other tickets that need you, counted on a phone's Back (T-2141).
+  const others = phone && ticket ? store.needsElsewhere.filter((row) => !row.here).length : 0;
   const shin = active && html`<span class="detail-shin"><${Shin} scale=${2} anim=${anim} /></span>`;
   return html`<article id="detail" aria-labelledby="selection" data-head=${open ? "open" : undefined}
     inert=${(phone && !store.detailOpen) || undefined}>
     <header class="detail-head">
-      <button id="back" type="button" class="icon-btn" aria-label="Back" onClick=${() => store.back()}><${Icon} name=${phone ? "chevronLeft" : "back"} size=${22} /></button>
+      <button id="back" type="button" class="icon-btn" aria-label=${others ? `Back · ${others} more ${others === 1 ? "needs" : "need"} you` : "Back"}
+        onClick=${() => store.back()}><${Icon} name=${phone ? "chevronLeft" : "back"} size=${22} />${others > 0 && html`<span class="back-count" aria-hidden="true">${others}</span>`}</button>
       <button id="close-detail" type="button" class="icon-btn" aria-label="Close" onClick=${() => store.back()}><${Icon} name="x" size=${20} /></button>
       <div class="detail-title">
         <${Title} store=${store} ticket=${ticket} phone=${phone} open=${open} setOpen=${setOpen} pauseRename=${pauseRename} />
@@ -1085,11 +1089,11 @@ export function Detail({ store, bp }) {
         ? html`<button id="detail-link" type="button" class="pill-button" aria-label="Live. Settings" aria-haspopup="dialog"
             onClick=${() => store.openSettings(true)}><span class="pill"><span class="dot"></span>Live<${Icon} name="settings" size=${17} /></span></button>`
         : html`<${Pill} store=${store} id="detail-link" compact=${!phone} gear=${phone} />`)}
-      ${ticket && html`<${NeedsMark} store=${store} />`}
+      ${ticket && !phone && html`<${NeedsMark} store=${store} />`}
       ${!phone && store.opensCardSheet(ticket) && html`<button id="ticket-more" type="button" class="icon-btn" aria-haspopup="dialog"
         aria-label=${`Actions for ${ticket.key}`} onClick=${() => store.openCardSheet(ticket.id)}><${Icon} name="more" size=${22} width=${3} /></button>`}
     </header>
-    ${ticket && html`<${NeedsSheet} store=${store} />`}
+    ${ticket && !phone && html`<${NeedsSheet} store=${store} />`}
     ${ticket && html`<${TicketTabs} store=${store} ticket=${ticket} panes=${panes} at=${at} />`}
     ${ticket && (!view || details) && html`<${AgentSwitcher} store=${store} ticket=${ticket} />`}
     ${ticket && at > 0 && !view && html`<${PaneBar} store=${store} ticket=${ticket} panes=${panes} at=${at} />`}

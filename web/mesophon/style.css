@@ -3421,91 +3421,7 @@ select {
   outline-offset: 0;
 }
 
-/* ---- the hand bar (T-1598): the conversation's hands, the field's head ----------- */
-/* The first line inside the field's box (T-1657): one card with the words
-   under it, a hairline between, shorter than the field. Its presses keep
-   the page's 44 px, overhanging the 36 px line as the bar's pills do. */
-.hand-bar {
-  flex: none;
-  display: flex;
-  align-items: center;
-  height: 36px;
-  margin: -8px -8px 0 -14px;
-  padding: 0 4px 0 2px;
-  border-bottom: 1px solid var(--line);
-  border-radius: 19px 19px 0 0;
-  background: var(--s1);
-}
-.hand-bar-main {
-  flex: 1;
-  min-width: 0;
-  height: 44px;
-  margin: -4px 0;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 0 10px 0 14px;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  color: var(--ink);
-  font: inherit;
-  font-size: 0.8125rem;
-  text-align: start;
-}
-.hand-bar-main:focus-visible,
-.hand-bar-step:focus-visible {
-  outline-offset: -6px;
-  border-radius: 14px;
-}
-.hand-bar-mark,
-.hand-bar-count {
-  flex: none;
-  display: inline-flex;
-  color: var(--attn);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-.hand-bar-count {
-  font-family: var(--mono);
-  font-size: 0.75rem;
-}
-.hand-bar-state {
-  flex: none;
-  color: var(--ink2);
-  font-size: 0.8125rem;
-}
-.hand-bar-words {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-/* Quiet on the bar's own ground is the second ink: the third reads under
-   AA on that ground in some themes. */
-.hand-bar-quiet .hand-bar-mark,
-.hand-bar-quiet .hand-bar-count,
-.hand-bar-quiet .hand-bar-words {
-  color: var(--ink2);
-}
-.hand-bar-step {
-  flex: none;
-  width: 44px;
-  height: 44px;
-  margin: -4px 0;
-  display: grid;
-  place-items: center;
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  color: var(--ink2);
-}
-.hand-bar-step:disabled {
-  color: var(--ink4);
-}
-/* With the keyboard up the bar folds into a chip beside Send: a 44 px press
+/* With the keyboard up the steps fold into a chip beside Send: a 44 px press
    around a pill the height of the others. */
 .composer .hand-chip {
   position: relative;
@@ -3539,9 +3455,6 @@ select {
 }
 .hand-chip-quiet .hand-chip-pill {
   border-color: var(--line2);
-}
-:root[data-keyboard="up"] .hand-bar {
-  display: none;
 }
 :root[data-keyboard="up"] .composer .hand-chip {
   display: inline-flex;
@@ -7722,8 +7635,6 @@ button.set-row:hover :is(.set-value, .set-label small) { color: var(--ink2); }
 .composer { border: 0; border-radius: var(--r-box); padding: 8px 10px 8px 14px; box-shadow: 0 0 0 1px var(--line); }
 .composer:focus-within { box-shadow: 0 0 0 1.5px var(--line2); }
 .composer[data-shell="true"], .composer[data-shell="true"]:focus-within { box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--err) 70%, transparent); }
-.hand-bar { min-height: 40px; height: auto; margin: -8px -10px 0 -14px; border-radius: calc(var(--r-box) - 1px) calc(var(--r-box) - 1px) 0 0; }
-.hand-bar-main, .hand-bar-step { margin: -4px 0 0; }
 #prompt { min-height: 44px; margin: 0; padding: 11px 0; }
 .chip-pick, .hand-chip-pill { border: 0; background: var(--s2); }
 .chip-pick { color: var(--ink); }
@@ -7761,7 +7672,7 @@ input[type="checkbox"][role="switch"], .segmented button, .code-copy, .note-pic-
 button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, label.setting-switch, .note-row, .summary-box,
 .side-board, .side-pick, .chips-edit, .title-button, .pane-name, .pane-next, .chat-run, .chat-hand-lower, .chat-said-act,
 .code-more, .need-more, .link-press, .decision-radio, .decision-close, .proposal-group-head, .proposal-group-fold, .attach-item,
-.attach-pick, .note-pic-add, .hand-bar-main, .hand-bar-step, a[href]:not(.btn) {
+.attach-pick, .note-pic-add, .hand-walk-main, .hand-walk-step, a[href]:not(.btn) {
   transition: transform 0.12s, background-color 0.15s, opacity 0.15s, box-shadow 0.15s, color 0.15s;
 }
 .btn:not(.btn-quiet):active:not(:disabled) { transform: scale(0.97); }
@@ -7780,7 +7691,7 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
 .pane-name:active, .pane-next:active:not(:disabled), .chat-run:active, .chat-hand-lower:active:not(:disabled),
 .chat-said-act:active, .code-more:active, .need-more:active, .link-press:active:not(:disabled), .decision-radio:active,
 .decision-close:active, .proposal-group-head:active, .proposal-group-fold:active, .attach-item:active, .attach-pick:active,
-.note-pic-add:active, .hand-bar-main:active, .hand-bar-step:active:not(:disabled), a[href]:not(.btn):active { opacity: 0.55; }
+.note-pic-add:active, .hand-walk-main:active, .hand-walk-step:active:not(:disabled), a[href]:not(.btn):active { opacity: 0.55; }
 /* The ticket line dims around its tags when held (T-1987). */
 .chips-edit:active:has(.tag) { opacity: 1; }
 .chips-edit:active:has(.tag) > :not(.tags, .line-tags) { opacity: 0.55; }
@@ -7792,7 +7703,7 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
   #list-title { font-size: 1.5rem; line-height: 1.25; }
   #selection { font-size: 1.0625rem; line-height: 1.3; }
   .detail-head { padding: 0 12px; row-gap: 0; }
-  .detail-head :is(#back, #detail-link, #needs-mark, #ticket-more) { margin-block: 0; }
+  .detail-head :is(#back, #detail-link, #ticket-more) { margin-block: 0; }
   .detail-head .ticket-line:not(:has(.chips-edit)) { min-height: 28px; padding-bottom: 4px; }
   .detail-head .title-button.clamp { display: block; width: 100%; min-height: 44px; margin: 0; padding: 11px 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .pill, .pill[data-link="live"] { height: 44px; }
@@ -7802,7 +7713,7 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
   .headline-step { font-size: 0.8125rem; }
   .ticket-meta, .group-label, .set-head { font-size: 0.71875rem; letter-spacing: 0.07em; }
   .chat-prompt, .chat-reply .markdown, .chat-hand-body, .note-pane-body .markdown, #prompt, .field input, .field textarea, .search input { font-size: 1.0625rem; line-height: 1.47; }
-  .chat-tool, .chat-doing, .chat-run, .hand-bar-main { font-size: 0.875rem; }
+  .chat-tool, .chat-doing, .chat-run { font-size: 0.875rem; }
   .btn { font-size: 1rem; }
   .btn-quiet { font-size: 0.9375rem; }
   .set-row { min-height: 52px; padding: 6px 14px; font-size: 1rem; }
@@ -7816,7 +7727,6 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
   .composer { gap: 2px; padding: 6px; border-radius: 26px; }
   #prompt { margin: 0; padding: 9.5px 12px; }
   .helper-what { padding-inline-start: 12px; }
-  .hand-bar { margin: -6px -6px 0; border-radius: 25px 25px 0 0; }
   :root[data-keyboard="up"] { --pill: 36px; --send: 36px; }
   :root[data-keyboard="up"] .chat { padding-block: 4px; }
   :root[data-keyboard="up"] .composer-area { padding: 2px 8px; }
@@ -8286,6 +8196,65 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
 /* ---- end slice 5 ---------------------------------------------------------- */
 
 /* ==== T-1890 slice 6: Phone hands: walk them from the mascot's row ========= */
+/* The line is 44 px tall while it holds presses, on every layout (T-2141). */
+.hand-walk { min-height: 44px; margin-bottom: 0; }
+.hand-walk-main {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  line-height: 20px;
+  text-align: start;
+}
+/* The mascot is part of the press. */
+.hand-walk-main::before { content: ""; position: absolute; inset-block: 0; inset-inline-start: -41px; width: 41px; }
+.hand-walk-count { flex: none; color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+.hand-walk-mark { flex: none; display: inline-flex; color: var(--attn); }
+.hand-walk-step {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+}
+.hand-walk-step + .hand-walk-step { margin-inline: -9px -4px; }
+.hand-walk-step:disabled { color: var(--ink4); }
+.hand-walk :is(.hand-walk-main, .hand-walk-step):focus-visible { outline-offset: -4px; border-radius: 14px; }
+/* The keyboard up: the thin line again, and the chip beside Send walks. */
+:root[data-keyboard="up"] .hand-walk { min-height: 28px; margin-bottom: -4px; }
+/* Its press keeps to the line's own height, off the hand's answer above. */
+:root[data-keyboard="up"] .hand-walk-main { margin-block: -8px; clip-path: inset(8px -41px); }
+:root[data-keyboard="up"] :is(.hand-walk-count, .hand-walk-step) { display: none; }
+@media (max-width: 700px) {
+  .back-count {
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-end: -3px;
+    min-width: 20px;
+    height: 20px;
+    padding: 0 5px;
+    border-radius: var(--r-pill);
+    background: var(--attn);
+    color: var(--attn-ink);
+    font: 600 0.75rem/20px var(--mono);
+    text-align: center;
+  }
+  @media (min-height: 481px) {
+    :root:not([data-keyboard="up"]) .back-count { inset-block-start: -3px; }
+  }
+}
 
 /* ---- end slice 6 ---------------------------------------------------------- */
 
@@ -8846,7 +8815,7 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
   #detail .ticket-tabs button:disabled { opacity: 1; color: var(--ink3); }
   #detail .tab-count-hand { color: var(--attn); }
   /* Keep the hit box still while acknowledging a press. */
-  #detail :is(#back, #needs-mark, .ticket-tabs button, .tag-chip):active:not(:disabled) {
+  #detail :is(#back, .ticket-tabs button, .tag-chip):active:not(:disabled) {
     transform: none;
     box-shadow: inset 0 0 0 1px var(--ink2);
   }
@@ -8910,7 +8879,6 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
 @media (max-width: 370px) {
   #detail .ticket-tabs:has(.tab-count) button { padding-inline: 10px; }
   #detail .ticket-tabs:has(.tab-count-hand) button { padding-inline: 6px; font-size: 0.875rem; }
-  #detail .detail-head:has(#needs-mark) { gap: 5px; padding-inline: 8px; }
 }
 @media (max-width: 270px) {
   #detail .detail-head { flex-wrap: wrap; padding-inline: 4px; gap: 4px; }

@@ -46,7 +46,7 @@ Row 8, at both widths:
 - 0 running agents: no empty slot left of `|` on the top chip;
 - relay unreachable: top chip only, no overflowing away banner;
 - no `"Since X: 0 running"` digest brief;
-- raised-hand bar joins the prompt input cleanly;
+- raised hands are walked from the mascot's line, with nothing between it and the prompt input;
 - selected hand, at 700px and narrower: a 2px inset ring on the card, amber (`--attn`) when the
   hand is open and neutral (`--ink2`) when it is closed; wider: a tinted fill, plus the left
   accent bar;

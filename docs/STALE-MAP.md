@@ -72901,3 +72901,28 @@ has no `get_ticket` (T-1381).
 starts both seat kinds from a crown against a held registry, and asks each. One live run of
 `crown-unsent` (Opus 5.6 over agy 1.6.4): woken once, it sent the brief again with `ask_agent` on
 its own, and the seat read `unsent`, then working, then idle.
+## Hands are walked from the mascot's line; the strip in the message box is gone (T-2141, T-2119 slice 6, 2026-12-27)
+
+**The gap.** `HandBar` (T-1598, inside the composer since T-1657) put a strip between the mascot's
+line and the words. It is removed on every layout. `AgentRow` now holds "3 of 3", the hand's words
+and the older/newer steps (`HandWalk`), 44 px tall while it does and 28 px otherwise. A phone's Back
+counts the other tickets that need you; its `!N` mark and list are gone, as Back leads to them.
+
+- One hand has no count or steps: the line says "Waiting for you", and its press shows the hand.
+- A running turn keeps its words beside the count until a hand is shown (`entry.handTarget`), and
+  they come back when the reader scrolls on. Crashed, Ended and "Last seen …" always keep theirs.
+- A ticket with hands and no agent draws the line too, or its hands could not be walked.
+- Keyboard up, the line is the thin one again and the chip beside Send walks, as before.
+- A tablet and desktop keep the `!N` mark and its list beside the board: the approved picture is a
+  phone's, and there Back is not on the page.
+
+**Refuted.** (1) *The live step always wins while the agent works*: the steps then moved the chat with
+a line that never named the hand; `decision` caught it. (2) *`noBarOverComposer` proved the law*: it
+read only what stands outside the composer, and the strip was inside. It now reads the box above
+`#prompt` too, and fails with a strip put back.
+(3) *With the keyboard up the line takes no touch*: it is 28 px, but the page then has a hole in it;
+`clip-path` keeps its 44 px button to those 28 px, off the hand's answer above.
+
+**Tests that moved.** The bar's selectors and "3/3" became the line's and "3 of 3"; a phone reads the
+others' count on Back. `delayedReceiptSendWalk` uses a window 19 px shorter: the conversation gained
+the strip's room, so a sibling card shrinking at its end carried Send out from under a still pointer.

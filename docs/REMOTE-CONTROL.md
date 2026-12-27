@@ -258,6 +258,11 @@ and the agent's latest sentence or current tool. It reads **Thinking…** until 
 has words or a step to show. While the agent works, **Stop** takes the place of **Send**
 in an empty field. Type a message to bring **Send** back.
 
+When the agent has raised several hands, that line says which one you are on, as in
+**3 of 3**, with the hand's words and arrows to the older and newer ones. Press the line to
+show the hand in the conversation. On a phone the Back button counts the other tickets that
+need you.
+
 Replies read as they do at your desk: headings, lists and task lists, quotes, code blocks,
 tables, bold, emphasis, struck text and links.
 

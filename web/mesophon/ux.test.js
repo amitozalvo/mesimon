@@ -4545,11 +4545,21 @@ async function crownFlow(browser, engineName, size, viewport) {
     await page.waitForTimeout(510);
     await page.locator('.ticket[data-id="ticket-6"]').click();
     assert.deepEqual(errors, [], "opening the worker while the crown needs you");
-    await page.locator("#needs-mark").click();
-    const elsewhere = page.locator("#needs-sheet button.needs-row");
-    assert.match(await elsewhere.locator(".needs-row-name").textContent(), /T-3 · Fix OSC-11 detection/);
-    assert.equal(await elsewhere.locator(".needs-row-why").textContent(), reason);
-    await elsewhere.click();
+    if (size === "phone") {
+      // A phone counts it on Back (T-2141), and the Inbox it goes to says why.
+      assert.equal(await page.locator("#back .back-count").textContent(), "1");
+      assert.equal(await page.locator("#needs-mark").count(), 0);
+      await page.locator("#back").click();
+      assert.equal(await need.locator(".card-hand-text").textContent(), reason);
+      await page.waitForTimeout(510);
+      await page.locator('.ticket[data-id="ticket-0"]').first().click();
+    } else {
+      await page.locator("#needs-mark").click();
+      const elsewhere = page.locator("#needs-sheet button.needs-row");
+      assert.match(await elsewhere.locator(".needs-row-name").textContent(), /T-3 · Fix OSC-11 detection/);
+      assert.equal(await elsewhere.locator(".needs-row-why").textContent(), reason);
+      await elsewhere.click();
+    }
     await overview();
     await pressMode(page, "board");
     if (size === "phone") await page.locator('.column-tab[data-column="IN PROGRESS"]').click();
@@ -14955,10 +14965,10 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
         const probe = document.createElement("div");
         probe.innerHTML = '<button class="option"><span class="option-desc">x</span></button><div class="chat"><p class="chat-edge">x</p>' +
           '</div>' +
-          // The hand bar (T-1598): its count and words open and quiet on the
-          // bar, the Chat tab's count and the header's mark on the page.
-          '<div class="hand-bar" id="p-bar"><span class="hand-bar-count">1/3</span><span class="hand-bar-words">x</span><span class="hand-bar-state">x</span></div>' +
-          '<div class="hand-bar hand-bar-quiet" id="p-quiet"><span class="hand-bar-count">1/3</span><span class="hand-bar-words">x</span></div>' +
+          // The mascot's line with hands (T-2141), the Chat tab's count, the
+          // header's mark and a phone's count on Back.
+          '<div class="agent-row hand-walk" id="p-walk"><button class="hand-walk-main"><span class="hand-walk-count">1 of 3</span><span class="hand-walk-mark">x</span><span class="agent-activity">x</span></button><button class="hand-walk-step">x</button></div>' +
+          '<span class="back-count" id="p-back">3</span>' +
           '<div class="agent-row"><span class="agent-activity">Waiting for you</span></div>' +
           '<span class="tab-count tab-count-hand">2</span><span class="needs-mark"><span class="needs-mark-pill">!2</span></span>' +
           '<div class="needs-sheet"><div class="needs-row" id="p-need-row"><span class="needs-row-why">x</span><span class="needs-why">x</span></div></div>' +
@@ -14977,7 +14987,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
             '<span class="card-kind" id="p-card-kind">3 hands</span><span class="inbox-sub" id="p-inbox-sub">No agent yet</span>';
           document.querySelector("#tickets").append(inboxProbe);
         }
-        const bar = probe.querySelector("#p-bar"), quiet = probe.querySelector("#p-quiet"), row = probe.querySelector("#p-need-row");
+        const walk = probe.querySelector("#p-walk"), backCount = probe.querySelector("#p-back"), row = probe.querySelector("#p-need-row");
         const composer = probe.querySelector("#p-composer"), noteRest = probe.querySelector("#p-note-rest");
         if (matchMedia("(max-width: 700px)").matches) {
           livePairs.push([probe.querySelector(".agent-row .agent-activity"), document.body]);
@@ -14986,11 +14996,8 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
           ...livePairs,
           [probe.querySelector(".option-desc"), probe.querySelector(".option")],
           [probe.querySelector(".chat-edge"), document.body],
-          [bar.querySelector(".hand-bar-count"), bar],
-          [bar.querySelector(".hand-bar-words"), bar],
-          [bar.querySelector(".hand-bar-state"), bar],
-          [quiet.querySelector(".hand-bar-count"), quiet],
-          [quiet.querySelector(".hand-bar-words"), quiet],
+          ...[".hand-walk-count", ".hand-walk-mark", ".agent-activity", ".hand-walk-step"].map((at) => [walk.querySelector(at), document.body]),
+          ...(matchMedia("(max-width: 700px)").matches ? [[backCount, backCount]] : []),
           [probe.querySelector(".tab-count-hand"), document.body],
           [probe.querySelector(".needs-mark-pill"), document.body],
           [row.querySelector(".needs-row-why"), row],
@@ -15773,12 +15780,12 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
   }
 }
 
-// The hand bar (T-1598): a ticket's three hands, one line over the field.
+// The hands on the mascot's line (T-1598, T-2141): a ticket's three hands.
 // It starts on the newest; the steps walk older and newer and stop at the
 // ends; a press shows the hand in the conversation, rings it and holds the
 // reader there through the agent's next words. A lowered hand stays in the
-// bar until the page is left and in the conversation for good. The header's
-// mark and list cover other tickets and other sessions on this ticket.
+// conversation. The header's mark and list, or a phone's count on Back,
+// cover the other tickets.
 function handsFixture() {
   window.fixture.features.push("transcript", "lower_hand_by_id");
   const t0 = Date.now() - 3600000;
@@ -16805,9 +16812,9 @@ async function proposalCardFlow(browser, engineName) {
     });
     await press("tag", "Approve").waitFor();
     assert.equal(await press("tag", "Show").count(), 0);
-    await page.locator("#hand-bar-main").click();
+    await page.locator("#hand-walk-main").click();
     await page.waitForTimeout(100);
-    assert(await inView(press("tag", "Approve"), "#chat"), "the hand bar brings the whole answer into view");
+    assert(await inView(press("tag", "Approve"), "#chat"), "the line's press brings the whole answer into view");
     await shot("tag");
     await hostAway(page);
     assert(await press("tag", "Approve").isDisabled(), "nothing is sent with no connection");
@@ -16988,8 +16995,8 @@ async function handsFlow(browser, engineName, size, viewport) {
     };
   });
   const { page, errors } = await fixturePage(context);
-  const bar = page.locator("#hand-bar");
-  const main = page.locator("#hand-bar-main");
+  const bar = page.locator("#hand-walk");
+  const main = page.locator("#hand-walk-main");
   const scrollTop = () => page.evaluate(() => document.querySelector("#chat").scrollTop);
   // Whether a row is wholly in the conversation's box, its ring included.
   const inBox = (id) => page.evaluate((id) => {
@@ -17052,7 +17059,7 @@ async function handsFlow(browser, engineName, size, viewport) {
     if (size === "phone") {
       const withHands = await screenY();
       // New rows above the reader have fractional heights, scrollTop rounds.
-      assert(Math.abs(withHands - reading) <= 0.5, "the first hand bar leaves the row still");
+      assert(Math.abs(withHands - reading) <= 0.5, "the first hands leave the row still");
       reading = withHands;
       const field = page.locator("#prompt");
       const initial = (await field.boundingBox()).height;
@@ -17062,18 +17069,19 @@ async function handsFlow(browser, engineName, size, viewport) {
       await field.fill("");
       assert.equal(await screenY(), reading, "clearing the prompt leaves the row still");
     }
-    assert.match(await main.textContent(), /3\/3\s*Ship it\?/, "the newest hand first");
+    assert.match(await main.textContent(), /3 of 3\s*Ship it\?/, "the newest hand first");
+    await noBarOverComposer(page, "three hands up");
     await page.screenshot({ path: path.join(output, `${engineName}-${size}-hands-bar.png`) });
     assert(await page.locator("#hand-newer").isDisabled());
     // Every control on a phone is at least 44 px.
-    for (const id of ["#hand-bar-main", "#hand-older", "#hand-newer"])
+    for (const id of ["#hand-walk-main", "#hand-older", "#hand-newer"])
       assert((await page.locator(id).boundingBox()).height >= 44, `${id} is a 44 px press`);
     // ⌃⌃: the oldest, out of view, placed at its time near the top.
     const asked = await before();
     await page.locator("#hand-older").click();
     await page.locator("#hand-older").click();
     await until(page, () => document.querySelector('#chat [data-hand="h1"]')?.classList.contains("chat-hand-target"));
-    assert.match(await main.textContent(), /1\/3/);
+    assert.match(await main.textContent(), /1 of 3/);
     assert(await page.locator("#hand-older").isDisabled(), "no step past the oldest");
     assert(await inBox("h1"), "the hand is in view, its ring whole");
     await page.screenshot({ path: path.join(output, `${engineName}-${size}-hands-jump.png`) });
@@ -17099,7 +17107,7 @@ async function handsFlow(browser, engineName, size, viewport) {
     await page.locator('#chat [data-hand="h1"] .chat-hand-lower').click();
     await until(page, () => !document.querySelector('#chat [data-hand="h1"] .chat-hand-lower'));
     assert(Math.abs((await head()).y - was.y) <= 1, "the lowered row did not move");
-    assert.match(await main.textContent(), /1\/2.*Which width/, "Lower advances to the next waiting hand");
+    assert.match(await main.textContent(), /1 of 2.*Which width/, "Lower advances to the next waiting hand");
     assert.equal(await page.locator('#chat [data-hand="h1"] .chat-hand-closed').textContent().then((t) => t.startsWith("lowered by you")), true);
     // A refused lower leaves the hand up.
     await main.click();
@@ -17108,31 +17116,37 @@ async function handsFlow(browser, engineName, size, viewport) {
     await page.waitForTimeout(510);
     await page.locator('#chat [data-hand="h2"] .chat-hand-lower').click();
     await until(page, () => document.querySelector("#chat").textContent.includes("Hand not lowered"));
-    assert(!(await bar.evaluate((n) => n.classList.contains("hand-bar-quiet"))), "a refused lower keeps the hand open");
+    assert.match(await main.textContent(), /1 of 2.*Which width/, "a refused lower keeps the hand open");
     await page.evaluate(() => { fixture.editDisposition = "edited"; });
     // Quick presses end where the last one points.
     await page.locator("#hand-newer").click();
     await page.locator("#hand-older").click();
     await page.locator("#hand-newer").click();
     await until(page, () => document.querySelector('#chat [data-hand="h3"]')?.classList.contains("chat-hand-target"));
-    assert.match(await main.textContent(), /2\/2/);
+    assert.match(await main.textContent(), /2 of 2/);
     // A new hand here joins the end and is said aloud.
     await page.evaluate(() => {
       fixture.tickets[0].agent.hands.push({ id: "h4", ms: Date.now(), reason: "Delete the old proof note?" });
       fixture.tickets[0].hand.more += 1;
       fixture.update();
     });
-    await until(page, () => /2\/3/.test(document.querySelector("#hand-bar-main").textContent));
+    await until(page, () => /2 of 3/.test(document.querySelector("#hand-walk-main").textContent));
     assert.match(await page.locator("#hand-said").textContent(), /A new hand: Delete the old proof note\?/);
     // Another ticket raises its first hand and increments the header's mark.
-    const marked = async () => Number(((await page.locator("#needs-mark").textContent().catch(() => "!0")) || "!0").slice(1));
+    // A phone counts them on Back (T-2141); beside a list, the mark does.
+    const markAt = size === "phone" ? "#back .back-count" : "#needs-mark";
+    const marked = () => page.evaluate((at) => Number((document.querySelector(at)?.textContent || "0").replace("!", "")), markAt);
     const beforeMark = await marked();
     const other = await page.evaluate(() => fixture.tickets.findIndex((t, i) => i > 0 && t.agent?.state !== "needs attention" && !t.hand));
     await page.evaluate((i) => {
       fixture.tickets[i].hand = { reason: "Keep the Hebrew screenshot?", more: 0 };
       fixture.update();
     }, other);
-    await until(page, (count) => document.querySelector("#needs-mark")?.textContent === `!${count}`, beforeMark + 1);
+    await until(page, ([at, count]) => Number((document.querySelector(at)?.textContent || "0").replace("!", "")) === count, [markAt, beforeMark + 1]);
+    if (size === "phone") {
+      assert.equal(await page.locator("#needs-mark").count(), 0, "one count of the others on a phone");
+      assert.equal(await page.locator("#back").getAttribute("aria-label"), `Back · ${beforeMark + 1} more ${beforeMark ? "need" : "needs"} you`);
+    }
     assert.equal(await page.getByText(/Hand raised · .*Keep the Hebrew screenshot/).count(), 0);
     // A hand on another session of this ticket is in this conversation
     // (T-1869): it needs you here, not elsewhere, and the mark stays.
@@ -17144,18 +17158,20 @@ async function handsFlow(browser, engineName, size, viewport) {
     await page.locator('#chat [data-hand="former"]').waitFor();
     await page.waitForTimeout(150);
     assert.equal(await marked(), beforeMark + 1, "a hand inline on this page is not elsewhere");
-    await page.locator("#needs-mark").click();
-    await page.locator("#needs-sheet").waitFor();
-    await page.screenshot({ path: path.join(output, `${engineName}-${size}-hands-sheet.png`) });
-    assert.equal(await page.locator("#needs-sheet .needs-row-here").count(), 0);
-    assert.doesNotMatch(await page.locator("#needs-sheet").textContent(), /Review the previous session/);
-    assert.match(await page.locator("#needs-sheet").textContent(), /Keep the Hebrew screenshot\?/);
-    await page.keyboard.press("Escape");
-    await page.locator("#needs-sheet").waitFor({ state: "detached" });
+    if (size !== "phone") {
+      await page.locator("#needs-mark").click();
+      await page.locator("#needs-sheet").waitFor();
+      await page.screenshot({ path: path.join(output, `${engineName}-${size}-hands-sheet.png`) });
+      assert.equal(await page.locator("#needs-sheet .needs-row-here").count(), 0);
+      assert.doesNotMatch(await page.locator("#needs-sheet").textContent(), /Review the previous session/);
+      assert.match(await page.locator("#needs-sheet").textContent(), /Keep the Hebrew screenshot\?/);
+      await page.keyboard.press("Escape");
+      await page.locator("#needs-sheet").waitFor({ state: "detached" });
+    }
     // Terminal shows the preview while Chat keeps the waiting hands.
     await page.locator("#tab-terminal").click();
     await page.locator("#preview").waitFor();
-    await until(page, () => !document.querySelector("#hand-bar"));
+    await until(page, () => !document.querySelector("#hand-walk"));
     assert.equal(await page.locator(".pane-transcript [data-hand]").count(), 0, "no raised-hand cards in Terminal");
     assert.equal(await page.locator("#tab-chat .tab-count-hand").textContent(), "4");
     await page.locator("#tab-chat").click();
@@ -17174,7 +17190,7 @@ async function handsFlow(browser, engineName, size, viewport) {
       fixture.tickets[0].handElsewhere = 0;
       fixture.update();
     });
-    await until(page, () => !document.querySelector("#hand-bar"));
+    await until(page, () => !document.querySelector("#hand-walk"));
     await page.waitForTimeout(510);
     await leave();
     await open();
@@ -17193,25 +17209,27 @@ async function handsFlow(browser, engineName, size, viewport) {
       fixture.tickets[0].hand = { reason: "First of two", more: 1 };
       fixture.update();
     });
-    await until(page, () => /2\/2/.test(document.querySelector("#hand-bar-main")?.textContent || ""));
+    await until(page, () => /2 of 2/.test(document.querySelector("#hand-walk-main")?.textContent || ""));
     await page.locator("#hand-older").focus();
     await page.keyboard.press("Enter");
-    await until(page, () => /1\/2/.test(document.querySelector("#hand-bar-main").textContent));
+    await until(page, () => /1 of 2/.test(document.querySelector("#hand-walk-main").textContent));
     await page.waitForTimeout(100);
     assert.equal(await page.evaluate(() => document.activeElement?.id), "hand-newer", "the focus moved to the other step");
     await page.keyboard.press("Enter");
-    await until(page, () => /2\/2/.test(document.querySelector("#hand-bar-main").textContent));
+    await until(page, () => /2 of 2/.test(document.querySelector("#hand-walk-main").textContent));
     await page.waitForTimeout(100);
     assert.equal(await page.evaluate(() => document.activeElement?.id), "hand-older", "and back again");
-    // The needs-you list closes on a press outside it.
-    await page.locator("#needs-mark").click();
-    await page.locator("#needs-sheet").waitFor();
-    await page.locator("#prompt").click();
-    await page.locator("#needs-sheet").waitFor({ state: "detached" });
-    // The sheet's other ticket opens it.
-    await page.locator("#needs-mark").click();
-    await page.locator("#needs-sheet button.needs-row", { hasText: "Keep the Hebrew screenshot?" }).click();
-    await until(page, (i) => document.querySelector("#selection")?.textContent.includes(fixture.tickets[i].title), other);
+    if (size !== "phone") {
+      // The needs-you list closes on a press outside it.
+      await page.locator("#needs-mark").click();
+      await page.locator("#needs-sheet").waitFor();
+      await page.locator("#prompt").click();
+      await page.locator("#needs-sheet").waitFor({ state: "detached" });
+      // The sheet's other ticket opens it.
+      await page.locator("#needs-mark").click();
+      await page.locator("#needs-sheet button.needs-row", { hasText: "Keep the Hebrew screenshot?" }).click();
+      await until(page, (i) => document.querySelector("#selection")?.textContent.includes(fixture.tickets[i].title), other);
+    }
     // Clarify… and Reply… open with the cursor in their field (replaces T-1905).
     await page.evaluate(() => {
       if (!fixture.features.includes("hand_answers_v2")) fixture.features.push("hand_answers_v2");
@@ -17275,7 +17293,7 @@ async function handsFlow(browser, engineName, size, viewport) {
     await page.screenshot({ path: path.join(output, `${engineName}-${size}-hands.png`) });
     if (size === "phone") await editorScrollWalk(page);
     assert.deepEqual(errors, []);
-    console.log(`${engineName} ${size}: the hand bar, its steps, Lower and the needs-you list passed`);
+    console.log(`${engineName} ${size}: the hands on the mascot's line, their steps, Lower and the needs-you count passed`);
   } catch (error) {
     await page.screenshot({ path: path.join(output, `${engineName}-${size}-hands-failure.png`) });
     throw error;
@@ -17284,7 +17302,144 @@ async function handsFlow(browser, engineName, size, viewport) {
   }
 }
 
-// The hand bar with the keyboard up (T-1598, a phone): folded into a chip
+// Every kind of hand walked from the mascot's line (T-2141): the agent's own,
+// a helper's and two setup proposals, with nothing between that line and the
+// words. An agent that works, crashed or is out of reach keeps its own words.
+async function handWalkFlow(browser, engineName, size, viewport) {
+  const context = await browser.newContext({ viewport: size === "phone" ? { width: 393, height: 851 } : viewport, deviceScaleFactor: 2,
+    hasTouch: size !== "desktop", colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block" });
+  await context.addInitScript(fixture);
+  await context.addInitScript(handsFixture);
+  await context.addInitScript(() => {
+    fixture.features.push("proposal", "helper_agents_v1", "helper_answers_v1");
+    fixture.tickets[0].helpers = [{ session: "helper-a", name: "reviewer", provider: "codex", tier: "Astra", state: "idle", since: Date.now() - 8000 }];
+  });
+  const { page, errors } = await fixturePage(context);
+  const walk = page.locator("#hand-walk"), main = page.locator("#hand-walk-main");
+  const older = page.locator("#hand-older"), newer = page.locator("#hand-newer");
+  const words = page.locator(".agent-row .agent-activity"), count = page.locator(".hand-walk-count");
+  const shot = (name) => page.screenshot({ path: path.join(output, `${engineName}-${size}-hand-walk-${name}.png`) });
+  const target = () => page.evaluate(() => document.querySelector("#chat .chat-hand-target")?.dataset.hand);
+  const set = (change) => page.evaluate((change) => { Object.assign(fixture.tickets[0].agent, change); fixture.update(); }, change);
+  // The input is the next thing under the line, in every state.
+  const clear = async (what) => {
+    await noBarOverComposer(page, what);
+    const gap = await page.evaluate(() => {
+      const row = document.querySelector(".agent-row").getBoundingClientRect(), box = document.querySelector(".composer").getBoundingClientRect();
+      const field = document.querySelector("#prompt").getBoundingClientRect();
+      return { row: row.height, toBox: box.top - row.bottom, toWords: field.top - box.top, wide: document.documentElement.scrollWidth <= innerWidth };
+    });
+    assert(gap.row <= 44 && gap.toBox >= 0 && gap.toBox <= 12 && gap.toWords <= 12 && gap.wide, `${what}: ${JSON.stringify(gap)}`);
+  };
+  try {
+    await page.goto(origin);
+    await pairPage(page);
+    await page.locator('.ticket[data-id="ticket-0"]').first().waitFor();
+    await page.evaluate(() => { fixture.tickets[0].agent.state = "idle"; });
+    await page.evaluate(decidableProposals);
+    await page.evaluate(() => {
+      const t = fixture.tickets[0], ms = Date.now();
+      const plain = { kind: "plain", status: "open", waits: true, action: "lower", revision: 1 };
+      t.person_hands = [
+        { ...plain, id: "own", ms: ms - 9000, session: t.agent.session, asker: "claude", reason: "Which runner builds the release?" },
+        { ...plain, id: "help", ms: ms - 8000, session: "helper-a", asker: "codex", reason: "The export drops a column" },
+        ...t.person_hands.map((h, i) => ({ ...h, ms: ms - 7000 + i })),
+      ];
+      fixture.update();
+    });
+    await page.locator('.ticket[data-id="ticket-0"]').first().click();
+    await until(page, () => document.querySelector(".hand-walk-count")?.textContent === "4 of 4");
+    await clear("four hands");
+    assert(await newer.isDisabled() && await older.isEnabled(), "it starts on the newest");
+    for (const press of [main, older, newer]) {
+      const box = await press.boundingBox();
+      assert(box.width >= 44 && box.height >= 44, `a 44 px press: ${JSON.stringify(box)}`);
+    }
+    await shot("newest");
+    // Older to the first, newer to the last: each is named and shown.
+    const order = await page.evaluate(() => fixture.tickets[0].person_hands.map((h) => [h.id, h.reason]));
+    assert.deepEqual(order.map(([id]) => id), ["own", "help", "p1", "p2"], "the agent's, the helper's, then the proposals");
+    const stops = [[main, 3], [older, 2], [older, 1], [older, 0], [newer, 1], [newer, 2], [newer, 3]];
+    for (const [press, at] of stops) {
+      await press.click();
+      await until(page, (id) => document.querySelector("#chat .chat-hand-target")?.dataset.hand === id, order[at][0]);
+      assert.equal(await count.textContent(), `${at + 1} of 4`);
+      assert.equal(await words.textContent(), order[at][1]);
+      assert(await inView(page.locator(`#chat [data-hand="${order[at][0]}"] .chat-hand-body`).first(), "#chat"), `${order[at][0]} is in view`);
+      assert.equal(await older.isDisabled(), at === 0);
+      assert.equal(await newer.isDisabled(), at === 3);
+      await clear(`on ${order[at][0]}`);
+    }
+    // The mascot is part of the line's press.
+    await older.click();
+    await page.evaluate(() => { const n = document.querySelector("#chat"); n.dispatchEvent(new WheelEvent("wheel", { bubbles: true })); n.scrollTop = 0; });
+    const face = await page.locator(".agent-row .shin").boundingBox();
+    assert.equal(await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest("button")?.id, [face.x + face.width / 2, face.y + face.height / 2]), "hand-walk-main");
+    // A working, a crashed and a parked agent keep their own words and face.
+    await set({ state: "working", doing: "Running the tests" });
+    await until(page, () => document.querySelector(".agent-activity")?.textContent === "Running the tests");
+    assert.equal(await count.textContent(), "3 of 4");
+    await clear("a working agent");
+    await shot("working");
+    await older.click();
+    await until(page, () => document.querySelector("#chat .chat-hand-target")?.dataset.hand === "help");
+    assert.equal(await words.textContent(), "The export drops a column", "the hand shown is named while the agent works");
+    await page.evaluate(() => { const n = document.querySelector("#chat"); n.dispatchEvent(new WheelEvent("wheel", { bubbles: true })); n.scrollTop = 0; });
+    await until(page, () => document.querySelector(".agent-activity")?.textContent === "Running the tests");
+    assert.match(await main.getAttribute("aria-label"), /^Running the tests\. Show hand 2 of 4: The export drops a column$/);
+    await set({ state: "exited", doing: "", exit: { reason: "crashed" } });
+    await until(page, () => document.querySelector(".agent-row .shin")?.dataset.anim === "failed");
+    assert.equal(await words.textContent(), "Crashed");
+    assert.equal(await page.locator(".agent-row .sh-eye-x").count(), 1);
+    assert.equal(await count.textContent(), "2 of 4");
+    await clear("a crashed agent");
+    await page.evaluate(() => { const a = fixture.tickets[0].agent; delete a.exit; a.state = "idle"; fixture.update(); });
+    // One hand: the line says what it always said, and its press shows it.
+    await page.evaluate(() => { fixture.tickets[0].person_hands.splice(1); fixture.update(); });
+    await until(page, () => !document.querySelector(".hand-walk-count") && document.querySelector(".agent-activity")?.textContent === "Waiting for you");
+    assert.equal(await page.locator("#hand-older, #hand-newer").count(), 0);
+    await clear("one hand");
+    await main.click();
+    await until(page, () => document.querySelector("#chat .chat-hand-target")?.dataset.hand === "own");
+    await set({ state: "working", doing: "Running the tests" });
+    await page.locator(".hand-walk-mark").waitFor();
+    assert.equal(await words.textContent(), "Running the tests");
+    await shot("one-working");
+    // No agent on the ticket: its hands are walked from the same line.
+    await page.evaluate(() => {
+      const t = fixture.tickets[0], own = t.person_hands[0];
+      window.keptAgent = t.agent;
+      delete t.agent;
+      t.helpers = [];
+      t.person_hands = [own, { ...own, id: "left", ms: own.ms + 1, reason: "Review the earlier build", session: "former" }];
+      fixture.update();
+    });
+    await until(page, () => document.querySelector(".hand-walk-count")?.textContent === "2 of 2");
+    await noBarOverComposer(page, "no agent");
+    assert.equal(await page.locator(".agent-row .shin").getAttribute("data-anim"), "needs");
+    assert.equal(await words.textContent(), "Review the earlier build");
+    await older.click();
+    await until(page, () => document.querySelector(".hand-walk-count")?.textContent === "1 of 2");
+    await shot("no-agent");
+    // Out of reach: the faded face and what it was last seen doing, no walk.
+    await page.evaluate(() => { fixture.tickets[0].agent = { ...window.keptAgent, state: "idle" }; fixture.update(); });
+    await until(page, () => document.querySelector(".agent-row .shin")?.dataset.anim === "needs" && document.querySelector("#hand-walk"));
+    await hostAway(page);
+    await until(page, () => document.querySelector(".agent-activity")?.textContent.startsWith("Last seen "));
+    assert.equal(await page.locator(".agent-row .shin").getAttribute("data-anim"), "stale");
+    assert.equal(await walk.count(), 0);
+    await clear("away");
+    assert.deepEqual(errors, []);
+    console.log(`${engineName} ${size}: every kind of hand is walked from the mascot's line, nothing over the input`);
+  } catch (error) {
+    await shot("failure");
+    throw error;
+  } finally {
+    await context.close();
+  }
+}
+
+// The hands with the keyboard up (T-1598, a phone): the steps fold into a chip
 // beside Send that walks the hands and wraps, the field keeping its focus.
 async function handKeysFlow(browser, engineName, size, viewport) {
   const context = await browser.newContext({ viewport: { width: 375, height: 667 }, hasTouch: true, colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block" });
@@ -17313,11 +17468,17 @@ async function handKeysFlow(browser, engineName, size, viewport) {
     await page.locator('.ticket[data-id="ticket-0"]').first().click();
     await until(page, () => document.querySelector("#chat")?.textContent.includes("Ship it?"));
     await page.evaluate(threeHands);
-    await page.locator("#hand-bar").waitFor();
-    assert.equal(await page.locator(".agent-activity").textContent(), "Waiting for you");
+    await page.locator("#hand-walk").waitFor();
+    assert.equal(await page.locator(".agent-activity").textContent(), "Ship it?");
     await page.locator("#prompt").focus();
     await page.evaluate(() => window.visualViewport.keyboard(true));
-    await until(page, () => getComputedStyle(document.querySelector("#hand-bar")).display === "none");
+    await until(page, () => getComputedStyle(document.querySelector("#hand-older")).display === "none");
+    assert.equal((await page.locator("#hand-walk").boundingBox()).height, 28, "the thin line again");
+    // Its press keeps to the line: what is just over it is the chat's.
+    assert.deepEqual(await page.evaluate(() => {
+      const r = document.querySelector("#hand-walk").getBoundingClientRect(), x = r.left + r.width / 2;
+      return [r.top + r.height / 2, r.top - 3].map((y) => !!document.elementFromPoint(x, y)?.closest("#hand-walk"));
+    }), [true, false]);
     const chip = page.locator("#hand-chip");
     assert(await chip.isVisible());
     // Room for the chip: nothing overflows, and every press is 44 px.
@@ -17393,7 +17554,7 @@ async function handKeysFlow(browser, engineName, size, viewport) {
     }), "a resize keeps the pinned hand in view");
 
     // Keyboard up at 320x568 (visual viewport 280 px) with two tiers, Attach, Steer, and a single decision hand:
-    // hand-bar's last 4 px stay owned when keyboard is down, single #hand-chip stays >= 44x44 when keyboard is up,
+    // the mascot line's last 4 px stay owned when keyboard is down, single #hand-chip stays >= 44x44 when keyboard is up,
     // and Answer + question remain fully exposed in #chat (T-1925 review, plus 393x851@440 and keyboard-dismissed neighbours).
     await page.evaluate(() => {
       for (const f of ["tiers", "ask_pictures", "hand_decision_v1", "keys"])
@@ -17437,9 +17598,9 @@ async function handKeysFlow(browser, engineName, size, viewport) {
     await page.setViewportSize({ width: 320, height: 568 });
     await setVisual(320, 568, 568);
     await page.waitForTimeout(100);
-    // Keyboard down at 320x568: hand bar's last 4 px hit #hand-bar-main (never #prompt), and tier-pick stays beside Queue (T-2118).
+    // Keyboard down at 320x568: the line's last 4 px hit #hand-walk-main (never #prompt), and tier-pick stays beside Queue (T-2118).
     const barDown = await page.evaluate(() => {
-      const main = document.querySelector("#hand-bar-main");
+      const main = document.querySelector("#hand-walk-main");
       const prompt = document.querySelector("#prompt");
       const mr = main.getBoundingClientRect();
       const pr = prompt.getBoundingClientRect();
@@ -17589,7 +17750,7 @@ async function handKeysFlow(browser, engineName, size, viewport) {
     assert.deepEqual(
       barDown,
       { mainSize: [true, true], promptSize: [true, true], barOwnsLast4: true, last4Owner: barDown.last4Owner, promptOwnsTop: true, tierBeside: true },
-      `320x568 keyboard-down hand-bar & prompt ownership: ${JSON.stringify(barDown)}`,
+      `320x568 keyboard-down hands line & prompt ownership: ${JSON.stringify(barDown)}`,
     );
     // Wider keyboard-up neighbour: 393x851 with 440 px visible, sampled after tapping #hand-chip without scrolling.
     await page.setViewportSize({ width: 393, height: 851 });
@@ -17614,7 +17775,7 @@ async function handKeysFlow(browser, engineName, size, viewport) {
     await page.evaluate(() => document.activeElement?.blur());
     await setVisual(320, 568, 568);
     await until(page, () => document.documentElement.dataset.keyboard !== "up");
-    await page.locator("#hand-bar-main").tap();
+    await page.locator("#hand-walk-main").tap();
     await page.waitForTimeout(100);
     await chatFits();
     const kbDown = await probeFirstTarget();
@@ -18210,11 +18371,11 @@ async function shortDecisionChat(context, size) {
         question: question.top >= chat.top && question.bottom <= bottom,
         controls: controls.top >= chat.top && controls.bottom <= bottom,
         fits: controls.bottom - question.top <= bottom - chat.top,
-        count: document.querySelector(".hand-bar-count").textContent,
-        words: document.querySelector(".hand-bar-words").textContent,
+        count: document.querySelector(".hand-walk-count").textContent,
+        words: document.querySelector(".agent-activity").textContent,
       };
     });
-    const expected = { question: true, controls: true, fits: true, count: "1/4", words: "Which lane gets the review?" };
+    const expected = { question: true, controls: true, fits: true, count: "1 of 4", words: "Which lane gets the review?" };
     assert.deepEqual(await read(lane), expected, "direct pick keeps the short decision and its bar together");
     if (size === "phone") {
       await lane.getByRole("button", { name: "Add a note", exact: true }).click();
@@ -18480,7 +18641,7 @@ async function longNoteWalk(context, engine, size) {
 // design): it takes no room, so showing or hiding it moves no row; the box's
 // bottom edge fades while there is more below and never at the end. The
 // person saw the jump on a ticket with an open hand: here three are up, the
-// hands bar over the field, each hand inline in the chat. With the hands up
+// hands on the mascot's line, each hand inline in the chat. With the hands up
 // and none answered nothing moved; with a hand's answer open the pill was a
 // row of its own, the box lost its height when it showed, and keeping the
 // bottom edge on that resize moved every row up under the reader (48 px),
@@ -18491,7 +18652,7 @@ async function pillOverWalk(context, size) {
   try {
     await page.goto(origin + "/?answer=question&pill");
     await openReviewTicket(page);
-    await until(page, () => document.querySelector(".hand-bar-count")?.textContent === "2/3");
+    await until(page, () => document.querySelector(".hand-walk-count")?.textContent === "2 of 3");
     const chat = page.locator("#chat"), jump = page.locator("#latest");
     const settle = () => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 80)))));
     const fade = () => chat.evaluate(n => { const s = getComputedStyle(n); return (s.maskImage || s.webkitMaskImage || "none") !== "none"; });
@@ -18517,7 +18678,7 @@ async function pillOverWalk(context, size) {
     const upOff = size === "phone" ? 1000 : 600;
     for (const open of [false, true]) {
       const where = open ? "with a hand's answer open" : "with the hands up";
-      assert(await page.locator("#hand-bar-main").isVisible(), `the hands bar shows ${where}`);
+      assert(await page.locator("#hand-walk-main").isVisible(), `the hands line shows ${where}`);
       if (open) {
         const row = page.locator('#chat [data-hand="reviewer"]');
         if (size !== "phone") await row.getByRole("button", { name: "Answer", exact: true }).click();
@@ -18657,7 +18818,7 @@ async function pinnedBurstWalk(context, size) {
   try {
     await page.goto(origin + "/?answer=question&pill");
     await openReviewTicket(page);
-    await until(page, () => document.querySelector(".hand-bar-count")?.textContent === "2/3");
+    await until(page, () => document.querySelector(".hand-walk-count")?.textContent === "2 of 3");
     const chat = page.locator("#chat"), jump = page.locator("#latest");
     const settle = () => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 80)))));
     const b = await chat.boundingBox();
@@ -18666,7 +18827,7 @@ async function pinnedBurstWalk(context, size) {
     await settle();
     assert(await jump.isVisible(), "scrolled up from the end");
     await page.locator("#hand-newer").click();
-    await until(page, () => document.querySelector(".hand-bar-count")?.textContent === "3/3");
+    await until(page, () => document.querySelector(".hand-walk-count")?.textContent === "3 of 3");
     await settle();
     assert(await chat.evaluate(n => n.scrollHeight - n.clientHeight - n.scrollTop < 24), "the last hand is pinned at the end");
     assert(await jump.isHidden(), "nothing waits: no pill at the pinned end");
@@ -18751,7 +18912,7 @@ async function strandedPageWalk(context, size) {
       await openReviewTicket(page);
       // An applied proposal is no hand waiting, and the question variant
       // has two hands: the bar counts two.
-      await until(page, () => document.querySelector(".hand-bar-count")?.textContent === "2/2");
+      await until(page, () => document.querySelector(".hand-walk-count")?.textContent === "2 of 2");
       const chat = page.locator("#chat"), jump = page.locator("#latest");
       const settle = () => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 80)))));
       const last = variant === "proposal" ? "Dismiss" : "Back";
@@ -18799,12 +18960,12 @@ async function strandedPageWalk(context, size) {
       await until(page, () => document.documentElement.dataset.keyboard === "up");
       const reviewer = "What should I verify on the phone?";
       // Astra's three presses; with two hands, on until the reviewer.
-      const words = () => page.locator(".hand-bar-words").textContent();
+      const words = () => page.locator(".agent-activity").textContent();
       for (let i = 0; i < 3 || (i < 5 && await words() !== reviewer); i++) {
         await page.locator("#hand-chip").click();
         await settle();
       }
-      assert.equal(await page.locator(".hand-bar-words").textContent(), "What should I verify on the phone?", `${variant}: the chip ended on the reviewer`);
+      assert.equal(await page.locator(".agent-activity").textContent(), "What should I verify on the phone?", `${variant}: the chip ended on the reviewer`);
       assert(await chat.evaluate(n => n.scrollHeight > n.clientHeight), "keyboard up: the hands need scrolling");
       await page.evaluate(() => document.activeElement?.blur());
       await resize(fitHandViewport.height);
@@ -18847,7 +19008,7 @@ async function handLinkWalk(context, size) {
   try {
     await page.goto(origin + "/?answer=question&pill&linkhand");
     await openReviewTicket(page);
-    await until(page, () => document.querySelector(".hand-bar-count")?.textContent === "2/3");
+    await until(page, () => document.querySelector(".hand-walk-count")?.textContent === "2 of 3");
     await page.locator('#chat [data-hand="reviewer"] .decision-open').waitFor();
     const chat = page.locator("#chat"), jump = page.locator("#latest");
     const link = chat.locator(".chat-hand:not([data-hand]) a[href]");
@@ -18981,7 +19142,7 @@ async function editorStillWalk(context, engine, size) {
         await page.setViewportSize({ width: 393, height: 851 });
         await page.goto(origin + "/?answer=question&pill");
         await openReviewTicket(page);
-        await until(page, () => document.querySelector(".hand-bar-count")?.textContent === "2/3");
+        await until(page, () => document.querySelector(".hand-walk-count")?.textContent === "2 of 3");
         const lane = page.locator('#chat [data-hand="lane"]');
         const note = lane.getByRole("textbox", { name: "Optional note" });
         const send = lane.getByRole("button", { name: "Send answer", exact: true });
@@ -19184,7 +19345,7 @@ async function splitPressWalk(context, engine, size) {
     await page.setViewportSize({ width: road.width, height: road.height });
     await page.goto(origin + "/?answer=question&pill");
     await openReviewTicket(page);
-    await until(page, () => document.querySelector(".hand-bar-count")?.textContent === "2/3");
+    await until(page, () => document.querySelector(".hand-walk-count")?.textContent === "2 of 3");
     const lane = page.locator('#chat [data-hand="lane"]');
     const sLabel = sendLabel(road);
     // The fixture's visual viewport stands in for the keyboard at 393 wide.
@@ -19500,7 +19661,7 @@ async function alignedSendWalk(context, engine, size) {
     await page.setViewportSize({ width: 393, height: 851 });
     await page.goto(origin + "/?answer=question&pill");
     await openReviewTicket(page);
-    await until(page, () => document.querySelector(".hand-bar-count")?.textContent === "2/3");
+    await until(page, () => document.querySelector(".hand-walk-count")?.textContent === "2 of 3");
     await page.evaluate(() => {
       const hands = fixture.tickets[0].person_hands;
       const lane = hands.find((h) => h.id === "lane");
@@ -19805,7 +19966,7 @@ async function handFadeWalk(context, engine, size) {
       await page.setViewportSize({ width: c.width, height: c.height });
       await page.goto(origin + "/?answer=question&pill&fadeband");
       await openReviewTicket(page);
-      await until(page, () => document.querySelector(".hand-bar-count")?.textContent === "2/2");
+      await until(page, () => document.querySelector(".hand-walk-count")?.textContent === "2 of 2");
       const chat = page.locator("#chat"), jump = page.locator("#latest");
       const settle = () => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 80)))));
       const keyboard = h => page.evaluate(h => {
@@ -20227,7 +20388,7 @@ async function ordinaryHandWalk(context, size) {
     try {
       await page.goto(origin + "/?answer=" + kind);
       await openReviewTicket(page);
-      await until(page, () => document.querySelector(".hand-bar-count")?.textContent === "2/3");
+      await until(page, () => document.querySelector(".hand-walk-count")?.textContent === "2 of 3");
       const row = page.locator('#chat [data-hand="reviewer"]');
       const button = name => row.getByRole("button",{name,exact:true});
       const phone = size === "phone";
@@ -20309,7 +20470,7 @@ async function ordinaryHandWalk(context, size) {
       if (kind === "notice") await page.waitForTimeout(510);
       await button(action).click();
       await row.getByText(kind === "notice" ? "Acknowledged" : "Queued", {exact:true}).waitFor();
-      assert.equal(await page.locator(".hand-bar-count").textContent(), "1/2",
+      assert.equal(await page.locator(".hand-walk-count").textContent(), "1 of 2",
         "after sending, prefer the remaining actionable hand to the newer board-only stop");
       const writes=await page.evaluate(()=>fixture.handWrites);
       const accepted=writes.filter(r=>r.input.text !== "/review");
@@ -20323,7 +20484,7 @@ async function ordinaryHandWalk(context, size) {
 }
 
 // Every box of a hand row that reaches past the row, and whether the row,
-// the conversation, the hand bar and the page stay inside the page's width
+// the conversation, the hands line and the page stay inside the page's width
 // (T-1785).
 function handSpill(el) {
   const box = el.getBoundingClientRect(), width = document.documentElement.clientWidth;
@@ -20332,14 +20493,14 @@ function handSpill(el) {
     return { what: n.tagName.toLowerCase() + (n.className && typeof n.className === "string" ? "." + n.className.split(" ")[0] : ""),
       left: Math.round(r.left), right: Math.round(r.right) };
   }).filter(r => r.left < box.left - 0.5 || r.right > box.right + 0.5);
-  const bar = document.querySelector("#hand-bar")?.getBoundingClientRect();
+  const bar = document.querySelector("#hand-walk")?.getBoundingClientRect();
   return { out, row: box.right <= width, chat: document.querySelector("#chat").scrollWidth <= document.querySelector("#chat").clientWidth,
     bar: !bar || bar.right <= width, page: document.documentElement.scrollWidth <= width };
 }
 const fits = { out: [], row: true, chat: true, bar: true, page: true };
 
 // A hand whose words hold a long path (T-1785): the card, its words, the
-// answer box and its buttons stay inside the row and the page; the hand bar
+// answer box and its buttons stay inside the row and the page; the hands line
 // keeps its one line.
 async function longPathHandWalk(context, size) {
   const page = await context.newPage();
@@ -20477,17 +20638,17 @@ async function earlierHandsWalk(context, size) {
     await page.screenshot({ path: path.join(output, size + "-hands-earlier.png"), animations: "disabled" });
     assert.deepEqual(await read(), expected, why);
     // Left and opened again, then the page loaded afresh: the same page.
-    // Reached from the hand bar, each earlier hand stands whole between the
+    // Reached from the mascot's line, each earlier hand stands whole between the
     // tabs and the bar (T-1869): the bar names the hand, the page shows it.
     for (const id of ["h-waiting-2", "h-waiting"]) {
       if (id === "h-waiting") await page.locator("#hand-older").click();
-      else await page.locator("#hand-bar-main").click();
+      else await page.locator("#hand-walk-main").click();
       await until(page, (id) => document.querySelector(`#chat [data-hand="${id}"]`)?.classList.contains("chat-hand-target"), id);
       await page.waitForTimeout(400);
       const fit = await page.evaluate((id) => {
         const row = document.querySelector(`#chat [data-hand="${id}"]`).getBoundingClientRect();
         const tabs = document.querySelector("#tab-chat").getBoundingClientRect();
-        const bar = document.querySelector("#hand-bar").getBoundingClientRect();
+        const bar = document.querySelector("#hand-walk").getBoundingClientRect();
         return { below: Math.round(row.top - tabs.bottom), above: Math.round(bar.top - row.bottom) };
       }, id);
       assert(fit.below >= 0 && fit.above >= 0, `${id} reached from the bar is whole below the tabs: ${JSON.stringify(fit)}`);
@@ -20602,7 +20763,7 @@ async function crownHandsWalk(context, size) {
       acts: [...document.querySelectorAll("#chat .chat-act")].map(el => el.textContent).filter(t => /T-1772|asked this ticket/.test(t)),
       crowned: document.querySelectorAll("#chat .chat-crowned").length,
       prompt: [...document.querySelectorAll("#chat .chat-prompt")].some(el => el.textContent.includes("Still seeing the bug.")),
-      mark: document.querySelector("#needs-mark")?.textContent || "",
+      mark: document.querySelector("#needs-mark, .back-count")?.textContent || "",
     }));
     assert.deepEqual(tail, { acts: [], crowned: 0, prompt: true, mark: "" },
       "the tail page: no acts of days ago at its head, the person's prompt their own, nothing needs you elsewhere");
@@ -21903,6 +22064,10 @@ async function delayedReceiptSendWalk(context, size) {
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
   try {
+    // The conversation is as tall as it was under the hand strip (T-2141):
+    // 19 px more, and its end carries Send out from under a still pointer.
+    const full = page.viewportSize();
+    await page.setViewportSize({ ...full, height: full.height - 19 });
     await page.goto(origin);
     await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
     const lane = page.locator('#chat [data-hand="lane"]');
@@ -22250,7 +22415,7 @@ async function decisionFlow(browser, engine, size, viewport) {
     if (await col.count()) await col.click();
     await card.click();
     const lane=page.locator('#chat [data-hand="lane"]');
-    const bar=page.locator("#hand-bar-main");
+    const bar=page.locator("#hand-walk-main");
     await page.evaluate(()=>{fixture.tickets[0].agent.state="working";fixture.update();});
     await page.locator("#prompt-mode").selectOption("queue");
     await page.locator("#hand-older").click();
@@ -22347,7 +22512,7 @@ async function decisionFlow(browser, engine, size, viewport) {
       await page.evaluate(()=>{visualViewport.height=844;visualViewport.dispatchEvent(new Event("resize"));});
     }
     await send.click();
-    await until(page,()=>document.querySelector("#hand-bar-main")?.textContent.includes("1/2"));
+    await until(page,()=>document.querySelector("#hand-walk-main")?.textContent.includes("1 of 2"));
     assert.match(await lane.innerText(),/Queued[\s\S]*QA[\s\S]*Run the smoke test first/);
     assert.equal(await lane.getByRole("radio").count(),0);
     await until(page,()=>document.querySelector('.chat-hand-target')?.dataset.hand==="reviewer");
@@ -23085,8 +23250,14 @@ async function noBarOverComposer(page, label) {
     const betweenForm = formChildren
       .slice(0, formChildren.indexOf(comp))
       .filter((el) => !el.hidden && !el.classList.contains("sr-only") && getComputedStyle(el).display !== "none" && el.getBoundingClientRect().height > 0);
+    // Inside the box too, over the words (T-2141): the old hand strip was there.
+    const compChildren = [...comp.children];
+    const insideBox = compChildren
+      .slice(0, compChildren.indexOf(comp.querySelector("#prompt")))
+      .filter((el) => !el.hidden && getComputedStyle(el).display !== "none" && el.getBoundingClientRect().height > 0);
     return {
-      ok: betweenArea.length === 0 && betweenForm.length === 0,
+      ok: betweenArea.length === 0 && betweenForm.length === 0 && insideBox.length === 0,
+      insideBox: insideBox.map((e) => e.id || e.className),
       betweenArea: betweenArea.map((e) => e.id || e.className),
       betweenForm: betweenForm.map((e) => e.id || e.className),
     };
@@ -23977,7 +24148,7 @@ const flows = {
   "empty-boot": emptyBootFlow, navigation: navigationFlow, "tag-ink": tagInkFlow, ticket: ticketFlow, start: startFlow, tier: tierFlow,
   edit: editFlow, details: detailsFlow, workspace: workspaceFlow, archive: archiveFlow, crown: crownFlow, restart: restartFlow,
   batch: batchFlow, notes: notesFlow, subtasks: subtasksFlow, chat: chatFlow, "sent-bubbles": sentBubblesFlow, "send-once": sendOnceFlow, terminal: terminalFlow,
-  shelf: shelfFlow, cluster: clusterFlow, "mail-prompt": mailPromptFlow, resume: resumeFlow, hands: handsFlow, proposal: proposalFlow, scroll: scrollFlow, arrive: arriveFlow, activity: activityFlow, "one-call": oneCallFlow,
+  shelf: shelfFlow, cluster: clusterFlow, "mail-prompt": mailPromptFlow, resume: resumeFlow, hands: handsFlow, "hand-walk": handWalkFlow, proposal: proposalFlow, scroll: scrollFlow, arrive: arriveFlow, activity: activityFlow, "one-call": oneCallFlow,
 };
 const pairFlows = { "pair-pending": pendingPairFlow, "pair-link": pairLinkFlow, keyboard: keyboardFlow, refused: refusedFlow, forget: forgetFlow };
 const phoneFlows = {
