@@ -2,6 +2,9 @@
 //! its own: no test here reads or writes the developer's. The daemon and the
 //! agents are `clean_e2e`'s.
 
+use std::io::{BufRead as _, BufReader};
+use std::os::unix::net::UnixListener;
+
 use super::*;
 use crate::testrepo::{commit, init, read, run, workspace_scratch};
 
@@ -453,6 +456,7 @@ fn the_whole_computer_keeps_what_a_person_wrote() {
     assert!(clean(&plan, true).unwrap().tickets_deleted);
     assert_eq!(names(clean_machine_at(&found, true).unwrap()), ["mine.txt"]);
     std::fs::remove_file(root.join("mine.txt")).unwrap();
+    let found = discover_at(&root).unwrap();
     assert!(clean_machine_at(&found, true).unwrap().is_empty() && !root.exists());
 }
 
@@ -596,7 +600,6 @@ fn the_exclude_line_stays_while_another_checkout_has_a_board_or_none_was_here() 
 
 #[test]
 fn a_linked_socket_is_never_spoken_to() {
-    use std::os::unix::net::UnixListener;
     for name in ["tmux.sock", "orch.sock"] {
         let bed = Bed::new();
         let plan = bed.look();
@@ -833,16 +836,19 @@ fn a_workspace_repository_swapped_for_its_twin_keeps_its_branch() {
         worktree::remove(&root.join(name), &tree.join(name)).unwrap();
     }
     worktree::remove(&root, &tree).unwrap();
-    let plan = bed.look();
-    assert_eq!(why(&plan, "T-1"), "");
-
+    // Whichever repository is there, and whenever it was put there.
+    let kept = |plan: &Plan| {
+        assert!(why(plan, "T-1").is_empty() && plan.work[0].unproven, "merged, and still kept");
+        assert!(clean(plan, false).unwrap().removed.is_empty());
+    };
+    let agreed = bed.look();
     let twin = base.join("twin");
     a_twin(&root.join("web"), &twin);
     std::fs::rename(root.join("web"), base.join("web-aside")).unwrap();
     symlink(&twin, root.join("web")).unwrap();
-    let done = clean(&plan, false).unwrap();
-    assert_eq!(done.kept[0].keep, ["changed since you were asked"]);
-    for repo in [&twin, &base.join("web-aside"), &root.join("api")] {
+    kept(&agreed);
+    kept(&bed.look());
+    for repo in [&twin, &base.join("web-aside"), &root.join("api"), &root] {
         assert!(read(repo, &["branch", "--list", "msmn/*"]).contains("msmn/T-1-work"));
     }
     std::fs::remove_dir_all(&root).ok();
@@ -966,4 +972,243 @@ fn a_ticket_filed_while_git_cleans_up_stays() {
     assert!(new.is_dir() && old.is_file() && paths.board_dir.join("CROWN.md").is_file());
     assert!(paths.sessions_file().is_file(), "the board is still whole enough to ask again");
     assert!(clean(&bed.look(), true).unwrap().tickets_deleted);
+}
+
+#[test]
+fn an_edit_under_the_same_name_is_not_the_file_that_was_listed() {
+    let bed = Bed::new();
+    let paths = &bed.board.paths;
+    let dir = file_ticket(paths, "T-1", ulid::Ulid(1));
+    std::fs::create_dir(dir.join("attachments")).unwrap();
+    for file in ["notes/a.md", "attachments/a.png", TICKET_FILE] {
+        std::fs::write(dir.join(file), format!("id = \"{}\"\n", ulid::Ulid(1))).unwrap();
+        let plan = bed.look();
+        // As long as it was: only when it was written tells.
+        std::fs::write(dir.join(file), format!("id = \"{}\"\n", ulid::Ulid(1))).unwrap();
+        let why = format!("{:#}", clean(&plan, true).unwrap_err());
+        assert!(why.contains("nothing was removed") && why.contains("changed since"), "{why}");
+        assert!(dir.join(file).is_file() && paths.sessions_file().is_file());
+    }
+    assert!(clean(&bed.look(), true).unwrap().tickets_deleted);
+}
+
+// ---- what a person put in mesimon's folders -----------------------------------
+
+/// A worktree with work in it that a person moved beside `worktrees/`.
+#[test]
+fn work_moved_elsewhere_in_the_state_folder_stays() {
+    for place in ["saved", "open/saved", "sessions.json.quarantine-1"] {
+        let bed = Bed::new();
+        let paths = &bed.board.paths;
+        let tree = bed.ticket("T-1");
+        std::fs::write(tree.join("draft.txt"), "words").unwrap();
+        std::fs::write(tree.join("a.txt"), "changed\n").unwrap();
+        std::fs::create_dir_all(paths.state_dir.join("open")).unwrap();
+        let saved = paths.state_dir.join(place);
+        let to = saved.to_str().unwrap();
+        run(bed.repo(), &["worktree", "move", "-f", "-f", tree.to_str().unwrap(), to]);
+
+        let plan = bed.look();
+        let top = paths.state_dir.join(place.split('/').next().unwrap());
+        assert_eq!(plan.strangers, [top]);
+        let done = clean(&plan, true).unwrap();
+        assert_eq!((done.removed.len(), done.kept.len()), (0, 1), "{place}");
+        assert_eq!(std::fs::read_to_string(saved.join("draft.txt")).unwrap(), "words");
+        assert_eq!(std::fs::read_to_string(saved.join("a.txt")).unwrap(), "changed\n");
+        assert_eq!(bed.registered(), 2, "and git still answers for it");
+        assert!(!paths.sessions_file().exists() && !paths.rt_dir.exists());
+        assert!(bed.look().is_clean(), "nothing of mesimon's is left to remove");
+    }
+}
+
+#[test]
+fn a_worktrees_folder_renamed_at_the_question_stops_everything() {
+    let bed = Bed::new();
+    let paths = &bed.board.paths;
+    let draft = bed.ticket("T-1").join("draft.txt");
+    std::fs::write(&draft, "words").unwrap();
+    let plan = bed.look();
+    let backup = paths.state_dir.join("worktrees.backup");
+    std::fs::rename(paths.worktrees_root(), &backup).unwrap();
+    let before = listing(bed._dir.path());
+    let why = clean(&plan, true).unwrap_err().to_string();
+    assert!(why.contains("worktrees is gone since you were asked"), "{why}");
+    assert_eq!(listing(bed._dir.path()), before);
+
+    // Asked again it is a folder like any other, and stays.
+    clean(&bed.look(), true).unwrap();
+    assert!(backup.join("T-1-work/draft.txt").is_file() && !paths.sessions_file().exists());
+}
+
+#[test]
+fn a_persons_files_in_the_runtime_and_ticket_folders_stay() {
+    let bed = Bed::new();
+    let paths = &bed.board.paths;
+    std::fs::write(paths.board_dir.join("board/columns.toml"), "").unwrap();
+    std::fs::write(paths.rt_dir.join("daemon.lock"), "").unwrap();
+    std::fs::write(paths.rt_dir.join("cdx-0123.json"), "").unwrap();
+    std::fs::write(paths.state_dir.join("daemon.log.1"), "").unwrap();
+    std::fs::write(paths.state_dir.join("sessions.tmp"), "").unwrap();
+    let mine = [
+        paths.state_dir.join("mine.txt"),
+        paths.rt_dir.join("cdx-mine/a.txt"),
+        paths.board_dir.join("plan.md"),
+        paths.board_dir.join("board/old/T-1.md"),
+    ];
+    for file in &mine {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "words").unwrap();
+    }
+    let done = clean(&bed.look(), true).unwrap();
+    assert!(done.tickets_deleted && done.notes.is_empty(), "{:?}", done.notes);
+    let mut left = Vec::new();
+    for dir in [&paths.state_dir, &paths.rt_dir, &paths.board_dir] {
+        left.extend(listing(dir).into_iter().map(|(p, _)| p).filter(|p| p.is_file()));
+    }
+    left.sort();
+    let mut mine = mine.to_vec();
+    mine.sort();
+    assert_eq!(left, mine);
+    let exclude = std::fs::read_to_string(bed.exclude()).unwrap();
+    assert!(exclude.contains("/.mesimon/"), "git stays blind to what is left there");
+}
+
+/// A name `paths.rs` or another writer gains and the lists do not would be
+/// left behind by a clean that says it is done.
+#[test]
+fn every_file_mesimon_keeps_for_a_board_is_on_the_lists() {
+    fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
+        for path in std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()) {
+            if path.is_dir() {
+                sources(&path, out);
+            } else if !path.to_string_lossy().contains("test") {
+                out.push(path);
+            }
+        }
+    }
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let mut files = Vec::new();
+    for name in ["mesimon-daemon", "mesimon-tui", "mesimon"] {
+        sources(&crates.join(name).join("src"), &mut files);
+    }
+    let mut seen = [0, 0];
+    for file in files {
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        let text = text.split("\nmod tests {").next().unwrap();
+        for (i, (dir, names)) in
+            [("state_dir", &STATE_NAMES[..]), ("rt_dir", &RUNTIME_NAMES[..])].iter().enumerate()
+        {
+            for rest in text.split(&format!("{dir}.join(\"")).skip(1) {
+                let name = rest.split('"').next().unwrap();
+                assert!(is_named(OsStr::new(name), names), "{name}, in {}", file.display());
+                seen[i] += 1;
+            }
+        }
+    }
+    assert!(seen[0] > 25 && seen[1] > 5, "{seen:?}");
+    use crate::hostupdate::PAIRED_MARK;
+    assert!(STATE_NAMES.contains(&PAIRED_MARK));
+}
+
+// ---- whose daemon it is -------------------------------------------------------
+
+/// A daemon's socket in this board's runtime folder that answers the hello
+/// with `hello`, and `shutdown` as one does. Answers every command it heard.
+fn a_daemon(
+    paths: &Paths,
+    hello: String,
+    on_shutdown: impl Fn() + Send + 'static,
+) -> std::sync::mpsc::Receiver<String> {
+    let sock = paths.orch_sock();
+    let listener = UnixListener::bind(&sock).unwrap();
+    let (tell, heard) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            for line in BufReader::new(stream.try_clone().unwrap()).lines() {
+                let Ok(line) = line else { break };
+                let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+                let command = v.to_string();
+                let stops = command.contains("shutdown");
+                let _ = tell.send(command);
+                if stops {
+                    on_shutdown();
+                    std::fs::remove_file(&sock).unwrap();
+                }
+                let ok = serde_json::to_string(&Response::Ok).unwrap();
+                let answer = if stops { &ok } else { &hello };
+                let _ = writeln!(stream, "{answer}");
+                if stops {
+                    return;
+                }
+            }
+        }
+    });
+    heard
+}
+
+fn hello_from(root: &Path) -> String {
+    serde_json::json!({
+        "resp": "hello", "version": PROTOCOL_VERSION, "daemon_pid": 1, "build": "x",
+        "repo_root": root, "board_open": false,
+    })
+    .to_string()
+}
+
+fn heard_shutdown(heard: &std::sync::mpsc::Receiver<String>) -> bool {
+    heard.try_iter().any(|c| c.contains("shutdown"))
+}
+
+#[test]
+fn a_daemon_that_does_not_say_whose_it_is_is_never_shut_down() {
+    let _ = crate::paths::own_private_dir(&crate::paths::runtime_root());
+    let bed = Bed::new();
+    let paths = &bed.board.paths;
+    let agreed = bed.look();
+    let other_protocol = Response::Err { message: "protocol 2 unsupported".into() };
+    let elsewhere = hello_from(Path::new("/somewhere/else"));
+    let answers = [
+        (serde_json::to_string(&other_protocol).unwrap(), "does not say which project"),
+        (elsewhere.clone(), "another board's, /somewhere/else"),
+    ];
+    for (answer, words) in answers {
+        let heard = a_daemon(paths, answer, || ());
+        for ran in [look(&bed.board).err(), clean(&agreed, false).err()] {
+            let why = format!("{:#}", ran.unwrap());
+            assert!(why.contains(words), "{why}");
+        }
+        assert!(!heard_shutdown(&heard));
+        assert!(paths.sessions_file().is_file());
+        std::fs::remove_file(paths.orch_sock()).unwrap();
+    }
+    // `mesimon daemon stop` still stops one of another protocol, which is the
+    // way out this names, and never one that says it is another board's.
+    let heard = a_daemon(paths, serde_json::to_string(&other_protocol).unwrap(), || ());
+    assert!(crate::control::stop_at(paths, false).unwrap());
+    assert!(heard_shutdown(&heard));
+    let heard = a_daemon(paths, elsewhere, || ());
+    assert!(crate::control::stop_at(paths, false).is_err());
+    assert!(!heard_shutdown(&heard));
+}
+
+/// What a daemon had pending it saves as it stops; anything else that changed
+/// meanwhile is somebody's.
+#[test]
+fn a_save_by_the_stopping_daemon_is_not_an_edit() {
+    let _ = crate::paths::own_private_dir(&crate::paths::runtime_root());
+    for (file, goes) in [(TICKET_FILE, true), ("notes/a.md", false)] {
+        let bed = Bed::new();
+        let paths = &bed.board.paths;
+        let dir = file_ticket(paths, "T-1", ulid::Ulid(1));
+        std::fs::write(dir.join("notes/a.md"), "words").unwrap();
+        let saved = dir.join(file);
+        let text = std::fs::read_to_string(dir.join(TICKET_FILE)).unwrap();
+        let heard = a_daemon(paths, hello_from(bed.repo()), move || {
+            std::fs::write(&saved, format!("{text}title = \"moved\"\n")).unwrap();
+        });
+        let ran = clean(&bed.look(), true);
+        assert!(heard_shutdown(&heard));
+        assert_eq!(ran.is_ok(), goes, "{file}: {:?}", ran.err());
+        assert_eq!(dir.exists(), !goes);
+    }
 }

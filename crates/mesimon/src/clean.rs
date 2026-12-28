@@ -152,6 +152,7 @@ fn nothing_to_clean(plan: &Plan, root: &Path) -> String {
     }
     out += &format!("Already clean: mesimon runs nothing in {}.\n\nStill here\n", shown(root));
     out += &kept_work(&[plan]);
+    out += &strangers(&[plan], false);
     out += &tickets_line(plan);
     out += "\nNothing changed.";
     if plan.tickets.is_some() {
@@ -172,6 +173,7 @@ fn project_plan(plan: &Plan, deletes: bool) -> String {
     }
     section(&mut out, "Will remove", &goes);
     let mut stays = kept_work(&[plan]);
+    stays += &strangers(&[plan], deletes);
     if !deletes {
         stays += &tickets_line(plan);
     }
@@ -362,6 +364,7 @@ fn computer_plan(plans: &[Plan], found: &Found, delete_tickets: bool) -> String 
     section(&mut out, "Will remove", &goes);
 
     let mut stays = kept_work(&all);
+    stays += &strangers(&all, delete_tickets);
     if !delete_tickets {
         stays += &tickets;
     }
@@ -457,8 +460,8 @@ fn finished_work(plans: &[&Plan]) -> String {
 fn kept_work(plans: &[&Plan]) -> String {
     let mut out = String::new();
     let (tickets, others) = (
-        work_rows(plans, |w| !w.finished() && is_ticket(w)),
-        work_rows(plans, |w| !w.finished() && !is_ticket(w)),
+        work_rows(plans, |w| !w.keep.is_empty() && is_ticket(w)),
+        work_rows(plans, |w| !w.keep.is_empty() && !is_ticket(w)),
     );
     if !tickets.is_empty() {
         out += &format!("  unfinished work of {}, untouched\n", count(tickets.len(), "ticket"));
@@ -473,11 +476,37 @@ fn kept_work(plans: &[&Plan]) -> String {
     for p in folders {
         out += &format!("    in {}\n", shown(&p.board.paths.worktrees_root()));
     }
+    let unproven = work_rows(plans, |w| w.keep.is_empty() && w.unproven).len();
+    if unproven > 0 {
+        out += &format!(
+            "  merged branches of {}, whose worktrees are gone:\n",
+            count(unproven, "ticket")
+        );
+        out += "    mesimon cannot tell any more that their repositories are the ones it used\n";
+    }
     let unowned: usize = plans.iter().filter(|p| p.tickets.is_some()).map(|p| p.unowned).sum();
     if unowned > 0 {
         let what = if unowned == 1 { "branch" } else { "branches" };
         out += &format!("  {unowned} msmn/ {what} that mesimon has no record of making\n");
     }
+    out
+}
+
+/// What is in mesimon's own folders and is not mesimon's. In a `.mesimon` that
+/// stays whole there is nothing to say of it.
+fn strangers(plans: &[&Plan], deletes: bool) -> String {
+    let paths: Vec<String> = plans
+        .iter()
+        .flat_map(|p| p.strangers.iter().map(move |s| (p, s)))
+        .filter(|(p, s)| deletes || !s.starts_with(&p.board.paths.board_dir))
+        .map(|(_, s)| shown(s))
+        .collect();
+    if paths.is_empty() {
+        return String::new();
+    }
+    let what = if paths.len() == 1 { "one thing" } else { "things" };
+    let mut out = format!("  {what} in mesimon's folders that mesimon did not make, untouched\n");
+    out += &table(paths.into_iter().map(|p| (p, String::new())));
     out
 }
 
@@ -592,8 +621,10 @@ fn outcome(done: &[(&Plan, &Done)]) -> String {
     if removed > 0 {
         out += &format!("Removed the finished work of {}.\n", count(removed, "ticket"));
     }
-    let kept: usize =
-        done.iter().map(|(_, d)| d.kept.iter().filter(|w| is_ticket(w)).count()).sum();
+    let kept: usize = done
+        .iter()
+        .map(|(_, d)| d.kept.iter().filter(|w| is_ticket(w) && !w.keep.is_empty()).count())
+        .sum();
     if kept > 0 {
         out += &format!("Kept the unfinished work of {}. ", count(kept, "ticket"));
         out += "Merge it or delete it, then run this again to remove it.\n";

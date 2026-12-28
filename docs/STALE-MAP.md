@@ -73199,6 +73199,11 @@ removes only what both looks call finished. `src/clean.rs` in the binary is the 
   force-deleted a person's `msmn/personal` before this). Then `rev-list --count <tip> --not <target>`,
   each ticket's leg held to **its own** target and that branch's remote copy. A pushed `origin/msmn/…`
   is not a merge. Anything git will not answer for stays, with its reason. A ticket is all or nothing.
+- **Only names mesimon writes are removed**, from the state, runtime and `.mesimon/` folders alike
+  (`STATE_NAMES`, `RUNTIME_NAMES`, `BOARD_NAMES`), and each folder itself by plain `rmdir`. A known
+  folder with a git checkout or a board inside stays too. The first build deleted the state folder
+  whole but for `worktrees/`, and with it a worktree a person had moved to `<state>/<key>/saved`. A
+  test reads the names out of the sources, so a new state file has to join the list.
 - **Every folder is pinned** (`clean/pin.rs`): read without following a link, owned by the person, and
   held to the same device, inode **and real path** right before anything in it goes. The real path is
   what a swapped *ancestor* changes: `team/` moved away with a link left behind keeps every inode below
@@ -73207,17 +73212,24 @@ removes only what both looks call finished. `src/clean.rs` in the binary is the 
   what is behind it. `--all` asks every pin of every board before the first board is touched.
 - **The repository is pinned too**, as its common Git directory, and git runs inside that directory:
   a leg or a `.git` redirected to a clone has the same branch at the same commit, so path and tip
-  prove nothing.
+  prove nothing. A workspace ticket whose checkouts are gone therefore keeps its branches: only a
+  checkout proves which repository the project's `web/` was when it was cut. On a real workspace board
+  that is 66 merged tickets, told in two lines and never called unfinished.
+- **A folder that is gone since the preview stops the clean**: `worktrees/` renamed at the question is
+  still there, under another name.
 - **`tmux.sock` and `orch.sock` must be sockets with one name.** tmux follows a link of either kind to
   a sibling's server and kills it. One moved whole is caught by what the server says of itself
-  (`#{socket_path}`, `Hello.repo_root`).
+  (`#{socket_path}`, `Hello.repo_root`). Hello and Shutdown go down one connection, and a daemon that
+  does not say whose it is, as one of another protocol does not, is refused; `mesimon daemon stop`
+  still stops that one, and never one that names another project.
 - **A branch goes by `update-ref -d <ref> <oid>`**, which checks the commit as it deletes; `branch -D`
   after a check does not. Its `[branch "…"]` section in the person's git config stays: a description
   there is theirs, and promise 1 says never their git config. Nothing under `worktrees/` is ever
   removed recursively except by git.
 - `--delete-tickets` deletes the tickets the preview listed, **by their own ids**, each asked again
   right before it goes, after git's cleanup and before the board's state: a key can be taken over by a
-  new ticket, and one can be filed while git works. If they differ, the board is whole enough to ask
+  new ticket, and one can be filed while git works. Every file in them is held to its identity, size
+  and time as well, but for a `ticket.toml` the daemon saves as it stops. If they differ, the board is whole enough to ask
   again. A team board joined without a checkout is listed as a board, with or without state.
 - What is left is the moment between the last check and the system call, some milliseconds: git and
   tmux take a path, never an open folder.

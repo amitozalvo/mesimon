@@ -129,22 +129,41 @@ fn exchange(
     write: Option<Duration>,
     read: Option<Duration>,
 ) -> Result<Response, Fault> {
-    let stream = UnixStream::connect(sock).map_err(Fault::Connect)?;
-    if write.is_some() {
-        stream.set_write_timeout(write).map_err(Fault::Connect)?;
+    Line::open(sock, write, read)?.ask(env)
+}
+
+/// One connection asked several things in turn: whoever answered the first is
+/// who hears the next.
+pub(crate) struct Line(BufReader<UnixStream>);
+
+impl Line {
+    pub(crate) fn open(
+        sock: &Path,
+        write: Option<Duration>,
+        read: Option<Duration>,
+    ) -> Result<Self, Fault> {
+        let stream = UnixStream::connect(sock).map_err(Fault::Connect)?;
+        if write.is_some() {
+            stream.set_write_timeout(write).map_err(Fault::Connect)?;
+        }
+        if read.is_some() {
+            stream.set_read_timeout(read).map_err(Fault::Connect)?;
+        }
+        Ok(Self(BufReader::new(stream)))
     }
-    if read.is_some() {
-        stream.set_read_timeout(read).map_err(Fault::Connect)?;
+
+    pub(crate) fn ask(&mut self, env: &impl serde::Serialize) -> Result<Response, Fault> {
+        let mut payload =
+            serde_json::to_string(env).map_err(|e| Fault::Send(io::Error::other(e)))?;
+        payload.push('\n');
+        write_request(self.0.get_mut(), payload.as_bytes())?;
+        let mut line = String::new();
+        self.0.read_line(&mut line).map_err(Fault::Receive)?;
+        if line.trim().is_empty() {
+            return Err(Fault::Closed);
+        }
+        serde_json::from_str(&line).map_err(Fault::Unreadable)
     }
-    let mut payload = serde_json::to_string(env).map_err(|e| Fault::Send(io::Error::other(e)))?;
-    payload.push('\n');
-    write_request(&mut &stream, payload.as_bytes())?;
-    let mut line = String::new();
-    BufReader::new(&stream).read_line(&mut line).map_err(Fault::Receive)?;
-    if line.trim().is_empty() {
-        return Err(Fault::Closed);
-    }
-    serde_json::from_str(&line).map_err(Fault::Unreadable)
 }
 
 pub(crate) fn write_request(w: &mut impl Write, mut buf: &[u8]) -> Result<(), Fault> {

@@ -59,6 +59,66 @@ const MACHINE_FILES: [&str; 9] = [
     "welcomed",
 ];
 
+/// What mesimon keeps in a board's state directory. Nothing under another name
+/// there is ever removed: a person can have put it there, a worktree of theirs
+/// included. `worktrees/` has rules of its own.
+const STATE_NAMES: [&str; 37] = [
+    "activity.jsonl",
+    "activity.jsonl.1",
+    "agy",
+    "assistant-ops.json",
+    "assistants.json",
+    "costs.json",
+    "crown-acts.jsonl",
+    "crown-acts.jsonl.1",
+    "crown.json",
+    "daemon.log",
+    "daemon.log.1",
+    "dialogs.json",
+    "duplicate-pending.json",
+    "edit",
+    "forge.json",
+    "gate-passed",
+    "global-CROWN.md",
+    "hooks",
+    "machine-assistants.json",
+    "merges",
+    "mesophon-retired-unknown",
+    "mesophon-retired.json",
+    "mesophon.json",
+    "mod",
+    "mod-log",
+    "open",
+    "prefs.json",
+    "queue.json",
+    "restarted-for-paired",
+    "sessions.json",
+    "started.json",
+    "team-chunks",
+    "team.json",
+    "tmux.conf",
+    "train.json",
+    "worktrees.json",
+    // Finder's, in any folder it showed.
+    ".DS_Store",
+];
+
+/// The same for its runtime directory, beside the `cdx-` files of Codex seats.
+const RUNTIME_NAMES: [&str; 8] = [
+    "daemon.lock",
+    "hook.sock",
+    "orch.sock",
+    "shellenv.dump",
+    "shellenv.env",
+    "tmux.sock",
+    "update",
+    ".DS_Store",
+];
+
+/// And for `<project>/.mesimon` and the `board/` in it, beside `tickets/`.
+const MESIMON_NAMES: [&str; 2] = ["CROWN.md", ".DS_Store"];
+const BOARD_NAMES: [&str; 4] = ["columns.toml", "imports", "proposals", ".DS_Store"];
+
 /// The files of `team/`, beside `boards/` (`docs/PROMISES.md`).
 const TEAM_FILES: [&str; 3] = ["assistants.json", "assistants.lock", "device.toml"];
 
@@ -252,15 +312,61 @@ fn is_key(name: &str) -> bool {
 /// No board ever ran here: nothing but empty directories and `hooks/`, the
 /// launch settings mesimon writes for a session and can write again.
 fn is_scrap(dir: &Path) -> bool {
-    let bare = |d: &Path| std::fs::read_dir(d).is_ok_and(|mut r| r.next().is_none());
     std::fs::read_dir(dir).is_ok_and(|entries| {
         entries.into_iter().all(|e| {
             e.is_ok_and(|e| {
                 e.file_type().is_ok_and(|t| t.is_dir())
-                    && (e.file_name() == "hooks" || bare(&e.path()))
+                    && (is_empty(&e.path()) || (e.file_name() == "hooks" && !holds_work(&e.path())))
             })
         })
     })
+}
+
+/// Whether `name` is one of `names`, or what mesimon leaves beside one: the
+/// file a save was cut off in, and one it moved aside because it could not
+/// read it.
+fn is_named(name: &OsStr, names: &[&str]) -> bool {
+    let name = name.to_string_lossy();
+    let base = name.split(".quarantine-").next().unwrap_or(&name);
+    let crown_draft = name.starts_with(".CROWN.") && name.ends_with(".tmp");
+    names.iter().any(|n| {
+        *n == base
+            || Path::new(n).with_extension("tmp").as_os_str() == base
+            || (*n == "CROWN.md" && crown_draft)
+    })
+}
+
+/// The entries of `dir`: first those a clean removes, which mesimon made and
+/// no work is in, then every other.
+fn sorted_out(dir: &Path, names: &[&str]) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let mut all: Vec<PathBuf> =
+        std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect();
+    all.sort();
+    all.into_iter()
+        .partition(|path| path.file_name().is_some_and(|n| is_named(n, names)) && !holds_work(path))
+}
+
+/// [`sorted_out`] of a board's runtime directory.
+fn runtime(dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let (mut ours, others) = sorted_out(dir, &RUNTIME_NAMES);
+    let (codex, others) = others.into_iter().partition(|path| {
+        path.file_name().is_some_and(|n| n.to_string_lossy().starts_with("cdx-"))
+            && path.symlink_metadata().is_ok_and(|m| !m.is_dir())
+    });
+    ours.extend::<Vec<PathBuf>>(codex);
+    (ours, others)
+}
+
+/// What is in this board's folders that mesimon did not make: it stays.
+fn strangers(paths: &Paths) -> Vec<PathBuf> {
+    let mut out = sorted_out(&paths.state_dir, &STATE_NAMES).1;
+    out.retain(|p| *p != paths.worktrees_root());
+    out.extend(runtime(&paths.rt_dir).1);
+    let board = paths.board_dir.join("board");
+    out.extend(sorted_out(&paths.board_dir, &MESIMON_NAMES).1.into_iter().filter(|p| *p != board));
+    let tickets = board.join("tickets");
+    out.extend(sorted_out(&board, &BOARD_NAMES).1.into_iter().filter(|p| *p != tickets));
+    out
 }
 
 /// The real directories in `dir`, sorted; none where it cannot be read.
@@ -286,11 +392,28 @@ fn hello(sock: &Path) -> Option<Hello> {
         principal: Principal::Local,
         command: Command::Hello { version: PROTOCOL_VERSION, client: "mesimon-clean".into() },
     };
-    let wait = Some(Duration::from_secs(2));
+    let wait = Some(Duration::from_secs(5));
     match crate::oneshot::one_shot(sock, &env, wait, wait).ok()? {
         Response::Hello { repo_root, board_open, .. } => Some(Hello { repo_root, board_open }),
         _ => None,
     }
+}
+
+/// [`hello`] from this board's own daemon. One that will not say whose it is,
+/// or says another project's, whatever brought its socket here, is an error.
+fn own_hello(paths: &Paths, sock: &Path) -> Result<Hello> {
+    let Some(hi) = hello(sock) else {
+        bail!(
+            "{}. Run mesimon daemon stop in the project, then run this again",
+            crate::control::UNNAMED
+        );
+    };
+    ensure!(
+        project_key(Path::new(&hi.repo_root)) == paths.proj16,
+        "the background process there is another board's, {}",
+        hi.repo_root
+    );
+    Ok(hi)
 }
 
 // ---- what is there ----------------------------------------------------------
@@ -302,16 +425,20 @@ pub struct Work {
     pub name: String,
     /// Its folder under this board's `worktrees/`, where it has one.
     pub dir: Option<PathBuf>,
-    /// Why it stays. Empty is finished: safe to remove.
+    /// Why it stays. Empty is finished: safe to remove, unless `unproven`.
     pub keep: Vec<String>,
     legs: Vec<Leg>,
+    /// It is a branch in a repository of a workspace, and no checkout is left
+    /// to prove that is the one it was cut from: a clone put in its place has
+    /// the same branch and commits. It stays, merged or not.
+    pub unproven: bool,
     /// `dir`, where it was judged.
     pin: Option<Pin>,
 }
 
 impl Work {
     pub fn finished(&self) -> bool {
-        self.keep.is_empty()
+        self.keep.is_empty() && !self.unproven
     }
 
     fn keep(&mut self, why: impl Into<String>) {
@@ -360,6 +487,8 @@ pub struct Plan {
     pub unowned: usize,
     /// There is state or a runtime directory to remove.
     pub state: bool,
+    /// What is in the board's folders that mesimon did not make.
+    pub strangers: Vec<PathBuf>,
     leftovers: Vec<PathBuf>,
     pins: Vec<Pin>,
     /// The project's own repository, where it is one: its common Git
@@ -375,32 +504,39 @@ pub struct Tickets {
 }
 
 /// One entry of `board/tickets/`: a ticket by its own id, not only its key,
-/// which a new one can take over.
+/// which a new one can take over, and by every file in it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Ticket {
     name: OsString,
     is_dir: bool,
     id: Option<String>,
-    notes: BTreeSet<OsString>,
-    attachments: BTreeSet<OsString>,
+    files: BTreeMap<PathBuf, Option<Print>>,
 }
+
+const TICKET_FILE: &str = "ticket.toml";
 
 impl Ticket {
     fn read(path: &Path) -> Self {
-        let names = |dir: &str| -> BTreeSet<OsString> {
-            let entries = std::fs::read_dir(path.join(dir)).into_iter().flatten().flatten();
-            entries.map(|e| e.file_name()).collect()
-        };
-        let id = read_own(&path.join("ticket.toml")).and_then(|t| {
+        let id = read_own(&path.join(TICKET_FILE)).and_then(|t| {
             let t: toml::Value = toml::from_str(&String::from_utf8_lossy(&t)).ok()?;
             t.get("id")?.as_str().map(str::to_string)
         });
+        let mut files = BTreeMap::new();
+        let mut todo = vec![path.to_path_buf()];
+        while let Some(next) = todo.pop() {
+            if next.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+                let entries = std::fs::read_dir(&next).into_iter().flatten().flatten();
+                todo.extend(entries.map(|e| e.path()));
+            } else {
+                let name = next.strip_prefix(path).unwrap_or(&next).to_path_buf();
+                files.insert(name, print_of(&next));
+            }
+        }
         Self {
             name: path.file_name().unwrap_or_default().to_os_string(),
             is_dir: path.symlink_metadata().is_ok_and(|m| m.is_dir()),
             id,
-            notes: names("notes"),
-            attachments: names("attachments"),
+            files,
         }
     }
 }
@@ -424,7 +560,18 @@ impl Tickets {
     }
 
     pub fn attachments(&self) -> usize {
-        self.all.iter().map(|t| t.attachments.len()).sum()
+        let files = self.all.iter().flat_map(|t| t.files.keys());
+        files.filter(|f| f.starts_with("attachments")).count()
+    }
+
+    /// The same but for when each `ticket.toml` was saved: a daemon that is
+    /// told to stop saves what it had pending.
+    fn but_for_saves(&self) -> Self {
+        let mut out = self.clone();
+        for ticket in &mut out.all {
+            ticket.files.remove(Path::new(TICKET_FILE));
+        }
+        out
     }
 }
 
@@ -466,18 +613,27 @@ fn project_git(root: &Path) -> Option<(Pin, Pin)> {
 impl Plan {
     /// Every folder the preview read is the same one, in the same place.
     fn hold_folders(&self) -> Result<()> {
-        self.pins.iter().try_for_each(Pin::hold)
+        self.hold_but(&[])
     }
 
-    /// [`hold_folders`](Self::hold_folders), and the project is still a
-    /// checkout of the same repository.
-    fn hold(&self) -> Result<()> {
-        self.hold_folders()?;
+    /// The same, but for what is under `gone`, which the clean itself removed.
+    fn hold_but(&self, gone: &[&Path]) -> Result<()> {
+        let still = |p: &&Pin| !gone.iter().any(|g| p.path.starts_with(g));
+        self.pins.iter().filter(still).try_for_each(Pin::hold)
+    }
+
+    /// The project is still a checkout of the same repository.
+    fn hold_repo(&self) -> Result<()> {
         if let Some((common, info)) = &self.git {
             is_repo(&self.board.paths.repo_root, common)?;
             info.hold()?;
         }
         Ok(())
+    }
+
+    fn hold(&self) -> Result<()> {
+        self.hold_folders()?;
+        self.hold_repo()
     }
 
     pub fn finished(&self) -> impl Iterator<Item = &Work> {
@@ -500,9 +656,8 @@ pub fn look(board: &Board) -> Result<Plan> {
     let pins = pins(board)?;
     let orch = own_socket(&paths.rt_dir, "orch.sock")?;
     let tmux = own_socket(&paths.rt_dir, "tmux.sock")?;
-    let hi = orch.as_deref().and_then(hello);
-    is_this_board(paths, hi.as_ref())?;
-    let listens = hi.is_some() || orch.as_deref().is_some_and(mesimon_backend_tmux::listening);
+    let orch = orch.filter(|sock| mesimon_backend_tmux::listening(sock));
+    let hi = orch.map(|sock| own_hello(paths, &sock)).transpose()?;
     let panes = match &tmux {
         Some(sock) => mesimon_backend_tmux::running_panes(sock)?,
         None => Vec::new(),
@@ -511,9 +666,9 @@ pub fn look(board: &Board) -> Result<Plan> {
     let there = work_of(board)?;
     let me = paths.repo_root.to_string_lossy();
     Ok(Plan {
-        daemon: listens,
-        // One of another version, or too busy to answer, has not said no.
-        open: hi.map_or((!listens).then_some(false), |h| h.board_open),
+        daemon: hi.is_some(),
+        // An older one does not know, which is no "no".
+        open: hi.map_or(Some(false), |h| h.board_open),
         inside: tmux.as_deref().is_some_and(inside),
         agents: panes.len() - terminals,
         terminals,
@@ -525,7 +680,10 @@ pub fn look(board: &Board) -> Result<Plan> {
         links: read_links().partners(&me).len(),
         tickets: (board.root.is_some() && Pin::new(&paths.board_dir)?.there())
             .then(|| Tickets::read(&paths.board_dir)),
-        state: paths.rt_dir.exists() || holds_state(&paths.state_dir),
+        state: is_empty(&paths.rt_dir)
+            || !runtime(&paths.rt_dir).0.is_empty()
+            || holds_state(&paths.state_dir),
+        strangers: strangers(paths),
         leftovers: there.leftovers,
         pins,
         git: board.root.as_deref().and_then(project_git),
@@ -533,25 +691,11 @@ pub fn look(board: &Board) -> Result<Plan> {
     })
 }
 
-/// A background process that names another project is that project's, whatever
-/// brought its socket here.
-fn is_this_board(paths: &Paths, hi: Option<&Hello>) -> Result<()> {
-    let other = hi.filter(|h| project_key(Path::new(&h.repo_root)) != paths.proj16);
-    if let Some(h) = other {
-        bail!("the background process there is another board's, {}", h.repo_root);
-    }
-    Ok(())
-}
-
 /// Whether a state directory holds more than what an earlier clean left for
 /// kept work: its worktrees, and the file that ties them to their tickets.
 fn holds_state(dir: &Path) -> bool {
-    std::fs::read_dir(dir).is_ok_and(|entries| {
-        entries.flatten().any(|e| {
-            let name = e.file_name();
-            name != crate::paths::WORKTREES_DIR && name != "worktrees.json"
-        })
-    })
+    let ours = sorted_out(dir, &STATE_NAMES).0;
+    ours.iter().any(|p| p.file_name() != Some(OsStr::new("worktrees.json")))
 }
 
 /// How many grants a Remote Control file lists.
@@ -784,7 +928,7 @@ fn in_repo(leg: &Leg, hold: impl Fn() -> Result<()>, args: &[&str]) -> Result<St
     is_repo(&leg.repo, &leg.common)?;
     let mut all = vec!["--git-dir=."];
     all.extend(args);
-    leg.common.hold_there()?;
+    leg.common.hold()?;
     hold()?;
     git_read(&leg.common.path, &all)
 }
@@ -832,12 +976,24 @@ fn git_trees(dir: &Path) -> Vec<PathBuf> {
 /// removing a worktree takes what git ignores along. An error is a folder
 /// that would not be read.
 fn holds_board(dir: &Path) -> std::io::Result<bool> {
+    holds(dir, &[".mesimon"])
+}
+
+/// Whether somebody's work may be in `path`: a git checkout or a board
+/// anywhere inside, or a folder that would not be read. mesimon keeps neither
+/// in any folder of its own but `worktrees/`.
+fn holds_work(path: &Path) -> bool {
+    path.symlink_metadata().is_ok_and(|m| m.is_dir())
+        && holds(path, &[".git", ".mesimon"]).unwrap_or(true)
+}
+
+fn holds(dir: &Path, names: &[&str]) -> std::io::Result<bool> {
     let mut todo = vec![dir.to_path_buf()];
     while let Some(dir) = todo.pop() {
         for entry in std::fs::read_dir(dir)? {
             let entry = entry?;
             let name = entry.file_name();
-            if name == ".mesimon" {
+            if names.iter().any(|n| name == *n) {
                 return Ok(true);
             }
             if name != ".git" && entry.file_type()?.is_dir() {
@@ -910,7 +1066,7 @@ fn work_of(board: &Board) -> Result<There> {
             "mesimon has no record of it"
         };
         let (dir, keep) = (Some(dir), vec![why.into()]);
-        there.work.push(Work { name, dir, keep, legs: Vec::new(), pin: None });
+        there.work.push(Work { name, dir, keep, legs: Vec::new(), unproven: false, pin: None });
     }
     there.work.sort_by_key(|w| (ticket_number(&w.name), w.name.clone()));
     Ok(there)
@@ -1043,6 +1199,7 @@ fn judge(
         dir: dir.clone(),
         keep: Vec::new(),
         legs: Vec::new(),
+        unproven: false,
         pin: None,
     };
     if let Some(dir) = &dir {
@@ -1073,6 +1230,7 @@ fn judge(
         if let Some(why) = why {
             work.keep(why);
         }
+        work.unproven |= !leg.name.is_empty();
         if let Some(row) = repo.rows.iter().find(|r| r.branch.as_ref() == Some(branch)) {
             // Moved by hand, its files still answer to git's record of it.
             work.keep(if row.path.symlink_metadata().is_ok() {
@@ -1161,14 +1319,19 @@ pub fn clean(seen: &Plan, delete_tickets: bool) -> Result<Done> {
         same_tickets(paths, tickets).context("nothing was removed")?;
     }
 
-    if let Some(sock) = own_socket(&paths.rt_dir, "orch.sock")? {
-        is_this_board(paths, hello(&sock).as_ref())?;
-    }
-    crate::control::stop_at(paths).context("the background process did not stop")?;
+    own_socket(&paths.rt_dir, "orch.sock")?;
+    crate::control::stop_at(paths, true).context("the background process was not stopped")?;
     // Held to the end: a board opened now waits for it.
     let lock = hold_daemon_lock(paths)?;
     if let Some(sock) = own_socket(&paths.rt_dir, "tmux.sock")? {
         stop_agents(&sock)?;
+    }
+    seen.hold_folders()?;
+    // What the daemon saved as it stopped is not a person's edit; from here
+    // on nobody of mesimon's writes, so every file counts.
+    let goes = goes.map(|listed| (listed, Tickets::read(&paths.board_dir)));
+    if let Some((listed, now)) = &goes {
+        ensure!(now.but_for_saves() == listed.but_for_saves(), "nothing was removed: {CHANGED}");
     }
 
     let there = work_of(board)?;
@@ -1194,22 +1357,33 @@ pub fn clean(seen: &Plan, delete_tickets: bool) -> Result<Done> {
 
     // Before the board's state: if the tickets are not the ones that were
     // listed, everything needed to ask again is still there.
-    if let Some(tickets) = goes {
+    let mut gone: Vec<&Path> = Vec::new();
+    if let Some((_, tickets)) = &goes {
         delete_tickets_of(seen, tickets)?;
         done.tickets_deleted = true;
-        if let Err(e) = unhide(seen) {
-            done.notes.push(format!("Left the /.mesimon/ line in git's exclude file: {e:#}."));
+        gone.push(&paths.board_dir);
+        // While something of a person's is in there, git stays blind to it.
+        if !paths.board_dir.exists() {
+            if let Err(e) = unhide(seen) {
+                done.notes.push(format!("Left the /.mesimon/ line in git's exclude file: {e:#}."));
+            }
         }
     }
-    seen.hold_folders()?;
+    seen.hold_but(&gone)?;
     remove_state(paths, &done.kept)?;
     if seen.links > 0 {
         unlink_boards(&paths.repo_root)?;
     }
-    seen.hold_folders()?;
-    if paths.rt_dir.exists() {
-        std::fs::remove_dir_all(&paths.rt_dir)
-            .with_context(|| format!("remove {}", paths.rt_dir.display()))?;
+    gone.push(&paths.state_dir);
+    seen.hold_but(&gone)?;
+    for path in runtime(&paths.rt_dir).0 {
+        remove_any(&path)?;
+    }
+    let _ = std::fs::remove_dir(&paths.rt_dir); // Only when empty.
+    for path in strangers(paths).iter().filter(|p| !seen.strangers.contains(p)) {
+        if delete_tickets || !path.starts_with(&paths.board_dir) {
+            done.notes.push(format!("Left {}: mesimon did not make it.", path.display()));
+        }
     }
     drop(lock);
     Ok(done)
@@ -1258,12 +1432,12 @@ fn stop_agents(sock: &Path) -> Result<()> {
 fn remove_trees(work: &Work, seen: &Plan) -> Result<()> {
     let hold = |tree: &Pin| -> Result<()> {
         seen.hold_folders()?;
-        work.pin.iter().try_for_each(Pin::hold_there)?;
-        tree.hold_there()
+        work.pin.iter().try_for_each(Pin::hold)?;
+        tree.hold()
     };
     // Again, for what appeared since: git would not say.
     if let Some(dir) = &work.dir {
-        work.pin.iter().try_for_each(Pin::hold_there)?;
+        work.pin.iter().try_for_each(Pin::hold)?;
         ensure!(!holds_board(dir)?, "a mesimon board of its own appeared inside");
     }
     // Inner checkouts first: the root's own would take their gitfiles along.
@@ -1330,15 +1504,16 @@ fn release_lock(leg: &Leg, seen: &Plan) -> Result<()> {
             && r.locked_reason.as_deref().is_some_and(|l| l.starts_with("mesimon: "))
     });
     if ours {
-        let hold = || seen.hold_folders().and_then(|()| tree.hold_there());
+        let hold = || seen.hold_folders().and_then(|()| tree.hold());
         in_repo(leg, hold, &["worktree", "unlock", &tree.path.to_string_lossy()])?;
     }
     Ok(())
 }
 
-/// Remove the board's state directory, but for `worktrees/` with anything in
-/// it and the record of the work that stays: a board opened here again finds
-/// it, and so does the next clean.
+/// Remove what mesimon keeps in the board's state directory, but for
+/// `worktrees/` with anything in it and the record of the work that stays: a
+/// board opened here again finds it, and so does the next clean. The
+/// directory itself goes only when that leaves it empty.
 fn remove_state(paths: &Paths, kept: &[Work]) -> Result<()> {
     if !paths.state_dir.exists() {
         return Ok(());
@@ -1354,7 +1529,7 @@ fn remove_state(paths: &Paths, kept: &[Work]) -> Result<()> {
         let _ = std::fs::remove_dir(&trees); // Only while still empty.
     }
     let record = worktree::bindings_file(paths);
-    let mut stays: Vec<&OsStr> = vec![OsStr::new(crate::paths::WORKTREES_DIR)];
+    let mut stays = None;
     if !kept.is_empty() {
         match read_record(paths) {
             Ok(mut bindings) => {
@@ -1366,16 +1541,15 @@ fn remove_state(paths: &Paths, kept: &[Work]) -> Result<()> {
                 bindings.retain(|_, b| kept.iter().any(|w| holds(w, b)));
                 if !bindings.is_empty() {
                     worktree::save_bindings(paths, &bindings)?;
-                    stays.extend(record.file_name());
+                    stays = Some(&record);
                 }
             }
-            Err(_) => stays.extend(record.file_name()),
+            Err(_) => stays = Some(&record),
         }
     }
-    for entry in std::fs::read_dir(&paths.state_dir)? {
-        let entry = entry?;
-        if !stays.contains(&entry.file_name().as_os_str()) {
-            remove_any(&entry.path())?;
+    for path in sorted_out(&paths.state_dir, &STATE_NAMES).0 {
+        if stays != Some(&path) {
+            remove_any(&path)?;
         }
     }
     let _ = std::fs::remove_dir(&paths.state_dir); // Only when empty.
@@ -1403,28 +1577,29 @@ fn unlink_boards(root: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The board's tickets are the ones that were listed, each by its own id, and
-/// its crown instructions the same file.
+const CHANGED: &str = "the board's tickets, their files or CROWN.md changed since you were asked; \
+     run this again";
+
+/// The board's tickets are the ones that were listed, each by its own id and
+/// files, and its crown instructions the same file.
 fn same_tickets(paths: &Paths, seen: &Tickets) -> Result<()> {
-    ensure!(
-        !paths.board_dir.exists() || Tickets::read(&paths.board_dir) == *seen,
-        "the board's tickets, notes or CROWN.md changed since you were asked; run this again"
-    );
+    ensure!(Tickets::read(&paths.board_dir) == *seen, "{CHANGED}");
+    let dir = paths.board_dir.join("board/tickets");
+    ensure!(!holds_work(&dir), "there is a git checkout or a board inside {}", dir.display());
     Ok(())
 }
 
-/// Delete `<project>/.mesimon`: the listed tickets one by one, each asked
-/// again right before, then what is left once no ticket is. One that was
-/// filed or replaced meanwhile stops it, and stays.
+/// Delete the board in `<project>/.mesimon`: the listed tickets one by one,
+/// each asked again right before, then the rest of what mesimon keeps there
+/// once no ticket is. One that was filed or replaced meanwhile stops it, and
+/// stays. The folders themselves go only when that leaves them empty.
 fn delete_tickets_of(seen: &Plan, listed: &Tickets) -> Result<()> {
     let paths = &seen.board.paths;
     let left = "the tickets left were kept";
     seen.hold_folders()?;
     same_tickets(paths, listed).context(left)?;
-    if !paths.board_dir.exists() {
-        return Ok(());
-    }
-    let dir = paths.board_dir.join("board/tickets");
+    let board = paths.board_dir.join("board");
+    let dir = board.join("tickets");
     for ticket in &listed.all {
         let path = dir.join(&ticket.name);
         seen.hold_folders()?;
@@ -1443,8 +1618,13 @@ fn delete_tickets_of(seen: &Plan, listed: &Tickets) -> Result<()> {
     if dir.exists() {
         std::fs::remove_dir(&dir).context(left)?;
     }
-    std::fs::remove_dir_all(&paths.board_dir)
-        .with_context(|| format!("remove {}", paths.board_dir.display()))
+    for (dir, names) in [(&board, &BOARD_NAMES[..]), (&paths.board_dir, &MESIMON_NAMES[..])] {
+        for path in sorted_out(dir, names).0 {
+            remove_any(&path)?;
+        }
+        let _ = std::fs::remove_dir(dir); // Only when empty.
+    }
+    Ok(())
 }
 
 /// The line `ensure_dirs` hides a board from git with.
@@ -1460,7 +1640,8 @@ fn unhide(seen: &Plan) -> Result<()> {
         ensure!(git.symlink_metadata().is_err(), "{} is a link or unreadable", git.display());
         return Ok(());
     };
-    seen.hold()?; // The project is still this repository's checkout.
+    seen.hold_but(&[&seen.board.paths.board_dir])?;
+    seen.hold_repo()?;
     if !info.there() {
         return Ok(());
     }
@@ -1521,8 +1702,13 @@ fn clean_machine_at(found: &Found, delete_tickets: bool) -> Result<Vec<PathBuf>>
     }
     for pin in found.scrap.iter().filter(|p| is_scrap(&p.path)) {
         pin.hold()?;
-        std::fs::remove_dir_all(&pin.path)
-            .with_context(|| format!("remove {}", pin.path.display()))?;
+        for path in sorted_out(&pin.path, &["hooks"]).0 {
+            remove_any(&path)?;
+        }
+        for dir in subdirs(&pin.path) {
+            let _ = std::fs::remove_dir(dir); // Only when empty, as each was.
+        }
+        let _ = std::fs::remove_dir(&pin.path);
     }
     found.hold(&[])?;
     if let Some(crown) = found.crown.as_ref().filter(|p| delete_tickets && print_of(p).is_some()) {
@@ -1552,16 +1738,9 @@ fn clean_machine_at(found: &Found, delete_tickets: bool) -> Result<Vec<PathBuf>>
     Ok(left)
 }
 
-/// Remove the files of `names` in `dir`, and what mesimon moved aside under
-/// one of them because it could not read it.
+/// Remove what mesimon made in `dir`, by `names`.
 fn remove_named(dir: &Path, names: &[&str]) -> Result<()> {
-    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if names.contains(&name.split(".quarantine-").next().unwrap_or(&name)) {
-            remove_any(&entry.path())?;
-        }
-    }
-    Ok(())
+    sorted_out(dir, names).0.iter().try_for_each(|path| remove_any(path))
 }
 
 #[cfg(test)]

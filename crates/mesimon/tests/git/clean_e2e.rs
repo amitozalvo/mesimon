@@ -57,10 +57,17 @@ fn clean_stops_its_own_board_and_no_other() {
     let (_, _, other_branch, other_tree) = cut(&mut o, "gamma");
     assert!(git(&h.repo, &["worktree", "list", "--porcelain"]).contains("locked mesimon: "));
 
+    // A person's own, put beside what mesimon keeps for the board.
+    let saved = h.paths.state_dir.join("saved/draft.txt");
+    std::fs::create_dir(saved.parent().unwrap()).unwrap();
+    std::fs::write(&saved, "words").unwrap();
+
     // The plan, and nothing else, without a yes.
     let (code, dry) = run(&h, &["clean", "--dry-run"]);
     assert_eq!(code, 0, "{dry}");
-    for words in ["2 running agents", "msmn/T-1-alpha", "1 commit not in main", "Dry run"] {
+    for words in
+        ["2 running agents", "msmn/T-1-alpha", "1 commit not in main", "/saved\n", "Dry run"]
+    {
         assert!(dry.contains(words), "{words}: {dry}");
     }
     let (code, asked) = run(&h, &["clean"]);
@@ -71,7 +78,11 @@ fn clean_stops_its_own_board_and_no_other() {
     let (code, text) = run(&h, &["clean", "--yes"]);
     assert_eq!(code, 0, "{text}");
     assert!(!h.paths.rt_dir.exists() && !merged.exists(), "{text}");
-    assert!(!h.paths.sessions_file().exists());
+    let left = std::fs::read_dir(&h.paths.state_dir).unwrap().flatten().map(|e| e.file_name());
+    let mut left: Vec<_> = left.map(|n| n.into_string().unwrap()).collect();
+    left.sort();
+    assert_eq!(left, ["saved", "worktrees", "worktrees.json"], "all of mesimon's went");
+    assert_eq!(std::fs::read_to_string(&saved).unwrap(), "words");
     assert_eq!(std::fs::read_to_string(ahead.join("beta.txt")).unwrap(), "beta\n");
     assert!(branch_exists(&h.repo, "msmn/T-2-beta") && !branch_exists(&h.repo, "msmn/T-1-alpha"));
     assert!(!git(&h.repo, &["worktree", "list", "--porcelain"]).contains("locked"));

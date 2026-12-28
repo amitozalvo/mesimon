@@ -6,13 +6,14 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, ensure, Context, Result};
-use mesimon_core::command::{Command, Envelope, Response};
+use mesimon_core::command::{Command, Envelope, Response, PROTOCOL_VERSION};
 use mesimon_core::text::scrub_text;
 use mesimon_core::Principal;
 use rustix::fs::{flock, open, FlockOperation, Mode, OFlags};
 use rustix::io::Errno;
 
-use crate::oneshot::{one_shot, Fault};
+use crate::oneshot::{Fault, Line};
+use crate::paths::project_key;
 use crate::Paths;
 
 const STOP_WAIT: Duration = Duration::from_secs(10);
@@ -20,11 +21,17 @@ const STOP_WAIT: Duration = Duration::from_secs(10);
 /// Shut down an existing daemon and wait for its socket and lock to clear.
 /// Returns `false` when there is no running daemon for this board.
 pub fn stop(repo: &Path) -> Result<bool> {
-    stop_at(&Paths::for_repo(repo)?)
+    stop_at(&Paths::for_repo(repo)?, false)
 }
 
-/// [`stop`] for a board known by its runtime directory alone.
-pub(crate) fn stop_at(paths: &Paths) -> Result<bool> {
+/// Why a daemon is not stopped by a caller that needs to know whose it is.
+pub(crate) const UNNAMED: &str = "the background process there does not say which project it is \
+     for; it may be from another version of mesimon";
+
+/// [`stop`] for a board known by its runtime directory alone. One that says it
+/// is another board's is never stopped; `named` refuses one that does not say,
+/// as a daemon of another protocol does not.
+pub(crate) fn stop_at(paths: &Paths, named: bool) -> Result<bool> {
     if !paths.private_runtime_exists()? {
         return Ok(false);
     }
@@ -40,8 +47,7 @@ pub(crate) fn stop_at(paths: &Paths) -> Result<bool> {
     }
 
     let deadline = Instant::now() + STOP_WAIT;
-    let request = Envelope { principal: Principal::Local, command: Command::Shutdown };
-    match one_shot(&sock, &request, Some(STOP_WAIT), Some(STOP_WAIT)) {
+    match shut_down(paths, &sock, named)? {
         Ok(Response::Ok) => {}
         Err(Fault::Connect(e))
             if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) =>
@@ -72,6 +78,33 @@ pub(crate) fn stop_at(paths: &Paths) -> Result<bool> {
         );
         std::thread::sleep(remaining.min(Duration::from_millis(50)));
     }
+}
+
+/// Ask who listens, and tell that one to stop. The two go down one connection,
+/// so a socket moved in between changes nothing.
+fn shut_down(paths: &Paths, sock: &Path, named: bool) -> Result<Result<Response, Fault>> {
+    let open = || Line::open(sock, Some(STOP_WAIT), Some(STOP_WAIT));
+    let ask = |command| Envelope { principal: Principal::Local, command };
+    let mut line = match open() {
+        Ok(line) => line,
+        Err(fault) => return Ok(Err(fault)),
+    };
+    let hello = Command::Hello { version: PROTOCOL_VERSION, client: "mesimon-stop".into() };
+    match line.ask(&ask(hello)) {
+        Ok(Response::Hello { repo_root, .. }) => ensure!(
+            project_key(Path::new(&repo_root)) == paths.proj16,
+            "the background process there is another board's, {}",
+            scrub_text(&repo_root)
+        ),
+        Err(Fault::Closed) => return Ok(Err(Fault::Closed)), // It is going already.
+        _ if named => bail!("{UNNAMED}"),
+        // A daemon of another protocol hangs up on the hello.
+        _ => match open() {
+            Ok(again) => line = again,
+            Err(fault) => return Ok(Err(fault)),
+        },
+    }
+    Ok(line.ask(&ask(Command::Shutdown)))
 }
 
 fn no_listener(paths: &Paths) -> Result<bool> {

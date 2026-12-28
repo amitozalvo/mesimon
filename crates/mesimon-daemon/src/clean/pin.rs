@@ -74,29 +74,25 @@ impl Pin {
         self.seen.is_some()
     }
 
-    /// The same folder in the same place as before, or gone; never another,
-    /// nor a new one.
+    /// The same folder in the same place as before; never another, nor a new
+    /// one, nor gone: what was in one that is gone may be right beside it,
+    /// under another name.
     pub fn hold(&self) -> Result<()> {
         let now = Self::read(&self.path, self.any_owner)?;
+        let gone = self.there() && !now.there();
+        ensure!(!gone, "{} is gone since you were asked; run this again", self.path.display());
         ensure!(
-            now.seen.is_none() || now.seen == self.seen,
+            now.seen == self.seen,
             "{} changed since you were asked; run this again",
             self.path.display()
         );
-        Ok(())
-    }
-
-    /// [`hold`](Self::hold), and still there.
-    pub fn hold_there(&self) -> Result<()> {
-        self.hold()?;
-        ensure!(self.path.symlink_metadata().is_ok(), "{} is gone", self.path.display());
         Ok(())
     }
 }
 
 /// A file as it was seen: which one, how long and when it was written. `None`
 /// where there is none. A link is itself here, not what it points at.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Print {
     id: (u64, u64),
     len: u64,
