@@ -56,7 +56,7 @@ impl App {
 
     /// The cursor's row on the card: one past the column's last ticket, so
     /// every other place the cursor is put is off it.
-    fn crown_card_row(&self) -> Option<(usize, usize)> {
+    pub(super) fn crown_card_row(&self) -> Option<(usize, usize)> {
         let (ci, _) = self.crown_card().filter(|_| !self.crown_card.cramped.get())?;
         Some((ci, self.board.column_tickets(&self.columns()[ci]).len()))
     }

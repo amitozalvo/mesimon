@@ -4532,7 +4532,8 @@ const WINDOW_ROWS: usize = 40;
 
 /// The page at rest lays out a slice of the messages that stand in the
 /// conversation at another width (T-2073), the newest first, and books the
-/// next frame for the rest. Nothing on screen depends on them.
+/// next frame for the rest. Nothing on screen depends on them, so input that
+/// is already waiting goes first (T-2153).
 pub(super) fn lay_ahead(app: &App) {
     let Some(rec) = app.preview_session().filter(|_| !app.fast_frames()) else { return };
     let next = || {
@@ -4547,6 +4548,9 @@ pub(super) fn lay_ahead(app: &App) {
     };
     let left = || app.page_composed.borrow().get(&rec.id).map(|c| (c.width, c.loose_left));
     let Some((width, 1..)) = left() else { return };
+    if app.input_waiting() {
+        return crate::frame_clock::after_ms(1);
+    }
     let Some(laying) = Laying::new(app, rec, width) else { return };
     let since = std::time::Instant::now();
     while since.elapsed() < app.page_ahead {

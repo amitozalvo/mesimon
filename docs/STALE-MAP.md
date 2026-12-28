@@ -73317,3 +73317,33 @@ debug build a step took 34 to 40 ms and 17 to 18 ms; it takes 8 to 9 and 6.
 step between session rows took under 4 ms. (2) *Not asking the unchanged hands at
 all*, as messages are: an answer reworded or a clock turning into an age moves neither `generation` nor
 `revision`, and the page kept the old words.
+
+## Steps already waiting share a frame, and helper prompts are checked once (T-2153 part B, 2026-12-28)
+
+One event a tick and one frame a tick (T-841) meant a flick of 150 wheel steps, each with a pointer
+move beside it, was 300 frames: in a debug build a long crown's page went on moving for one to three
+seconds after the hand had stopped. `App::nav_pass` (`app/nav_pass.rs`) now takes the navigation
+already waiting behind a step, **each step applied in full and in order**, and draws once. It stops
+after 256 reports, or at 4 ms or the 16 ms frame slot, whichever is later, so a flick still going is
+drawn on the way. The first report that does not belong waits in `queued_event` for a tick and a frame
+of its own: a click, `enter`, typing, another surface. T-841's "a held key is never merged" now holds
+only for keys that act; steps still each run, without a frame between.
+
+- **A step joins only if it needs nothing from a frame not yet drawn** (`NavRun`). Each bound was found
+  by holding random input against a frame for every step, and has a test that fails without it: a
+  list that turns back (its window moves no more than the cursor needs), another board column or its
+  header, the table view's wheel near a column's end, the rail step into or out of the raised hands,
+  `Add a crown`, and a full-screen walk that let its hand go.
+- **Still a frame for each step**: text fields, an open setup proposal (it scrolls by what the last
+  frame measured), Setup and the tour, Remote Control, the arcade, the board's title bar. A new surface
+  is one too until `only_moves` lists it.
+- The hover is read again off the frame the pass drew; `lay_ahead` waits while input does.
+- **`App::valid_helpers` keeps which helper definitions are valid** and compares them with the board's
+  on each read. Checking scrubs every prompt again, and the rail asks about 120 times a hand step.
+  Sessions, permissions and the column are still read live, so only an edited definition checks again.
+
+**Refuted.** (1) *One net move for the lot*: 60 up and 10 down from row 145 ends at 30, not at 0; the
+clamp is in the order. (2) *Clearing the kept helpers from each place that changes them*: comparing
+two prompts costs a few microseconds and cannot miss a place. (3) *A cap on rows a frame*: it would
+bring the backlog back. What arrives in one lump is drawn as one jump; steps that arrive over time
+move 3 to 15 rows a frame.

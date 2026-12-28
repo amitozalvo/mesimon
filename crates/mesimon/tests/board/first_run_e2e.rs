@@ -419,3 +419,59 @@ fn a_plain_folder_inside_a_repository_leaves_the_parent_alone() {
     assert_eq!((parent(&refs), parent(&trees)), before, "the parent repository is untouched");
     assert!(!h.repo.join(".git").exists());
 }
+
+/// A flick and a held arrow reach the terminal as one read (T-2153): every
+/// step in it is taken, and the Enter behind them opens the card they ended
+/// on.
+#[test]
+fn a_burst_of_steps_in_one_write_is_taken_whole_and_in_order() {
+    if !require_tmux() {
+        return;
+    }
+    let fixture = TestFixture::new("nav-burst");
+    let root = fixture.dir.join("repo");
+    std::fs::create_dir_all(&root).unwrap();
+    let paths = fixture.paths(&root);
+    let _daemon = fixture.daemon(&root);
+    let mut c = TestClient::connect(&paths.orch_sock());
+    let version = mesimon_core::command::PROTOCOL_VERSION;
+    c.request(Command::Hello { version, client: "nav-burst".into() });
+    assert!(matches!(c.request(setup()), Response::Ok));
+    for n in 10..22 {
+        c.create_ticket(&format!("card-{n}"));
+    }
+    let board = c.board();
+    let column = board.columns.iter().find(|c| !board.column_tickets(&c.name).is_empty()).unwrap();
+    let cards: Vec<String> =
+        board.column_tickets(&column.name).iter().map(|t| t.title.clone()).collect();
+    assert_eq!(cards.len(), 12);
+    let screen = Screen::open(&fixture, "burst", &root);
+    screen.shows(&cards[0]);
+    let send = |keys: &[&str]| {
+        let sent = tmux(&screen.sock).args(["send-keys", "-t", "me"]).args(keys).status();
+        assert!(sent.unwrap().success());
+    };
+    // Only the open ticket's title is on its page.
+    let opened = || {
+        let one = |text: &String| cards.iter().filter(|card| text.contains(*card)).count() == 1;
+        wait_until_says(WAIT, "one ticket's page", || screen.text(), one);
+        let text = screen.text();
+        cards.iter().position(|card| text.contains(card)).unwrap()
+    };
+    // Down to `Add a crown`, under the last card, and back. The top is no
+    // place to compare at: a held `up` stops on the first card by the clock.
+    let mut keys = vec!["Down"; 20];
+    keys.extend(["Up"; 5]);
+    for key in &keys {
+        send(&[key]);
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    send(&["Enter"]);
+    let singly = opened();
+    assert_eq!(singly, 7, "five up from under the last of twelve");
+    send(&["Escape"]);
+    screen.shows("IN PROGRESS");
+    keys.push("Enter");
+    send(&keys);
+    assert_eq!(opened(), singly);
+}

@@ -1159,3 +1159,97 @@ fn a_helpers_open_menu_holds_the_field_in_the_menus_words() {
     assert_eq!(app.mode, Mode::Normal, "no ask field over the helper's viewer");
     assert!(app.status.contains("menu open in its pane"), "{}", app.status);
 }
+
+/// The offers with the definitions checked once (T-2153) are the ones the
+/// check makes each time: whatever changes on the board, the page or this
+/// machine, and however many times the rail asks.
+#[test]
+fn the_offers_are_checked_once_and_never_stale() {
+    let plain = |app: &App| -> Vec<String> {
+        let had = |name: &str| {
+            let sessions = app.board.live_helpers(ulid_n(T3));
+            let ended = app.board.helper_corpses(ulid_n(T3));
+            sessions
+                .chain(ended)
+                .filter_map(|s| s.role.as_deref())
+                .any(|r| mesimon_core::helper::same_name(r, name))
+        };
+        let t = app.board.ticket(ulid_n(T3)).unwrap();
+        let off = app.board.column(&t.column).unwrap().settings.agent_tools
+            == mesimon_core::board::AgentTools::Off;
+        if !app.board.mcp_tools || off || t.is_archived() {
+            return Vec::new();
+        }
+        let valid = app.board.valid_helpers();
+        valid.into_iter().filter(|h| !had(&h.name)).map(|h| h.name.clone()).collect()
+    };
+    let offers = |app: &App| -> Vec<String> {
+        let kept = app.helper_offers(ulid_n(T3)).into_iter().map(|h| h.name.clone()).collect();
+        assert_eq!(kept, plain(app));
+        kept
+    };
+    let checks = |app: &App| app.helpers_checked.borrow().checks;
+    let (mut app, _) =
+        App::for_test_logged(board(), Theme::new(Flavor::Graphite, Profile::TrueColor), false);
+    app.screen = Screen::Ticket { ticket: ulid_n(T3), rail_idx: 0 };
+    assert_eq!(offers(&app), ["reviewer", "verifier"]);
+    let once = checks(&app);
+    // Steps, frames, ticks and a snapshot that says the same: none checks.
+    for key in ['j', 'j', 'k', 'j'] {
+        press(&mut app, key);
+        app.tick_reading(Some(std::time::Instant::now()), |_| Ok(None)).unwrap();
+        render(&app, 120, 30);
+    }
+    app.board = std::sync::Arc::new((*app.board).clone());
+    assert_eq!(offers(&app), ["reviewer", "verifier"]);
+    assert_eq!(checks(&app), once, "checked again");
+
+    // A definition changed in place, renamed, broken, repeated, added, moved
+    // and removed.
+    app.board_mut().helpers[1].text = "Verify it twice.".into();
+    assert_eq!(app.helper_offers(ulid_n(T3))[1].text, "Verify it twice.");
+    assert_eq!(checks(&app), once + 1);
+    app.board_mut().helpers[1].name = "tester".into();
+    assert_eq!(offers(&app), ["reviewer", "tester"]);
+    app.board_mut().helpers[0].text = "a\u{1b}b".into();
+    assert_eq!(offers(&app), ["tester"], "one the board would not keep");
+    app.board_mut().helpers[0].text = "Read it.".into();
+    app.board_mut().helpers.push(def("h-other", "TESTER"));
+    assert_eq!(offers(&app), ["reviewer", "tester"], "a name taken");
+    app.board_mut().helpers.swap(0, 1);
+    assert_eq!(offers(&app), ["tester", "reviewer"]);
+    app.board_mut().helpers.remove(0);
+    assert_eq!(offers(&app), ["reviewer", "TESTER"]);
+    let after = checks(&app);
+
+    // What else decides an offer is read live, with no check of the prompts:
+    // a helper started, stopped and gone,
+    seat(app.board_mut(), 91, "reviewer", "astra", SessionState::Running);
+    assert_eq!(offers(&app), ["TESTER"]);
+    app.board_mut().sessions.last_mut().unwrap().state = CRASHED;
+    assert_eq!(offers(&app), ["TESTER"], "still on the rail");
+    app.board_mut().sessions.pop();
+    assert_eq!(offers(&app), ["reviewer", "TESTER"]);
+    // the agent programs on this machine,
+    let row = |app: &App| rail_text(app);
+    let with_all = row(&app);
+    app.board_mut().tiers.retain(|t| t.provider == AgentProvider::Codex);
+    app.board_mut().default_tier = Some("astra".into());
+    assert_eq!(offers(&app), ["reviewer", "TESTER"]);
+    assert_ne!(row(&app), with_all, "the row says what it would start on");
+    // and what the board and its column allow.
+    app.board_mut().mcp_tools = false;
+    assert_eq!(offers(&app), [""; 0]);
+    app.board_mut().mcp_tools = true;
+    let column = app.board.ticket(ulid_n(T3)).unwrap().column.clone();
+    let at = app.board.columns.iter().position(|c| c.name == column).unwrap();
+    app.board_mut().columns[at].settings.agent_tools = mesimon_core::board::AgentTools::Off;
+    assert_eq!(offers(&app), [""; 0]);
+    app.board_mut().columns[at].settings.agent_tools = Default::default();
+    assert_eq!(offers(&app), ["reviewer", "TESTER"]);
+    assert_eq!(checks(&app), after, "none of it is the prompts'");
+}
+
+fn rail_text(app: &App) -> String {
+    render(app, 120, 40).join("\n")
+}

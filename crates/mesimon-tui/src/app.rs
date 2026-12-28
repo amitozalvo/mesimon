@@ -18,6 +18,9 @@ mod helper_defs;
 mod images;
 mod import;
 pub(crate) mod message_walk;
+mod nav_pass;
+#[cfg(test)]
+pub(crate) use nav_pass::only_moves;
 mod pr_preview;
 pub(crate) mod proposals;
 pub(crate) mod remote;
@@ -1500,6 +1503,27 @@ fn window_max(total: usize, budget: usize, reclaim_gap: bool) -> usize {
     } else {
         total.saturating_sub(budget)
     }
+}
+
+/// The board's helper definitions as last checked, and the places of the
+/// ones a helper may start from (`App::valid_helpers`).
+#[derive(Default)]
+pub(crate) struct HelpersChecked {
+    defs: Vec<mesimon_core::helper::HelperDef>,
+    valid: Vec<usize>,
+    /// How many times they were checked.
+    #[cfg(test)]
+    pub checks: usize,
+}
+
+/// The terminal's next event within `wait`.
+fn terminal_event(wait: Duration) -> Result<Option<TermEvent>> {
+    // A test has no terminal: its events are `queued_event`, or are handed
+    // to `tick_reading`.
+    if cfg!(test) {
+        return Ok(None);
+    }
+    Ok(if event::poll(wait)? { Some(event::read()?) } else { None })
 }
 
 pub(crate) struct HandPin {
@@ -3164,6 +3188,7 @@ pub struct App {
     /// The notes window's rows and its trailer's, as the last draw measured
     /// them: a measurement for the step's arithmetic, never a position.
     pub rail_measure: Cell<(usize, usize)>,
+    pub(crate) helpers_checked: std::cell::RefCell<HelpersChecked>,
     /// Same clock for the selected menu or settings row's subtitle, keyed to
     /// the WORDS: a different row is a new sentence, and so is the same row
     /// relabelled by its own toggle, which is exactly when the pass replays.
@@ -3557,9 +3582,18 @@ pub struct App {
     /// card the pointer has stayed on for `HOVER_PEEK` floats its latest
     /// reply. A key clears it — the keyboard has the board again.
     pub hover: Cell<Option<(crate::mouse::Target, Instant)>>,
-    /// The event a burst of pointer motion ran into (`next_event`, T-841):
-    /// read off the terminal, not yet handled, and the next tick's first.
+    /// The event a burst of pointer motion (`next_event`, T-841) or of
+    /// navigation (`nav_pass`, T-2153) ran into: read off the terminal, not
+    /// yet handled, and the next tick's first.
     pub(crate) queued_event: Option<TermEvent>,
+    /// When the last frame was begun, which paces the frames drawn while
+    /// navigation keeps arriving (`nav_pass`).
+    pub(crate) frame_at: Option<Instant>,
+    /// How long a pass takes what is waiting, at the least (`nav_pass`).
+    pub(crate) pass_for: Duration,
+    /// The hover is to be read again off the frame just drawn
+    /// (`settle_hover`, T-2153).
+    hover_due: bool,
     /// When the Appearance page's `Crown's actions` row was last turned to
     /// lightning, on `App::now` (T-717): the preview strikes once from then.
     pub preview_strike: Option<u64>,
@@ -3981,6 +4015,7 @@ impl App {
             rail_marquee: Cell::new(None),
             rail_top: (ulid::Ulid(0), 0),
             rail_measure: Cell::new((0, 0)),
+            helpers_checked: Default::default(),
             menu_marquee: Cell::new(None),
             scroll_row: Cell::new(0),
             // The default rung's flags until `resolve_prefs` reads the file
@@ -4148,6 +4183,9 @@ impl App {
             pointer: Cell::new(None),
             hover: Cell::new(None),
             queued_event: None,
+            frame_at: None,
+            pass_for: nav_pass::PASS_FOR,
+            hover_due: false,
             preview_strike: None,
             peeked: Cell::new(None),
             press_at: Cell::new(None),
@@ -6882,10 +6920,20 @@ impl App {
         self.check_chord_target();
     }
 
-    /// Poll one terminal event (a queued pointer sweep counts as one);
-    /// returns whether a redraw is needed.
+    /// Poll one terminal event, or one run of navigation already waiting
+    /// (`nav_pass`); returns whether a redraw is needed.
     pub(crate) fn tick_until(&mut self, deadline: Option<Instant>) -> Result<bool> {
-        let mut dirty = self.pump()?;
+        self.tick_reading(deadline, terminal_event)
+    }
+
+    /// `tick_until`, its events from `read`: the next one within the timeout.
+    pub(crate) fn tick_reading(
+        &mut self,
+        deadline: Option<Instant>,
+        mut read: impl FnMut(Duration) -> Result<Option<TermEvent>>,
+    ) -> Result<bool> {
+        let mut dirty = self.settle_hover();
+        dirty |= self.pump()?;
         self.client.presence(self.focused, self.has_input.then_some(self.last_input), None);
         dirty |= self.settle_link_ack();
         // The tour's practice board, on its own clock (T-763).
@@ -6902,9 +6950,6 @@ impl App {
         if self.page_doc_stale.get() && self.ticket_page().is_some() {
             return Ok(true);
         }
-        let read = |wait: Duration| -> Result<Option<TermEvent>> {
-            Ok(if event::poll(wait)? { Some(event::read()?) } else { None })
-        };
         let moving = self.fast_frames();
         let mut wait = self.frame_wait(moving);
         if let Some(pr) = self.pr_preview_wait() {
@@ -6915,10 +6960,10 @@ impl App {
         } else if let Some(at) = deadline {
             wait = wait.min(at.saturating_duration_since(Instant::now()));
         }
-        match self.next_event(wait, read)? {
+        match self.next_event(wait, &mut read)? {
             Some(ev) => {
                 let page = self.ticket_page();
-                let changed = self.on_event(ev)?;
+                let changed = self.nav_pass(ev, &mut read)?;
                 // The opening key gets the conversation before its frame.
                 // Otherwise a cached peek can flash the start of the last reply.
                 // A step on the page (T-1837) moves the live window and
@@ -6993,10 +7038,12 @@ impl App {
     /// A pointer sweep reports a `Moved` per cell crossed, and a move only
     /// moves the hover, so a run of them already queued is taken whole and
     /// handled once, at its last spot: one frame, not one per cell (T-841).
-    /// Any other event ends the run and is the next tick's, so every key,
-    /// click and paste still gets its own tick and its own frame, in the
-    /// order it came — the handovers `lib.rs::event_loop` runs after a tick
-    /// rest on that. `read` is the terminal: its event within the timeout.
+    /// Any other event ends the run and waits its turn. Navigation shares a
+    /// tick with the navigation behind it (`nav_pass`, T-2153); every other
+    /// key, a click and a paste still get their own tick and their own
+    /// frame, in the order they came — the handovers `lib.rs::event_loop`
+    /// runs after a tick rest on that. `read` is the terminal: its event
+    /// within the timeout.
     pub(crate) fn next_event(
         &mut self,
         wait: Duration,
@@ -7539,12 +7586,30 @@ impl App {
         acted
     }
 
-    fn on_mouse_event(&mut self, ev: MouseEvent) -> Result<bool> {
-        // Mid-rise the hand is drawn where its spots are not yet, as is the
-        // page while its rail slides: the mouse waits out their 180 ms
-        // (T-1931, T-2029).
+    /// Whether the mouse is on, over a frame that stands still. Mid-rise the
+    /// hand is drawn where its spots are not yet, as is the page while its
+    /// rail slides: the mouse waits out their 180 ms (T-1931, T-2029).
+    fn mouse_answers(&self) -> bool {
         let moving = self.full_fraction().is_some() || self.full_slide().is_some();
-        if !self.prefs.mouse || self.view_shifting() || moving {
+        self.prefs.mouse && !self.view_shifting() && !moving
+    }
+
+    /// The hover is what the last frame drew at `at`; returns whether it was
+    /// something else.
+    fn hover_at(&self, at: (u16, u16)) -> bool {
+        let target = match self.hits.borrow().at(at.0, at.1) {
+            crate::mouse::Hit::Spot(s) => Some(s.target),
+            _ => None,
+        };
+        let other = self.hover.get().map(|(t, _)| t) != target;
+        if other {
+            self.hover.set(target.map(|t| (t, Instant::now())));
+        }
+        other
+    }
+
+    fn on_mouse_event(&mut self, ev: MouseEvent) -> Result<bool> {
+        if !self.mouse_answers() {
             return Ok(false);
         }
         if self.arcade.borrow().is_some()
@@ -7569,13 +7634,7 @@ impl App {
                 Ok(self.pointer.replace(Some(at)) != Some(at))
             }
             MouseEventKind::Moved | MouseEventKind::Drag(_) => {
-                let target = match self.hits.borrow().at(at.0, at.1) {
-                    crate::mouse::Hit::Spot(s) => Some(s.target),
-                    _ => None,
-                };
-                if self.hover.get().map(|(t, _)| t) != target {
-                    self.hover.set(target.map(|t| (t, Instant::now())));
-                }
+                self.hover_at(at);
                 Ok(self.pointer.replace(Some(at)) != Some(at))
             }
             // Ctrl+click on a key whose tip hangs from the pointer opens it
@@ -8206,39 +8265,63 @@ impl App {
         done
     }
 
-    /// The wheel: a dialog's list walks under it, a board column walks its
-    /// cards (never past the top card onto the header — the header is a
-    /// click away), a rail walks its rows, and a reading zone scrolls.
-    fn wheel(&mut self, at: (u16, u16), dir: isize) -> Result<bool> {
+    /// What the wheel moves at `at`: a dialog's list, a board column's cards,
+    /// a rail's rows or a reading zone. `None` where it moves nothing.
+    fn wheel_on(&self, at: (u16, u16)) -> Option<nav_pass::WheelOn> {
         use crate::mouse::{Hit, Spot, Target};
+        use nav_pass::WheelOn;
         if self.help {
-            return Ok(false);
+            return None;
         }
-        let key = if dir > 0 { Key::Down } else { Key::Up };
         let hit = self.hits.borrow().at(at.0, at.1);
         if self.hits.borrow().dialog() {
             let on_it = matches!(hit, Hit::Spot(_) | Hit::Nothing);
-            return if on_it && (matches!(self.mode, Mode::Cost(_)) || self.list_idx().is_some()) {
-                self.press(&[key])
-            } else {
-                Ok(false)
-            };
+            let walks = matches!(self.mode, Mode::Cost(_)) || self.list_idx().is_some();
+            return (on_it && walks).then_some(WheelOn::List);
         }
         let target = match hit {
             Hit::Spot(Spot { target, .. }) => Some(target),
             _ => None,
         };
+        let on_rail = matches!(target, Some(Target::Rail(_)));
         match self.screen {
-            Screen::Board => {
-                if !self.board_at_rest() {
-                    return Ok(false);
-                }
-                let col = match target {
-                    Some(Target::Lane(ci) | Target::Column(ci)) => Some(ci),
-                    Some(Target::Card(id)) => self.locate(id).map(|(ci, _)| ci),
-                    _ => None,
-                };
-                let Some(ci) = col else { return Ok(false) };
+            Screen::Board => match target.filter(|_| self.board_at_rest())? {
+                Target::Lane(ci) | Target::Column(ci) => Some(WheelOn::Column(ci)),
+                Target::Card(id) => self.locate(id).map(|(ci, _)| WheelOn::Column(ci)),
+                _ => None,
+            },
+            // A field typed on the page (the ask, a rename) owns the keys,
+            // not the eye (T-1260): the wheel still scrolls the preview. Over
+            // the rail it walks nothing, since its Up/Down would land in the
+            // field.
+            Screen::Ticket { .. }
+                if self.tag_armed.is_none() && matches!(self.mode, Mode::Input { .. }) =>
+            {
+                (!on_rail).then_some(WheelOn::Preview)
+            }
+            // An open hand's words longer than the room scroll under its
+            // head (T-1884), its field or not taking the keys.
+            Screen::Ticket { .. }
+                if self.sheet_hand().is_some() && self.answers.open.windowed.get() && !on_rail =>
+            {
+                Some(WheelOn::Detail)
+            }
+            Screen::Ticket { .. } if self.scope() != Scope::Ticket => None,
+            Screen::Ticket { .. } if on_rail => Some(WheelOn::Rail),
+            Screen::Diff if self.on_commit_list() => Some(WheelOn::Commits),
+            _ => Some(WheelOn::Pager),
+        }
+    }
+
+    /// The wheel, by what is under it (`wheel_on`). A board column never
+    /// walks past the top card onto the header — the header is a click away.
+    fn wheel(&mut self, at: (u16, u16), dir: isize) -> Result<bool> {
+        use nav_pass::WheelOn;
+        let key = if dir > 0 { Key::Down } else { Key::Up };
+        match self.wheel_on(at) {
+            None => Ok(false),
+            Some(WheelOn::List | WheelOn::Rail | WheelOn::Commits) => self.press(&[key]),
+            Some(WheelOn::Column(ci)) => {
                 let step = crate::keys::from_key(key);
                 self.person(|app| {
                     app.header_focus = false;
@@ -8260,39 +8343,13 @@ impl App {
                     Ok(())
                 })
             }
-            // A field typed on the page (the ask, a rename) owns the keys,
-            // not the eye (T-1260): the wheel still scrolls the preview. Over
-            // the rail it walks nothing, since its Up/Down would land in the
-            // field.
-            Screen::Ticket { .. }
-                if self.tag_armed.is_none() && matches!(self.mode, Mode::Input { .. }) =>
-            {
-                if matches!(target, Some(Target::Rail(_))) {
-                    return Ok(false);
-                }
-                self.person(|app| {
-                    let was = app.preview.view.get();
-                    app.preview.scroll(dir * WHEEL_ROWS);
-                    app.read_from_ask(was);
-                    Ok(())
-                })
-            }
-            // An open hand's words longer than the room scroll under its
-            // head (T-1884), its field or not taking the keys.
-            Screen::Ticket { .. }
-                if self.sheet_hand().is_some()
-                    && self.answers.open.windowed.get()
-                    && !matches!(target, Some(Target::Rail(_))) =>
-            {
+            Some(WheelOn::Detail) => {
                 for _ in 0..WHEEL_ROWS {
                     self.scroll_detail(dir > 0);
                 }
                 Ok(true)
             }
-            Screen::Ticket { .. } if self.scope() != Scope::Ticket => Ok(false),
-            Screen::Ticket { .. } if matches!(target, Some(Target::Rail(_))) => self.press(&[key]),
-            Screen::Diff if self.on_commit_list() => self.press(&[key]),
-            _ => self.person(|app| {
+            Some(WheelOn::Preview | WheelOn::Pager) => self.person(|app| {
                 let was = app.preview.view.get();
                 if let Some(p) = app.pager() {
                     p.scroll(dir * WHEEL_ROWS);
@@ -23704,19 +23761,43 @@ impl App {
         {
             return Vec::new();
         }
-        let mut offers = self.board.valid_helpers();
-        offers.retain(|h| !self.has_helper(ticket, &h.name));
+        let has: Vec<&str> = self.helpers_had(ticket).collect();
+        let mut offers = self.valid_helpers();
+        offers.retain(|h| !has.iter().any(|role| mesimon_core::helper::same_name(role, &h.name)));
         offers
     }
 
-    /// Whether `ticket` has the helper `name`, on whatever tier: seated, or
-    /// ended and still on the rail.
-    fn has_helper(&self, ticket: ulid::Ulid, name: &str) -> bool {
+    /// The helpers `ticket` has, by name, on whatever tier: seated, or ended
+    /// and still on the rail.
+    fn helpers_had(&self, ticket: ulid::Ulid) -> impl Iterator<Item = &str> {
         self.board
             .live_helpers(ticket)
             .chain(self.board.helper_corpses(ticket))
             .filter_map(|s| s.role.as_deref())
-            .any(|role| mesimon_core::helper::same_name(role, name))
+    }
+
+    fn has_helper(&self, ticket: ulid::Ulid, name: &str) -> bool {
+        self.helpers_had(ticket).any(|role| mesimon_core::helper::same_name(role, name))
+    }
+
+    /// `Board::valid_helpers`, checked once for a set of definitions
+    /// (T-2153): the check scrubs every prompt again, and the rail asks for
+    /// it a hundred times a step. What is kept is held to the board's own
+    /// definitions on each read, so no edit of them, wherever it is made,
+    /// can be missed.
+    fn valid_helpers(&self) -> Vec<&mesimon_core::helper::HelperDef> {
+        let mut kept = self.helpers_checked.borrow_mut();
+        if kept.defs != self.board.helpers {
+            let entries = self.board.helper_entries();
+            let valid = entries.iter().enumerate().filter(|(_, (_, why))| why.is_none());
+            *kept = HelpersChecked {
+                valid: valid.map(|(i, _)| i).collect(),
+                defs: self.board.helpers.clone(),
+                #[cfg(test)]
+                checks: kept.checks + 1,
+            };
+        }
+        kept.valid.iter().map(|i| &self.board.helpers[*i]).collect()
     }
 
     /// Whom the ticket page's selected row is about, where it is a helper

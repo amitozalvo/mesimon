@@ -481,6 +481,7 @@ fn event_loop(terminal: &mut Term, app: &mut App, mut veil: Option<loader::Veil>
         if dirty || deadline.is_some_and(|at| Instant::now() >= at) {
             let _held = console.as_deref().map(crate::notify::Console::drawing);
             let start = Instant::now();
+            app.frame_at = Some(start);
             let (result, delay) = frame_clock::collect(|| {
                 if app.fast_frames() {
                     frame_clock::after_ms(16);

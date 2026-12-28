@@ -140,7 +140,7 @@ fn page_kept(kind: &str, size: (u16, u16), kept: bool) -> Page {
     p
 }
 
-fn page(kind: &str, size: (u16, u16)) -> Page {
+pub(super) fn page(kind: &str, size: (u16, u16)) -> Page {
     page_kept(kind, size, true)
 }
 

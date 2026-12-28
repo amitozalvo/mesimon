@@ -13,7 +13,7 @@ const SIZE: (u16, u16) = (200, 55);
 
 /// How long a crown has run: its messages, closed hands and acts.
 #[derive(Clone, Copy)]
-struct Scale {
+pub(super) struct Scale {
     messages: usize,
     closed: usize,
     acts: usize,
@@ -21,7 +21,7 @@ struct Scale {
 
 /// The larger real boards of 2026-12-26: 256 closed hands on one crown
 /// ticket, 7,000 acts in the two logs.
-const REAL: Scale = Scale { messages: 3_400, closed: 256, acts: 6_000 };
+pub(super) const REAL: Scale = Scale { messages: 3_400, closed: 256, acts: 6_000 };
 
 const STEP_MS: u64 = 60_000;
 
@@ -131,7 +131,11 @@ fn page(name: &str, s: Scale) -> (Page, Vec<CrownAct>, std::path::PathBuf) {
     page_at(name, s, SIZE)
 }
 
-fn page_at(name: &str, s: Scale, size: (u16, u16)) -> (Page, Vec<CrownAct>, std::path::PathBuf) {
+pub(super) fn page_at(
+    name: &str,
+    s: Scale,
+    size: (u16, u16),
+) -> (Page, Vec<CrownAct>, std::path::PathBuf) {
     set_clock(0);
     // No minute turns under a test: every message is made again at one.
     crate::ui::ticket::WALL_MS.set(Some(mesimon_core::clock::now_ms()));
@@ -367,7 +371,7 @@ fn time_a_crown_page() {
 }
 
 /// A crown short enough to walk in a test, long enough to scroll.
-const SHORT: Scale = Scale { messages: 80, closed: 9, acts: 120 };
+pub(super) const SHORT: Scale = Scale { messages: 80, closed: 9, acts: 120 };
 
 /// Everything the page's document is: its rows as drawn, its links, the
 /// ticket keys its rows name and where its messages and hands start.
@@ -605,7 +609,7 @@ fn walk_hands(p: &mut Page, mut each: impl FnMut(&mut Page, usize)) {
 }
 
 /// `tab`, and its slide over.
-fn turn_full(p: &mut Page) {
+pub(super) fn turn_full(p: &mut Page) {
     p.press(KeyCode::Tab);
     p.frame();
     set_clock(now() - super::hand_open::T0 + 1_000);
@@ -689,7 +693,7 @@ fn answered_with(h: &mut serde_json::Value, text: &str, note: Option<&str>, sent
 /// A crown whose hands are in every state the page draws: open and typed,
 /// of words alone, with the agent, a setup proposal, answered with a note,
 /// lowered, withdrawn, renewed, and raised by an agent no longer here.
-fn every_state(name: &str, size: (u16, u16)) -> Page {
+pub(super) fn every_state(name: &str, size: (u16, u16)) -> Page {
     let (mut p, ..) = page_at(name, SHORT, size);
     p.app.page_ahead = Duration::from_secs(60);
     let mut b = (*p.app.board).clone();

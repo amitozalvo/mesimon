@@ -309,6 +309,9 @@ mod full_page;
 #[path = "full_page_speed.rs"]
 mod full_page_speed;
 
+#[path = "nav_pass.rs"]
+mod nav_pass;
+
 #[path = "message_walk.rs"]
 mod message_walk;
 
