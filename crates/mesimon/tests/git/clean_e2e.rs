@@ -96,6 +96,12 @@ fn clean_stops_its_own_board_and_no_other() {
     assert!(!h.repo.join(".mesimon").exists() && ahead.join("beta.txt").is_file());
     let exclude = std::fs::read_to_string(h.repo.join(".git/info/exclude")).unwrap_or_default();
     assert!(!exclude.contains(".mesimon"), "{exclude}");
+
+    // From scratch, with the work that stayed still on mesimon's record.
+    h.restart();
+    assert!(h.client("fresh").board().tickets.is_empty());
+    let (code, text) = run(&h, &["clean", "--yes", "--delete-tickets"]);
+    assert!(code == 0 && ahead.join("beta.txt").is_file(), "{text}");
 }
 
 #[test]
@@ -164,4 +170,75 @@ fn uninstall_all_takes_every_board_and_keeps_unfinished_work() {
     let mut expected = vec![h.paths.proj16.clone(), "CROWN.md".to_string()];
     expected.sort();
     assert_eq!(left, expected, "{text}");
+}
+
+/// Links reach nothing: not a file outside mesimon's folder, not another
+/// board's tmux server.
+#[test]
+fn a_link_in_mesimons_folders_stops_it_before_anything_does() {
+    let Some((h, [merged, _])) = board("clean-links") else { return };
+    let state = h.paths.state_dir.parent().unwrap().to_path_buf();
+    let theirs = h.dir.join("theirs");
+    std::fs::create_dir(&theirs).unwrap();
+    std::fs::write(theirs.join("device.toml"), "mine").unwrap();
+    std::os::unix::fs::symlink(&theirs, state.join("team")).unwrap();
+    let (code, text) = run(&h, &["uninstall", "--all", "--yes"]);
+    assert!(code == 1 && text.contains("is a link"), "{text}");
+    assert!(theirs.join("device.toml").is_file() && merged.is_dir());
+    assert!(listening(&h.paths.orch_sock()) && listening(&h.paths.tmux_sock()));
+    std::fs::remove_file(state.join("team")).unwrap();
+
+    let (_, other) = h.sibling("other");
+    let mut o = TestClient::connect(&other.orch_sock());
+    cut(&mut o, "gamma");
+    let real = h.paths.rt_dir.join("real.sock");
+    std::fs::rename(h.paths.tmux_sock(), &real).unwrap();
+    std::os::unix::fs::symlink(other.tmux_sock(), h.paths.tmux_sock()).unwrap();
+    let (code, text) = run(&h, &["clean", "--yes"]);
+    assert!(code == 1 && text.contains("is not a socket"), "{text}");
+    assert!(listening(&other.tmux_sock()) && merged.is_dir());
+    std::fs::remove_file(h.paths.tmux_sock()).unwrap();
+    std::fs::rename(&real, h.paths.tmux_sock()).unwrap();
+}
+
+/// A team board joined without a checkout has its tickets in mesimon's own
+/// folder: they are listed, and go only for the word.
+#[test]
+fn a_joined_team_boards_tickets_are_listed_and_take_the_word() {
+    let Some(h) = Harness::boot("clean-team", Some(STUB)) else { return };
+    let state = h.paths.state_dir.parent().unwrap().to_path_buf();
+    let joined = state.join("team/boards/0123456789abcdef");
+    std::fs::create_dir_all(joined.join(".mesimon/board/tickets/T-1/attachments")).unwrap();
+    std::fs::write(joined.join(".mesimon/board/tickets/T-1/attachments/a.png"), "x").unwrap();
+    std::fs::write(joined.join(".mesimon/CROWN.md"), "rules\n").unwrap();
+
+    let sock = h.dir.join("person.sock");
+    let ask = |answer: &str| {
+        let line = format!(
+            "HOME='{}' '{}' uninstall --all --delete-tickets; echo exit $?; sleep 60",
+            h.dir.join("home").display(),
+            mesimon_binary(),
+        );
+        let ok = tmux(&sock)
+            .args(["new-session", "-d", "-x", "120", "-y", "80", "-s", answer, &line])
+            .status();
+        assert!(ok.unwrap().success());
+        let pane = || {
+            let out = tmux(&sock).args(["capture-pane", "-p", "-t", answer]).output().unwrap();
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        wait_until(Duration::from_secs(20), "the question", || pane().contains("Type delete"));
+        assert!(tmux(&sock).args(["send-keys", "-t", answer, "-l", answer]).status().is_ok());
+        assert!(tmux(&sock).args(["send-keys", "-t", answer, "Enter"]).status().is_ok());
+        wait_until(Duration::from_secs(30), "the end", || pane().contains("exit "));
+        pane()
+    };
+    let said = ask("y");
+    assert!(said.contains("1 ticket, with notes and columns, 1 attachment, its crown"), "{said}");
+    assert!(said.contains("Nothing changed.") && joined.join(".mesimon/CROWN.md").is_file());
+    assert!(listening(&h.paths.orch_sock()));
+    let said = ask("delete");
+    let _ = tmux(&sock).arg("kill-server").status();
+    assert!(said.contains("exit 0") && !state.join("team").exists(), "{said}");
+    assert!(!h.repo.join(".mesimon").exists());
 }

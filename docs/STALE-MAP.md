@@ -73194,12 +73194,25 @@ uninstall --all` off the computer, `mesimon uninstall` is `clean` with a pointer
 `daemon/src/clean.rs`: `look` reads and is the whole of `--dry-run`, `clean` stops, looks again and
 removes only what both looks call finished. `src/clean.rs` in the binary is the words and the question.
 
-- **Finished is a reachability question** (`rev-list --count <tip> --not <targets>`), over the default
-  branch, *Merge into*, a workspace leg's base and their remote-tracking twins. A pushed `origin/msmn/…`
+- **It takes a record and git's proof.** `worktrees.json` names what mesimon made; a branch only called
+  `msmn/…`, or a folder in `worktrees/` the record does not name, is never removed (a cold review
+  force-deleted a person's `msmn/personal` before this). Then `rev-list --count <tip> --not <target>`,
+  each ticket's leg held to **its own** target and that branch's remote copy. A pushed `origin/msmn/…`
   is not a merge. Anything git will not answer for stays, with its reason. A ticket is all or nothing.
+- **Every folder is pinned** (`clean/pin.rs`): read without following a link, owned by the person, and
+  held to the same device and inode right before anything in it goes. That covers the state root and
+  down, the runtime directory, `team/`, `worktrees/` and `.mesimon/`; what lies above the state root is
+  the person's own layout. `tmux.sock` and `orch.sock` must be sockets themselves: tmux follows a link
+  to a sibling's server and kills it.
+- **A branch goes by `update-ref -d <ref> <oid>`**, which checks the commit as it deletes; `branch -D`
+  after a check does not. Nothing under `worktrees/` is ever removed recursively except by git.
+- `--delete-tickets` deletes the boards the preview listed, and only while their tickets are the same
+  ones. A team board joined without a checkout is listed as a board, with or without state.
+- The `/.mesimon/` exclude line is shared by every checkout of a repository, so it stays while another
+  has a board, and in a file that is a link or has a second name.
 - **Measured on a real home of 5,300 state directories**: one `rev-list` per branch took 74 s for the
-  preview; `for-each-ref --merged` per repository and four worktrees judged at a time take 9.5 s, with
-  the same 52 kept rows. 5,256 of the directories held nothing but `hooks/` or nothing at all:
+  preview; `for-each-ref --merged` per repository and four worktrees judged at a time take 10 s.
+  5,256 of the directories held nothing but `hooks/` or nothing at all:
   they are counted, never listed. What is kept is always listed whole.
 - Checkouts go by git's own **unforced** `worktree remove`, a second refusal behind the first.
 - **An open board brings its daemon back within 2 s**, so the clean refuses while one is open:
@@ -73221,4 +73234,8 @@ the whole repository's, and a person's worktree on an unmounted disk would go wi
 home's live boards; each known board's directory goes, and the root only when empty. (4) *Deleting
 unknown files in the state root*: `MACHINE_FILES` is a list, held to `PROMISES.md` by a test, and
 what it does not know stays and is named. (5) *One `y` for deleting tickets*: nothing brings them
-back, so it takes the word `delete`.
+back, so it takes the word `delete`. (6) *Judging what is on disk and asking whether it looks safe*: the
+first build did, and "no gitfile in an `.evicted-*` folder" passed as "nothing of value in it". (7) *One
+set of merge targets per repository*: one ticket's old integration branch made another's work look
+merged. (8) *Letting git forget a worktree whose folder is missing*: one moved by hand still answers
+to that record, and unregistering it breaks the moved copy.

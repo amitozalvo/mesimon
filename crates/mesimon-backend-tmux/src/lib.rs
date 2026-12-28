@@ -1579,9 +1579,12 @@ pub fn folder_access(sock: &Path, dir: &Path) -> Access {
 }
 
 /// Whether a server listens on `sock`: asked of the socket itself, so a
-/// server of another tmux build still counts as one.
+/// server of another tmux build still counts as one. A link is no socket:
+/// the server behind it is somebody else's.
 pub fn listening(sock: &Path) -> bool {
-    std::os::unix::net::UnixStream::connect(sock).is_ok()
+    use std::os::unix::fs::FileTypeExt;
+    sock.symlink_metadata().is_ok_and(|m| m.file_type().is_socket())
+        && std::os::unix::net::UnixStream::connect(sock).is_ok()
 }
 
 /// One pane of the server on a socket: its session's name and its process.

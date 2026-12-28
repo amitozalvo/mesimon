@@ -1472,6 +1472,8 @@ from a terminal outside the board, with the board closed.
 - **Unfinished work always stays**: a worktree with uncommitted changes, or a branch with commits
   that are not merged. Each is listed with the reason. A branch your forge squash-merged counts
   as unmerged, because its own commits are nowhere else.
+- **What mesimon did not make stays too**: an `msmn/` branch of your own, or a folder it has no
+  record of.
 - **Your tickets stay**, in the project's `.mesimon/`, and `mesimon` opens the board again. Add
   `--delete-tickets` to delete them too and start from scratch.
 - **The program itself is yours to remove.** `mesimon uninstall --all` ends with the one command

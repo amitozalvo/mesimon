@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use mesimon_core::text::scrub_text;
-use mesimon_daemon::clean::{self, count, Board, Done, Plan, Work};
+use mesimon_daemon::clean::{self, count, Board, Done, Found, Plan, Tickets, Work};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verb {
@@ -185,11 +185,22 @@ const YOURS: &str = "  your code, and your agents' conversations in Claude Code,
 
 fn tickets_line(plan: &Plan) -> String {
     let dir = shown(&plan.board.paths.board_dir);
-    match plan.tickets {
-        None => String::new(),
-        Some(0) => format!("  the board, which has no tickets, in {dir}\n"),
-        Some(n) => format!("  {}, with notes and columns, in {dir}\n", count(n, "ticket")),
+    plan.tickets.as_ref().map_or(String::new(), |t| format!("  {}, in {dir}\n", contents(t)))
+}
+
+/// What a `.mesimon` folder holds, everything a person wrote named.
+fn contents(tickets: &Tickets) -> String {
+    let mut out = match tickets.count() {
+        0 => "the board, which has no tickets".to_string(),
+        n => format!("{}, with notes and columns", count(n, "ticket")),
+    };
+    if tickets.attachments > 0 {
+        out += &format!(", {}", count(tickets.attachments, "attachment"));
     }
+    if tickets.crown {
+        out += ", its crown instructions (CROWN.md)";
+    }
+    out
 }
 
 // ---- the whole computer -----------------------------------------------------
@@ -225,7 +236,7 @@ fn whole_computer(args: &Args) -> Result<i32> {
     }
     drop(reading);
     println!("Uninstall mesimon from this computer\n");
-    print!("{}", computer_plan(&plans, found.scrap.len(), args.delete_tickets));
+    print!("{}", computer_plan(&plans, &found, args.delete_tickets));
     if !unread.is_empty() {
         println!("Cannot be read, so nothing of them is touched");
         for (board, why) in &unread {
@@ -249,8 +260,8 @@ fn whole_computer(args: &Args) -> Result<i32> {
         return Ok(1);
     }
     print!("{}", unsure(&plans));
-    let deletes = args.delete_tickets
-        && (plans.iter().any(|p| p.tickets.is_some()) || clean::crown_instructions().is_some());
+    let deletes =
+        args.delete_tickets && (plans.iter().any(|p| p.tickets.is_some()) || found.crown.is_some());
     if let Some(code) = declined(args, "Uninstall mesimon from this computer?", deletes) {
         return Ok(code);
     }
@@ -277,7 +288,7 @@ fn whole_computer(args: &Args) -> Result<i32> {
         );
         return Ok(1);
     }
-    let left = clean::clean_machine(&found.scrap, args.delete_tickets)?;
+    let left = clean::clean_machine(&found, args.delete_tickets)?;
     if !left.is_empty() {
         println!("Still in ~/.local/state/mesimon: {}.", left_words(&left));
     }
@@ -300,13 +311,14 @@ fn left_words(left: &[PathBuf]) -> String {
     out.join(", ")
 }
 
-fn computer_plan(plans: &[Plan], scrap: usize, delete_tickets: bool) -> String {
+fn computer_plan(plans: &[Plan], found: &Found, delete_tickets: bool) -> String {
     let mut out = String::new();
     let all: Vec<&Plan> = plans.iter().collect();
     section(&mut out, "Will stop", &stops(plans));
 
     let mut goes = finished_work(&all);
-    let here: Vec<&Plan> = all.iter().copied().filter(|p| p.board.root.is_some()).collect();
+    let here: Vec<&Plan> =
+        all.iter().copied().filter(|p| p.state && p.board.root.is_some()).collect();
     if !here.is_empty() {
         goes += &format!("  sessions, logs and settings of {}\n", count(here.len(), "project"));
         goes += &table(
@@ -328,22 +340,20 @@ fn computer_plan(plans: &[Plan], scrap: usize, delete_tickets: bool) -> String {
             (scrub_text(&p.board.name()), was)
         }));
     }
-    if scrap > 0 {
-        goes += &format!("  {}\n", count(scrap, "leftover folder"));
+    if !found.scrap.is_empty() {
+        goes += &format!("  {}\n", count(found.scrap.len(), "leftover folder"));
     }
     goes += "  mesimon's own settings, agent tiers and Remote Control sign-in\n";
     let with_tickets: Vec<&Plan> = all.iter().copied().filter(|p| p.tickets.is_some()).collect();
     let mut tickets = String::new();
     if !with_tickets.is_empty() {
-        tickets += "  the tickets, notes and columns in each project's .mesimon folder\n";
-        tickets += &table(
-            with_tickets
-                .iter()
-                .map(|p| (scrub_text(&p.board.name()), count(p.tickets.unwrap_or(0), "ticket"))),
-        );
+        tickets += "  each project's board, in its .mesimon folder\n";
+        tickets += &table(with_tickets.iter().filter_map(|p| {
+            p.tickets.as_ref().map(|t| (scrub_text(&p.board.name()), contents(t)))
+        }));
     }
-    if let Some(crown) = clean::crown_instructions() {
-        tickets += &format!("  your crown instructions, {}\n", shown(&crown));
+    if let Some(crown) = &found.crown {
+        tickets += &format!("  your crown instructions, {}\n", shown(crown));
     }
     if delete_tickets {
         goes += &tickets;
@@ -444,17 +454,36 @@ fn finished_work(plans: &[&Plan]) -> String {
 }
 
 fn kept_work(plans: &[&Plan]) -> String {
-    let rows = work_rows(plans, |w| !w.finished());
-    if rows.is_empty() {
-        return String::new();
+    let mut out = String::new();
+    let (tickets, others) = (
+        work_rows(plans, |w| !w.finished() && is_ticket(w)),
+        work_rows(plans, |w| !w.finished() && !is_ticket(w)),
+    );
+    if !tickets.is_empty() {
+        out += &format!("  unfinished work of {}, untouched\n", count(tickets.len(), "ticket"));
+        out += &table(tickets.into_iter().map(|(name, w)| (name, reasons(w))));
     }
-    let mut out = format!("  unfinished work of {}, untouched\n", count(rows.len(), "ticket"));
-    out += &table(rows.into_iter().map(|(name, w)| (name, reasons(w))));
+    if !others.is_empty() {
+        out +=
+            &format!("  {} mesimon cannot vouch for, untouched\n", count(others.len(), "folder"));
+        out += &table(others.into_iter().map(|(name, w)| (name, reasons(w))));
+    }
     let folders = plans.iter().filter(|p| p.kept().any(|w| w.dir.is_some()));
     for p in folders {
         out += &format!("    in {}\n", shown(&p.board.paths.worktrees_root()));
     }
+    let unowned: usize = plans.iter().filter(|p| p.tickets.is_some()).map(|p| p.unowned).sum();
+    if unowned > 0 {
+        let what = if unowned == 1 { "branch" } else { "branches" };
+        out += &format!("  {unowned} msmn/ {what} that mesimon has no record of making\n");
+    }
     out
+}
+
+/// A ticket's work goes by its branch; anything else in `worktrees/`, by its
+/// folder.
+fn is_ticket(work: &Work) -> bool {
+    work.name.starts_with("msmn/")
 }
 
 fn reasons(work: &Work) -> String {
@@ -562,7 +591,8 @@ fn outcome(done: &[(&Plan, &Done)]) -> String {
     if removed > 0 {
         out += &format!("Removed the finished work of {}.\n", count(removed, "ticket"));
     }
-    let kept: usize = done.iter().map(|(_, d)| d.kept.len()).sum();
+    let kept: usize =
+        done.iter().map(|(_, d)| d.kept.iter().filter(|w| is_ticket(w)).count()).sum();
     if kept > 0 {
         out += &format!("Kept the unfinished work of {}. ", count(kept, "ticket"));
         out += "Merge it or delete it, then run this again to remove it.\n";
@@ -579,6 +609,9 @@ fn outcome(done: &[(&Plan, &Done)]) -> String {
     if !after_all.is_empty() {
         out += "Kept after all:\n";
         out += &table(after_all.into_iter());
+    }
+    for note in done.iter().flat_map(|(_, d)| &d.notes) {
+        out += &format!("{}\n", scrub_text(note));
     }
     out
 }
