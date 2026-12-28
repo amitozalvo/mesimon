@@ -197,9 +197,10 @@ docker compose up -d
 
 ## License
 
-The relay image is free to run for yourself or inside your organization. It is not open source
-and is not covered by mesimon's Apache-2.0 license: you may not redistribute it or offer it as a
-service. The full terms are in the image:
+The relay image is free to run for yourself or inside your organization. Its source code is not
+public: this repository is mesimon itself, not the relay. The image has its own license and is not
+covered by mesimon's Apache-2.0: you may not redistribute it or offer it as a service. The full
+terms are in the image:
 
 ```sh
 docker compose exec relay cat /usr/share/licenses/mesimon-relay/LICENSE.txt
