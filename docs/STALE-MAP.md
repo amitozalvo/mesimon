@@ -73199,11 +73199,19 @@ removes only what both looks call finished. `src/clean.rs` in the binary is the 
   force-deleted a person's `msmn/personal` before this). Then `rev-list --count <tip> --not <target>`,
   each ticket's leg held to **its own** target and that branch's remote copy. A pushed `origin/msmn/…`
   is not a merge. Anything git will not answer for stays, with its reason. A ticket is all or nothing.
-- **Only names mesimon writes are removed**, from the state, runtime and `.mesimon/` folders alike
-  (`STATE_NAMES`, `RUNTIME_NAMES`, `BOARD_NAMES`), and each folder itself by plain `rmdir`. A known
-  folder with a git checkout or a board inside stays too. The first build deleted the state folder
-  whole but for `worktrees/`, and with it a worktree a person had moved to `<state>/<key>/saved`. A
-  test reads the names out of the sources, so a new state file has to join the list.
+- **Only what mesimon writes is removed, by exact name and kind** (`clean/shape.rs`), one file at a
+  time, and each folder by plain `rmdir` once that leaves it empty: in the state, runtime and
+  `.mesimon/` folders and in the computer's own. The first build deleted the state folder whole but for
+  `worktrees/`, and with it a worktree moved to `<state>/<key>/saved`. The next matched top-level names
+  and emptied each known folder whole: a cold review lost `open/saved/draft`, a *folder* called
+  `sessions.json.quarantine-personal`, and `cdx-personal.md`. So a shape says what kind of thing it is
+  too, and nothing in the clean deletes recursively. What fits no shape stays and is named in the
+  preview. One test reads the names out of the sources, another runs the writers and cleans up after
+  them: a new file has to join the shapes. `mod-log/` is a recording somebody asked for, and stays.
+- **A ticket is a folder called like one with a `ticket.toml` in it.** `tickets/scratch.md` and
+  `tickets/review-artifacts/` were deleted before that, the second counted as a ticket. A person's file
+  inside a ticket stays, in what is left of its folder, and so does git's exclude line. A ticket folder
+  whose `ticket.toml` mesimon moved aside as unreadable is not a ticket here either, and stays.
 - **Every folder is pinned** (`clean/pin.rs`): read without following a link, owned by the person, and
   held to the same device, inode **and real path** right before anything in it goes. The real path is
   what a swapped *ancestor* changes: `team/` moved away with a link left behind keeps every inode below
@@ -73219,9 +73227,9 @@ removes only what both looks call finished. `src/clean.rs` in the binary is the 
   still there, under another name.
 - **`tmux.sock` and `orch.sock` must be sockets with one name.** tmux follows a link of either kind to
   a sibling's server and kills it. One moved whole is caught by what the server says of itself
-  (`#{socket_path}`, `Hello.repo_root`). Hello and Shutdown go down one connection, and a daemon that
-  does not say whose it is, as one of another protocol does not, is refused; `mesimon daemon stop`
-  still stops that one, and never one that names another project.
+  (`#{socket_path}`, `Hello.repo_root`). Hello and Shutdown go down one connection, and a daemon of
+  another protocol, or one that does not say whose it is (v0.1.0-beta.9's hello had no `repo_root`),
+  is refused; `mesimon daemon stop` still stops either, and never one that names another project.
 - **A branch goes by `update-ref -d <ref> <oid>`**, which checks the commit as it deletes; `branch -D`
   after a check does not. Its `[branch "…"]` section in the person's git config stays: a description
   there is theirs, and promise 1 says never their git config. Nothing under `worktrees/` is ever
@@ -73257,7 +73265,7 @@ deletion; the branch's commits exist nowhere else. (2) *`git worktree prune` for
 the whole repository's, and a person's worktree on an unmounted disk would go with it. (3) *Sweeping
 `/tmp/mesimon-<uid>` whole on `--all`*: that root is per user, not per home, so it can hold another
 home's live boards; each known board's directory goes, and the root only when empty. (4) *Deleting
-unknown files in the state root*: `MACHINE_FILES` is a list, held to `PROMISES.md` by a test, and
+unknown files in the state root*: `shape::MACHINE` is a list, held to `PROMISES.md` by a test, and
 what it does not know stays and is named. (5) *One `y` for deleting tickets*: nothing brings them
 back, so it takes the word `delete`. (6) *Judging what is on disk and asking whether it looks safe*: the
 first build did, and "no gitfile in an `.evicted-*` folder" passed as "nothing of value in it". (7) *One

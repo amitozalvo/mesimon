@@ -58,16 +58,24 @@ fn clean_stops_its_own_board_and_no_other() {
     assert!(git(&h.repo, &["worktree", "list", "--porcelain"]).contains("locked mesimon: "));
 
     // A person's own, put beside what mesimon keeps for the board.
-    let saved = h.paths.state_dir.join("saved/draft.txt");
-    std::fs::create_dir(saved.parent().unwrap()).unwrap();
-    std::fs::write(&saved, "words").unwrap();
+    let state = &h.paths.state_dir;
+    let saved = [state.join("saved/draft.txt"), state.join("open/saved/draft")];
+    for file in &saved {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "words").unwrap();
+    }
 
     // The plan, and nothing else, without a yes.
     let (code, dry) = run(&h, &["clean", "--dry-run"]);
     assert_eq!(code, 0, "{dry}");
-    for words in
-        ["2 running agents", "msmn/T-1-alpha", "1 commit not in main", "/saved\n", "Dry run"]
-    {
+    for words in [
+        "2 running agents",
+        "msmn/T-1-alpha",
+        "1 commit not in main",
+        "/saved\n",
+        "/open/saved\n",
+        "Dry run",
+    ] {
         assert!(dry.contains(words), "{words}: {dry}");
     }
     let (code, asked) = run(&h, &["clean"]);
@@ -81,8 +89,8 @@ fn clean_stops_its_own_board_and_no_other() {
     let left = std::fs::read_dir(&h.paths.state_dir).unwrap().flatten().map(|e| e.file_name());
     let mut left: Vec<_> = left.map(|n| n.into_string().unwrap()).collect();
     left.sort();
-    assert_eq!(left, ["saved", "worktrees", "worktrees.json"], "all of mesimon's went");
-    assert_eq!(std::fs::read_to_string(&saved).unwrap(), "words");
+    assert_eq!(left, ["open", "saved", "worktrees", "worktrees.json"], "all of mesimon's went");
+    assert!(saved.iter().all(|f| std::fs::read_to_string(f).unwrap() == "words"));
     assert_eq!(std::fs::read_to_string(ahead.join("beta.txt")).unwrap(), "beta\n");
     assert!(branch_exists(&h.repo, "msmn/T-2-beta") && !branch_exists(&h.repo, "msmn/T-1-alpha"));
     assert!(!git(&h.repo, &["worktree", "list", "--porcelain"]).contains("locked"));
@@ -111,8 +119,13 @@ fn clean_stops_its_own_board_and_no_other() {
     // From scratch, with the work that stayed still on mesimon's record.
     h.restart();
     assert!(h.client("fresh").board().tickets.is_empty());
+    let scratch = h.repo.join(".mesimon/board/tickets/scratch.md");
+    std::fs::write(&scratch, "words").unwrap();
     let (code, text) = run(&h, &["clean", "--yes", "--delete-tickets"]);
     assert!(code == 0 && ahead.join("beta.txt").is_file(), "{text}");
+    assert!(text.contains("/tickets/scratch.md\n"), "{text}");
+    assert_eq!(std::fs::read_to_string(&scratch).unwrap(), "words");
+    assert_eq!(git(&h.repo, &["status", "--porcelain"]), "", "and out of git's sight");
 }
 
 #[test]
@@ -240,7 +253,10 @@ fn a_joined_team_boards_tickets_are_listed_and_take_the_word() {
     let state = h.paths.state_dir.parent().unwrap().to_path_buf();
     let joined = state.join("team/boards/0123456789abcdef");
     std::fs::create_dir_all(joined.join(".mesimon/board/tickets/T-1/attachments")).unwrap();
-    std::fs::write(joined.join(".mesimon/board/tickets/T-1/attachments/a.png"), "x").unwrap();
+    let ticket = joined.join(".mesimon/board/tickets/T-1");
+    std::fs::write(ticket.join("ticket.toml"), "").unwrap();
+    let picture = "attachments/01MAYM5SHDYJQQA784DFHWFWJZ.png";
+    std::fs::write(ticket.join(picture), "x").unwrap();
     std::fs::write(joined.join(".mesimon/CROWN.md"), "rules\n").unwrap();
 
     let sock = h.dir.join("person.sock");

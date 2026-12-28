@@ -426,14 +426,23 @@ fn machine() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap().join("mesimon");
     std::fs::create_dir_all(root.join("0123456789abcdef/hooks")).unwrap();
-    for f in MACHINE_FILES {
+    for f in ["agy-models.tsv", "links.toml", "prefs.json", "tiers.toml", "update-check.json"] {
         std::fs::write(root.join(f), "x").unwrap();
     }
+    for f in ["usage.json", "usage.lock", "welcomed"] {
+        std::fs::write(root.join(f), "x").unwrap();
+    }
+    let helper = root.join(format!("notifications/app-{:064x}/Mesimon.app/Contents", 1));
+    std::fs::create_dir_all(&helper).unwrap();
+    std::fs::write(helper.join("PkgInfo"), "x").unwrap();
+    std::fs::write(root.join(format!("notifications/shin-{:064x}.png", 1)), "x").unwrap();
     std::fs::write(root.join("tiers.toml.quarantine-1"), "x").unwrap();
     std::fs::write(root.join("CROWN.md"), "rules\n").unwrap();
     std::fs::write(root.join("mine.txt"), "x").unwrap();
-    std::fs::create_dir_all(root.join("team/boards/b1/.mesimon/board/tickets/T-1")).unwrap();
-    for f in TEAM_FILES {
+    let joined = root.join("team/boards/b1/.mesimon/board/tickets/T-1");
+    std::fs::create_dir_all(&joined).unwrap();
+    std::fs::write(joined.join(TICKET_FILE), "").unwrap();
+    for f in ["assistants.json", "assistants.lock", "device.toml", "device.lock"] {
         std::fs::write(root.join("team").join(f), "x").unwrap();
     }
     (dir, root)
@@ -873,7 +882,7 @@ fn tickets_filed_after_the_question_are_not_deleted() {
     let paths = &bed.board.paths;
     let merged = bed.ticket("T-1");
     let plan = bed.look();
-    std::fs::create_dir_all(paths.board_dir.join("board/tickets/T-9")).unwrap();
+    file_ticket(paths, "T-9", ulid::Ulid(9));
     assert!(format!("{:#}", clean(&plan, true).unwrap_err()).contains("changed since"));
     assert!(paths.board_dir.join("board/tickets/T-9").is_dir() && merged.is_dir());
 
@@ -901,7 +910,10 @@ fn every_machine_file_the_promises_name_is_removed() {
         .collect();
     assert!(named.len() > 5, "{named:?}");
     for name in named {
-        assert!(MACHINE_FILES.contains(&name) || ["CROWN.md", "team"].contains(&name), "{name}");
+        assert!(
+            shape::knows(shape::MACHINE, name) || ["CROWN.md", "team"].contains(&name),
+            "{name}"
+        );
     }
 }
 
@@ -911,11 +923,19 @@ fn an_empty_state_folder_is_told_from_a_board() {
     assert!(is_scrap(dir.path()));
     std::fs::create_dir(dir.path().join("hooks")).unwrap();
     assert!(is_scrap(dir.path()));
-    std::fs::write(dir.path().join("hooks/x.json"), "").unwrap();
+    let settings = format!("hooks/{}.json", uuid::Uuid::new_v4());
+    std::fs::write(dir.path().join(settings), "").unwrap();
     assert!(is_scrap(dir.path()), "launch settings alone");
+    std::fs::write(dir.path().join("hooks/x.json"), "").unwrap();
+    assert!(!is_scrap(dir.path()), "not one of those");
+    std::fs::remove_file(dir.path().join("hooks/x.json")).unwrap();
     std::fs::create_dir_all(dir.path().join("worktrees/T-1-x")).unwrap();
     assert!(!is_scrap(dir.path()));
     assert!(is_key("7b14e87991b6d299") && !is_key("7B14e87991b6d299") && !is_key("team"));
+}
+
+fn note(id: u128) -> String {
+    format!("notes/{}.md", ulid::Ulid(id))
 }
 
 /// A ticket on disk, as far as a clean reads one.
@@ -934,7 +954,7 @@ fn another_ticket_under_a_listed_key_is_not_the_one_that_was_listed() {
     let dir = file_ticket(paths, "T-1", ulid::Ulid(1));
     let changes: [&dyn Fn(); 3] = [
         &|| drop(file_ticket(paths, "T-1", ulid::Ulid(2))),
-        &|| std::fs::write(dir.join("notes/new.md"), "words").unwrap(),
+        &|| std::fs::write(dir.join(note(9)), "words").unwrap(),
         &|| std::fs::write(paths.board_dir.join("CROWN.md"), "other rules\n").unwrap(),
     ];
     for change in changes {
@@ -959,7 +979,11 @@ fn a_ticket_filed_while_git_cleans_up_stays() {
     let hooks = bed._dir.path().join("hooks");
     std::fs::create_dir(&hooks).unwrap();
     let hook = hooks.join("reference-transaction");
-    std::fs::write(&hook, format!("#!/bin/sh\nmkdir -p '{}'\n", new.display())).unwrap();
+    std::fs::write(
+        &hook,
+        format!("#!/bin/sh\nmkdir -p '{0}' && : > '{0}/ticket.toml'\n", new.display()),
+    )
+    .unwrap();
     std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     run(bed.repo(), &["config", "core.hooksPath", hooks.to_str().unwrap()]);
 
@@ -980,7 +1004,8 @@ fn an_edit_under_the_same_name_is_not_the_file_that_was_listed() {
     let paths = &bed.board.paths;
     let dir = file_ticket(paths, "T-1", ulid::Ulid(1));
     std::fs::create_dir(dir.join("attachments")).unwrap();
-    for file in ["notes/a.md", "attachments/a.png", TICKET_FILE] {
+    let picture = format!("attachments/{}.png", ulid::Ulid(2));
+    for file in [note(1).as_str(), &picture, TICKET_FILE] {
         std::fs::write(dir.join(file), format!("id = \"{}\"\n", ulid::Ulid(1))).unwrap();
         let plan = bed.look();
         // As long as it was: only when it was written tells.
@@ -1009,8 +1034,7 @@ fn work_moved_elsewhere_in_the_state_folder_stays() {
         run(bed.repo(), &["worktree", "move", "-f", "-f", tree.to_str().unwrap(), to]);
 
         let plan = bed.look();
-        let top = paths.state_dir.join(place.split('/').next().unwrap());
-        assert_eq!(plan.strangers, [top]);
+        assert_eq!(plan.strangers, [paths.state_dir.join(place)]);
         let done = clean(&plan, true).unwrap();
         assert_eq!((done.removed.len(), done.kept.len()), (0, 1), "{place}");
         assert_eq!(std::fs::read_to_string(saved.join("draft.txt")).unwrap(), "words");
@@ -1046,20 +1070,47 @@ fn a_persons_files_in_the_runtime_and_ticket_folders_stay() {
     let paths = &bed.board.paths;
     std::fs::write(paths.board_dir.join("board/columns.toml"), "").unwrap();
     std::fs::write(paths.rt_dir.join("daemon.lock"), "").unwrap();
-    std::fs::write(paths.rt_dir.join("cdx-0123.json"), "").unwrap();
+    std::fs::write(paths.rt_dir.join("cdx-0123456789abcdef.json"), "").unwrap();
     std::fs::write(paths.state_dir.join("daemon.log.1"), "").unwrap();
     std::fs::write(paths.state_dir.join("sessions.tmp"), "").unwrap();
     let mine = [
         paths.state_dir.join("mine.txt"),
+        paths.state_dir.join("open/saved/draft"),
+        paths.state_dir.join(format!("open/{}/draft.md", uuid::Uuid::new_v4())),
+        paths.state_dir.join("sessions.json.quarantine-personal/draft"),
+        paths.state_dir.join("sessions.json.quarantine-1/draft"),
+        paths.state_dir.join("sessions.json.quarantine-1b"),
+        paths.state_dir.join("queue.tmp/draft"),
+        paths.state_dir.join("hooks/mine.json"),
+        paths.state_dir.join("merges/plan.json"),
+        paths.state_dir.join("agy/notes/draft"),
+        paths.state_dir.join("mod/load-probe/hooks/mine.ts"),
         paths.rt_dir.join("cdx-mine/a.txt"),
+        paths.rt_dir.join("cdx-personal.md"),
+        paths.rt_dir.join("shellenv.env.quarantine-backup/draft"),
+        paths.rt_dir.join("hook.sock"), // A file, which that is not.
         paths.board_dir.join("plan.md"),
         paths.board_dir.join("board/old/T-1.md"),
+        paths.board_dir.join("board/tickets/scratch.md"),
+        paths.board_dir.join("board/tickets/review-artifacts/draft"),
+        paths.board_dir.join("board/tickets/T-7/no-ticket-here.md"),
+        paths.board_dir.join("board/tickets/T-1/draft.md"),
+        paths.board_dir.join("board/tickets/T-1/notes/draft.md"),
+        paths.board_dir.join("board/tickets/T-1/attachments/draft/a.png"),
     ];
+    let ticket = file_ticket(paths, "T-1", ulid::Ulid(1));
+    std::fs::write(ticket.join(note(1)), "").unwrap();
     for file in &mine {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, "words").unwrap();
     }
-    let done = clean(&bed.look(), true).unwrap();
+    let plan = bed.look();
+    assert_eq!(plan.tickets.as_ref().unwrap().count(), 1);
+    for file in &mine {
+        let told = plan.strangers.iter().any(|s| file.starts_with(s));
+        assert!(told, "the preview names {}", file.display());
+    }
+    let done = clean(&plan, true).unwrap();
     assert!(done.tickets_deleted && done.notes.is_empty(), "{:?}", done.notes);
     let mut left = Vec::new();
     for dir in [&paths.state_dir, &paths.rt_dir, &paths.board_dir] {
@@ -1073,10 +1124,10 @@ fn a_persons_files_in_the_runtime_and_ticket_folders_stay() {
     assert!(exclude.contains("/.mesimon/"), "git stays blind to what is left there");
 }
 
-/// A name `paths.rs` or another writer gains and the lists do not would be
+/// A name `paths.rs` or another writer gains and the shapes do not would be
 /// left behind by a clean that says it is done.
 #[test]
-fn every_file_mesimon_keeps_for_a_board_is_on_the_lists() {
+fn every_file_mesimon_keeps_for_a_board_has_a_shape() {
     fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
         for path in std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()) {
             if path.is_dir() {
@@ -1095,19 +1146,80 @@ fn every_file_mesimon_keeps_for_a_board_is_on_the_lists() {
     for file in files {
         let text = std::fs::read_to_string(&file).unwrap_or_default();
         let text = text.split("\nmod tests {").next().unwrap();
-        for (i, (dir, names)) in
-            [("state_dir", &STATE_NAMES[..]), ("rt_dir", &RUNTIME_NAMES[..])].iter().enumerate()
-        {
+        let folders = [("state_dir", shape::STATE), ("rt_dir", shape::RUNTIME)];
+        for (i, (dir, shapes)) in folders.into_iter().enumerate() {
             for rest in text.split(&format!("{dir}.join(\"")).skip(1) {
                 let name = rest.split('"').next().unwrap();
-                assert!(is_named(OsStr::new(name), names), "{name}, in {}", file.display());
+                let known = shape::knows(shapes, name) || name == "mod-log";
+                assert!(known, "{name}, in {}", file.display());
                 seen[i] += 1;
             }
         }
     }
     assert!(seen[0] > 25 && seen[1] > 5, "{seen:?}");
     use crate::hostupdate::PAIRED_MARK;
-    assert!(STATE_NAMES.contains(&PAIRED_MARK));
+    assert!(shape::knows(shape::STATE, PAIRED_MARK));
+}
+
+/// The shapes are what the writers really make, down to the file: each one
+/// here writes with its own code, and nothing of it is left.
+#[test]
+fn what_the_writers_make_is_what_the_shapes_say() {
+    use mesimon_core::attachment::{Attachment, Kind};
+    let bed = Bed::new();
+    let paths = &bed.board.paths;
+    let session = uuid::Uuid::new_v4();
+    let id = ulid::Ulid::new();
+    crate::modroad::lay(paths).unwrap();
+    crate::modroad::lay_load_probe(paths).unwrap();
+    std::fs::create_dir_all(paths.hooks_dir()).unwrap();
+    crate::hook_settings::write_private(
+        &paths.hooks_dir().join(format!("{session}.json")),
+        &serde_json::json!({}),
+    )
+    .unwrap();
+    let snapshot = crate::agents::codex::snapshot_path(paths, session);
+    crate::agents::codex::write_json(&snapshot, &1).unwrap();
+    std::fs::write(crate::agents::codex::dispatch::mailbox(&snapshot, 0x1f), "").unwrap();
+    for n in 0..2 {
+        std::fs::write(paths.sessions_file(), format!("{n}")).unwrap();
+        crate::store::quarantine(&paths.sessions_file()).unwrap();
+    }
+    let (brain, lead) = (bed._dir.path().join("agy/brain"), session.to_string());
+    std::fs::create_dir_all(brain.join(&lead)).unwrap();
+    std::fs::write(brain.join(&lead).join("My plan.md"), "words").unwrap();
+    let open = paths.state_dir.join("open");
+    crate::agents::agy::private_copy(&brain, &lead, "My plan.md", &open).unwrap();
+    let ticket = file_ticket(paths, "T-1", id);
+    std::fs::write(ticket.join(note(1)), "").unwrap();
+    crate::store::quarantine(&ticket.join(note(1))).unwrap();
+    let picture = Attachment { kind: Kind::Png, id, width: 1, height: 1, bytes: 1 };
+    crate::attachments::save(paths, "T-1", &picture, b"x").unwrap();
+    for dir in [&ticket, ticket.parent().unwrap(), &paths.hooks_dir()] {
+        std::fs::write(dir.join(".DS_Store"), "Finder's").unwrap();
+    }
+    let plan = bed.look();
+    assert!(plan.strangers.is_empty(), "{:?}", plan.strangers);
+    assert_eq!(plan.tickets.as_ref().unwrap().attachments(), 1);
+    clean(&plan, true).unwrap();
+    for dir in [&paths.state_dir, &paths.rt_dir, &paths.board_dir] {
+        assert!(!dir.exists(), "{:?}", listing(dir));
+    }
+}
+
+/// A folder of mesimon's that became a link since it was read leads nowhere.
+#[test]
+fn a_folder_swapped_for_a_link_as_it_is_emptied_removes_nothing_behind_it() {
+    let bed = Bed::new();
+    let hooks = bed.board.paths.hooks_dir();
+    std::fs::create_dir_all(&hooks).unwrap();
+    std::fs::write(hooks.join(format!("{}.json", uuid::Uuid::new_v4())), "").unwrap();
+    let sorted = sort(&bed.board.paths.state_dir, shape::STATE);
+    let theirs = bed._dir.path().join("theirs");
+    std::fs::rename(&hooks, &theirs).unwrap();
+    std::os::unix::fs::symlink(&theirs, &hooks).unwrap();
+    assert!(sorted.remove(None).is_err());
+    assert_eq!(listing(&theirs).len(), 1);
 }
 
 // ---- whose daemon it is -------------------------------------------------------
@@ -1167,8 +1279,14 @@ fn a_daemon_that_does_not_say_whose_it_is_is_never_shut_down() {
     let agreed = bed.look();
     let other_protocol = Response::Err { message: "protocol 2 unsupported".into() };
     let elsewhere = hello_from(Path::new("/somewhere/else"));
+    // v0.1.0-beta.9 had no `repo_root` to say.
+    let nameless = hello_from(Path::new(""));
+    let mut old = serde_json::from_str::<serde_json::Value>(&hello_from(bed.repo())).unwrap();
+    old["version"] = (PROTOCOL_VERSION - 1).into();
     let answers = [
         (serde_json::to_string(&other_protocol).unwrap(), "does not say which project"),
+        (nameless.clone(), "does not say which project"),
+        (old.to_string(), "does not say which project"),
         (elsewhere.clone(), "another board's, /somewhere/else"),
     ];
     for (answer, words) in answers {
@@ -1181,11 +1299,13 @@ fn a_daemon_that_does_not_say_whose_it_is_is_never_shut_down() {
         assert!(paths.sessions_file().is_file());
         std::fs::remove_file(paths.orch_sock()).unwrap();
     }
-    // `mesimon daemon stop` still stops one of another protocol, which is the
+    // `mesimon daemon stop` still stops each that does not say, which is the
     // way out this names, and never one that says it is another board's.
-    let heard = a_daemon(paths, serde_json::to_string(&other_protocol).unwrap(), || ());
-    assert!(crate::control::stop_at(paths, false).unwrap());
-    assert!(heard_shutdown(&heard));
+    for answer in [serde_json::to_string(&other_protocol).unwrap(), nameless, old.to_string()] {
+        let heard = a_daemon(paths, answer, || ());
+        assert!(crate::control::stop_at(paths, false).unwrap());
+        assert!(heard_shutdown(&heard));
+    }
     let heard = a_daemon(paths, elsewhere, || ());
     assert!(crate::control::stop_at(paths, false).is_err());
     assert!(!heard_shutdown(&heard));
@@ -1196,11 +1316,11 @@ fn a_daemon_that_does_not_say_whose_it_is_is_never_shut_down() {
 #[test]
 fn a_save_by_the_stopping_daemon_is_not_an_edit() {
     let _ = crate::paths::own_private_dir(&crate::paths::runtime_root());
-    for (file, goes) in [(TICKET_FILE, true), ("notes/a.md", false)] {
+    for (file, goes) in [(TICKET_FILE, true), (&note(1), false)] {
         let bed = Bed::new();
         let paths = &bed.board.paths;
         let dir = file_ticket(paths, "T-1", ulid::Ulid(1));
-        std::fs::write(dir.join("notes/a.md"), "words").unwrap();
+        std::fs::write(dir.join(note(1)), "words").unwrap();
         let saved = dir.join(file);
         let text = std::fs::read_to_string(dir.join(TICKET_FILE)).unwrap();
         let heard = a_daemon(paths, hello_from(bed.repo()), move || {

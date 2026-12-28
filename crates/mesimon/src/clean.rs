@@ -152,7 +152,7 @@ fn nothing_to_clean(plan: &Plan, root: &Path) -> String {
     }
     out += &format!("Already clean: mesimon runs nothing in {}.\n\nStill here\n", shown(root));
     out += &kept_work(&[plan]);
-    out += &strangers(&[plan], false);
+    out += &untouched(strangers(&[plan], false));
     out += &tickets_line(plan);
     out += "\nNothing changed.";
     if plan.tickets.is_some() {
@@ -173,7 +173,7 @@ fn project_plan(plan: &Plan, deletes: bool) -> String {
     }
     section(&mut out, "Will remove", &goes);
     let mut stays = kept_work(&[plan]);
-    stays += &strangers(&[plan], deletes);
+    stays += &untouched(strangers(&[plan], deletes));
     if !deletes {
         stays += &tickets_line(plan);
     }
@@ -364,7 +364,9 @@ fn computer_plan(plans: &[Plan], found: &Found, delete_tickets: bool) -> String 
     section(&mut out, "Will remove", &goes);
 
     let mut stays = kept_work(&all);
-    stays += &strangers(&all, delete_tickets);
+    let mut others = strangers(&all, delete_tickets);
+    others.extend(found.strangers.iter().map(|p| shown(p)));
+    stays += &untouched(others);
     if !delete_tickets {
         stays += &tickets;
     }
@@ -492,15 +494,18 @@ fn kept_work(plans: &[&Plan]) -> String {
     out
 }
 
-/// What is in mesimon's own folders and is not mesimon's. In a `.mesimon` that
+/// What is in these boards' folders and is not mesimon's. In a `.mesimon` that
 /// stays whole there is nothing to say of it.
-fn strangers(plans: &[&Plan], deletes: bool) -> String {
-    let paths: Vec<String> = plans
+fn strangers(plans: &[&Plan], deletes: bool) -> Vec<String> {
+    plans
         .iter()
         .flat_map(|p| p.strangers.iter().map(move |s| (p, s)))
         .filter(|(p, s)| deletes || !s.starts_with(&p.board.paths.board_dir))
         .map(|(_, s)| shown(s))
-        .collect();
+        .collect()
+}
+
+fn untouched(paths: Vec<String>) -> String {
     if paths.is_empty() {
         return String::new();
     }

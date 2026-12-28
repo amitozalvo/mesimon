@@ -80,6 +80,21 @@ pub(crate) fn stop_at(paths: &Paths, named: bool) -> Result<bool> {
     }
 }
 
+/// Whether a daemon that answered the hello is this board's, by its own word:
+/// `false` where it does not say, as v0.1.0-beta.9 did not, or says it in
+/// another protocol. One that names another project is an error.
+pub(crate) fn is_ours(paths: &Paths, version: u32, repo_root: &str) -> Result<bool> {
+    if repo_root.is_empty() {
+        return Ok(false);
+    }
+    ensure!(
+        project_key(Path::new(repo_root)) == paths.proj16,
+        "the background process there is another board's, {}",
+        scrub_text(repo_root)
+    );
+    Ok(version == PROTOCOL_VERSION)
+}
+
 /// Ask who listens, and tell that one to stop. The two go down one connection,
 /// so a socket moved in between changes nothing.
 fn shut_down(paths: &Paths, sock: &Path, named: bool) -> Result<Result<Response, Fault>> {
@@ -91,11 +106,9 @@ fn shut_down(paths: &Paths, sock: &Path, named: bool) -> Result<Result<Response,
     };
     let hello = Command::Hello { version: PROTOCOL_VERSION, client: "mesimon-stop".into() };
     match line.ask(&ask(hello)) {
-        Ok(Response::Hello { repo_root, .. }) => ensure!(
-            project_key(Path::new(&repo_root)) == paths.proj16,
-            "the background process there is another board's, {}",
-            scrub_text(&repo_root)
-        ),
+        Ok(Response::Hello { version, repo_root, .. }) => {
+            ensure!(is_ours(paths, version, &repo_root)? || !named, "{UNNAMED}");
+        }
         Err(Fault::Closed) => return Ok(Err(Fault::Closed)), // It is going already.
         _ if named => bail!("{UNNAMED}"),
         // A daemon of another protocol hangs up on the hello.
