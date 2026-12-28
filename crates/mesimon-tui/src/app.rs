@@ -2114,9 +2114,9 @@ pub(crate) struct Piece {
     pub links: Vec<PageLink>,
     pub head_keys: Option<std::rc::Rc<Vec<crate::rich::MarkedLink>>>,
     pub keys: std::rc::Rc<Vec<crate::rich::MarkedLink>>,
-    /// What it was made of, where that is all it depends on. A raised hand,
-    /// the message of a picked link and one laid out at another width are
-    /// made again each time.
+    /// What it was made of, where that is all it depends on. The hand the
+    /// person is on and the message of a picked link are made again each
+    /// time.
     pub of: Option<PieceOf>,
 }
 
@@ -2130,6 +2130,11 @@ pub(crate) struct PieceOf {
     pub steps: usize,
     pub tools: Vec<String>,
     pub minute: u64,
+    /// What a raised hand's rows say besides (T-2153): `Laying::hand_says`.
+    pub hand: Option<u64>,
+    /// Its rows are this width's. Rows standing in for them (T-2073) are
+    /// asked of the message again by every layout, never taken unasked.
+    pub fits: bool,
 }
 
 /// Equal when it is the very same one.
@@ -2247,6 +2252,9 @@ pub(crate) struct PageMessage {
     pub links: std::rc::Rc<TranscriptLinks>,
     /// Optional worker ticket scope for each link (for bare PR/MR refs in crown wakes).
     pub link_scopes: Vec<Option<ulid::Ulid>>,
+    /// Where a typed ask has each of `links` (T-2153), read from its texts
+    /// once, for any width and fold. Empty for every other message.
+    pub places: Vec<crate::ui::LinkPlace>,
     /// Its rows at the last two widths it was laid out at, the latest
     /// first, never empty: the page and its full screen (T-2073).
     pub laid: Vec<LaidMessage>,

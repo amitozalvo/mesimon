@@ -646,6 +646,7 @@ mod tests {
                 stamp: (1, Flavor::Graphite, 0),
                 links: Rc::default(),
                 link_scopes: Vec::new(),
+                places: Vec::new(),
                 laid: Vec::new(),
                 names: Vec::new(),
             },

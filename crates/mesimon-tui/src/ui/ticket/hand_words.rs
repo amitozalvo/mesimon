@@ -2,10 +2,11 @@
 //! link drawn by the page's own code, as for any hand, and its `why` as
 //! Markdown in the body's ink, folded to the rows the room has. The whole of
 //! it is the reader's (`Tab`). Where a link is, and whether it is drawn, is
-//! the page's code, untouched: this module adds one rule, `is_page_stop`.
+//! the page's code, untouched: this module adds one rule, `LinkPlace::is_page_stop`.
 use crate::rich::Newline;
 use crate::transcript::AskParts;
 use ratatui::text::{Line, Span};
+use std::collections::HashSet;
 
 /// The most `why` rows the selected hand shows before `tab more` (D1).
 pub(crate) const WHY_ROWS: usize = 4;
@@ -56,27 +57,53 @@ pub(crate) fn fixed_rows(parts: &AskParts, main: Main) -> usize {
         + usize::from(parts.detail > 0)
 }
 
-/// T-1786's one link rule, decided from the source text, never from the
-/// screen: a typed hand's link found only in what the fold leaves out (its
-/// `why`, shown or folded, and the link line of a hand folded to its
-/// reason) is no page stop, and is walked in the reader. Every other link of
-/// main's list is a stop as on main. `norm` is the normalization the list
+/// Which of a typed ask's texts have a link (T-2153): the fold alone then
+/// says whether the page stops at it, and the texts are read once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LinkPlace {
+    reason: bool,
+    why: bool,
+    url: bool,
+}
+
+/// Where `parts` has each of `links`. `norm` is the normalization the list
 /// itself was extracted under, so a target compares as the list spells it.
-pub(crate) fn is_page_stop(
+pub(crate) fn link_places<'a>(
     parts: &AskParts,
-    fold: Fold,
-    target: &mesimon_core::links::Found,
+    links: impl ExactSizeIterator<Item = &'a mesimon_core::links::Found>,
     norm: fn(&str) -> String,
-) -> bool {
-    let holds =
-        |s: &str| mesimon_core::links::extract(&norm(s)).iter().any(|l| l.target == *target);
-    let open = fold != Fold::Reason;
-    let url = parts.url.as_deref().is_some_and(holds);
-    // Full screen the `why` is on the page whole (T-2029).
-    let why = matches!(fold, Fold::Words | Fold::Open(usize::MAX));
-    let shown = holds(&parts.reason) || open && url || why && holds(&parts.why);
-    let hidden = holds(&parts.why) || !open && url;
-    shown || !hidden
+) -> Vec<LinkPlace> {
+    if links.len() == 0 {
+        return Vec::new();
+    }
+    let targets = |s: &str| -> HashSet<mesimon_core::links::Found> {
+        mesimon_core::links::extract(&norm(s)).into_iter().map(|l| l.target).collect()
+    };
+    let (reason, why) = (targets(&parts.reason), targets(&parts.why));
+    let url = parts.url.as_deref().map(targets).unwrap_or_default();
+    links
+        .map(|l| LinkPlace {
+            reason: reason.contains(l),
+            why: why.contains(l),
+            url: url.contains(l),
+        })
+        .collect()
+}
+
+impl LinkPlace {
+    /// T-1786's one link rule, decided from the source text, never from the
+    /// screen: a typed hand's link found only in what the fold leaves out
+    /// (its `why`, shown or folded, and the link line of a hand folded to
+    /// its reason) is no page stop, and is walked in the reader. Every other
+    /// link of main's list is a stop as on main.
+    pub(crate) fn is_page_stop(self, fold: Fold) -> bool {
+        let open = fold != Fold::Reason;
+        // Full screen the `why` is on the page whole (T-2029).
+        let whole = matches!(fold, Fold::Words | Fold::Open(usize::MAX));
+        let shown = self.reason || open && self.url || whole && self.why;
+        let hidden = self.why || !open && self.url;
+        shown || !hidden
+    }
 }
 
 /// The `why` rows `room` leaves an open hand under its head, its reason, its
@@ -269,7 +296,9 @@ mod tests {
         };
         let url = |u: &str| Found::Url(u.into());
         let open = Fold::Open(4);
-        let stop = |fold, target: &Found| is_page_stop(&p, fold, target, crate::peek::sanitize);
+        let stop = |fold, target: &Found| {
+            link_places(&p, [target].into_iter(), crate::peek::sanitize)[0].is_page_stop(fold)
+        };
         assert!(stop(open, &url("https://a.example/r")), "the reason's, also in the why");
         assert!(stop(open, &Found::Command("cargo check".into())));
         assert!(!stop(open, &url("https://b.example/w")), "the why's alone");

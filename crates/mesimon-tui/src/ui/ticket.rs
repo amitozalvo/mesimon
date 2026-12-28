@@ -4219,11 +4219,13 @@ impl<'a> Laying<'a> {
             let (links, scopes) = self.app.resolve_scoped_links(self.rec.ticket, &scoped, is_file);
             (self.lay(m, at, &links), links, scopes)
         });
-        let links = Rc::new(links);
-        cache.insert(
-            id,
-            crate::app::PageMessage { stamp, links, link_scopes, laid: vec![laid], names },
-        );
+        let places = parts.map_or_else(Vec::new, |parts| {
+            let sources = links.iter().map(|(source, _)| source);
+            hand_words::link_places(parts, sources, crate::peek::reply_source)
+        });
+        let (links, laid) = (Rc::new(links), vec![laid]);
+        let held = crate::app::PageMessage { stamp, links, link_scopes, places, laid, names };
+        cache.insert(id, held);
         true
     }
 
@@ -4247,6 +4249,43 @@ impl<'a> Laying<'a> {
             })
             .collect();
         crate::app::LaidMessage { at, rows: Rc::new(rows), link_rows, keys: Rc::new(keys) }
+    }
+
+    /// Who a message's head names as a hand's asker.
+    fn asker(&self, m: &crate::transcript::Message) -> crate::transcript::Asker {
+        match self.t.asker_of(m) {
+            // A helper's hand is under its name (T-2034).
+            crate::transcript::Asker::Own if self.rec.role.is_some() => {
+                crate::transcript::Asker::Other(crate::transcript::session_word(self.rec))
+            }
+            asker => asker,
+        }
+    }
+
+    /// Everything `piece` says of a raised hand the person is not on besides
+    /// its laid rows and links, so a step makes again only the hands it
+    /// changes (T-2153). What `piece` reads of a hand belongs here too. The
+    /// times are the words drawn: they turn on their own clock, not on the
+    /// minute, and reading them books the frame that turns them.
+    fn hand_says(&self, m: &crate::transcript::Message, now: u64) -> Option<u64> {
+        let raise = m.hand?;
+        let app = self.app;
+        let when = |ms| super::transcript::when(ms, now);
+        let board = self.t.person_hand(m).map(|h| {
+            let answered = (!answers::hides_answer(app, &h.id))
+                .then(|| answered_hand(app, self.rec.ticket, &h.id))
+                .flatten()
+                .map(|(o, responses)| {
+                    let said = responses.into_iter().map(|r| {
+                        (&r.kind, &r.text, &r.note, when(Some(r.sent_ms.unwrap_or(r.queued_ms))))
+                    });
+                    (app.asker_word(o), said.collect::<Vec<_>>())
+                });
+            let trailer = answers::change_trailer(app, &h.id);
+            let agents = waits_on_agent(app, &h.id);
+            (&h.id, self.fold(h), &h.closed, &h.latest, answered, trailer, agents)
+        });
+        Some(crate::text::hash64((raise, &m.crown, self.asker(m), when(m.ms), board)))
     }
 
     /// A message's body rows and cause line as the zone draws them: in the
@@ -4342,18 +4381,13 @@ impl<'a> Laying<'a> {
         let laid = &entry.laid[0];
         let hand = t.person_hand(m);
         let fold = hand.and_then(|h| self.fold(h));
-        let parts = hand.and_then(|h| h.parts.as_ref());
-        let is_page_stop = |source: &mesimon_core::links::Found| {
-            fold.zip(parts).is_none_or(|(fold, parts)| {
-                hand_words::is_page_stop(parts, fold, source, crate::peek::reply_source)
-            })
-        };
+        let is_page_stop =
+            |j: usize| fold.zip(entry.places.get(j)).is_none_or(|(fold, at)| at.is_page_stop(fold));
         // The selected link's message is laid out again with the mark on
         // it, as the dialog does; the mark never enters the cache.
         let source = selected
             .filter(|(key, _)| *key == m.key)
-            .and_then(|(_, j)| entry.links.get(j))
-            .filter(|(source, _)| is_page_stop(source))
+            .and_then(|(_, j)| entry.links.get(j).filter(|_| is_page_stop(j)))
             .map(|(found, _)| found);
         let (head, head_keys) = crate::rich::with_marking(|| {
             message_head(
@@ -4363,13 +4397,7 @@ impl<'a> Laying<'a> {
                 width,
                 now,
                 hand.and_then(|h| h.closed.as_deref()),
-                // A helper's hand is under its name (T-2034).
-                match t.asker_of(m) {
-                    crate::transcript::Asker::Own if rec.role.is_some() => {
-                        crate::transcript::Asker::Other(crate::transcript::session_word(rec))
-                    }
-                    asker => asker,
-                },
+                self.asker(m),
                 source,
             )
         });
@@ -4385,7 +4413,7 @@ impl<'a> Laying<'a> {
         RowMeets::Head.on(&mut rows[0]);
         // A typed ask's why-only link is the reader's (T-1786); the rest keep
         // main's ordinals.
-        let stops = entry.links.iter().enumerate().filter(|(_, (source, _))| is_page_stop(source));
+        let stops = entry.links.iter().enumerate().filter(|(j, _)| is_page_stop(*j));
         let mut links: Vec<crate::app::PageLink> = stops
             .map(|(j, (_, link))| crate::app::PageLink {
                 row: laid.link_rows.get(j).copied().flatten().map_or(0, |r| 1 + r),
@@ -4421,7 +4449,8 @@ impl<'a> Laying<'a> {
         // What the person answered, apart from what was asked (T-1633).
         let mut tail = None;
         if let Some(h) = hand.filter(|h| !answers::hides_answer(app, &h.id)) {
-            let answered = answer_rows(app, rec.ticket, &h.id, width, &mut rows, lit.is_some());
+            let answered =
+                answer_rows(app, rec.ticket, &h.id, width, &mut rows, lit.is_some(), now);
             tail = lit.map(|_| answers::tail_words(&answered));
             rows.extend(answered);
         }
@@ -4481,6 +4510,21 @@ impl<'a> Laying<'a> {
             reach(&mut messages[..i].iter().rev(), side);
         }
     }
+}
+
+/// The wall clock a conversation's times are read against.
+fn wall_ms() -> u64 {
+    #[cfg(test)]
+    if let Some(ms) = WALL_MS.get() {
+        return ms;
+    }
+    mesimon_core::clock::now_ms()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The clock a test reads the conversation's times against.
+    pub(super) static WALL_MS: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
 /// The least rows a window is taken to have.
@@ -4571,7 +4615,7 @@ fn conversation_body(
         .map(|(_, at)| *at);
     // The draw cache's key: everything a row depends on, and the minute,
     // for the heads' clocks.
-    let now = mesimon_core::clock::now_ms();
+    let now = wall_ms();
     let last = messages.last().map(|m| (m.key, t.text(m).len(), m.steps));
     let picked = laying.picked.clone();
     let lit = app.lit_hand().cloned();
@@ -4652,8 +4696,13 @@ fn conversation_body(
         };
         let hand = t.person_hand(m);
         let on_link = |at: Option<crate::app::LinkAt>| at.is_some_and(|(of, _)| of == m.key);
-        let own = m.hand.is_none() && !on_link(selected) && picking != Some(m.key);
-        let kept = had.filter(|piece| own && same && piece.of.is_some());
+        // The hand the person is on, and the lit one, are drawn from more
+        // than `hand_says`: made again each time.
+        let on_hand =
+            hand.is_some_and(|h| laying.on(h) || lit.as_ref().is_some_and(|l| l.id == h.id));
+        let own = !on_hand && !on_link(selected) && picking != Some(m.key);
+        let unasked = own && same && m.hand.is_none();
+        let kept = had.filter(|piece| unasked && piece.of.as_ref().is_some_and(|of| of.fits));
         let piece = match kept {
             Some(piece) => Rc::clone(piece),
             None => {
@@ -4669,13 +4718,15 @@ fn conversation_body(
                     loose.push(i);
                 }
                 let entry = &cache[&(rec.id, m.key)];
-                let of = (own && fits).then(|| crate::app::PieceOf {
+                let of = own.then(|| crate::app::PieceOf {
                     body: crate::app::Same(Rc::clone(&entry.laid[0].rows)),
                     links: crate::app::Same(Rc::clone(&entry.links)),
                     ms: m.ms,
                     steps: m.steps,
                     tools: m.tools.clone(),
                     minute,
+                    hand: laying.hand_says(m, now),
+                    fits,
                 });
                 match had.filter(|piece| of.is_some() && piece.of == of) {
                     Some(piece) => Rc::clone(piece),
@@ -4884,11 +4935,11 @@ fn answer_rows(
     width: usize,
     ask: &mut [Line<'static>],
     lit: bool,
+    now: u64,
 ) -> Vec<Line<'static>> {
     let Some((h, responses)) = answered_hand(app, ticket, id) else { return Vec::new() };
     let theme = &app.theme;
     let connector = answers::connector(app, h, ask, lit);
-    let now = mesimon_core::clock::now_ms();
     let who = app.asker_word(h);
     let lead = "  ";
     let inset = |words: Span<'static>, meets: Option<RowMeets>| {
@@ -5509,15 +5560,16 @@ fn hand_rows(
             });
             let gone = gone_parts(app, h);
             let typed = fold.zip(gone.as_ref().or(h.parts.as_ref()));
-            let is_page_stop = |source: &mesimon_core::links::Found| {
-                typed.is_none_or(|(fold, parts)| {
-                    hand_words::is_page_stop(parts, fold, source, crate::peek::sanitize)
-                })
+            let places = typed.map_or_else(Vec::new, |(_, parts)| {
+                let sources = found.iter().map(|(source, _)| source);
+                hand_words::link_places(parts, sources, crate::peek::sanitize)
+            });
+            let is_page_stop = |j: usize| {
+                typed.zip(places.get(j)).is_none_or(|((fold, _), at)| at.is_page_stop(fold))
             };
             let sel_source = selected_link
                 .filter(|(k, _)| *k == (0, idx))
-                .and_then(|(_, j)| found.get(j))
-                .filter(|(source, _)| is_page_stop(source))
+                .and_then(|(_, j)| found.get(j).filter(|_| is_page_stop(j)))
                 .map(|(f, _)| f);
             let body_at = rows.len();
             // A typed ask's question, reason and link are a line each
@@ -5561,7 +5613,7 @@ fn hand_rows(
             for (j, (source, link)) in found.iter().enumerate() {
                 // A typed ask's why-only link is the reader's (T-1786); the
                 // rest keep main's ordinals.
-                if !is_page_stop(source) {
+                if !is_page_stop(j) {
                     continue;
                 }
                 let r = row_of(&body_lines, &source.spelling());
@@ -5577,7 +5629,7 @@ fn hand_rows(
             // What the person answered, apart from what was asked (T-1633).
             if !answers::hides_answer(app, &h.id) {
                 let answered =
-                    answer_rows(app, ticket, &h.id, width, &mut rows[start..], lit.is_some());
+                    answer_rows(app, ticket, &h.id, width, &mut rows[start..], lit.is_some(), now);
                 if lit.is_some() {
                     app.answers.tail.replace(answers::tail_words(&answered));
                 }

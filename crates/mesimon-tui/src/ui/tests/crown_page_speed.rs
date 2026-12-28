@@ -41,6 +41,21 @@ fn reply(i: usize) -> String {
     )
 }
 
+/// Why a crown's hand is up, as crowns write it: long, and full of links.
+/// The page read it all again for each of them on every step (T-2153).
+fn why(i: usize) -> String {
+    format!(
+        "The gate is green at round {i}. Waiting costs a day, and T-1 and T-2 wait behind it.\n\n\
+         - https://example.com/checks/{i} is the run, https://example.com/diff/{i} its diff\n\
+         - `cargo ut` passed on each commit, and `git diff --check` found nothing\n\
+         - T-3 asked for the retry; https://example.com/notes/{i} says why it moved here\n\n\
+         The second reader found one thing left open: the old rows stay up until the new ones land, \
+         so a slow disk shows a page a moment old. I would ship it as it is, for the page says so \
+         itself, and the fix is a day on its own. Read https://example.com/review/{i} before you \
+         say wait. Nothing else on the board is held by this one."
+    )
+}
+
 fn act(i: usize, at_ms: u64, act: &str, ticket: ulid::Ulid, words: Option<u64>) -> CrownAct {
     CrownAct {
         at_ms,
@@ -80,7 +95,7 @@ fn crown(name: &str, s: Scale) -> (Board, Vec<CrownAct>, std::path::PathBuf) {
             let mut h = hand(
                 &format!("old-{i}"),
                 &format!("Ship round {i} now, or wait for the review?"),
-                json!({"kind":"decision","why":"The gate is green. Waiting costs a day.",
+                json!({"kind":"decision","why":why(i),"url":format!("https://example.com/round/{i}"),
                     "options":["Ship now","Wait"],"recommend":"Ship now"}),
                 at(i) + 1_000,
             );
@@ -113,11 +128,17 @@ fn crown(name: &str, s: Scale) -> (Board, Vec<CrownAct>, std::path::PathBuf) {
 
 /// The crown's page with all of it held, the cursor on its session.
 fn page(name: &str, s: Scale) -> (Page, Vec<CrownAct>, std::path::PathBuf) {
+    page_at(name, s, SIZE)
+}
+
+fn page_at(name: &str, s: Scale, size: (u16, u16)) -> (Page, Vec<CrownAct>, std::path::PathBuf) {
     set_clock(0);
+    // No minute turns under a test: every message is made again at one.
+    crate::ui::ticket::WALL_MS.set(Some(mesimon_core::clock::now_ms()));
     let (board, acts, path) = crown(name, s);
     let mut unread = board.clone();
     unread.sessions.iter_mut().for_each(|s| s.transcript_path = None);
-    let mut p = Page::new(unread, SIZE);
+    let mut p = Page::new(unread, size);
     p.app.now = now;
     p.app.page_ahead = Duration::ZERO;
     p.app.crown_acts.set(acts.clone());
@@ -361,21 +382,33 @@ fn document(app: &App) -> impl PartialEq + std::fmt::Debug {
     (c.rows.part(0..c.rows.len()), links, keys, c.starts.clone(), c.heads.clone())
 }
 
+/// A frame, and a page turn, which slides on the wall clock, over at once.
+fn land(p: &Page) {
+    p.frame();
+    while let Some(g) = p.app.preview.glide.get() {
+        let at = Instant::now() - crate::app::GLIDE;
+        p.app.preview.glide.set(Some(crate::app::Glide { at, ..g }));
+        p.frame();
+    }
+}
+
 /// The page as it is, and as it is laid out with nothing kept of the last
 /// layout, cell for cell.
 fn reads_as_laid_anew(p: &Page, step: &str) {
-    // A page turn slides on the wall clock: there first.
-    p.frame();
-    while p.app.preview.glide.get().is_some() {
-        std::thread::sleep(Duration::from_millis(5));
-        p.frame();
-    }
-    let (kept, held) = (p.frame(), document(&p.app));
+    land(p);
+    let stood = || p.app.mascot.borrow().as_ref().map(|m| m.rect);
+    let (mut kept, held, there) = (p.frame(), document(&p.app), stood());
     for c in p.app.page_composed.borrow_mut().values_mut() {
         (c.stamp, c.epoch, c.pieces) = (0, None, Rc::default());
     }
-    let anew = p.frame();
+    let mut anew = p.frame();
     assert!(held == document(&p.app), "{step}: the document");
+    // The mascot acts out what a thread of its own last read of the agent,
+    // on a clock of its own: not the conversation's to keep still.
+    for at in [there, stood()].into_iter().flatten().flat_map(|r| r.positions()) {
+        kept[at].reset();
+        anew[at].reset();
+    }
     assert!(kept == anew, "{step}:\n{:#?}\n{:#?}", lines_of(&kept), lines_of(&anew));
 }
 
@@ -502,14 +535,13 @@ fn a_key_lays_out_the_messages_it_changes_and_no_more() {
     p.app.page_ahead = Duration::from_secs(60);
     p.frame();
     let all = laid(&p).1.len();
-    let hands = SHORT.closed + 3;
     assert!(all > 150, "{all} messages");
 
     let before = laid(&p);
     p.press(KeyCode::Up);
     p.frame();
     let step = made(&p, &before).expect("the hand's page is another");
-    assert!((1..=hands).contains(&step), "{step} of {all} on a step");
+    assert!((1..=2).contains(&step), "{step} of {all} on a step");
 
     p.press(KeyCode::Enter);
     p.press(KeyCode::Char('n'));
@@ -535,7 +567,7 @@ fn a_key_lays_out_the_messages_it_changes_and_no_more() {
     p.typed("!");
     p.frame();
     let act = made(&p, &before).expect("the act is a message");
-    assert!((1..=hands + 1).contains(&act), "{act} of {all} for an act");
+    assert!((1..=2).contains(&act), "{act} of {all} for an act");
 
     let before = laid(&p);
     say(&path, 800);
@@ -543,5 +575,388 @@ fn a_key_lays_out_the_messages_it_changes_and_no_more() {
     p.typed("!");
     p.frame();
     let words = made(&p, &before).expect("the words are a message");
-    assert!((1..=hands + 1).contains(&words), "{words} of {all} for the crown's words");
+    assert!((1..=2).contains(&words), "{words} of {all} for the crown's words");
+}
+
+/// Which messages of the last layout were made for it, as `made` counts
+/// them: the raised hands, and the rest.
+fn made_of(p: &Page, before: &Laid) -> (usize, usize) {
+    let had: std::collections::HashSet<_> = before.1.iter().map(Rc::as_ptr).collect();
+    let now = laid(p).1;
+    let messages = p.app.page_transcripts[&uuid_n(51)].messages();
+    assert_eq!(now.len(), messages.len());
+    let new = now.iter().zip(messages).filter(|(piece, _)| !had.contains(&Rc::as_ptr(piece)));
+    let (hands, rest): (Vec<_>, Vec<_>) = new.partition(|(_, m)| m.hand.is_some());
+    (hands.len(), rest.len())
+}
+
+/// The open hands' ids, in the order the rail has them.
+fn open_ids(p: &Page) -> Vec<String> {
+    p.app.visit_hands(ulid_n(5)).into_iter().map(|h| h.id).collect()
+}
+
+/// A step to each open hand, from the first to the last and back.
+fn walk_hands(p: &mut Page, mut each: impl FnMut(&mut Page, usize)) {
+    let last = open_ids(p).len() - 1;
+    for i in 0..2 * last {
+        p.press(if i < last { KeyCode::Down } else { KeyCode::Up });
+        each(p, i);
+    }
+}
+
+/// `tab`, and its slide over.
+fn turn_full(p: &mut Page) {
+    p.press(KeyCode::Tab);
+    p.frame();
+    set_clock(now() - super::hand_open::T0 + 1_000);
+    p.frame();
+}
+
+/// The page at rest until no message waits for its width.
+fn lay_the_rest(p: &mut Page) {
+    super::full_page::rest(p);
+    super::full_page::rest(p);
+    assert_eq!(waiting(p), 0);
+}
+
+fn waiting(p: &Page) -> usize {
+    p.app.page_composed.borrow()[&uuid_n(51)].loose.len()
+}
+
+/// A step from hand to hand makes the hand left and the hand reached, and
+/// no other, however many the conversation holds (T-2153): beside the rail,
+/// full screen, and full screen while most messages wait for the new width.
+#[test]
+fn a_step_between_hands_makes_those_two_and_no_more() {
+    let (mut p, ..) = page("two-hands", SHORT);
+    let hands = p.app.page_transcripts[&uuid_n(51)].messages().iter().filter(|m| m.hand.is_some());
+    assert_eq!(hands.count(), SHORT.closed + 3);
+    let step_costs = |p: &mut Page, what: &str| {
+        select_hand_from_top(&mut p.app, 0);
+        p.frame();
+        // Once over them all first: what a step brings near is laid once.
+        walk_hands(p, |p, _| land(p));
+        let (mut before, mut most) = (laid(p), 0);
+        walk_hands(p, |p, i| {
+            land(p);
+            let (hands, rest) = made_of(p, &before);
+            assert!(hands <= 2, "{what}, step {i}: {hands} hands made");
+            assert_eq!(rest, 0, "{what}, step {i}: no other message");
+            (before, most) = (laid(p), most.max(hands));
+        });
+        assert!(most > 0, "{what}: the steps changed hands");
+    };
+    p.app.page_ahead = Duration::from_secs(60);
+    step_costs(&mut p, "beside the rail");
+    p.app.page_ahead = Duration::ZERO;
+    turn_full(&mut p);
+    assert!(p.app.page_full());
+    assert!(waiting(&p) > 20, "{} wait for the width", waiting(&p));
+    step_costs(&mut p, "just widened");
+    assert!(waiting(&p) > 0, "still waiting");
+    p.app.page_ahead = Duration::from_secs(60);
+    lay_the_rest(&mut p);
+    step_costs(&mut p, "full screen");
+}
+
+/// Where a hand has its links is held with them; its fold says which of
+/// them a walk stops at (T-2153).
+#[test]
+fn a_hands_links_are_placed_once_for_every_fold() {
+    let (p, ..) = page("stops", SHORT);
+    p.frame();
+    let cache = p.app.page_messages.borrow();
+    let t = &p.app.page_transcripts[&uuid_n(51)];
+    let closed = t.messages().iter().filter(|m| m.hand.is_some_and(|r| !r.up()));
+    let mut seen = 0;
+    for m in closed {
+        let e = &cache[&(uuid_n(51), m.key)];
+        assert!(e.links.len() >= 8, "its why is read for links: {}", e.links.len());
+        assert_eq!(e.places.len(), e.links.len());
+        let stops = |fold| e.places.iter().filter(|at| at.is_page_stop(fold)).count();
+        assert_eq!(stops(crate::ui::Fold::Reason), 0, "all of them folded away");
+        assert_eq!(stops(crate::ui::Fold::Words), e.links.len(), "all of them on the page");
+        seen += 1;
+    }
+    assert_eq!(seen, SHORT.closed);
+}
+
+fn answered_with(h: &mut serde_json::Value, text: &str, note: Option<&str>, sent_ms: u64) {
+    h["responses"] = json!([{"kind":"answer","text":text,"note":note,"revision":h["revision"],
+        "operation":uuid_n(9),"position":0,"queued_ms":sent_ms - 500,"sent_ms":sent_ms}]);
+}
+
+/// A crown whose hands are in every state the page draws: open and typed,
+/// of words alone, with the agent, a setup proposal, answered with a note,
+/// lowered, withdrawn, renewed, and raised by an agent no longer here.
+fn every_state(name: &str, size: (u16, u16)) -> Page {
+    let (mut p, ..) = page_at(name, SHORT, size);
+    p.app.page_ahead = Duration::from_secs(60);
+    let mut b = (*p.app.board).clone();
+    let t = b.ticket_mut(ulid_n(5)).unwrap();
+    let mut closed = serde_json::to_value(&t.closed_hands).unwrap();
+    for (i, h) in closed.as_array_mut().unwrap().iter_mut().enumerate() {
+        let at = h["at_ms"].as_u64().unwrap();
+        match i % 5 {
+            0 => answered_with(h, "Ship now", Some("After lunch, see T-2."), at + 20_000),
+            1 => h["closed_by"] = json!("local"),
+            2 => {
+                h["closed_by"] = json!("withdrawn");
+                h["status"] = json!("withdrawn");
+                h["by"] = json!(format!("agent:{}", uuid_n(999)));
+            }
+            3 => {
+                let mut old = h.clone();
+                for gone in ["closed_by", "closed_ms", "status"] {
+                    old.as_object_mut().unwrap().remove(gone);
+                }
+                answered_with(h, "Which gate?", None, at + 15_000);
+                h["responses"][0]["kind"] = json!("clarify");
+                h["history"] = json!([old]);
+                h["at_ms"] = json!(at + 18_000);
+                h["revision"] = json!(2);
+            }
+            _ => {}
+        }
+    }
+    t.closed_hands = serde_json::from_value(closed).unwrap();
+    let mut open = serde_json::to_value(&t.open_hands).unwrap();
+    let open = open.as_array_mut().unwrap();
+    let last = open.last().unwrap()["at_ms"].as_u64().unwrap();
+    let mut more = [step(), legacy(), recovering("delivered"), notice()];
+    let change = json!({"kind":"change","why":"The board has no lane for T-3's second read."});
+    more[1]["id"] = json!("words");
+    more[2]["id"] = json!("with-agent");
+    let change = hand("change", "Add a QA column?", change, 0);
+    for (i, mut h) in more.into_iter().chain([change]).enumerate() {
+        h["at_ms"] = json!(last + 60_000 * (i as u64 + 1));
+        open.push(h);
+    }
+    t.open_hands = serde_json::from_value(json!(open)).unwrap();
+    p.refresh(b);
+    p.app.poll_page_transcript();
+    select_hand_from_top(&mut p.app, 0);
+    p.frame();
+    let all = words_of(&p);
+    for state in [
+        "Your answer",
+        "Note: After lunch",
+        "Your question for",
+        "lowered by you",
+        "an agent raised a hand",
+        "latest ask",
+        "renewed",
+        "Nothing changes until you approve it.",
+    ] {
+        assert!(all.contains(state), "the page draws {state:?}:\n{all}");
+    }
+    p
+}
+
+/// The whole document's words.
+fn words_of(p: &Page) -> String {
+    let composed = p.app.page_composed.borrow();
+    let rows = &composed[&uuid_n(51)].rows;
+    let line = |l: &ratatui::text::Line| {
+        l.spans.iter().map(|s| s.content.as_ref()).collect::<String>() + "\n"
+    };
+    rows.lines(0..rows.len()).map(line).collect()
+}
+
+/// A change to the ticket's hand `id` on the board, open or closed, landed.
+fn hand_change(p: &mut Page, id: &str, change: impl FnOnce(&mut serde_json::Value)) {
+    let mut b = (*p.app.board).clone();
+    let t = b.ticket_mut(ulid_n(5)).unwrap();
+    let mut hands = [json!(t.open_hands), json!(t.closed_hands)];
+    let lists = hands.iter_mut().flat_map(|l| l.as_array_mut().unwrap());
+    change({ lists }.find(|h| h["id"] == id).expect("the fixture's hand"));
+    let [open, closed] = hands;
+    t.open_hands = serde_json::from_value(open).unwrap();
+    t.closed_hands = serde_json::from_value(closed).unwrap();
+    p.refresh(b);
+    p.app.poll_page_transcript();
+}
+
+/// Every hand state walked, picked, opened and folded at `size`: a hand
+/// kept from the last layout reads, cell for cell and row for row, as one
+/// laid out anew, whichever hand the person is on (T-2153).
+fn kept_hands_read_as_laid_anew(name: &str, size: (u16, u16), full: bool) {
+    use KeyCode::{Char, Enter, Esc};
+    let mut p = every_state(name, size);
+    let walked = |p: &mut Page, what: &str| {
+        select_hand_from_top(&mut p.app, 0);
+        p.frame();
+        walk_hands(p, |p, i| reads_as_laid_anew(p, &format!("{what}, step {i}")));
+        // And kept over a whole walk, not from one step to the next alone.
+        walk_hands(p, |p, _| land(p));
+        reads_as_laid_anew(p, &format!("{what}, walked"));
+    };
+    if full {
+        p.app.page_ahead = Duration::ZERO;
+        turn_full(&mut p);
+        assert!(waiting(&p) > 20, "{} wait for the width", waiting(&p));
+        reads_as_laid_anew(&p, "just widened");
+        walked(&mut p, "just widened");
+        p.app.page_ahead = Duration::from_secs(60);
+        lay_the_rest(&mut p);
+        reads_as_laid_anew(&p, "the new width laid");
+    }
+    walked(&mut p, "at rest");
+    // A link picked in a hand, stepped through and left for another.
+    for i in 0..6 {
+        p.key(Char('p'), KeyModifiers::CONTROL);
+        reads_as_laid_anew(&p, &format!("link {i}"));
+        if i % 2 == 1 {
+            p.press(KeyCode::Up);
+            reads_as_laid_anew(&p, &format!("away from link {i}"));
+        }
+    }
+    // A hand opened, and folded, no link picked in it.
+    p.app.page_link.replace(None);
+    select_hand_from_top(&mut p.app, 0);
+    p.frame();
+    for key in [Enter, KeyCode::Down, Esc] {
+        p.press(key);
+        reads_as_laid_anew(&p, &format!("{key:?} in the hand"));
+    }
+    while p.app.answers.sheet.is_some() {
+        p.press(Esc);
+    }
+    if full {
+        turn_full(&mut p);
+        assert!(!p.app.page_full());
+        reads_as_laid_anew(&p, "beside the rail again");
+        walked(&mut p, "beside the rail again");
+    }
+}
+
+#[test]
+fn a_kept_hand_reads_as_one_laid_out_anew() {
+    kept_hands_read_as_laid_anew("states", SIZE, false);
+}
+
+#[test]
+fn a_kept_hand_reads_as_one_laid_out_anew_full_screen() {
+    kept_hands_read_as_laid_anew("states-full", SIZE, true);
+}
+
+#[test]
+fn a_kept_hand_reads_as_one_laid_out_anew_on_a_narrow_page() {
+    kept_hands_read_as_laid_anew("states-narrow", (80, 24), true);
+}
+
+/// Whatever the board changes of a hand the person is not on shows at once,
+/// one thing at a time, though the page keeps that hand from step to step
+/// (T-2153).
+#[test]
+fn a_kept_hand_follows_the_board() {
+    let mut p = every_state("follows", SIZE);
+    // On a hand that nothing below changes, the others kept.
+    let on = |p: &mut Page| {
+        select_open_hand(&mut p.app, "words");
+        p.frame();
+        p.frame();
+    };
+    // An answer's words alone lay nothing out again: the next step does,
+    // here to the hand above, which nothing below changes either.
+    let shows = |p: &mut Page, what: &str, has: &str, had: &str| {
+        for key in [KeyCode::Up, KeyCode::Down] {
+            p.press(key);
+            p.frame();
+        }
+        let all = words_of(p);
+        assert!(all.contains(has), "{what}: {has:?} in\n{all}");
+        assert!(!all.contains(had), "{what}: {had:?} gone from\n{all}");
+        reads_as_laid_anew(p, what);
+    };
+    on(&mut p);
+    let (here, there) = ("Nothing changes until you approve it.", "Proposed on another computer");
+    shows(&mut p, "proposed here", here, there);
+    p.app.proposals.elsewhere.insert("change".into());
+    shows(&mut p, "proposed elsewhere", there, here);
+
+    let mut say = |id: &str, field: &str, now: &str, has: &str, had: &str| {
+        hand_change(&mut p, id, |h| h["responses"][0][field] = json!(now));
+        shows(&mut p, &format!("{id}'s {field}"), has, had);
+    };
+    say("with-agent", "text", "Uncoated", "Uncoated", SILK);
+    say("with-agent", "note", "Ink is wet", "Note: Ink is wet", "Note: Heavier");
+    let (report, seen) = ("Your report", "You acknowledged it");
+    say("with-agent", "kind", "done", report, seen);
+    say("with-agent", "kind", "acknowledge", seen, report);
+
+    // Who closed it, and nothing else of it.
+    let closed = p.app.board.ticket(ulid_n(5)).unwrap().closed_hands.iter();
+    let lowered: Vec<_> =
+        closed.filter(|c| c.closed_by == "local").map(|c| c.hand.id.clone()).collect();
+    shows(&mut p, "lowered", "lowered by you", "from your phone");
+    for id in lowered {
+        hand_change(&mut p, &id, |h| h["closed_by"] = json!("device:1"));
+    }
+    shows(&mut p, "lowered elsewhere", "lowered from your phone", "lowered by you");
+
+    // With its agent its ink is faded; its agent gone, it is the person's
+    // again, the same words under it.
+    let ink = |p: &Page| {
+        p.frame();
+        let composed = p.app.page_composed.borrow();
+        let c = &composed[&uuid_n(51)];
+        let (_, run) = c.heads.iter().find(|(id, _)| id == "with-agent").unwrap();
+        let head = c.rows.lines(run.start..run.start + 1).next().unwrap().clone();
+        head.spans.iter().find(|s| s.content.contains("raised a hand")).unwrap().style
+    };
+    let faded = ink(&p);
+    hand_change(&mut p, "with-agent", |h| h["status"] = json!("asker_unavailable"));
+    assert_ne!(ink(&p), faded, "the person's again");
+    reads_as_laid_anew(&p, "its agent gone");
+}
+
+/// The times a kept hand says turn when their own clock does: at a minute's
+/// end, and at twenty hours, which no minute's end marks (T-2153).
+#[test]
+fn a_kept_hands_times_turn_on_their_own_clock() {
+    const MINUTE: u64 = 60_000;
+    let mut p = every_state("times", SIZE);
+    // The next minute but one, ten seconds in.
+    let minute = (mesimon_core::clock::now_ms() / MINUTE + 2) * MINUTE;
+    let wall_at = |ms: u64| crate::ui::ticket::WALL_MS.set(Some(ms));
+    wall_at(minute + 10_000);
+    // Raised and answered so that each is twenty hours old at its half.
+    let raised = minute + 30_000 - 20 * 3_600_000;
+    hand_change(&mut p, "with-agent", |h| {
+        h["at_ms"] = json!(raised);
+        answered_with(h, SILK, None, raised + 5_000);
+    });
+    let times = |p: &Page| {
+        let all = words_of(p);
+        let rows: Vec<&str> = all.lines().collect();
+        let asked = rows.iter().rposition(|l| l.contains(PAPER)).unwrap();
+        let answer = rows[asked..].iter().find(|l| l.contains("Your answer")).unwrap();
+        (rows[asked - 1].trim().to_string(), answer.trim().to_string())
+    };
+    let step = |p: &mut Page, key, what: &str| {
+        p.press(key);
+        reads_as_laid_anew(p, what);
+        times(p)
+    };
+    select_hand_from_top(&mut p.app, 0);
+    p.frame();
+    let clock = step(&mut p, KeyCode::Down, "a clock");
+    assert!(clock.0.contains(':') && clock.1.contains(':'), "{clock:?}");
+    // The same minute: the hand's time is an age, its answer's not yet.
+    wall_at(minute + 32_000);
+    let head = step(&mut p, KeyCode::Up, "the hand's turned");
+    assert!(head.0.ends_with("20h") && head.1 == clock.1, "{head:?}");
+    wall_at(minute + 40_000);
+    let both = step(&mut p, KeyCode::Down, "its answer's too");
+    assert!(both.1.ends_with("20h"), "{both:?}");
+    // Another minute, and an hour on, with no step between.
+    wall_at(minute + MINUTE + 1_000);
+    p.frame();
+    reads_as_laid_anew(&p, "a minute on");
+    wall_at(minute + 61 * MINUTE);
+    p.frame();
+    reads_as_laid_anew(&p, "an hour on");
+    assert!(times(&p).0.ends_with("21h"), "{:?}", times(&p));
+    crate::ui::ticket::WALL_MS.set(None);
 }

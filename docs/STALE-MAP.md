@@ -73287,3 +73287,33 @@ first build did, and "no gitfile in an `.evicted-*` folder" passed as "nothing o
 set of merge targets per repository*: one ticket's old integration branch made another's work look
 merged. (8) *Letting git forget a worktree whose folder is missing*: one moved by hand still answers
 to that record, and unregistering it breaks the moved copy.
+
+## A step between hands makes two hands again, not all of them (T-2153, 2026-12-28)
+
+T-2092 kept every message of a crown's page from key to key except its hands: "Hands and the picked
+link's message are always made again". On two real crowns (272 and 127 hands among 6,156 and
+3,239 messages) that was the step from hand to hand: on the larger, 81% of the frame went to making
+them, 60% to `is_page_stop`, which read a hand's whole `why` for links again for every link in it. In a
+debug build a step took 34 to 40 ms and 17 to 18 ms; it takes 8 to 9 and 6.
+
+- **Where a hand has its links is held with them** (`PageMessage::places`, `hand_words::LinkPlace`): in
+  its reason, its `why`, its link line. No width or fold changes that, so its texts are read once, and
+  the fold says which are stops. Held per *layout* instead, a hand standing in at the old width would
+  have answered for the old fold.
+- **A hand is kept as any message is**, `PieceOf::hand` (`Laying::hand_says`) being what `piece` draws
+  of it past its laid rows: who asked, how it closed, its answer, its proposal's closing line, whose turn
+  it is. **What `piece` comes to read of a hand goes in there too.** The hand the person is on, the lit
+  one and a picked link's message are still made each time: at most two hands a step.
+- **Times are stamped as the words drawn**, not by the minute: a clock turns to an age 20 hours after
+  its own second.
+- **A message waiting for the new width is kept too** (`PieceOf::fits`), but asked of its message by every
+  layout: taken unasked, it would never be found laid out. Before, each step in the seconds after `tab`
+  made the whole conversation.
+- The answer's kind, words, note and times, who closed the hand and whose turn it is were each taken
+  out of the stamp in turn, and a test failed each time. The fold, the closing line and the open sheet
+  are stamped too, though none was found to move alone.
+
+**Refuted.** (1) *The transcript's length as the cause*: on the same two pages, before the change, a
+step between session rows took under 4 ms. (2) *Not asking the unchanged hands at
+all*, as messages are: an answer reworded or a clock turning into an age moves neither `generation` nor
+`revision`, and the page kept the old words.
