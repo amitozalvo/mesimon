@@ -256,12 +256,13 @@ pub fn load_bindings(paths: &Paths) -> Result<Bindings> {
 pub fn save_bindings(paths: &Paths, b: &Bindings) -> Result<()> {
     // One durability implementation for every file mesimon authors — this
     // used to be a second, fsync-less copy of store::write_atomic.
+    crate::store::write_atomic(&bindings_file(paths), &bindings_text(b)?, crate::store::PRIVATE)
+}
+
+/// What [`save_bindings`] writes.
+pub(crate) fn bindings_text(b: &Bindings) -> Result<String> {
     let bf = BindingsFile { schema_version: BINDINGS_SCHEMA, bindings: b.clone() };
-    crate::store::write_atomic(
-        &bindings_file(paths),
-        &serde_json::to_string_pretty(&bf)?,
-        crate::store::PRIVATE,
-    )
+    Ok(serde_json::to_string_pretty(&bf)?)
 }
 
 /// Rebuild bindings from what git and our own ownership markers still know.

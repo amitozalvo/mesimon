@@ -131,6 +131,7 @@ pub const STATE: &[Shape] = &[
     File("tmux.conf"),
     Saved("train.json"),
     Saved("worktrees.json"),
+    File(".worktrees.json.{ulid}.tmp"), // `Pin::replace`
 ];
 
 /// A board's runtime directory.
@@ -242,6 +243,7 @@ const HELPER: &[Shape] = &[
 pub const MACHINE: &[Shape] = &[
     Saved("agy-models.tsv"),
     Saved("links.toml"),
+    File(".links.toml.{ulid}.tmp"), // `Pin::replace`
     Folder(
         "notifications",
         &[
@@ -381,14 +383,20 @@ pub fn ticket(path: &Path) -> Option<Sorted> {
     let meta = path.symlink_metadata().ok()?;
     let name = path.file_name()?.to_str()?;
     let is = TICKETS.iter().any(|s| s.is_name(name) && s.is_kind(path, &meta));
-    is.then(|| sort(path, TICKET))
+    (is && !is_checkout(path)).then(|| sort(path, TICKET))
+}
+
+/// Whether `dir` is a git checkout or a project with a board: whatever is in
+/// it is somebody's, by any name.
+pub fn is_checkout(dir: &Path) -> bool {
+    [".git", ".mesimon"].iter().any(|name| dir.join(name).symlink_metadata().is_ok())
 }
 
 impl Sorted {
     /// Sort `dir` into this. Whether nothing in it is somebody else's.
     fn read(&mut self, dir: &Path, shapes: &[Shape]) -> bool {
         let entries: std::io::Result<Vec<_>> = std::fs::read_dir(dir).and_then(Iterator::collect);
-        let Ok(mut entries) = entries else {
+        let Some(mut entries) = entries.ok().filter(|_| !is_checkout(dir)) else {
             self.others.push(dir.to_path_buf());
             return false;
         };
@@ -420,10 +428,17 @@ impl Sorted {
         !self.files.is_empty() || !self.folders.is_empty()
     }
 
-    /// Remove mesimon's files but for `stays`, then each of its folders that
-    /// is empty now. Something that came since is in none of the lists.
-    pub fn remove(&self, stays: Option<&Path>) -> Result<()> {
-        for file in self.files.iter().filter(|f| Some(f.as_path()) != stays) {
+    /// Remove mesimon's files but for `stays` and what is in it, then each of
+    /// its folders that is empty now. Something that came since is in none of
+    /// the lists.
+    pub fn remove(&self, stays: &[&Path]) -> Result<()> {
+        // git names a checkout by its real path.
+        let real = self.base.canonicalize().unwrap_or_else(|_| self.base.clone());
+        let kept = |file: &Path| {
+            let inside = file.strip_prefix(&self.base).unwrap_or(file);
+            stays.iter().any(|s| file.starts_with(s) || real.join(inside).starts_with(s))
+        };
+        for file in self.files.iter().filter(|f| !kept(f)) {
             match unlink(&self.base, file, AtFlags::empty()) {
                 Ok(()) | Err(Errno::NOENT) => {}
                 Err(e) => return Err(e).with_context(|| format!("remove {}", file.display())),

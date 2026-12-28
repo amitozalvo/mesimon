@@ -6,12 +6,12 @@
 //! folder above it changes. It is asked again right before anything in it
 //! goes.
 
-use std::io::{ErrorKind, Read};
+use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
 use anyhow::{ensure, Context, Result};
-use rustix::fs::{open, Mode, OFlags};
+use rustix::fs::{open, openat, renameat, unlinkat, AtFlags, Mode, OFlags};
 
 /// A folder as it was seen: there, by device and inode, or not there.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,6 +87,66 @@ impl Pin {
             self.path.display()
         );
         Ok(())
+    }
+}
+
+impl Pin {
+    /// Replace the file `name` in this folder with `text`. The folder is held
+    /// open, so nothing is written in another; the new file is one nobody had,
+    /// so nothing is written through a link or over a draft; and what it takes
+    /// the place of is a plain file of this person's with no other name.
+    pub fn replace(&self, name: &str, text: &str) -> Result<()> {
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let what = || format!("write {}", self.path.join(name).display());
+        let dir = std::fs::File::from(open(&self.path, flags, Mode::empty()).with_context(what)?);
+        let meta = dir.metadata()?;
+        ensure!(
+            self.seen.as_ref().is_some_and(|s| s.id == (meta.dev(), meta.ino())),
+            "{} changed since you were asked; run this again",
+            self.path.display()
+        );
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        let old = std::fs::File::from(openat(&dir, name, flags, Mode::empty()).with_context(what)?);
+        ensure!(is_plain(&old.metadata()?), "{}", not_plain(&self.path.join(name)));
+
+        let fresh = format!(".{name}.{}.tmp", ulid::Ulid::new());
+        let flags =
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let mode = Mode::RUSR | Mode::WUSR;
+        let file = openat(&dir, &fresh, flags, mode).with_context(what)?;
+        let mut file = std::fs::File::from(file);
+        let written = file
+            .write_all(text.as_bytes())
+            .and_then(|()| file.sync_all())
+            .and_then(|()| Ok(renameat(&dir, &fresh, &dir, name)?));
+        if written.is_err() {
+            let _ = unlinkat(&dir, &fresh, AtFlags::empty());
+        }
+        written.with_context(what)?;
+        let _ = dir.sync_all(); // Some filesystems refuse it.
+        Ok(())
+    }
+}
+
+/// A plain file of this person's under one name.
+fn is_plain(meta: &std::fs::Metadata) -> bool {
+    meta.is_file() && meta.nlink() == 1 && mine(meta)
+}
+
+fn not_plain(path: &Path) -> String {
+    format!("{} is a link, or a file used elsewhere too", path.display())
+}
+
+/// Refuse a file mesimon would rewrite that is not one of its own; nothing
+/// there is fine.
+pub fn ensure_plain(path: &Path) -> Result<()> {
+    match path.symlink_metadata() {
+        Err(e) if absent(&e) => Ok(()),
+        Err(e) => Err(e).with_context(|| format!("read {}", path.display())),
+        Ok(meta) => {
+            ensure!(is_plain(&meta), "{}", not_plain(path));
+            Ok(())
+        }
     }
 }
 

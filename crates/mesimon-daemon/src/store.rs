@@ -448,11 +448,18 @@ fn atomic_replace(path: &Path, content: &[u8], mode: u32, require_dir_sync: bool
     // temp out of any `*.json`/`*.toml` glob.
     let tmp = path.with_extension("tmp");
     {
-        use std::os::unix::fs::OpenOptionsExt;
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        // A link of either kind at that name leads to somebody else's file:
+        // the name goes, and nothing is written through it (T-2133).
+        let links = |m: std::fs::Metadata| m.is_symlink() || (m.is_file() && m.nlink() > 1);
+        if tmp.symlink_metadata().is_ok_and(links) {
+            std::fs::remove_file(&tmp)?;
+        }
         let mut f = std::fs::OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(true)
+            .custom_flags(libc::O_NOFOLLOW)
             .mode(mode)
             .open(&tmp)?;
         // `mode` only applies at creation; a leftover temp keeps its old bits.
@@ -1617,8 +1624,13 @@ pub fn save_machine_file<T: MachineFile>(path: &Path, body: &T) -> Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
+    write_atomic(path, &machine_file_text(body)?, PRIVATE)
+}
+
+/// What [`save_machine_file`] writes.
+pub(crate) fn machine_file_text<T: MachineFile>(body: &T) -> Result<String> {
     let f = Stamped { schema_version: body.stamp(), body: body.clone() };
-    write_atomic(path, &toml::to_string_pretty(&f)?, PRIVATE)
+    Ok(toml::to_string_pretty(&f)?)
 }
 
 /// What a ticket key's directory on disk holds (T-1631).
@@ -2066,6 +2078,25 @@ pub(crate) mod tests {
     /// T-1532: another board's structure is read off its `columns.toml`
     /// alone, every field the board's own load reads, and the file is left
     /// byte for byte as it was, whatever this build thinks of it.
+    /// A name that leads elsewhere, at the temp's: the save goes on and what
+    /// is behind it is not written (T-2133).
+    #[test]
+    fn an_atomic_write_never_goes_through_a_link_at_its_temps_name() {
+        let (dir, _) = scratch("atomic-links");
+        let (file, tmp, theirs) = (dir.join("a.json"), dir.join("a.tmp"), dir.join("theirs"));
+        std::fs::write(&theirs, "words").unwrap();
+        for hard in [false, true] {
+            match hard {
+                true => std::fs::hard_link(&theirs, &tmp).unwrap(),
+                false => std::os::unix::fs::symlink(&theirs, &tmp).unwrap(),
+            }
+            write_atomic(&file, "saved", PRIVATE).unwrap();
+            assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "words");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "saved");
+            assert!(file.symlink_metadata().unwrap().is_file() && !tmp.exists());
+        }
+    }
+
     #[test]
     fn another_boards_structure_is_read_and_never_written() {
         let (dir, paths) = scratch("structure");

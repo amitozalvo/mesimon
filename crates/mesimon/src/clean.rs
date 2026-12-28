@@ -101,6 +101,9 @@ fn one_project(verb: Verb, args: &Args) -> Result<i32> {
         println!("{}", nothing_to_clean(&plan, root));
         return Ok(0);
     }
+    if deletes {
+        tickets_are_ours(&plan)?;
+    }
     let title = match verb {
         Verb::Clean => "Clean mesimon off this project",
         Verb::Uninstall => "Remove mesimon from this project",
@@ -137,6 +140,16 @@ fn one_project(verb: Verb, args: &Args) -> Result<i32> {
         println!("To remove it from the whole computer: mesimon uninstall --all");
     }
     Ok(0)
+}
+
+/// Tickets somebody keeps in a git repository of their own are not deleted.
+fn tickets_are_ours(plan: &Plan) -> Result<()> {
+    let Some(dir) = plan.tickets_in_git() else { return Ok(()) };
+    anyhow::bail!(
+        "{} is a git checkout of its own, so its tickets are yours to delete. Run this again \
+         without --delete-tickets. Nothing changed.",
+        shown(&dir)
+    )
 }
 
 fn nothing_to_clean(plan: &Plan, root: &Path) -> String {
@@ -237,6 +250,9 @@ fn whole_computer(args: &Args) -> Result<i32> {
         }
     }
     drop(reading);
+    if args.delete_tickets {
+        plans.iter().try_for_each(tickets_are_ours)?;
+    }
     println!("Uninstall mesimon from this computer\n");
     print!("{}", computer_plan(&plans, &found, args.delete_tickets));
     if !unread.is_empty() {

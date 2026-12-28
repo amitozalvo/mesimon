@@ -1218,8 +1218,173 @@ fn a_folder_swapped_for_a_link_as_it_is_emptied_removes_nothing_behind_it() {
     let theirs = bed._dir.path().join("theirs");
     std::fs::rename(&hooks, &theirs).unwrap();
     std::os::unix::fs::symlink(&theirs, &hooks).unwrap();
-    assert!(sorted.remove(None).is_err());
+    assert!(sorted.remove(&[]).is_err());
     assert_eq!(listing(&theirs).len(), 1);
+}
+
+/// A name in `state` that leads to a person's draft, by a link of each kind.
+fn draft_behind(name: &Path, kind: &str) -> PathBuf {
+    let draft = name.ancestors().nth(3).unwrap().join(format!("draft-{kind}.md"));
+    std::fs::write(&draft, "words").unwrap();
+    match kind {
+        "soft" => symlink(&draft, name).unwrap(),
+        _ => std::fs::hard_link(&draft, name).unwrap(),
+    }
+    draft
+}
+
+/// What stays is written into the record again, and the project taken off the
+/// board links: neither may go through what is at the name of a cut-off save.
+#[test]
+fn a_draft_behind_a_link_at_a_saves_temp_name_is_never_written() {
+    for kind in ["soft", "hard"] {
+        for late in [false, true] {
+            let bed = Bed::new();
+            let paths = &bed.board.paths;
+            let tree = bed.ticket("T-1");
+            std::fs::write(tree.join("draft.txt"), "words").unwrap();
+            bed.ticket("T-2"); // Merged, so the record really changes.
+            let root = paths.state_dir.parent().unwrap();
+            let me = bed.repo().display();
+            let links = format!("[[pairs]]\na = \"{me}\"\nb = \"/other\"\n");
+            std::fs::write(root.join("links.toml"), links).unwrap();
+            let temps = [paths.state_dir.join("worktrees.tmp"), root.join("links.tmp")];
+            let plant = || temps.each_ref().map(|t| draft_behind(t, kind));
+            let mut drafts = None;
+            if !late {
+                drafts = Some(plant());
+            }
+            let plan = bed.look();
+            assert_eq!(plan.links, 1);
+            for draft in drafts.unwrap_or_else(plant) {
+                assert_eq!(std::fs::read_to_string(&draft).unwrap(), "words");
+            }
+            let done = clean(&plan, false).unwrap();
+            assert_eq!((done.removed.len(), done.kept.len()), (1, 1));
+            for draft in [&temps[0], &temps[1]].map(|t| t.ancestors().nth(3).unwrap()) {
+                let text = std::fs::read_to_string(draft.join(format!("draft-{kind}.md"))).unwrap();
+                assert_eq!(text, "words", "{kind}, late: {late}");
+            }
+            for temp in temps.iter().filter(|_| kind == "soft") {
+                assert!(temp.is_symlink(), "the link is a person's too, and stays");
+            }
+            let left = worktree::load_bindings(paths).unwrap();
+            assert_eq!(left.len(), 1, "the record is still written");
+            assert!(read_links(root).pairs.is_empty());
+            let odd = listing(root).into_iter().filter(|(p, _)| {
+                let name = p.file_name().unwrap().to_string_lossy();
+                name.starts_with('.') && name.ends_with(".tmp")
+            });
+            assert_eq!(odd.count(), 0, "no temp file is left");
+        }
+    }
+}
+
+/// The record or the links file itself being a link stops it before anything.
+#[test]
+fn a_record_that_is_a_link_stops_the_clean_before_it_begins() {
+    for (name, kind) in
+        [("worktrees.json", "soft"), ("worktrees.json", "hard"), ("links.toml", "hard")]
+    {
+        let bed = Bed::new();
+        let paths = &bed.board.paths;
+        std::fs::write(bed.ticket("T-1").join("draft.txt"), "words").unwrap();
+        let root = paths.state_dir.parent().unwrap();
+        let me = bed.repo().display();
+        let links = format!("[[pairs]]\na = \"{me}\"\nb = \"/other\"\n");
+        std::fs::write(root.join("links.toml"), links).unwrap();
+        let plan = bed.look();
+        let file = if name == "links.toml" { root } else { &paths.state_dir }.join(name);
+        let theirs = bed._dir.path().join("theirs");
+        if kind == "soft" {
+            swap_for_a_link(&file, &theirs);
+        } else {
+            std::fs::hard_link(&file, &theirs).unwrap();
+        }
+        let before = listing(bed._dir.path());
+        let why = format!("{:#}", clean(&plan, false).unwrap_err());
+        assert!(why.contains("is a link, or a file used elsewhere"), "{why}");
+        assert_eq!(listing(bed._dir.path()), before, "{name}, {kind}");
+    }
+}
+
+/// Every folder mesimon knows by name, taken by a checkout a person moved
+/// there: what is in it has names mesimon uses too, and none of it goes.
+#[test]
+fn a_checkout_under_the_name_of_a_folder_of_mesimons_stays_whole() {
+    let session = uuid::Uuid::new_v4();
+    let cases = [
+        ("edit", "T-1.md".to_string()),
+        ("hooks", format!("{session}.json")),
+        ("merges", format!("{}.json", ulid::Ulid(1))),
+        ("agy", format!("{session}.json")),
+        ("mod", "probe.json".into()),
+        ("team-chunks", format!("{:064x}", 1)),
+    ];
+    for (folder, file) in cases {
+        for gitfile in [true, false] {
+            let bed = Bed::new();
+            let paths = &bed.board.paths;
+            std::fs::write(bed.repo().join(&file), "one\n").unwrap();
+            run(bed.repo(), &["add", "."]);
+            run(bed.repo(), &["commit", "-qm", "f"]);
+            let tree = bed.ticket("T-1");
+            let to = paths.state_dir.join(folder);
+            let _ = std::fs::remove_dir(&to);
+            run(
+                bed.repo(),
+                &["worktree", "move", "-f", "-f", tree.to_str().unwrap(), to.to_str().unwrap()],
+            );
+            std::fs::write(to.join(&file), "changed\n").unwrap();
+            if !gitfile {
+                // Only git's own list still says it is one.
+                std::fs::remove_file(to.join(".git")).unwrap();
+            }
+            let plan = bed.look();
+            let told = plan.kept().any(|w| w.folders().any(|d| d == to));
+            assert!(told || plan.strangers.contains(&to), "{folder}: {:?}", plan.work);
+            let before = listing(&to);
+            clean(&plan, true).unwrap();
+            assert_eq!(listing(&to), before, "{folder}, gitfile: {gitfile}");
+            assert_eq!(std::fs::read_to_string(to.join(&file)).unwrap(), "changed\n");
+            assert!(!paths.sessions_file().exists(), "the rest of mesimon's still goes");
+        }
+    }
+}
+
+/// One mesimon has no record of: only the repository in it says whose it is.
+#[test]
+fn a_clone_of_somebodys_under_a_name_of_mesimons_stays_whole() {
+    let bed = Bed::new();
+    let to = bed.board.paths.state_dir.join("edit");
+    run(bed.repo(), &["clone", "-q", ".", to.to_str().unwrap()]);
+    std::fs::write(to.join("T-1.md"), "words").unwrap();
+    let plan = bed.look();
+    assert_eq!(plan.strangers, [to.clone()]);
+    let before = listing(&to);
+    clean(&plan, true).unwrap();
+    assert_eq!(listing(&to), before);
+}
+
+#[test]
+fn tickets_somebody_keeps_in_git_are_not_deleted() {
+    for place in ["", "board", "board/tickets", "board/tickets/T-1"] {
+        let bed = Bed::new();
+        let paths = &bed.board.paths;
+        let ticket = file_ticket(paths, "T-1", ulid::Ulid(1));
+        std::fs::create_dir(paths.board_dir.join(place).join(".git")).unwrap();
+        let plan = bed.look();
+        let ran = clean(&plan, true);
+        if place.ends_with("T-1") {
+            assert_eq!(plan.tickets.as_ref().unwrap().count(), 0, "a checkout, not a ticket");
+            assert!(plan.strangers.contains(&ticket) && ran.is_ok());
+        } else {
+            let why = ran.unwrap_err().to_string();
+            assert!(why.contains("a git checkout of its own; nothing was removed"), "{why}");
+            assert!(paths.sessions_file().is_file());
+        }
+        assert!(ticket.join(TICKET_FILE).is_file());
+    }
 }
 
 // ---- whose daemon it is -------------------------------------------------------

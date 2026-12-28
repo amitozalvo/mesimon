@@ -73212,6 +73212,16 @@ removes only what both looks call finished. `src/clean.rs` in the binary is the 
   `tickets/review-artifacts/` were deleted before that, the second counted as a ticket. A person's file
   inside a ticket stays, in what is left of its folder, and so does git's exclude line. A ticket folder
   whose `ticket.toml` mesimon moved aside as unreadable is not a ticket here either, and stays.
+- **A checkout is skipped whole before any name in it is read**: one a person moved to
+  `<state>/<key>/edit` had its own changed `T-1.md` removed as an editor's leftover. A folder with a
+  `.git` or a `.mesimon` in it is nobody's but theirs, as is one git's list still has a kept branch in.
+  Tickets in a `.mesimon/` that is a repository of its own are not deleted: the command says so first.
+- **What a clean writes, it writes to a file nobody had** (`Pin::replace`): `worktrees.json` with the kept
+  bindings and `links.toml` without the project. The shared save opens a fixed `worktrees.tmp` with
+  truncation, and a link of either kind at that name was a way into a person's draft outside mesimon's
+  folders. The new file is made with `O_EXCL` in the folder's own descriptor. The shared save
+  (`store::write_atomic`) keeps its fixed name, which its callers and tests count on, and now drops a
+  link found there instead of following it.
 - **Every folder is pinned** (`clean/pin.rs`): read without following a link, owned by the person, and
   held to the same device, inode **and real path** right before anything in it goes. The real path is
   what a swapped *ancestor* changes: `team/` moved away with a link left behind keeps every inode below
