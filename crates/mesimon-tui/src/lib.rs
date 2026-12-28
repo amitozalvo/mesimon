@@ -573,7 +573,7 @@ fn event_loop(terminal: &mut Term, app: &mut App, mut veil: Option<loader::Veil>
             (*terminal, app.rich_keys) = init_terminal(true)?;
             mouse = Capture::default();
             app.saw_board(true);
-            handover::drain_stdin();
+            app.drain_input();
             if let Err(e) = ho {
                 app.handover_failed(&e);
                 break;
@@ -603,7 +603,7 @@ fn event_loop(terminal: &mut Term, app: &mut App, mut veil: Option<loader::Veil>
             (*terminal, app.rich_keys) = init_terminal(true)?;
             mouse = Capture::default();
             app.saw_board(true);
-            handover::drain_stdin();
+            app.drain_input();
             app.external_edit_done(out)?;
         }
 

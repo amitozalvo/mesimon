@@ -2,6 +2,7 @@
 //! each step does (T-2153).
 use super::crown_page_speed::{every_state, page_at, turn_full, REAL, SHORT};
 use super::full_page::on_session;
+use super::full_page_speed::{long, long_of, loose};
 use super::hand_open::{page as open_page, set_clock, SMALL};
 use super::phase2_answers::Page;
 use super::*;
@@ -69,11 +70,13 @@ impl Subject {
     /// glide on the way and nobody pointing at it.
     fn rest(&mut self) -> (String, Buffer) {
         self.app.on_event(Event::FocusLost).unwrap();
-        for _ in 0..3 {
+        self.app.page_ahead = Duration::from_secs(60);
+        for _ in 0..5 {
             self.app.tick_reading(Some(Instant::now()), |_| Ok(None)).unwrap();
             self.land();
             self.frame();
         }
+        assert_eq!(waiting(&self.app), 0, "laid out whole");
         let mut screen = self.frame();
         // The mascot acts on a clock of its own.
         if let Some(m) = self.app.mascot.borrow().as_ref() {
@@ -94,6 +97,12 @@ impl Subject {
         );
         (at, screen)
     }
+}
+
+/// The messages of the conversation shown that stand at another width.
+fn waiting(app: &App) -> usize {
+    let composed = app.page_composed.borrow();
+    app.preview_session().and_then(|s| composed.get(&s.id)).map_or(0, |c| c.loose.len())
 }
 
 fn wheel(down: bool, at: (u16, u16)) -> Event {
@@ -195,7 +204,7 @@ fn commits(app: &mut App) {
 }
 
 /// Every surface that scrolls or walks, somewhere in the middle of it.
-const SURFACES: [&str; 26] = [
+const SURFACES: [&str; 27] = [
     "board",
     "stacked board",
     "crown card",
@@ -208,6 +217,7 @@ const SURFACES: [&str; 26] = [
     "two agents, full page",
     "wide table",
     "full page",
+    "just widened",
     "open hand",
     "notes",
     "diff",
@@ -295,6 +305,14 @@ fn surface(name: &str, tag: &str) -> Subject {
             assert!(p.app.page_full());
             p.app
         }
+        // `tab` a moment ago: all but the window stands at the old width.
+        "just widened" => {
+            let mut p = long(&tag, WIDE, false).0;
+            on_session(&mut p);
+            turn_full(&mut p);
+            assert!(loose(&p) > 200, "{} to lay out", loose(&p));
+            p.app
+        }
         "open hand" => {
             let mut p: Page = open_page("decision", SMALL);
             p.enter();
@@ -357,8 +375,8 @@ fn surface(name: &str, tag: &str) -> Subject {
 }
 
 /// A run of navigation as a hand makes it: bursts one way and back, the
-/// pointer drifting, keys coming up.
-fn some_input(s: &Subject, seed: u64, n: usize) -> Vec<Event> {
+/// pointer drifting, keys coming up. A burst is `most` steps at the most.
+fn some_input(s: &Subject, seed: u64, n: usize, most: u64) -> Vec<Event> {
     let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
     let mut next = |below: u64| {
         state ^= state << 13;
@@ -370,7 +388,7 @@ fn some_input(s: &Subject, seed: u64, n: usize) -> Vec<Event> {
     let mut out = Vec::new();
     while out.len() < n {
         let down = next(5) < 3;
-        let burst = 1 + next(14) as usize;
+        let burst = 1 + next(most) as usize;
         let spot = (next(u64::from(w)) as u16, next(u64::from(h)) as u16);
         match next(6) {
             0 | 1 => {
@@ -432,7 +450,7 @@ fn ready_navigation_lands_where_a_frame_for_each_step_does() {
         for seed in (1..=4).chain(more) {
             let mut one = surface(name, &format!("{seed}-one"));
             let mut all = surface(name, &format!("{seed}-all"));
-            let events = some_input(&one, seed, 60);
+            let events = some_input(&one, seed, 60, 14);
             each += one.run(&events, true);
             shared += all.run(&events, false);
             same(&all.rest(), &one.rest(), &format!("{name}, seed {seed}: {events:?}"));
@@ -476,6 +494,180 @@ fn agent_gone(tag: &str) -> Page {
     assert!(p.app.page_full() && p.app.preview_hands().len() > 5);
     p.app.prefs.card_moves = false;
     p
+}
+
+/// The top row the reader is left on, once everything is laid out.
+fn left_on(s: &mut Subject) -> (usize, String) {
+    let (_, screen) = s.rest();
+    (s.app.preview.view.get().offset, lines_of(&screen)[2..12].join("\n"))
+}
+
+/// `tab` leaves most of a long conversation at its old width, where a row
+/// counts for more or fewer than it will. A flick across that ends on the
+/// line it ends on a frame at a time, and still shares frames.
+#[test]
+fn a_flick_right_after_tab_ends_on_the_same_line() {
+    let up = |n| vec![wheel(false, (10, 12)); n];
+    let ways: [(&str, Vec<Event>); 5] = [
+        ("wheel", up(150)),
+        (
+            "pairs",
+            up(150)
+                .into_iter()
+                .flat_map(|e| [pointer(MouseEventKind::Moved, (10, 12)), e])
+                .collect(),
+        ),
+        ("rows", vec![pressed(KeyCode::Char('k')); 250]),
+        ("pages", vec![pressed(KeyCode::PageUp); 20]),
+        ("up and back", up(120).into_iter().chain(vec![wheel(true, (10, 12)); 60]).collect()),
+    ];
+    for (what, events) in ways {
+        let go = |alone: bool| {
+            let mut s = surface("just widened", &format!("{}-{alone}", what.replace(' ', "-")));
+            let frames = s.run(&events, alone);
+            assert!(waiting(&s.app) > 0, "{what}: some still wait for their width");
+            (left_on(&mut s), frames)
+        };
+        let ((all, shared), (one, each)) = (go(false), go(true));
+        assert_eq!(all, one, "{what}");
+        assert!(shared * 2 <= each || what == "pages", "{what}: {shared} frames for {each}");
+    }
+}
+
+/// The same on a longer one, at the pace the board runs at: 150 notches up
+/// from the foot are 450 rows, whatever was laid out on the way.
+#[test]
+fn a_flick_up_a_long_conversation_after_tab_is_as_long_as_its_notches() {
+    let mut p = long_of("nav-real", WIDE, false, 180).0;
+    on_session(&mut p);
+    turn_full(&mut p);
+    assert!(loose(&p) > 600, "{} to lay out", loose(&p));
+    let paced = app_graphite(fixture(false));
+    let mut s = Subject::new(p.app, WIDE);
+    (s.app.pass_for, s.app.page_ahead) = (paced.pass_for, paced.page_ahead);
+    s.run(&vec![wheel(false, (10, 12)); 150], false);
+    let (_, top) = left_on(&mut s);
+    let v = s.app.preview.view.get();
+    assert_eq!(v.max - v.offset, 450, "{top}");
+    assert!(top.contains("Proof 3-63"), "{top}");
+}
+
+/// `tab` in and out of the full page between flicks of any length, nothing
+/// laid out but what the frames on the way ask for: the page reads the same.
+#[test]
+fn flicks_between_tabs_land_where_a_frame_for_each_step_does() {
+    // 37 and 53 crossed rows of the old width before `nears_loose`.
+    let runs: [(&str, (u16, u16), &[u64]); 4] = [
+        ("talk", WIDE, &[1, 2]),
+        ("talk", SMALL, &[1, 2]),
+        ("hands", WIDE, &[37, 53]),
+        ("agents", WIDE, &[2, 37]),
+    ];
+    for (name, size, seeds) in runs {
+        for &seed in seeds {
+            let go = |alone: bool| {
+                let tag = format!("nav-tabs-{name}-{}-{seed}-{alone}", size.0);
+                let mut p = match name {
+                    "talk" => long(&tag, size, false).0,
+                    "hands" => every_state(&tag, size),
+                    _ => two_agents(&tag),
+                };
+                p.app.page_ahead = Duration::ZERO;
+                if seed % 2 == 0 {
+                    on_session(&mut p);
+                }
+                let mut s = Subject::new(p.app, size);
+                let (mut frames, mut clock, mut waited) = (0, 0, 0);
+                for round in 0..4 {
+                    s.run(&[pressed(KeyCode::Tab)], true);
+                    clock += 1_000;
+                    set_clock(clock);
+                    s.frame();
+                    s.frame();
+                    waited = waited.max(waiting(&s.app));
+                    let events = some_input(&s, seed * 10 + round, 80, 150);
+                    frames += s.run(&events, alone);
+                }
+                // A hand on its way up has arrived.
+                set_clock(clock + 1_000);
+                s.frame();
+                (s.rest(), frames, waited)
+            };
+            let ((all, shared, waited), (one, each, _)) = (go(false), go(true));
+            same(&all, &one, &format!("{name} {size:?}, seed {seed}"));
+            assert!(waited > 0, "{name} {size:?}: something stood at the old width");
+            assert!(shared < each, "{name} {size:?}: {shared} frames for {each}");
+        }
+    }
+}
+
+/// Off the top of a conversation the window has the heading's gap too, so
+/// the second page is a row longer than the first: with no frame between as
+/// with one.
+#[test]
+fn pages_down_from_the_top_count_the_headings_gap() {
+    let go = |alone: bool, back: usize| {
+        let mut p = page_at(&format!("nav-gap-{alone}-{back}"), SHORT, WIDE).0;
+        p.app.page_ahead = Duration::from_secs(60);
+        on_session(&mut p);
+        p.app.preview.jump(0);
+        p.frame();
+        let mut s = Subject::new(p.app, WIDE);
+        assert_eq!(s.app.preview.view.get().offset, 0);
+        let first = s.app.preview.view.get().page;
+        s.run(&vec![pressed(KeyCode::PageDown); 3], alone);
+        assert_eq!(s.app.preview.view.get().offset, 3 * first + 2, "alone {alone}");
+        s.run(&vec![pressed(KeyCode::PageUp); back], alone);
+        left_on(&mut s)
+    };
+    for back in 0..5 {
+        assert_eq!(go(false, back), go(true, back), "{back} back");
+    }
+}
+
+/// A grant that lands with input already waiting takes the terminal: a key
+/// coming up or the pointer moving is no road for the key behind it into a
+/// board that is about to leave, and nothing read before it left is there
+/// when it is back.
+#[test]
+fn nothing_is_read_ahead_of_a_handover() {
+    type Arm = fn(&mut App);
+    let arms: [(&str, Arm); 5] = [
+        ("a pane", |a| a.pending_attach = Some(vec!["tmux".into()])),
+        ("the shell", |a| a.pending_suspend = true),
+        ("a new binary", |a| a.pending_reexec = true),
+        ("a link", |a| a.pending_open = Some(vec!["open".into()])),
+        ("an editor", |a| {
+            a.pending_external_edit = Some(crate::external::ExternalEdit {
+                text: String::new(),
+                file_name: "note.md".into(),
+                editor: crate::external::Resolved::plain("vi"),
+            })
+        }),
+    ];
+    let firsts = [
+        let_go(KeyCode::Enter),
+        pointer(MouseEventKind::Moved, (4, 9)),
+        pointer(MouseEventKind::ScrollLeft, (4, 9)),
+        pressed(KeyCode::Down),
+        wheel(true, (4, 9)),
+    ];
+    for (what, arm) in arms {
+        for first in &firsts {
+            let mut s = surface("board", "handover");
+            arm(&mut s.app);
+            let mut waiting = VecDeque::from([first.clone(), pressed(KeyCode::Char('q'))]);
+            s.app.tick_reading(Some(Instant::now()), |_| Ok(waiting.pop_front())).unwrap();
+            assert_eq!(waiting.len(), 1, "{what}, {first:?}: `q` is left to the drain");
+            assert!(!s.app.input_waiting() && !s.app.quit, "{what}, {first:?}");
+        }
+    }
+    // Read ahead before the grant landed: gone with the rest.
+    let mut s = surface("board", "drained");
+    s.app.queued_event = Some(pressed(KeyCode::Char('q')));
+    s.app.drain_input();
+    s.app.tick_reading(Some(Instant::now()), |_| Ok(None)).unwrap();
+    assert!(!s.app.quit && !s.app.input_waiting());
 }
 
 /// A click goes to `Add a crown` with its column still at the top: the first
@@ -864,6 +1056,13 @@ fn time_a_flick() {
         ("60 arrows, all at once", arrows(60), ms(0.0)),
         ("60 arrows, 15 ms apart", arrows(60), ms(15.0)),
     ];
+    for alone in [true, false] {
+        let mut p = long_of(&format!("nav-time-{alone}"), (200, 55), false, 180).0;
+        p.app.page_ahead = Duration::from_millis(8);
+        on_session(&mut p);
+        turn_full(&mut p);
+        time_input(&mut p, "150 pairs right after tab", &pairs(150), ms(0.0), alone);
+    }
     for (what, events, every) in runs {
         for alone in [true, false] {
             if what.contains("arrows") {

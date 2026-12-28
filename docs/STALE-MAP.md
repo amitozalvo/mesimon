@@ -73334,6 +73334,15 @@ only for keys that act; steps still each run, without a frame between.
   list that turns back (its window moves no more than the cursor needs), another board column or its
   header, the table view's wheel near a column's end, the rail step into or out of the raised hands,
   `Add a crown`, and a full-screen walk that let its hand go.
+- **A run also stops short of rows still laid out at another width** (`nears_loose`): right after `tab`
+  most of a long conversation is (T-2073), and a flick that counted its old rows ended 71 rows off.
+  Each frame measures a window or more to both sides, so the flick still shares frames.
+- **A page turn is as long as where it goes says** (`page_at_row`), not as the last frame drew it: off the
+  top the window gains the heading's gap, and three pages down with no frame between ended two rows
+  short.
+- **Nothing is read ahead once the terminal is about to be handed over** (`hands_over`), whatever was
+  read first: a key coming up let the `q` behind it into the board, which quit on the way back. What
+  was read before goes with the drain (`drain_input`).
 - **Still a frame for each step**: text fields, an open setup proposal (it scrolls by what the last
   frame measured), Setup and the tour, Remote Control, the arcade, the board's title bar. A new surface
   is one too until `only_moves` lists it.

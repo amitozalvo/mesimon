@@ -238,22 +238,56 @@ impl App {
         matches!(next, Some(RailRow::Hand(_))) != run.on_hand
     }
 
-    /// Whether the step just taken left the app where another may follow it
-    /// with no frame between.
-    fn still_moving(&self, run: &NavRun, ev: &TermEvent) -> bool {
-        let handed_over = self.quit
+    /// Whether the loop is about to do something other than draw and read:
+    /// hand the terminal to a pane, an editor or the shell, or leave. What is
+    /// typed behind that is not the board's, so nothing more is read.
+    pub(super) fn hands_over(&self) -> bool {
+        self.quit
             || self.force_redraw
             || self.pending_reexec
             || self.pending_switch.is_some()
             || self.pending_suspend
             || self.pending_attach.is_some()
             || self.pending_external_edit.is_some()
-            || self.pending_open.is_some();
+            || self.pending_open.is_some()
+    }
+
+    /// The board has the terminal back: what was typed meanwhile, read ahead
+    /// or not, was not typed at it.
+    pub(crate) fn drain_input(&mut self) {
+        self.queued_event = None;
+        // A test has no terminal (`terminal_event`).
+        if !cfg!(test) {
+            crate::handover::drain_stdin();
+        }
+    }
+
+    /// Whether the next step may cross rows the conversation still has from
+    /// another width (T-2073). How many they are at this one is the next
+    /// frame's to say, so the count would end on another line.
+    fn nears_loose(&self, run: &NavRun) -> bool {
+        let v = self.preview.view.get();
+        let Some((key, drawn)) = v.key.and_then(|key| Some((key, self.preview.drawn_rows(key)?)))
+        else {
+            return false;
+        };
+        let reach = match run.by {
+            By::Pages => v.page,
+            By::Wheel(_) => WHEEL_ROWS as usize,
+            By::Arrows | By::Letters => 1,
+        };
+        let window = v.offset..v.offset + drawn.len();
+        self.ticket_page().is_some() && crate::ui::holds_loose(self, key, &window, reach)
+    }
+
+    /// Whether the step just taken left the app where another may follow it
+    /// with no frame between.
+    fn still_moving(&self, run: &NavRun, ev: &TermEvent) -> bool {
         // The arrows full screen go on from the hand they landed on. With
         // none, they start from the rows on screen (`walk_hands`).
         let landed = !(self.page_full() && run.by == By::Arrows) || self.hand_reveal.get();
-        !handed_over
-            && landed
+        landed
+            && !self.nears_loose(run)
             && !(self.page_doc_stale.get() && self.ticket_page().is_some())
             && matches!(self.report(ev), Report::Step(now) if now == *run)
     }
@@ -292,6 +326,9 @@ impl App {
                     run = Some(now);
                 }
                 Report::Other => break,
+            }
+            if self.hands_over() {
+                break;
             }
             // A pointer sweep has read one past itself (`next_event`).
             let next = match self.queued_event.take() {

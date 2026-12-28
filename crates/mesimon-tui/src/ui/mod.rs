@@ -41,7 +41,8 @@ pub(crate) mod usage;
 
 pub(crate) use card::{CrownMark, Land};
 pub(crate) use ticket::{
-    hand_words::Fold, hand_words::LinkPlace, latest_answer, notes_window, trust::TrustAsk,
+    hand_words::Fold, hand_words::LinkPlace, holds_loose, latest_answer, notes_window,
+    trust::TrustAsk,
 };
 pub(crate) use tip::TipArea;
 

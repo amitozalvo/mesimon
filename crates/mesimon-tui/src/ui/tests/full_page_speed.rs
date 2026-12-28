@@ -9,13 +9,23 @@ use std::time::{Duration, Instant};
 
 /// A long conversation whose every line wraps apart at the two widths. Laid
 /// out ahead of the reader or not at all, `ahead`.
-fn long(name: &str, size: (u16, u16), ahead: bool) -> (Page, std::path::PathBuf) {
+pub(super) fn long(name: &str, size: (u16, u16), ahead: bool) -> (Page, std::path::PathBuf) {
+    long_of(name, size, ahead, 90)
+}
+
+/// `long`, `gap` lines of talk between two hands.
+pub(super) fn long_of(
+    name: &str,
+    size: (u16, u16),
+    ahead: bool,
+    gap: usize,
+) -> (Page, std::path::PathBuf) {
     set_clock(0);
-    let (board, path) = talk_of(&format!("speed-{name}-{}-{ahead}", size.0), 90, LONG);
+    let (board, path) = talk_of(&format!("speed-{name}-{}-{ahead}", size.0), gap, LONG);
     // Its earlier pages are read on a thread, and a hand stays on the row it
     // was first seen on as they land above it: a frame drawn before the
     // thread is done leaves the page elsewhere than one drawn after. So the
-    // page has no conversation until all 369 messages of it are held.
+    // page has no conversation until all of its messages are held.
     let mut unread = board.clone();
     unread.sessions.iter_mut().for_each(|s| s.transcript_path = None);
     let mut p = Page::new(unread, size);
@@ -23,7 +33,7 @@ fn long(name: &str, size: (u16, u16), ahead: bool) -> (Page, std::path::PathBuf)
     p.app.page_ahead = if ahead { Duration::from_secs(60) } else { Duration::ZERO };
     p.refresh(board);
     let since = Instant::now();
-    while said(&p) < 369 {
+    while said(&p) < 4 * gap + 9 {
         assert!(since.elapsed() < Duration::from_secs(10), "all of it is read");
         p.app.poll_page_transcript();
         std::thread::sleep(Duration::from_millis(1));
@@ -46,7 +56,7 @@ fn said(p: &Page) -> usize {
     p.app.page_transcripts.values().map(|t| t.messages().len()).sum()
 }
 
-fn loose(p: &Page) -> usize {
+pub(super) fn loose(p: &Page) -> usize {
     p.app.page_composed.borrow().values().map(|c| c.loose.len()).sum()
 }
 

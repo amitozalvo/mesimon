@@ -4566,26 +4566,49 @@ pub(super) fn lay_ahead(app: &App) {
 /// that stand in at another width are wanted (T-2073), there and a window
 /// to each side, so a page turn counts the rows it will show.
 fn want_loose(app: &App, key: Option<u64>, visible: &std::ops::Range<usize>) {
+    let Some(key) = key else { return };
     let mut composed = app.page_composed.borrow_mut();
-    let shown = |c: &&mut crate::app::Composed| Some(c.doc.key) == key && !c.loose.is_empty();
+    let shown = |c: &&mut crate::app::Composed| c.doc.key == key && !c.loose.is_empty();
     let Some(c) = composed.values_mut().find(shown) else { return };
+    let wanted: Vec<_> = loose_in(app, c, visible, visible.len()).map(|i| c.starts[i].0).collect();
+    if !wanted.is_empty() {
+        c.stamp = 0;
+        app.page_wants.borrow_mut().extend(wanted);
+    }
+}
+
+/// Whether any of `rows` of the document under `key`, or of the `beside`
+/// to each side of them, stand in at another width.
+pub(crate) fn holds_loose(
+    app: &App,
+    key: u64,
+    rows: &std::ops::Range<usize>,
+    beside: usize,
+) -> bool {
+    let composed = app.page_composed.borrow();
+    let mut shown = composed.values().filter(|c| c.doc.key == key && !c.loose.is_empty());
+    shown.any(|c| loose_in(app, c, rows, beside).next().is_some())
+}
+
+/// The messages of `c` that stand in at another width, by their place in
+/// it, among `rows` of the document as drawn and the `beside` to each side.
+fn loose_in<'a>(
+    app: &App,
+    c: &'a crate::app::Composed,
+    rows: &std::ops::Range<usize>,
+    beside: usize,
+) -> impl Iterator<Item = usize> + 'a {
     // The open hand's rows push the conversation's down.
-    let sp = app.answers.spliced.get().filter(|sp| Some(sp.key) == key);
+    let sp = app.answers.spliced.get().filter(|sp| sp.key == c.doc.key);
     let own = |row: usize| match sp {
         Some(sp) if row >= sp.at + sp.inserted => row - sp.inserted + sp.removed,
         Some(sp) => row.min(sp.at),
         None => row,
     };
-    let (from, to) = (own(visible.start), own(visible.end));
-    let (from, to) = (from.saturating_sub(visible.len()), to + visible.len());
+    let (from, to) = (own(rows.start).saturating_sub(beside), own(rows.end) + beside);
     let first = c.starts.partition_point(|(_, start)| *start <= from).saturating_sub(1);
     let end = c.starts.partition_point(|(_, start)| *start < to);
-    let within = c.loose.iter().filter(|i| (first..end).contains(i));
-    let wanted: Vec<_> = within.map(|i| c.starts[*i].0).collect();
-    if !wanted.is_empty() {
-        c.stamp = 0;
-        app.page_wants.borrow_mut().extend(wanted);
-    }
+    c.loose.iter().copied().filter(move |i| (first..end).contains(i))
 }
 
 /// The conversation's messages, laid out: `conversation` without the

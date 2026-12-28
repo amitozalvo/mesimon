@@ -1505,6 +1505,14 @@ fn window_max(total: usize, budget: usize, reclaim_gap: bool) -> usize {
     }
 }
 
+/// The rows a page turn moves by from `at`: the last row stays on screen.
+/// Off the top the window has the heading's gap too (`Pager::measure`). By
+/// where the reader is going, so a turn is as long mid-glide, or before the
+/// next frame, as it is once the page has come to rest (T-2153).
+fn page_at_row(at: usize, budget: usize, reclaim_gap: bool) -> usize {
+    (budget + usize::from(reclaim_gap && at > 0)).saturating_sub(1).max(1)
+}
+
 /// The board's helper definitions as last checked, and the places of the
 /// ones a helper may start from (`App::valid_helpers`).
 #[derive(Default)]
@@ -1677,7 +1685,7 @@ impl Pager {
             key,
             offset,
             max,
-            page: capacity.saturating_sub(1).max(1),
+            page: page_at_row(offset, budget, reclaim_gap),
             follows_tail,
         });
         (first, end)
@@ -1703,7 +1711,9 @@ impl Pager {
     fn land(&self, key: u64, v: View, next: usize) {
         self.moves.set(self.moves.get() + 1);
         self.request.set(if v.follows_tail && next >= v.max { None } else { Some((key, next)) });
-        self.view.set(View { offset: next, ..v });
+        let drawn = self.drawn.get().filter(|w| w.key == key);
+        let page = drawn.map_or(v.page, |w| page_at_row(next, w.budget, w.reclaim_gap));
+        self.view.set(View { offset: next, page, ..v });
     }
 }
 
@@ -6995,8 +7005,7 @@ impl App {
         if v.key == Some(key) && v.offset >= v.max {
             let Some(w) = self.preview.drawn.get().filter(|w| w.key == key) else { return };
             let max = window_max(total, w.budget, w.reclaim_gap);
-            let capacity = w.budget + usize::from(w.reclaim_gap && max > 0);
-            let page = capacity.saturating_sub(1).max(1);
+            let page = page_at_row(max, w.budget, w.reclaim_gap);
             self.preview.view.set(View { offset: max, max, page, ..v });
         }
     }
@@ -7055,7 +7064,7 @@ impl App {
         let moved =
             |ev: &TermEvent| matches!(ev, TermEvent::Mouse(m) if m.kind == MouseEventKind::Moved);
         let Some(mut ev) = read(wait)? else { return Ok(None) };
-        while moved(&ev) {
+        while moved(&ev) && !self.hands_over() {
             match read(Duration::ZERO)? {
                 Some(next) if moved(&next) => ev = next,
                 next => {
