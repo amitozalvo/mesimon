@@ -10,6 +10,38 @@ A heading whose version ends `unstable.N` is an unstable build's. A stable
 release's notes cover every unstable build before it, and a stable build's
 `Release notes` list stable releases alone.
 
+## v0.1.0-beta.34.unstable.1 — 2026-12-28
+
+### Added
+
+- **Preview cleanup before removing anything.** Run `mesimon clean` or
+  `mesimon uninstall` for one project, or `mesimon uninstall --all` for
+  every project on this computer. Each shows what goes and asks first.
+  Use `--dry-run` for the preview alone. Unfinished work stays, and
+  tickets stay unless you add `--delete-tickets`. The usage guide now
+  covers cleanup and gives the correct command for finding a board’s
+  daemon and project key.
+- **Start in a folder without Git or a first commit.** Agents share the
+  folder until Mesimon can create worktrees. Setup asks before turning
+  your home folder into a board.
+
+### Changed
+
+- **Move between raised hands faster on long tickets.** Scrolling views
+  now draw queued steps together, so a long transcript stops scrolling
+  when you stop moving the wheel.
+- **Tap a raised hand in Remote Control chat.** A highlighted button
+  above the message box shows the hand’s title and opens the request.
+- **Send smaller camera photos and keep screenshots sharp.** Remote
+  Control uses JPEG for large photos and keeps screenshots in PNG.
+  Update the paired computer to use JPEG and to free upload space
+  promptly when a send fails, even after the pictures have arrived.
+
+### Fixed
+
+- Keeping a phone pairing code and an assistant pairing code open at
+  the same time no longer disconnects the board from the relay.
+
 ## v0.1.0-beta.34 — 2026-12-27
 
 ### Upgrade

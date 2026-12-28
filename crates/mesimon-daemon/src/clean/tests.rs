@@ -1330,7 +1330,7 @@ fn links_that_cannot_be_rewritten_stop_the_clean_before_it_begins() {
 }
 
 fn unreadable(file: &Path) {
-    let none = std::os::unix::fs::PermissionsExt::from_mode(0);
+    let none = std::os::unix::fs::PermissionsExt::from_mode(0o000);
     std::fs::set_permissions(file, none).unwrap();
 }
 
@@ -1550,7 +1550,7 @@ fn a_clone_of_somebodys_under_a_name_of_mesimons_stays_whole() {
     run(bed.repo(), &["clone", "-q", ".", to.to_str().unwrap()]);
     std::fs::write(to.join("T-1.md"), "words").unwrap();
     let plan = bed.look();
-    assert_eq!(plan.strangers, [to.clone()]);
+    assert_eq!(plan.strangers, std::slice::from_ref(&to));
     let before = listing(&to);
     clean(&plan, true).unwrap();
     assert_eq!(listing(&to), before);

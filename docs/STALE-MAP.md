@@ -73356,3 +73356,11 @@ clamp is in the order. (2) *Clearing the kept helpers from each place that chang
 two prompts costs a few microseconds and cannot miss a place. (3) *A cap on rows a frame*: it would
 bring the backlog back. What arrives in one lump is drawn as one jump; steps that arrive over time
 move 3 to 15 rows a frame.
+
+## Prepare v0.1.0-beta.34.unstable.1 (T-2154, 2026-12-28)
+
+The candidate includes the scrolling fixes through `70373c17f`. The last
+stable release was beta.34, so its first unstable build takes the
+`beta.34.unstable.1` suffix. The temporary beta.35 workspace version would
+select the stable channel. Pre-bump Clippy required an octal mode and a
+borrowed path in two cleanup tests. Both check the same behaviour as before.
