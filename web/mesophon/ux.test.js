@@ -3298,6 +3298,8 @@ async function tierFlow(browser, engineName, size, viewport) {
     // A photo taken with the camera (T-1382): the page leaves for the
     // camera and, back, checks the connection while the photo arrives.
     // The photo goes into the draft then, and Send waits for the check.
+    // The first picture's send is still unconfirmed, so its number is held
+    // (T-2143).
     await page.locator("#prompt").fill("From the camera");
     await page.evaluate(() => {
       fixture.holdAll = true;
@@ -3308,7 +3310,7 @@ async function tierFlow(browser, engineName, size, viewport) {
     const prompted = await page.evaluate(() => fixture.prompts.length);
     await page.locator("#prompt-camera").setInputFiles({ name: "camera.jpg", mimeType: "image/png", buffer: png });
     await page.locator(".composer-pics .note-pic").first().waitFor();
-    assert.match(await page.locator("#prompt").inputValue(), /^From the camera \[Image #1\]$/);
+    assert.match(await page.locator("#prompt").inputValue(), /^From the camera \[Image #2\]$/);
     assert(await page.locator("#send").isDisabled(), "Send waits for the connection");
     await page.evaluate(() => { fixture.holdAll = false; });
     await until(page, () => document.querySelector("#connection").textContent === "Connected");
@@ -3316,7 +3318,7 @@ async function tierFlow(browser, engineName, size, viewport) {
     await page.locator("#send").click();
     await until(page, (n) => fixture.prompts.length > n, prompted);
     assert.equal(await page.evaluate(() => fixture.prompts.at(-1).text),
-      `From the camera [Image #1](mesimon-attachment:pic-${taken})`);
+      `From the camera [Image #2](mesimon-attachment:pic-${taken})`);
     await until(page, () => !document.querySelector("#prompt").value);
 
     // Words that begin with `!` (T-1284) run as a shell command in the
@@ -3356,7 +3358,7 @@ async function tierFlow(browser, engineName, size, viewport) {
     await page.locator("#send").click();
     await until(page, () => /Not sent: pictures need a newer mesimon on WSL\. Update mesimon there, or press U on its board if you already updated, then send again\./.test(document.querySelector("#delivery")?.textContent || ""));
     assert.equal(await page.locator("#delivery .tick").count(), 0, "a refusal wears no previous delivery tick");
-    assert.equal(await page.locator("#prompt").inputValue(), "After handover [Image #1]");
+    assert.equal(await page.locator("#prompt").inputValue(), "After handover [Image #3]");
     assert.equal(await page.locator(".composer-pics .note-pic").count(), 1);
     await shot("picture-older-host-refused");
     await page.evaluate(() => {
