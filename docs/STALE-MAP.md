@@ -73380,3 +73380,6 @@ behind it (T-514). Drop that step when the field changes.
 
 **Order: the image is public before this page is.** Until then its first command fails. The
 image, its licence and its publishing steps: see mesimon-relay (T-2101).
+
+Refreshed 2026-12-28 for v0.1.0-beta.35. Remote Control's pages had not moved. Phone
+notifications had arrived (T-1829), and this setup sends none, so the page says so.

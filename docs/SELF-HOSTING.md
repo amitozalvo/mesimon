@@ -4,7 +4,8 @@
 server both can reach. You can run that relay yourself. It is free and needs no license key.
 
 It carries your boards sealed: it stores what your phone and your Mac send each other and
-cannot read it. This setup is for phones and browsers; it does not connect an AI assistant.
+cannot read it. This setup is for phones and browsers. It does not connect an AI assistant, and it
+sends no notifications to a phone whose page is closed.
 
 ## What you need
 
