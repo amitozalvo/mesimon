@@ -194,10 +194,10 @@ fn contents(tickets: &Tickets) -> String {
         0 => "the board, which has no tickets".to_string(),
         n => format!("{}, with notes and columns", count(n, "ticket")),
     };
-    if tickets.attachments > 0 {
-        out += &format!(", {}", count(tickets.attachments, "attachment"));
+    if tickets.attachments() > 0 {
+        out += &format!(", {}", count(tickets.attachments(), "attachment"));
     }
-    if tickets.crown {
+    if tickets.crown() {
         out += ", its crown instructions (CROWN.md)";
     }
     out
@@ -266,6 +266,7 @@ fn whole_computer(args: &Args) -> Result<i32> {
         return Ok(code);
     }
 
+    found.hold(&plans)?;
     println!();
     let mut done = Vec::new();
     let mut failed = !unread.is_empty();

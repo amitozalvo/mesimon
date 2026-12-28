@@ -1579,11 +1579,11 @@ pub fn folder_access(sock: &Path, dir: &Path) -> Access {
 }
 
 /// Whether a server listens on `sock`: asked of the socket itself, so a
-/// server of another tmux build still counts as one. A link is no socket:
-/// the server behind it is somebody else's.
+/// server of another tmux build still counts as one. A link, or a socket
+/// with a second name, is not one: the server behind it is somebody else's.
 pub fn listening(sock: &Path) -> bool {
-    use std::os::unix::fs::FileTypeExt;
-    sock.symlink_metadata().is_ok_and(|m| m.file_type().is_socket())
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    sock.symlink_metadata().is_ok_and(|m| m.file_type().is_socket() && m.nlink() == 1)
         && std::os::unix::net::UnixStream::connect(sock).is_ok()
 }
 
@@ -1595,12 +1595,13 @@ pub struct RunningPane {
 }
 
 /// Every pane whose process runs on the server at `sock`; empty where no
-/// server listens. An error is a server that would not say.
+/// server listens. An error is a server that would not say, or one that was
+/// started on another socket: moved here, it is still that board's.
 pub fn running_panes(sock: &Path) -> Result<Vec<RunningPane>> {
     if !listening(sock) {
         return Ok(Vec::new());
     }
-    let format = fields(&["session_name", "pane_pid", "pane_dead"]);
+    let format = fields(&["session_name", "pane_pid", "pane_dead", "socket_path"]);
     let out = Command::new(tmux_bin())
         .arg("-S")
         .arg(sock)
@@ -1615,15 +1616,26 @@ pub fn running_panes(sock: &Path) -> Result<Vec<RunningPane>> {
         }
         bail!("tmux could not list this board's agents: {why}");
     }
-    Ok(String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter_map(|line| {
-            let mut parts = line.split(SEP);
-            let (session, pid, dead) = (parts.next()?, parts.next()?, parts.next()?);
-            (dead.trim() != "1").then_some(())?;
-            Some(RunningPane { session: session.to_string(), pid: pid.parse().ok()? })
-        })
-        .collect())
+    let real = |p: &Path| {
+        p.parent().and_then(|d| d.canonicalize().ok()).zip(p.file_name().map(Into::into))
+    };
+    let here: Option<(PathBuf, std::ffi::OsString)> = real(sock);
+    let mut panes = Vec::new();
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let mut parts = line.split(SEP);
+        let (Some(session), Some(pid), Some(dead)) = (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        let started = parts.next().map(str::trim).filter(|p| !p.is_empty()).map(Path::new);
+        if started.is_some_and(|p| p != sock && real(p) != here) {
+            bail!("the tmux server at {} is another board's", sock.display());
+        }
+        if let (true, Ok(pid)) = (dead.trim() != "1", pid.parse()) {
+            panes.push(RunningPane { session: session.to_string(), pid });
+        }
+    }
+    Ok(panes)
 }
 
 /// Stop the one server at `sock`, and every pane on it. `Ok` once nothing
@@ -1632,6 +1644,7 @@ pub fn stop_server(sock: &Path) -> Result<()> {
     if !listening(sock) {
         return Ok(());
     }
+    running_panes(sock)?; // Refuses another board's.
     let out = Command::new(tmux_bin())
         .arg("-S")
         .arg(sock)

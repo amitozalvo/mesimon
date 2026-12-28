@@ -16,9 +16,11 @@
 //! reason. A ticket is all or nothing: one repository of a workspace with
 //! work in it keeps the others.
 //!
-//! Every folder is [`pin`]ned at the preview and asked again before anything
-//! in it goes, so a link is refused and nothing that appeared since is
-//! deleted. Only this board's own two sockets are ever spoken to.
+//! Every folder is [`pin`]ned at the preview, each checkout and each
+//! repository's own Git directory with them, and asked again right before
+//! each step that removes something, so a link is refused and nothing that
+//! appeared since is deleted. Only this board's own two sockets are ever
+//! spoken to.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
@@ -37,7 +39,7 @@ use crate::paths::{machine_links_file, project_key, state_root, Paths};
 use crate::worktree::{self, git_read, Binding, Bindings, WtRow};
 
 mod pin;
-use pin::{open_own, own_socket, read_own, Pin};
+use pin::{open_own, own_socket, print_of, read_own, Pin, Print};
 
 /// How long the agents of a stopped server have to be gone.
 const AGENTS_GONE: Duration = Duration::from_secs(10);
@@ -177,9 +179,20 @@ pub struct Found {
     pub scrap: Vec<Pin>,
     /// The machine-wide crown instructions, where a person wrote some.
     pub crown: Option<PathBuf>,
+    crown_print: Option<Print>,
     root: Pin,
     team: Pin,
     team_boards: Pin,
+}
+
+impl Found {
+    /// Every folder of every board and of mesimon's own is still the one the
+    /// preview read. Asked before the first board is touched: a team board is
+    /// inside `team/`, so what holds for one has to hold for the other.
+    pub fn hold(&self, plans: &[Plan]) -> Result<()> {
+        [&self.root, &self.team, &self.team_boards].into_iter().try_for_each(Pin::hold)?;
+        plans.iter().try_for_each(Plan::hold)
+    }
 }
 
 pub fn discover() -> Result<Found> {
@@ -192,6 +205,7 @@ fn discover_at(root: &Path) -> Result<Found> {
         boards: Vec::new(),
         scrap: Vec::new(),
         crown: Some(root.join("CROWN.md")).filter(|p| p.symlink_metadata().is_ok()),
+        crown_print: print_of(&root.join("CROWN.md")),
         root: Pin::new(root)?,
         team: Pin::new(&team)?,
         team_boards: Pin::new(&team.join("boards"))?,
@@ -291,6 +305,8 @@ pub struct Work {
     /// Why it stays. Empty is finished: safe to remove.
     pub keep: Vec<String>,
     legs: Vec<Leg>,
+    /// `dir`, where it was judged.
+    pin: Option<Pin>,
 }
 
 impl Work {
@@ -309,8 +325,11 @@ impl Work {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Leg {
     repo: PathBuf,
-    /// The worktree git has registered here, on disk or not.
-    tree: Option<PathBuf>,
+    /// The repository itself, whichever folder leads to it: its common Git
+    /// directory. Everything git is told to remove, it is told in there.
+    common: Pin,
+    /// The checkout, where it is on disk and git has it registered.
+    tree: Option<Pin>,
     /// The branch and the commit it was judged at.
     branch: Option<(String, String)>,
 }
@@ -343,31 +362,69 @@ pub struct Plan {
     pub state: bool,
     leftovers: Vec<PathBuf>,
     pins: Vec<Pin>,
+    /// The project's own repository, where it is one: its common Git
+    /// directory and the `info/` in it.
+    git: Option<(Pin, Pin)>,
 }
 
 /// What a person would lose with a board's `.mesimon`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tickets {
-    keys: BTreeSet<OsString>,
-    /// The board has crown instructions of its own.
-    pub crown: bool,
-    pub attachments: usize,
+    all: Vec<Ticket>,
+    crown: Option<Print>,
+}
+
+/// One entry of `board/tickets/`: a ticket by its own id, not only its key,
+/// which a new one can take over.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Ticket {
+    name: OsString,
+    is_dir: bool,
+    id: Option<String>,
+    notes: BTreeSet<OsString>,
+    attachments: BTreeSet<OsString>,
+}
+
+impl Ticket {
+    fn read(path: &Path) -> Self {
+        let names = |dir: &str| -> BTreeSet<OsString> {
+            let entries = std::fs::read_dir(path.join(dir)).into_iter().flatten().flatten();
+            entries.map(|e| e.file_name()).collect()
+        };
+        let id = read_own(&path.join("ticket.toml")).and_then(|t| {
+            let t: toml::Value = toml::from_str(&String::from_utf8_lossy(&t)).ok()?;
+            t.get("id")?.as_str().map(str::to_string)
+        });
+        Self {
+            name: path.file_name().unwrap_or_default().to_os_string(),
+            is_dir: path.symlink_metadata().is_ok_and(|m| m.is_dir()),
+            id,
+            notes: names("notes"),
+            attachments: names("attachments"),
+        }
+    }
 }
 
 impl Tickets {
     fn read(board_dir: &Path) -> Self {
-        let dirs = subdirs(&board_dir.join("board/tickets"));
-        let files =
-            |d: &PathBuf| std::fs::read_dir(d.join("attachments")).map_or(0, Iterator::count);
-        Self {
-            crown: board_dir.join("CROWN.md").symlink_metadata().is_ok(),
-            attachments: dirs.iter().map(files).sum(),
-            keys: dirs.iter().filter_map(|d| d.file_name().map(OsStr::to_os_string)).collect(),
-        }
+        let entries = std::fs::read_dir(board_dir.join("board/tickets"));
+        let mut all: Vec<Ticket> =
+            entries.into_iter().flatten().flatten().map(|e| Ticket::read(&e.path())).collect();
+        all.sort();
+        Self { all, crown: print_of(&board_dir.join("CROWN.md")) }
     }
 
     pub fn count(&self) -> usize {
-        self.keys.len()
+        self.all.iter().filter(|t| t.is_dir).count()
+    }
+
+    /// The board has crown instructions of its own.
+    pub fn crown(&self) -> bool {
+        self.crown.is_some()
+    }
+
+    pub fn attachments(&self) -> usize {
+        self.all.iter().map(|t| t.attachments.len()).sum()
     }
 }
 
@@ -382,15 +439,47 @@ fn pins(board: &Board) -> Result<Vec<Pin>> {
         .collect();
     let inner = [paths.board_dir.clone(), paths.board_dir.join("board")];
     let tickets = paths.board_dir.join("board/tickets");
+    let mut out = Vec::new();
     if let Some(root) = &board.root {
         ensure!(root.canonicalize()? == *root, "{} was moved or replaced", root.display());
+        out.push(Pin::of_anyone(root)?);
         dirs.extend(inner.iter().map(PathBuf::as_path));
         dirs.push(&tickets);
     }
-    dirs.into_iter().map(Pin::new).collect()
+    for dir in dirs {
+        out.push(Pin::new(dir)?);
+    }
+    Ok(out)
+}
+
+/// The project's own repository, for the one line mesimon wrote in it.
+fn project_git(root: &Path) -> Option<(Pin, Pin)> {
+    let git = root.join(".git").symlink_metadata().ok()?;
+    if git.file_type().is_symlink() {
+        return None;
+    }
+    let common = common_dir(root).ok()?;
+    let info = Pin::new(&common.path.join("info")).ok()?;
+    Some((common, info))
 }
 
 impl Plan {
+    /// Every folder the preview read is the same one, in the same place.
+    fn hold_folders(&self) -> Result<()> {
+        self.pins.iter().try_for_each(Pin::hold)
+    }
+
+    /// [`hold_folders`](Self::hold_folders), and the project is still a
+    /// checkout of the same repository.
+    fn hold(&self) -> Result<()> {
+        self.hold_folders()?;
+        if let Some((common, info)) = &self.git {
+            is_repo(&self.board.paths.repo_root, common)?;
+            info.hold()?;
+        }
+        Ok(())
+    }
+
     pub fn finished(&self) -> impl Iterator<Item = &Work> {
         self.work.iter().filter(|w| w.finished())
     }
@@ -412,6 +501,7 @@ pub fn look(board: &Board) -> Result<Plan> {
     let orch = own_socket(&paths.rt_dir, "orch.sock")?;
     let tmux = own_socket(&paths.rt_dir, "tmux.sock")?;
     let hi = orch.as_deref().and_then(hello);
+    is_this_board(paths, hi.as_ref())?;
     let listens = hi.is_some() || orch.as_deref().is_some_and(mesimon_backend_tmux::listening);
     let panes = match &tmux {
         Some(sock) => mesimon_backend_tmux::running_panes(sock)?,
@@ -438,8 +528,19 @@ pub fn look(board: &Board) -> Result<Plan> {
         state: paths.rt_dir.exists() || holds_state(&paths.state_dir),
         leftovers: there.leftovers,
         pins,
+        git: board.root.as_deref().and_then(project_git),
         board: board.clone(),
     })
+}
+
+/// A background process that names another project is that project's, whatever
+/// brought its socket here.
+fn is_this_board(paths: &Paths, hi: Option<&Hello>) -> Result<()> {
+    let other = hi.filter(|h| project_key(Path::new(&h.repo_root)) != paths.proj16);
+    if let Some(h) = other {
+        bail!("the background process there is another board's, {}", h.repo_root);
+    }
+    Ok(())
 }
 
 /// Whether a state directory holds more than what an earlier clean left for
@@ -498,7 +599,7 @@ fn parent_of(pid: u32) -> Option<u32> {
 /// A repository of the board, read once.
 struct Repo {
     path: PathBuf,
-    common: PathBuf,
+    common: Pin,
     rows: Vec<WtRow>,
     /// Its `msmn/` branches and their tips, whoever made them.
     branches: BTreeMap<String, String>,
@@ -561,6 +662,11 @@ impl Repo {
         Ok(Self { path, common, rows, branches, targets: read })
     }
 
+    /// A leg here with nothing in it yet.
+    fn leg(&self) -> Leg {
+        Leg { repo: self.path.clone(), common: self.common.clone(), tree: None, branch: None }
+    }
+
     /// The commit `branch` is at, and why it is not finished, if it is not.
     fn judge_branch(&self, branch: &str, into: &str) -> (String, Option<String>) {
         let Some(tip) = self.branches.get(branch).cloned() else {
@@ -586,14 +692,21 @@ impl Repo {
 
     /// Judge the worktree at `tree`, adding its leg and every reason to stay.
     fn judge_tree(&self, tree: &Path, job: &Recorded, into: &str, work: &mut Work) {
-        let mut leg = Leg { repo: self.path.clone(), tree: Some(tree.to_path_buf()), branch: None };
-        let row = self.rows.iter().find(|row| row.path == *tree);
-        let Some(row) = row.filter(|_| common_dir(tree).ok().as_ref() == Some(&self.common)) else {
-            work.keep("git no longer knows this worktree");
-            leg.tree = None;
+        let mut leg = self.leg();
+        // First of all: git follows a link here, and would empty what it
+        // points at.
+        let Ok(pin) = Pin::new(tree) else {
+            work.keep(NOT_A_FOLDER);
             work.legs.push(leg);
             return;
         };
+        let row = self.rows.iter().find(|row| row.path == *tree);
+        let Some(row) = row.filter(|_| common_dir(tree).ok().as_ref() == Some(&self.common)) else {
+            work.keep("git no longer knows this worktree");
+            work.legs.push(leg);
+            return;
+        };
+        leg.tree = Some(pin);
         if row.locked_reason.as_deref().is_some_and(|r| !r.starts_with("mesimon: ")) {
             work.keep("locked in git, not by mesimon");
         }
@@ -643,9 +756,37 @@ impl Repo {
     }
 }
 
-fn common_dir(path: &Path) -> Result<PathBuf> {
+/// Why a ticket's folder that is a link, or somebody else's, stays.
+const NOT_A_FOLDER: &str = "its folder is a link or not yours, so what is in it is not touched";
+
+fn common_dir(path: &Path) -> Result<Pin> {
     let dir = git_read(path, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
-    Ok(PathBuf::from(dir.trim()).canonicalize()?)
+    let pin = Pin::new(&PathBuf::from(dir.trim()).canonicalize()?)?;
+    ensure!(pin.there(), "{} has no Git directory", path.display());
+    Ok(pin)
+}
+
+/// `path` still leads to the repository `common` is.
+fn is_repo(path: &Path, common: &Pin) -> Result<()> {
+    ensure!(
+        common_dir(path)? == *common,
+        "{} is another repository than when you were asked; run this again",
+        path.display()
+    );
+    Ok(())
+}
+
+/// Run git in the leg's own repository, checked to be the one that was
+/// judged. It runs inside the Git directory itself, so a project folder that
+/// is redirected in the same moment leads it nowhere. `hold` is asked last,
+/// with nothing between it and git.
+fn in_repo(leg: &Leg, hold: impl Fn() -> Result<()>, args: &[&str]) -> Result<String> {
+    is_repo(&leg.repo, &leg.common)?;
+    let mut all = vec!["--git-dir=."];
+    all.extend(args);
+    leg.common.hold_there()?;
+    hold()?;
+    git_read(&leg.common.path, &all)
 }
 
 /// Files with changes git has not committed, the ones it was told to look
@@ -768,7 +909,8 @@ fn work_of(board: &Board) -> Result<There> {
         } else {
             "mesimon has no record of it"
         };
-        there.work.push(Work { name, dir: Some(dir), keep: vec![why.into()], legs: Vec::new() });
+        let (dir, keep) = (Some(dir), vec![why.into()]);
+        there.work.push(Work { name, dir, keep, legs: Vec::new(), pin: None });
     }
     there.work.sort_by_key(|w| (ticket_number(&w.name), w.name.clone()));
     Ok(there)
@@ -901,7 +1043,17 @@ fn judge(
         dir: dir.clone(),
         keep: Vec::new(),
         legs: Vec::new(),
+        pin: None,
     };
+    if let Some(dir) = &dir {
+        match Pin::new(dir) {
+            Ok(pin) => work.pin = Some(pin),
+            Err(_) => {
+                work.keep(NOT_A_FOLDER);
+                return work;
+            }
+        }
+    }
     for leg in &job.legs {
         let Some(repo) = repos.get(&leg.name) else {
             if dir.is_some() {
@@ -929,11 +1081,7 @@ fn judge(
                 "its folder was moved or deleted, and git still lists it".into()
             });
         }
-        work.legs.push(Leg {
-            repo: repo.path.clone(),
-            tree: None,
-            branch: Some((branch.clone(), tip)),
-        });
+        work.legs.push(Leg { branch: Some((branch.clone(), tip)), ..repo.leg() });
     }
     let Some(dir) = dir else { return work };
     if git_trees(&dir).iter().any(|t| !job.legs.iter().any(|l| tree_of(&dir, l) == *t)) {
@@ -1005,57 +1153,60 @@ pub struct Done {
 pub fn clean(seen: &Plan, delete_tickets: bool) -> Result<Done> {
     let board = &seen.board;
     let paths = &board.paths;
-    let hold = || seen.pins.iter().try_for_each(Pin::hold);
-    hold()?;
+    seen.hold()?;
     let tmux = own_socket(&paths.rt_dir, "tmux.sock")?;
     ensure!(!tmux.as_deref().is_some_and(inside), "this terminal is one of the board's own panes");
+    let goes = seen.tickets.as_ref().filter(|_| delete_tickets);
+    if let Some(tickets) = goes {
+        same_tickets(paths, tickets).context("nothing was removed")?;
+    }
 
+    if let Some(sock) = own_socket(&paths.rt_dir, "orch.sock")? {
+        is_this_board(paths, hello(&sock).as_ref())?;
+    }
     crate::control::stop_at(paths).context("the background process did not stop")?;
     // Held to the end: a board opened now waits for it.
     let lock = hold_daemon_lock(paths)?;
     if let Some(sock) = own_socket(&paths.rt_dir, "tmux.sock")? {
         stop_agents(&sock)?;
     }
-    hold()?;
-    let goes = seen.tickets.as_ref().filter(|_| delete_tickets);
-    if let Some(tickets) = goes.filter(|_| paths.board_dir.exists()) {
-        ensure!(
-            Tickets::read(&paths.board_dir) == *tickets,
-            "its tickets changed since you were asked; nothing was removed, run this again"
-        );
-    }
 
     let there = work_of(board)?;
     let mut now = there.work;
     for work in now.iter_mut().filter(|w| w.finished()) {
-        if !seen.finished().any(|w| w.name == work.name && w.legs == work.legs) {
+        let same = |w: &&Work| w.name == work.name && w.legs == work.legs && w.pin == work.pin;
+        if !seen.finished().any(|w| same(&w)) {
             work.keep("changed since you were asked");
-        } else if let Err(e) = remove_trees(work) {
+        } else if let Err(e) = remove_trees(work, seen) {
             work.keep(format!("could not be removed: {e:#}"));
         }
     }
     delete_branches(&mut now);
     let (removed, kept): (Vec<Work>, Vec<Work>) = now.into_iter().partition(Work::finished);
-    kept.iter().for_each(release_locks);
+    for leg in kept.iter().flat_map(|w| &w.legs) {
+        let _ = release_lock(leg, seen);
+    }
     let mut done = Done { removed, kept, ..Done::default() };
+    seen.hold_folders()?;
     for dir in there.leftovers.iter().filter(|d| seen.leftovers.contains(d)) {
         let _ = std::fs::remove_dir(dir); // Only while still empty.
     }
 
-    hold()?;
+    // Before the board's state: if the tickets are not the ones that were
+    // listed, everything needed to ask again is still there.
+    if let Some(tickets) = goes {
+        delete_tickets_of(seen, tickets)?;
+        done.tickets_deleted = true;
+        if let Err(e) = unhide(seen) {
+            done.notes.push(format!("Left the /.mesimon/ line in git's exclude file: {e:#}."));
+        }
+    }
+    seen.hold_folders()?;
     remove_state(paths, &done.kept)?;
     if seen.links > 0 {
         unlink_boards(&paths.repo_root)?;
     }
-    if goes.is_some() {
-        hold()?;
-        std::fs::remove_dir_all(&paths.board_dir)
-            .with_context(|| format!("remove {}", paths.board_dir.display()))?;
-        done.tickets_deleted = true;
-        if let Err(e) = unhide(&paths.repo_root) {
-            done.notes.push(format!("Left the /.mesimon/ line in git's exclude file: {e:#}."));
-        }
-    }
+    seen.hold_folders()?;
     if paths.rt_dir.exists() {
         std::fs::remove_dir_all(&paths.rt_dir)
             .with_context(|| format!("remove {}", paths.rt_dir.display()))?;
@@ -1101,16 +1252,30 @@ fn stop_agents(sock: &Path) -> Result<()> {
 }
 
 /// Remove a finished ticket's checkouts, by git's own unforced `worktree
-/// remove`, which refuses one that is not clean.
-fn remove_trees(work: &Work) -> Result<()> {
-    release_locks(work);
+/// remove`, which refuses one that is not clean. Git follows a link in the
+/// path it is given, so each checkout, and every folder above it, is asked
+/// again right before.
+fn remove_trees(work: &Work, seen: &Plan) -> Result<()> {
+    let hold = |tree: &Pin| -> Result<()> {
+        seen.hold_folders()?;
+        work.pin.iter().try_for_each(Pin::hold_there)?;
+        tree.hold_there()
+    };
+    // Again, for what appeared since: git would not say.
+    if let Some(dir) = &work.dir {
+        work.pin.iter().try_for_each(Pin::hold_there)?;
+        ensure!(!holds_board(dir)?, "a mesimon board of its own appeared inside");
+    }
     // Inner checkouts first: the root's own would take their gitfiles along.
     for leg in work.legs.iter().rev() {
         let Some(tree) = &leg.tree else { continue };
-        git_read(&leg.repo, &["worktree", "remove", &tree.to_string_lossy()])?;
+        release_lock(leg, seen)?;
+        in_repo(leg, || hold(tree), &["worktree", "remove", &tree.path.to_string_lossy()])?;
     }
     // A folder of repositories is left, with mesimon's own two things in it.
     if let Some(dir) = work.dir.as_ref().filter(|d| d.exists()) {
+        seen.hold_folders()?;
+        work.pin.iter().try_for_each(Pin::hold)?;
         let project = work.legs.first().and_then(|l| l.repo.parent()).map(|p| p.join("CLAUDE.md"));
         for name in ["CLAUDE.md", ".codex"] {
             let path = dir.join(name);
@@ -1130,45 +1295,45 @@ fn delete_branches(works: &mut [Work]) {
     let mut rows: BTreeMap<PathBuf, Option<Vec<WtRow>>> = BTreeMap::new();
     for work in works.iter_mut().filter(|w| w.finished()) {
         for leg in work.legs.clone() {
-            let Some((branch, tip)) = &leg.branch else { continue };
+            let Some((branch, _)) = &leg.branch else { continue };
             let rows = rows
-                .entry(leg.repo.clone())
-                .or_insert_with(|| worktree::list_worktrees(&leg.repo).ok());
+                .entry(leg.common.path.clone())
+                .or_insert_with(|| worktree::list_worktrees(&leg.common.path).ok());
             let free = rows
                 .as_ref()
                 .is_some_and(|rows| rows.iter().all(|r| r.branch.as_ref() != Some(branch)));
             if !free {
                 work.keep("its branch is checked out");
-            } else if delete_at(&leg.repo, branch, tip).is_err() {
+            } else if delete_branch(&leg).is_err() {
                 work.keep("its branch changed since you were asked");
             }
         }
     }
 }
 
-/// Delete `branch` if it is at `tip`, in one step of git's.
-fn delete_at(repo: &Path, branch: &str, tip: &str) -> Result<()> {
+/// Delete the leg's branch if it is at the commit it was judged at, in one
+/// step of git's. Only the branch: a description or a setting a person gave
+/// it is in their git config, which mesimon never writes.
+fn delete_branch(leg: &Leg) -> Result<()> {
+    let Some((branch, tip)) = &leg.branch else { return Ok(()) };
     ensure!(is_ours(branch) && !tip.is_empty(), "not a branch of mesimon's");
     let full = format!("refs/heads/{branch}");
-    git_read(repo, &["update-ref", "--no-deref", "-d", &full, tip])?;
-    // What `git branch -d` clears too, where there is any.
-    let _ = git_read(repo, &["config", "--local", "--remove-section", &format!("branch.{branch}")]);
-    Ok(())
+    in_repo(leg, || Ok(()), &["update-ref", "--no-deref", "-d", &full, tip]).map(|_| ())
 }
 
 /// Let go of mesimon's own lock on a worktree: one that goes, or one that
 /// stays and a person may remove with git later.
-fn release_locks(work: &Work) {
-    for leg in &work.legs {
-        let Some(tree) = &leg.tree else { continue };
-        let ours = worktree::list_worktrees(&leg.repo).unwrap_or_default().iter().any(|r| {
-            r.path == *tree
-                && r.locked_reason.as_deref().is_some_and(|l| l.starts_with("mesimon: "))
-        });
-        if ours {
-            let _ = worktree::unlock(&leg.repo, tree);
-        }
+fn release_lock(leg: &Leg, seen: &Plan) -> Result<()> {
+    let Some(tree) = &leg.tree else { return Ok(()) };
+    let ours = worktree::list_worktrees(&leg.common.path)?.iter().any(|r| {
+        r.path == tree.path
+            && r.locked_reason.as_deref().is_some_and(|l| l.starts_with("mesimon: "))
+    });
+    if ours {
+        let hold = || seen.hold_folders().and_then(|()| tree.hold_there());
+        in_repo(leg, hold, &["worktree", "unlock", &tree.path.to_string_lossy()])?;
     }
+    Ok(())
 }
 
 /// Remove the board's state directory, but for `worktrees/` with anything in
@@ -1226,6 +1391,9 @@ fn remove_any(path: &Path) -> Result<()> {
 
 fn unlink_boards(root: &Path) -> Result<()> {
     let file = machine_links_file()?;
+    if read_own(&file).is_none() {
+        return Ok(()); // Gone, or a link since.
+    }
     let me = root.to_string_lossy();
     let mut links = crate::store::load_machine_file::<Links>(&file);
     if !links.barred {
@@ -1235,6 +1403,50 @@ fn unlink_boards(root: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The board's tickets are the ones that were listed, each by its own id, and
+/// its crown instructions the same file.
+fn same_tickets(paths: &Paths, seen: &Tickets) -> Result<()> {
+    ensure!(
+        !paths.board_dir.exists() || Tickets::read(&paths.board_dir) == *seen,
+        "the board's tickets, notes or CROWN.md changed since you were asked; run this again"
+    );
+    Ok(())
+}
+
+/// Delete `<project>/.mesimon`: the listed tickets one by one, each asked
+/// again right before, then what is left once no ticket is. One that was
+/// filed or replaced meanwhile stops it, and stays.
+fn delete_tickets_of(seen: &Plan, listed: &Tickets) -> Result<()> {
+    let paths = &seen.board.paths;
+    let left = "the tickets left were kept";
+    seen.hold_folders()?;
+    same_tickets(paths, listed).context(left)?;
+    if !paths.board_dir.exists() {
+        return Ok(());
+    }
+    let dir = paths.board_dir.join("board/tickets");
+    for ticket in &listed.all {
+        let path = dir.join(&ticket.name);
+        seen.hold_folders()?;
+        ensure!(
+            Ticket::read(&path) == *ticket,
+            "{} changed since you were asked; {left}",
+            path.display()
+        );
+        remove_any(&path)?;
+    }
+    seen.hold_folders()?;
+    let gone = Tickets { all: Vec::new(), crown: listed.crown.clone() };
+    same_tickets(paths, &gone).context(left)?;
+    // Fails on a ticket filed this very moment, where a recursive delete
+    // would take it.
+    if dir.exists() {
+        std::fs::remove_dir(&dir).context(left)?;
+    }
+    std::fs::remove_dir_all(&paths.board_dir)
+        .with_context(|| format!("remove {}", paths.board_dir.display()))
+}
+
 /// The line `ensure_dirs` hides a board from git with.
 const HIDES: &[u8] = b"/.mesimon/";
 
@@ -1242,14 +1454,17 @@ const HIDES: &[u8] = b"/.mesimon/";
 /// file: that one line, exactly, from that one file. Every checkout of a
 /// repository shares the file, so it stays while another of them may have a
 /// board.
-fn unhide(root: &Path) -> Result<()> {
-    let Ok(meta) = root.join(".git").symlink_metadata() else { return Ok(()) };
-    ensure!(!meta.file_type().is_symlink(), "{}/.git is a link", root.display());
-    let info = common_dir(root)?.join("info");
-    if !Pin::new(&info)?.there() {
+fn unhide(seen: &Plan) -> Result<()> {
+    let Some((common, info)) = &seen.git else {
+        let git = seen.board.paths.repo_root.join(".git");
+        ensure!(git.symlink_metadata().is_err(), "{} is a link or unreadable", git.display());
+        return Ok(());
+    };
+    seen.hold()?; // The project is still this repository's checkout.
+    if !info.there() {
         return Ok(());
     }
-    let path = info.join("exclude");
+    let path = info.path.join("exclude");
     if path.symlink_metadata().is_err() {
         return Ok(());
     }
@@ -1266,7 +1481,7 @@ fn unhide(root: &Path) -> Result<()> {
     if left == text {
         return Ok(());
     }
-    for row in worktree::list_worktrees(root)? {
+    for row in worktree::list_worktrees(&common.path)? {
         let gone = row.path.symlink_metadata().is_err();
         let boards = row.path.join(".mesimon").symlink_metadata().is_ok();
         ensure!(
@@ -1296,9 +1511,7 @@ pub fn clean_machine(found: &Found, delete_tickets: bool) -> Result<Vec<PathBuf>
 
 fn clean_machine_at(found: &Found, delete_tickets: bool) -> Result<Vec<PathBuf>> {
     let root = &found.root.path;
-    for pin in [&found.root, &found.team, &found.team_boards] {
-        pin.hold()?;
-    }
+    found.hold(&[])?;
     let known = |dir: &Path| {
         found.boards.iter().any(|b| b.paths.state_dir == dir)
             || found.scrap.iter().any(|s| s.path == dir)
@@ -1311,10 +1524,17 @@ fn clean_machine_at(found: &Found, delete_tickets: bool) -> Result<Vec<PathBuf>>
         std::fs::remove_dir_all(&pin.path)
             .with_context(|| format!("remove {}", pin.path.display()))?;
     }
-    remove_named(root, &MACHINE_FILES)?;
-    if let Some(crown) = found.crown.as_ref().filter(|p| delete_tickets && p.exists()) {
+    found.hold(&[])?;
+    if let Some(crown) = found.crown.as_ref().filter(|p| delete_tickets && print_of(p).is_some()) {
+        ensure!(
+            print_of(crown) == found.crown_print,
+            "{} changed since you were asked; run this again",
+            crown.display()
+        );
         remove_any(crown)?;
     }
+    remove_named(root, &MACHINE_FILES)?;
+    found.hold(&[])?;
     if found.team.there() {
         remove_named(&found.team.path, &TEAM_FILES)?;
         // Each only when empty: a joined board's tickets went with that

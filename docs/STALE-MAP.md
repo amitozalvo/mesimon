@@ -73200,14 +73200,27 @@ removes only what both looks call finished. `src/clean.rs` in the binary is the 
   each ticket's leg held to **its own** target and that branch's remote copy. A pushed `origin/msmn/…`
   is not a merge. Anything git will not answer for stays, with its reason. A ticket is all or nothing.
 - **Every folder is pinned** (`clean/pin.rs`): read without following a link, owned by the person, and
-  held to the same device and inode right before anything in it goes. That covers the state root and
-  down, the runtime directory, `team/`, `worktrees/` and `.mesimon/`; what lies above the state root is
-  the person's own layout. `tmux.sock` and `orch.sock` must be sockets themselves: tmux follows a link
-  to a sibling's server and kills it.
+  held to the same device, inode **and real path** right before anything in it goes. The real path is
+  what a swapped *ancestor* changes: `team/` moved away with a link left behind keeps every inode below
+  it. That covers the state root and down, the runtime directory, `team/`, `.mesimon/`, **each checkout
+  and each workspace leg**: `git worktree remove` follows a link in the path it is given, and empties
+  what is behind it. `--all` asks every pin of every board before the first board is touched.
+- **The repository is pinned too**, as its common Git directory, and git runs inside that directory:
+  a leg or a `.git` redirected to a clone has the same branch at the same commit, so path and tip
+  prove nothing.
+- **`tmux.sock` and `orch.sock` must be sockets with one name.** tmux follows a link of either kind to
+  a sibling's server and kills it. One moved whole is caught by what the server says of itself
+  (`#{socket_path}`, `Hello.repo_root`).
 - **A branch goes by `update-ref -d <ref> <oid>`**, which checks the commit as it deletes; `branch -D`
-  after a check does not. Nothing under `worktrees/` is ever removed recursively except by git.
-- `--delete-tickets` deletes the boards the preview listed, and only while their tickets are the same
-  ones. A team board joined without a checkout is listed as a board, with or without state.
+  after a check does not. Its `[branch "…"]` section in the person's git config stays: a description
+  there is theirs, and promise 1 says never their git config. Nothing under `worktrees/` is ever
+  removed recursively except by git.
+- `--delete-tickets` deletes the tickets the preview listed, **by their own ids**, each asked again
+  right before it goes, after git's cleanup and before the board's state: a key can be taken over by a
+  new ticket, and one can be filed while git works. If they differ, the board is whole enough to ask
+  again. A team board joined without a checkout is listed as a board, with or without state.
+- What is left is the moment between the last check and the system call, some milliseconds: git and
+  tmux take a path, never an open folder.
 - The `/.mesimon/` exclude line is shared by every checkout of a repository, so it stays while another
   has a board, and in a file that is a link or has a second name.
 - **Measured on a real home of 5,300 state directories**: one `rev-list` per branch took 74 s for the

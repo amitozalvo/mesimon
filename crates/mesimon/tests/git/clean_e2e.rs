@@ -191,14 +191,34 @@ fn a_link_in_mesimons_folders_stops_it_before_anything_does() {
     let (_, other) = h.sibling("other");
     let mut o = TestClient::connect(&other.orch_sock());
     cut(&mut o, "gamma");
+    let (ours, theirs) = (h.paths.tmux_sock(), other.tmux_sock());
     let real = h.paths.rt_dir.join("real.sock");
-    std::fs::rename(h.paths.tmux_sock(), &real).unwrap();
-    std::os::unix::fs::symlink(other.tmux_sock(), h.paths.tmux_sock()).unwrap();
-    let (code, text) = run(&h, &["clean", "--yes"]);
-    assert!(code == 1 && text.contains("is not a socket"), "{text}");
-    assert!(listening(&other.tmux_sock()) && merged.is_dir());
-    std::fs::remove_file(h.paths.tmux_sock()).unwrap();
-    std::fs::rename(&real, h.paths.tmux_sock()).unwrap();
+    std::fs::rename(&ours, &real).unwrap();
+    let refused = |words: &str| {
+        let (code, text) = run(&h, &["clean", "--yes"]);
+        assert!(code == 1 && text.contains(words), "{text}");
+        assert!(merged.is_dir());
+    };
+    std::os::unix::fs::symlink(&theirs, &ours).unwrap();
+    refused("is not a socket");
+    std::fs::remove_file(&ours).unwrap();
+    std::fs::hard_link(&theirs, &ours).unwrap();
+    refused("is not a socket");
+    std::fs::remove_file(&ours).unwrap();
+    // Moved here whole, only the server itself can say whose it is.
+    std::fs::rename(&theirs, &ours).unwrap();
+    refused("is another board's");
+    std::fs::rename(&ours, &theirs).unwrap();
+    assert!(listening(&theirs));
+    std::fs::rename(&real, &ours).unwrap();
+    let (orch, their_orch) = (h.paths.orch_sock(), other.orch_sock());
+    let aside = h.paths.rt_dir.join("aside.sock");
+    std::fs::rename(&orch, &aside).unwrap();
+    std::fs::rename(&their_orch, &orch).unwrap();
+    refused("is another board's");
+    std::fs::rename(&orch, &their_orch).unwrap();
+    std::fs::rename(&aside, &orch).unwrap();
+    assert!(listening(&their_orch));
 }
 
 /// A team board joined without a checkout has its tickets in mesimon's own
@@ -213,7 +233,7 @@ fn a_joined_team_boards_tickets_are_listed_and_take_the_word() {
     std::fs::write(joined.join(".mesimon/CROWN.md"), "rules\n").unwrap();
 
     let sock = h.dir.join("person.sock");
-    let ask = |answer: &str| {
+    let ask = |answer: &str, meanwhile: &dyn Fn()| {
         let line = format!(
             "HOME='{}' '{}' uninstall --all --delete-tickets; echo exit $?; sleep 60",
             h.dir.join("home").display(),
@@ -228,16 +248,30 @@ fn a_joined_team_boards_tickets_are_listed_and_take_the_word() {
             String::from_utf8_lossy(&out.stdout).into_owned()
         };
         wait_until(Duration::from_secs(20), "the question", || pane().contains("Type delete"));
+        meanwhile();
         assert!(tmux(&sock).args(["send-keys", "-t", answer, "-l", answer]).status().is_ok());
         assert!(tmux(&sock).args(["send-keys", "-t", answer, "Enter"]).status().is_ok());
         wait_until(Duration::from_secs(30), "the end", || pane().contains("exit "));
         pane()
     };
-    let said = ask("y");
+    let said = ask("y", &|| ());
     assert!(said.contains("1 ticket, with notes and columns, 1 attachment, its crown"), "{said}");
     assert!(said.contains("Nothing changed.") && joined.join(".mesimon/CROWN.md").is_file());
     assert!(listening(&h.paths.orch_sock()));
-    let said = ask("delete");
+    // `team/` moved away at the question, its old name a link back to it.
+    let (team, moved) = (state.join("team"), h.dir.join("moved"));
+    let said = ask("delete", &|| {
+        std::fs::rename(&team, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &team).unwrap();
+    });
+    assert!(said.contains("exit 1") && h.repo.join(".mesimon").is_dir(), "{said}");
+    let board = moved.join("boards/0123456789abcdef/.mesimon");
+    assert!(board.join("CROWN.md").is_file() && board.join("board/tickets/T-1").is_dir());
+    assert!(listening(&h.paths.orch_sock()));
+    std::fs::remove_file(&team).unwrap();
+    std::fs::rename(&moved, &team).unwrap();
+    let _ = tmux(&sock).args(["kill-session", "-t", "delete"]).status();
+    let said = ask("delete", &|| ());
     let _ = tmux(&sock).arg("kill-server").status();
     assert!(said.contains("exit 0") && !state.join("team").exists(), "{said}");
     assert!(!h.repo.join(".mesimon").exists());

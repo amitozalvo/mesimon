@@ -1,7 +1,7 @@
 //! Explicit daemon control from the CLI.
 
 use std::io::ErrorKind;
-use std::os::unix::fs::FileTypeExt;
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -30,7 +30,11 @@ pub(crate) fn stop_at(paths: &Paths) -> Result<bool> {
     }
     let sock = paths.orch_sock();
     match std::fs::symlink_metadata(&sock) {
-        Ok(meta) => ensure!(meta.file_type().is_socket(), "{} is not a socket", sock.display()),
+        Ok(meta) => {
+            ensure!(meta.file_type().is_socket(), "{} is not a socket", sock.display());
+            // A second name for it is another board's own.
+            ensure!(meta.nlink() == 1, "{} is a socket used elsewhere too", sock.display());
+        }
         Err(e) if e.kind() == ErrorKind::NotFound => return no_listener(paths),
         Err(e) => return Err(e).context("inspect daemon socket"),
     }

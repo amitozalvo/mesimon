@@ -166,7 +166,7 @@ fn nothing_kept_leaves_no_state_and_deleting_tickets_is_asked_for() {
     )
     .unwrap();
     let tickets = bed.look().tickets.unwrap();
-    assert!(tickets.crown && tickets.count() == 0, "{tickets:?}");
+    assert!(tickets.crown() && tickets.count() == 0, "{tickets:?}");
     clean(&bed.look(), false).unwrap();
     assert!(!paths.state_dir.exists() && paths.board_dir.is_dir());
     let exclude = || std::fs::read_to_string(bed.repo().join(".git/info/exclude")).unwrap();
@@ -559,6 +559,17 @@ fn an_exclude_file_that_is_not_only_this_repositorys_is_left() {
 }
 
 #[test]
+fn a_git_directory_that_is_a_link_keeps_its_exclude_line_and_says_so() {
+    let bed = Bed::new();
+    let theirs = bed._dir.path().join("their-git");
+    swap_for_a_link(&bed.repo().join(".git"), &theirs);
+    let before = std::fs::read(theirs.join("info/exclude")).unwrap();
+    let done = clean(&bed.look(), true).unwrap();
+    assert!(done.tickets_deleted && done.notes.len() == 1, "{:?}", done.notes);
+    assert_eq!(std::fs::read(theirs.join("info/exclude")).unwrap(), before);
+}
+
+#[test]
 fn the_exclude_line_stays_while_another_checkout_has_a_board_or_none_was_here() {
     let bed = Bed::new();
     let sibling = bed._dir.path().join("sibling");
@@ -593,17 +604,79 @@ fn a_linked_socket_is_never_spoken_to() {
         let sibling = UnixListener::bind(&theirs).unwrap();
         sibling.set_nonblocking(true).unwrap();
         let sock = bed.board.paths.rt_dir.join(name);
-        symlink(&theirs, &sock).unwrap();
-        assert!(!mesimon_backend_tmux::listening(&sock));
-        assert!(mesimon_backend_tmux::running_panes(&sock).unwrap().is_empty());
-        mesimon_backend_tmux::stop_server(&sock).unwrap();
-        for ran in [look(&bed.board).err(), clean(&plan, false).err()] {
-            let why = format!("{:#}", ran.unwrap());
-            assert!(why.contains("is not a socket"), "{why}");
+        for hard in [false, true] {
+            if hard {
+                std::fs::hard_link(&theirs, &sock).unwrap();
+            } else {
+                symlink(&theirs, &sock).unwrap();
+            }
+            assert!(!mesimon_backend_tmux::listening(&sock));
+            assert!(mesimon_backend_tmux::running_panes(&sock).unwrap().is_empty());
+            mesimon_backend_tmux::stop_server(&sock).unwrap();
+            for ran in [look(&bed.board).err(), clean(&plan, false).err()] {
+                let why = format!("{:#}", ran.unwrap());
+                assert!(why.contains("is not a socket"), "{why}");
+            }
+            assert!(sibling.accept().is_err(), "{name}, hard {hard}: nobody called");
+            assert!(bed.board.paths.sessions_file().is_file());
+            std::fs::remove_file(&sock).unwrap();
         }
-        assert!(sibling.accept().is_err(), "{name}: nobody called");
-        assert!(bed.board.paths.sessions_file().is_file());
     }
+}
+
+/// Git follows a link in the path of a worktree it removes, and empties what
+/// is behind it.
+#[test]
+fn a_checkout_that_became_a_link_keeps_its_files_and_its_place_in_git() {
+    for before in [true, false] {
+        let bed = Bed::new();
+        let tree = bed.ticket("T-1");
+        let theirs = bed._dir.path().join("mine-now");
+        let agreed = bed.look();
+        assert_eq!(agreed.finished().count(), 1);
+        swap_for_a_link(&tree, &theirs);
+        let plan = if before { bed.look() } else { agreed };
+        let done = clean(&plan, true).unwrap();
+        assert_eq!((done.removed.len(), done.kept.len()), (0, 1), "{:?}", done.removed);
+        assert_eq!(std::fs::read_to_string(theirs.join("a.txt")).unwrap(), "one\n");
+        assert_eq!((bed.registered(), bed.branches().as_str()), (2, "msmn/T-1-work\n"));
+        assert_eq!(why(&bed.look(), "T-1"), NOT_A_FOLDER);
+    }
+}
+
+/// The last moment there is: judged, agreed to, and swapped before git runs.
+#[test]
+fn a_checkout_is_asked_again_right_before_git_removes_it() {
+    let bed = Bed::new();
+    let (tree, other) = (bed.ticket("T-1"), bed.ticket("T-2"));
+    let plan = bed.look();
+    let theirs = bed._dir.path().join("mine-now");
+    swap_for_a_link(&tree, &theirs);
+    assert!(remove_trees(&plan.work[0], &plan).is_err());
+    assert!(release_lock(&plan.work[0].legs[0], &plan).is_err());
+    // Another real folder under the name is not it either.
+    std::fs::rename(&other, bed._dir.path().join("aside")).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    assert!(remove_trees(&plan.work[1], &plan).is_err());
+    assert!(theirs.join("a.txt").is_file() && other.is_dir());
+    let rows = worktree::list_worktrees(bed.repo()).unwrap();
+    assert_eq!(rows.iter().filter(|r| r.locked_reason.is_some()).count(), 2);
+}
+
+/// A folder above everything a pin names can be swapped too: `team/` moved
+/// away and its old name left as a link back to it.
+#[test]
+fn a_joined_board_whose_team_folder_moved_is_not_touched() {
+    let (dir, root) = machine();
+    let found = discover_at(&root).unwrap();
+    let plan = look(&found.boards[0]).unwrap();
+    assert_eq!(plan.tickets.as_ref().unwrap().count(), 1);
+    swap_for_a_link(&root.join("team"), &dir.path().join("elsewhere"));
+    let before = listing(dir.path());
+    assert!(found.hold(std::slice::from_ref(&plan)).is_err());
+    let why = clean(&plan, true).unwrap_err().to_string();
+    assert!(why.contains("changed since"), "{why}");
+    assert_eq!(listing(dir.path()), before);
 }
 
 // ---- what mesimon did not make ----------------------------------------------
@@ -673,12 +746,13 @@ fn a_checkout_moved_by_hand_keeps_its_place_in_git() {
 fn a_branch_that_moved_on_is_not_deleted_at_its_old_commit() {
     let bed = Bed::new();
     let tree = bed.ticket("T-1");
-    let old = read(&tree, &["rev-parse", "HEAD"]).trim().to_string();
+    let mut leg = bed.look().work[0].legs[0].clone();
     commit(&tree, "b.txt", "b\n", "b");
     worktree::remove(bed.repo(), &tree).unwrap();
-    assert!(delete_at(bed.repo(), "msmn/T-1-work", &old).is_err());
+    assert!(delete_branch(&leg).is_err());
     assert_eq!(bed.branches(), "msmn/T-1-work\n");
-    assert!(delete_at(bed.repo(), "main", &old).is_err(), "never one that is not ours");
+    leg.branch = Some(("main".into(), leg.branch.unwrap().1));
+    assert!(delete_branch(&leg).is_err(), "never one that is not ours");
 }
 
 #[test]
@@ -706,6 +780,85 @@ fn a_draft_in_a_leftover_folder_and_a_nested_board_stay() {
     assert!(!trees.join(".evicted-empty").exists());
 }
 
+/// `path` leads to a clone with the same branch at the same commit.
+fn a_twin(of: &Path, to: &Path) {
+    run(of, &["clone", "-q", ".", to.to_str().unwrap()]);
+    run(to, &["branch", "msmn/T-1-work", "origin/msmn/T-1-work"]);
+}
+
+#[test]
+fn a_repository_swapped_for_its_twin_keeps_its_branch_and_exclude_file() {
+    let bed = Bed::new();
+    worktree::remove(bed.repo(), &bed.ticket("T-1")).unwrap();
+    let plan = bed.look();
+    let leg = plan.finished().next().unwrap().legs[0].clone();
+    let twin = bed._dir.path().join("twin");
+    a_twin(bed.repo(), &twin);
+    std::fs::write(twin.join(".git/info/exclude"), "/.mesimon/\n").unwrap();
+    std::fs::rename(bed.repo().join(".git"), bed._dir.path().join("git-aside")).unwrap();
+    std::fs::write(bed.repo().join(".git"), format!("gitdir: {}/.git\n", twin.display())).unwrap();
+
+    for refused in [clean(&plan, true).map(drop), delete_branch(&leg), unhide(&plan)] {
+        let why = refused.unwrap_err().to_string();
+        assert!(why.contains("another repository"), "{why}");
+    }
+    assert!(read(&twin, &["branch", "--list", "msmn/*"]).contains("msmn/T-1-work"));
+    assert_eq!(std::fs::read_to_string(twin.join(".git/info/exclude")).unwrap(), "/.mesimon/\n");
+    assert!(bed.board.paths.board_dir.join("CROWN.md").is_file());
+}
+
+#[test]
+fn a_workspace_repository_swapped_for_its_twin_keeps_its_branch() {
+    let Some(root) = workspace_scratch("clean-twin") else { return };
+    let root = root.canonicalize().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let bed = Bed::on(root.clone(), &base, dir);
+    let (id, trees) = (ulid::Ulid::new(), bed.board.paths.worktrees_root());
+    let census = crate::gitstatus::census(&root);
+    let b = worktree::provision_workspace(
+        &root,
+        &trees,
+        &census,
+        true,
+        id,
+        "T-1",
+        "work",
+        false,
+        None,
+        &mut |_, _| {},
+    );
+    let tree = bed.record(id, b.unwrap());
+    for name in ["web", "api"] {
+        worktree::remove(&root.join(name), &tree.join(name)).unwrap();
+    }
+    worktree::remove(&root, &tree).unwrap();
+    let plan = bed.look();
+    assert_eq!(why(&plan, "T-1"), "");
+
+    let twin = base.join("twin");
+    a_twin(&root.join("web"), &twin);
+    std::fs::rename(root.join("web"), base.join("web-aside")).unwrap();
+    symlink(&twin, root.join("web")).unwrap();
+    let done = clean(&plan, false).unwrap();
+    assert_eq!(done.kept[0].keep, ["changed since you were asked"]);
+    for repo in [&twin, &base.join("web-aside"), &root.join("api")] {
+        assert!(read(repo, &["branch", "--list", "msmn/*"]).contains("msmn/T-1-work"));
+    }
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn what_a_person_wrote_about_a_branch_in_their_git_config_stays() {
+    let bed = Bed::new();
+    bed.ticket("T-1");
+    run(bed.repo(), &["config", "branch.msmn/T-1-work.description", "why I did this"]);
+    let before = std::fs::read(bed.repo().join(".git/config")).unwrap();
+    assert_eq!(clean(&bed.look(), true).unwrap().removed.len(), 1);
+    assert_eq!(bed.branches(), "");
+    assert_eq!(std::fs::read(bed.repo().join(".git/config")).unwrap(), before);
+}
+
 // ---- only what the preview listed -------------------------------------------
 
 #[test]
@@ -715,7 +868,7 @@ fn tickets_filed_after_the_question_are_not_deleted() {
     let merged = bed.ticket("T-1");
     let plan = bed.look();
     std::fs::create_dir_all(paths.board_dir.join("board/tickets/T-9")).unwrap();
-    assert!(clean(&plan, true).unwrap_err().to_string().contains("tickets changed"));
+    assert!(format!("{:#}", clean(&plan, true).unwrap_err()).contains("changed since"));
     assert!(paths.board_dir.join("board/tickets/T-9").is_dir() && merged.is_dir());
 
     // A board that was not there at all when it was asked.
@@ -757,4 +910,60 @@ fn an_empty_state_folder_is_told_from_a_board() {
     std::fs::create_dir_all(dir.path().join("worktrees/T-1-x")).unwrap();
     assert!(!is_scrap(dir.path()));
     assert!(is_key("7b14e87991b6d299") && !is_key("7B14e87991b6d299") && !is_key("team"));
+}
+
+/// A ticket on disk, as far as a clean reads one.
+fn file_ticket(paths: &Paths, key: &str, id: ulid::Ulid) -> PathBuf {
+    let dir = paths.board_dir.join("board/tickets").join(key);
+    std::fs::create_dir_all(dir.join("notes")).unwrap();
+    std::fs::write(dir.join("ticket.toml"), format!("id = \"{id}\"\n")).unwrap();
+    dir
+}
+
+#[test]
+fn another_ticket_under_a_listed_key_is_not_the_one_that_was_listed() {
+    let bed = Bed::new();
+    let paths = &bed.board.paths;
+    let merged = bed.ticket("T-1");
+    let dir = file_ticket(paths, "T-1", ulid::Ulid(1));
+    let changes: [&dyn Fn(); 3] = [
+        &|| drop(file_ticket(paths, "T-1", ulid::Ulid(2))),
+        &|| std::fs::write(dir.join("notes/new.md"), "words").unwrap(),
+        &|| std::fs::write(paths.board_dir.join("CROWN.md"), "other rules\n").unwrap(),
+    ];
+    for change in changes {
+        let plan = bed.look();
+        change();
+        let why = format!("{:#}", clean(&plan, true).unwrap_err());
+        assert!(why.contains("nothing was removed") && why.contains("changed since"), "{why}");
+        assert!(dir.join("ticket.toml").is_file() && merged.is_dir());
+    }
+    assert!(clean(&bed.look(), true).unwrap().tickets_deleted);
+}
+
+/// Git runs the hook as the clean deletes the merged branch: after the first
+/// look at the tickets, before they go.
+#[test]
+fn a_ticket_filed_while_git_cleans_up_stays() {
+    let bed = Bed::new();
+    let paths = &bed.board.paths;
+    bed.ticket("T-1");
+    file_ticket(paths, "T-1", ulid::Ulid(1));
+    let new = paths.board_dir.join("board/tickets/T-2");
+    let hooks = bed._dir.path().join("hooks");
+    std::fs::create_dir(&hooks).unwrap();
+    let hook = hooks.join("reference-transaction");
+    std::fs::write(&hook, format!("#!/bin/sh\nmkdir -p '{}'\n", new.display())).unwrap();
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    run(bed.repo(), &["config", "core.hooksPath", hooks.to_str().unwrap()]);
+
+    let plan = bed.look();
+    assert!(!new.exists());
+    let why = format!("{:#}", clean(&plan, true).unwrap_err());
+    assert!(why.contains("changed since"), "{why}");
+    assert_eq!(bed.branches(), "", "the hook ran as the branch went");
+    let old = paths.board_dir.join("board/tickets/T-1/ticket.toml");
+    assert!(new.is_dir() && old.is_file() && paths.board_dir.join("CROWN.md").is_file());
+    assert!(paths.sessions_file().is_file(), "the board is still whole enough to ask again");
+    assert!(clean(&bed.look(), true).unwrap().tickets_deleted);
 }
