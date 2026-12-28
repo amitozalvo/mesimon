@@ -20,14 +20,18 @@ const STOP_WAIT: Duration = Duration::from_secs(10);
 /// Shut down an existing daemon and wait for its socket and lock to clear.
 /// Returns `false` when there is no running daemon for this board.
 pub fn stop(repo: &Path) -> Result<bool> {
-    let paths = Paths::for_repo(repo)?;
+    stop_at(&Paths::for_repo(repo)?)
+}
+
+/// [`stop`] for a board known by its runtime directory alone.
+pub(crate) fn stop_at(paths: &Paths) -> Result<bool> {
     if !paths.private_runtime_exists()? {
         return Ok(false);
     }
     let sock = paths.orch_sock();
     match std::fs::symlink_metadata(&sock) {
         Ok(meta) => ensure!(meta.file_type().is_socket(), "{} is not a socket", sock.display()),
-        Err(e) if e.kind() == ErrorKind::NotFound => return no_listener(&paths),
+        Err(e) if e.kind() == ErrorKind::NotFound => return no_listener(paths),
         Err(e) => return Err(e).context("inspect daemon socket"),
     }
 
@@ -38,7 +42,7 @@ pub fn stop(repo: &Path) -> Result<bool> {
         Err(Fault::Connect(e))
             if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) =>
         {
-            return no_listener(&paths);
+            return no_listener(paths);
         }
         Err(Fault::Closed) => {} // Another client may already be shutting it down.
         Err(Fault::Receive(e))

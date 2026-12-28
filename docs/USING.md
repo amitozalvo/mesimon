@@ -16,6 +16,7 @@ The [README](../README.md) gets you to a first agent. This page is the rest.
 - [Pictures in notes](#pictures-in-notes)
 - [What your agents can see](#what-your-agents-can-see)
 - [Stopping everything](#stopping-everything)
+- [Uninstalling](#uninstalling)
 - [Investigating agent state](#investigating-agent-state)
 
 ## Requirements
@@ -1447,7 +1448,7 @@ Agent sessions cost real tokens and keep running after the board closes. To stop
 repo:
 
 ```sh
-mesimon doctor                     # shows the daemon and the project key
+mesimon doctor daemon --verbose    # shows the daemon and the project key
 mesimon daemon stop                # stops this board's daemon (sessions survive this)
 tmux -S /tmp/mesimon-$(id -u)/<project key>/tmux.sock kill-server   # stops the agents
 ```
@@ -1457,6 +1458,30 @@ already stopped, the command prints its status and exits successfully.
 
 Inside the board, `x` sleeps one ticket's sessions and `X` sleeps the finished agents in DONE,
 which is the gentler version.
+
+## Uninstalling
+
+```sh
+mesimon clean             # take mesimon off this project
+mesimon uninstall --all   # take mesimon off this computer
+```
+
+Both show what goes and what stays, then ask. `--dry-run` shows it and stops there. Run them
+from a terminal outside the board, with the board closed.
+
+- **Unfinished work always stays**: a worktree with uncommitted changes, or a branch with commits
+  that are not merged. Each is listed with the reason. A branch your forge squash-merged counts
+  as unmerged, because its own commits are nowhere else.
+- **Your tickets stay**, in the project's `.mesimon/`, and `mesimon` opens the board again. Add
+  `--delete-tickets` to delete them too and start from scratch.
+- **The program itself is yours to remove.** `mesimon uninstall --all` ends with the one command
+  that does it, for Homebrew or the install script.
+
+`mesimon uninstall` without `--all` does what `mesimon clean` does. Both take `--repo <path>` for
+a project in another directory.
+
+If Remote Control is on, turn it off on the board first to delete the relay's sealed copy at
+once. Otherwise the relay deletes it within 7 days.
 
 ## Investigating agent state
 

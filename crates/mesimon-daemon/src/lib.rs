@@ -7,6 +7,7 @@ pub mod attachments;
 pub mod caffeine;
 pub mod census;
 pub mod claudemd;
+pub mod clean;
 #[cfg(all(test, target_os = "macos"))]
 mod cloexec_probe;
 pub mod control;

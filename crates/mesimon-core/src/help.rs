@@ -528,6 +528,7 @@ mod tests {
             ("how do I update mesimon", "guide › Updating"),
             ("control the board from my phone", "Remote Control"),
             ("stop everything and kill the daemon", "guide › Stopping everything"),
+            ("uninstall mesimon", "guide › Uninstalling"),
             ("keep my mac awake while agents work", "Keep this machine awake"),
             ("what can my agents see", "guide › What your agents can see"),
             ("search tickets", "Keys › search"),

@@ -73185,3 +73185,40 @@ Solarized and Gruvbox light. Ink holds at least 5.5:1 in all fifteen; the icons 
 
 The TUI is unchanged: its board and page already ink a hand's words in the needs-you colour behind `!`,
 and the full-screen preview has a `raised hand` pill of its own.
+
+## `mesimon clean` and `mesimon uninstall`: mesimon comes off a project or a computer safely (T-2133, 2026-12-28)
+
+Amit: *"It should be super easy to do it. No need for a guide"*, and then *"not uninstalling Mesimon,
+but also getting rid of Mesimon on a board"*. `mesimon clean` takes it off one project, `mesimon
+uninstall --all` off the computer, `mesimon uninstall` is `clean` with a pointer to `--all`. One engine,
+`daemon/src/clean.rs`: `look` reads and is the whole of `--dry-run`, `clean` stops, looks again and
+removes only what both looks call finished. `src/clean.rs` in the binary is the words and the question.
+
+- **Finished is a reachability question** (`rev-list --count <tip> --not <targets>`), over the default
+  branch, *Merge into*, a workspace leg's base and their remote-tracking twins. A pushed `origin/msmn/…`
+  is not a merge. Anything git will not answer for stays, with its reason. A ticket is all or nothing.
+- **Measured on a real home of 5,300 state directories**: one `rev-list` per branch took 74 s for the
+  preview; `for-each-ref --merged` per repository and four worktrees judged at a time take 9.5 s, with
+  the same 52 kept rows. 5,256 of the directories held nothing but `hooks/` or nothing at all:
+  they are counted, never listed. What is kept is always listed whole.
+- Checkouts go by git's own **unforced** `worktree remove`, a second refusal behind the first.
+- **An open board brings its daemon back within 2 s**, so the clean refuses while one is open:
+  `Hello.board_open`, read off the subscribed `mesimon-tui/` clients. The clean also holds
+  `daemon.lock` to its end. Inside one of the board's own panes it refuses too, by `TMUX` or by its
+  parent processes.
+- **No state directory names its project**, but its name is the path's hash, so a path from the
+  daemon, `daemon.log`, a worktree's gitfile, `sessions.json` or `links.toml` proves itself. A board
+  whose project is not there loses its saved state and keeps its worktrees, unjudged.
+- While the tickets stay, `worktrees.json` keeps the kept bindings: without it a reopened board refuses
+  the ticket's own branch ("already exists").
+- `USING.md` told a person to read the project key off `mesimon doctor`, which hides it: notes print
+  only under `--verbose`.
+
+**Refuted.** (1) *The board's squash verdict as "merged"*: it is right for a card and wrong for a
+deletion; the branch's commits exist nowhere else. (2) *`git worktree prune` for a missing folder*: it is
+the whole repository's, and a person's worktree on an unmounted disk would go with it. (3) *Sweeping
+`/tmp/mesimon-<uid>` whole on `--all`*: that root is per user, not per home, so it can hold another
+home's live boards; each known board's directory goes, and the root only when empty. (4) *Deleting
+unknown files in the state root*: `MACHINE_FILES` is a list, held to `PROMISES.md` by a test, and
+what it does not know stays and is named. (5) *One `y` for deleting tickets*: nothing brings them
+back, so it takes the word `delete`.

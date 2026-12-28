@@ -528,7 +528,7 @@ fn git_holding(repo: &Path, args: &[&str], held: Option<&std::fs::File>) -> Resu
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-fn git_read(repo: &Path, args: &[&str]) -> Result<String> {
+pub(crate) fn git_read(repo: &Path, args: &[&str]) -> Result<String> {
     let mut v = vec!["--no-optional-locks"];
     v.extend_from_slice(args);
     git(repo, &v)

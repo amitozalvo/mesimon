@@ -2752,6 +2752,11 @@ pub enum Response {
         /// (T-733): the picker says whether an ask there has a taker.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         crown: Option<String>,
+        /// Whether a terminal has this board open now (T-2133): one that does
+        /// starts the daemon again within seconds, so `mesimon clean` stops
+        /// for it. `None` from an older daemon.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        board_open: Option<bool>,
     },
     Ok,
     /// CreateTicket's receipt: the minted id, so the client can select it.
@@ -6381,6 +6386,7 @@ mod tests {
             detached: true,
             repo_root: "/home/me/code/mesimon".into(),
             crown: Some("T-12".into()),
+            board_open: Some(true),
         };
         let s = serde_json::to_string(&h).unwrap();
         let back: Response = serde_json::from_str(&s).unwrap();

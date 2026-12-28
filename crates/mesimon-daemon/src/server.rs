@@ -5180,6 +5180,9 @@ impl Daemon {
                     detached: self.detached,
                     repo_root: self.my_root(),
                     crown: self.board.crown_holder().map(|t| t.short_key.clone()),
+                    board_open: Some(self.subscribers.keys().any(|k| {
+                        self.clients.get(k).is_some_and(|c| c.starts_with("mesimon-tui/"))
+                    })),
                 }
             }
             Command::Snapshot => self.snapshot(),

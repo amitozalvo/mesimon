@@ -601,6 +601,7 @@ impl World {
                 detached: false,
                 repo_root: String::new(),
                 crown: None,
+                board_open: None,
             },
             other => {
                 let name = format!("{other:?}");

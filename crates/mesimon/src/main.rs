@@ -1,6 +1,7 @@
 //! mesimon — me-si-MON. The task instrument.
 
 mod approve;
+mod clean;
 mod doctor;
 mod exec;
 mod gate;
@@ -77,6 +78,9 @@ fn main() -> Result<()> {
             mesimon_tui::run(&root)
         }
         Some("doctor") => doctor::run(&args[1..]),
+        // Taking mesimon off one project, or off this computer (T-2133).
+        Some("clean") => std::process::exit(clean::run(clean::Verb::Clean, &args[1..])),
+        Some("uninstall") => std::process::exit(clean::run(clean::Verb::Uninstall, &args[1..])),
         // An `install.sh` from before T-903 asks for the intro here; it is the
         // first board's now, so this exits 1 and that installer prints its
         // picture. Kept for that script and unlisted in `--help`.
@@ -255,6 +259,8 @@ fn help_text() -> &'static str {
          mesimon daemon stop [--repo <path>] stop the board's daemon; sessions keep running\n  \
          mesimon open <dir>             open the board at a directory (a joined team board)\n  \
          mesimon update [--check]       install the newest release; --check only asks\n  \
+         mesimon clean [--repo <path>]  take mesimon off one project; asks first, keeps unfinished work\n  \
+         mesimon uninstall --all        take mesimon off this computer; asks first, keeps unfinished work\n  \
          mesimon channel [stable|unstable]  the release channel updates follow; a word sets it\n  \
          mesimon ticket create ...      file a ticket on a board from a script; prints its key\n  \
          mesimon join <code>            redeem a team invite code; prints the board's directory\n  \

@@ -1199,6 +1199,7 @@ mod tests {
                         detached: false,
                         repo_root: String::new(),
                         crown: None,
+                        board_open: None,
                     },
                 );
                 assert!(matches!(read_command(&mut reader), Command::Shutdown));
@@ -1237,6 +1238,7 @@ mod tests {
                     detached: true,
                     repo_root: String::new(),
                     crown: None,
+                    board_open: None,
                 })
                 .unwrap();
                 let _ = writeln!(reader.get_mut(), "{hello}");
@@ -1269,6 +1271,7 @@ mod tests {
                     detached: false,
                     repo_root: String::new(),
                     crown: None,
+                    board_open: None,
                 },
             );
         });
@@ -1477,6 +1480,7 @@ mod tests {
                 detached: false,
                 repo_root: String::new(),
                 crown: None,
+                board_open: None,
             };
             let mut hellos = 0;
             // The first connection: one Hello, then two snapshots, then the

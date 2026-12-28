@@ -1578,6 +1578,74 @@ pub fn folder_access(sock: &Path, dir: &Path) -> Access {
     }
 }
 
+/// Whether a server listens on `sock`: asked of the socket itself, so a
+/// server of another tmux build still counts as one.
+pub fn listening(sock: &Path) -> bool {
+    std::os::unix::net::UnixStream::connect(sock).is_ok()
+}
+
+/// One pane of the server on a socket: its session's name and its process.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunningPane {
+    pub session: String,
+    pub pid: i32,
+}
+
+/// Every pane whose process runs on the server at `sock`; empty where no
+/// server listens. An error is a server that would not say.
+pub fn running_panes(sock: &Path) -> Result<Vec<RunningPane>> {
+    if !listening(sock) {
+        return Ok(Vec::new());
+    }
+    let format = fields(&["session_name", "pane_pid", "pane_dead"]);
+    let out = Command::new(tmux_bin())
+        .arg("-S")
+        .arg(sock)
+        .args(["list-panes", "-a", "-F", &format])
+        .output()
+        .context("run tmux")?;
+    if !out.status.success() {
+        let why = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        // A server with no session left answers so, and holds no pane.
+        if why.contains("no sessions") || why.contains("no current") || !listening(sock) {
+            return Ok(Vec::new());
+        }
+        bail!("tmux could not list this board's agents: {why}");
+    }
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split(SEP);
+            let (session, pid, dead) = (parts.next()?, parts.next()?, parts.next()?);
+            (dead.trim() != "1").then_some(())?;
+            Some(RunningPane { session: session.to_string(), pid: pid.parse().ok()? })
+        })
+        .collect())
+}
+
+/// Stop the one server at `sock`, and every pane on it. `Ok` once nothing
+/// listens there; no other server is asked anything.
+pub fn stop_server(sock: &Path) -> Result<()> {
+    if !listening(sock) {
+        return Ok(());
+    }
+    let out = Command::new(tmux_bin())
+        .arg("-S")
+        .arg(sock)
+        .arg("kill-server")
+        .output()
+        .context("run tmux")?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while listening(sock) {
+        if std::time::Instant::now() >= deadline {
+            let why = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            bail!("tmux did not stop this board's agents: {why}");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    Ok(())
+}
+
 /// The pid of the server on `sock`, if one answers.
 pub fn server_pid(sock: &Path) -> Option<u32> {
     let out = Command::new(tmux_bin())

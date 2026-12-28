@@ -1209,6 +1209,17 @@ impl Harness {
         });
     }
 
+    /// Another project's board under the same home, its daemon running
+    /// (T-2133): what a command on this one must leave alone.
+    pub fn sibling(&self, name: &str) -> (PathBuf, mesimon_daemon::Paths) {
+        let repo = self.dir.join(name);
+        init_repo(&repo, "a.txt", "hello\n");
+        let paths = self.fixture.paths(&repo);
+        let _daemon = self.fixture.daemon(&repo);
+        wait_until(Duration::from_secs(5), "the sibling's daemon", || paths.orch_sock().exists());
+        (repo, paths)
+    }
+
     /// The real binary, as a person's shell would run it against this
     /// board (T-693): the fixture's environment, the repo as the cwd, the
     /// output captured. For a subcommand that speaks the wire itself,

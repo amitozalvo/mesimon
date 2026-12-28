@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 /// is created at and the gate exemption that names it.
 pub const WORKTREES_DIR: &str = "worktrees";
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct Paths {
     pub repo_root: PathBuf,
     pub proj16: String,
@@ -24,9 +24,7 @@ impl Paths {
     pub fn for_repo(repo_root: &Path) -> Result<Self> {
         // Canonical path, not repo name — two checkouts must differ (D33b).
         let canon = repo_root.canonicalize().context("canonicalize repo root")?;
-        let mut h = Sha256::new();
-        h.update(canon.as_os_str().as_encoded_bytes());
-        let proj16 = hex(&h.finalize())[..16].to_string();
+        let proj16 = project_key(&canon);
 
         let rt_dir = runtime_root().join(&proj16);
         let state_dir = state_root()?.join(&proj16);
@@ -289,6 +287,14 @@ impl Paths {
         }
         Ok(())
     }
+}
+
+/// The project key of a canonical repository root: the name of its state and
+/// runtime directories, so a path found anywhere can be checked against one.
+pub(crate) fn project_key(canon: &Path) -> String {
+    let mut h = Sha256::new();
+    h.update(canon.as_os_str().as_encoded_bytes());
+    hex(&h.finalize())[..16].to_string()
 }
 
 /// `/tmp/mesimon-<uid>`, the parent of every per-project runtime dir — and of

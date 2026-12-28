@@ -11,6 +11,7 @@ mod guard;
 
 mod archive_e2e;
 mod archive_reclaim_e2e;
+mod clean_e2e;
 mod column_reclaim_e2e;
 mod diff_e2e;
 mod forge_e2e;

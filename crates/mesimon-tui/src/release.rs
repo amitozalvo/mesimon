@@ -472,7 +472,7 @@ fn eligibility(repo_root: &Path) -> Option<Eligible> {
 /// Homebrew installed this binary: its real path is inside a keg. macOS
 /// starts us by brew's `bin/` link and Linux by the keg's `opt/` link
 /// (`exe::current_exe`), so the answer is read off the canonical path.
-fn by_homebrew() -> bool {
+pub fn by_homebrew() -> bool {
     mesimon_core::exe::current_exe()
         .and_then(std::fs::canonicalize)
         .is_ok_and(|p| mesimon_core::exe::keg_opt_path(&p).is_some())
