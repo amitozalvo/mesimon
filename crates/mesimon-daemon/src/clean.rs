@@ -37,11 +37,12 @@ use mesimon_core::Principal;
 
 use crate::control::UNNAMED;
 use crate::paths::{project_key, state_root, Paths};
+use crate::store::MachineFile;
 use crate::worktree::{self, git_read, Binding, Bindings, WtRow};
 
 mod pin;
 mod shape;
-use pin::{ensure_plain, open_own, own_socket, print_of, read_own, Pin, Print};
+use pin::{ensure_plain, ensure_readable, open_own, own_socket, print_of, read_own, Pin, Print};
 use shape::{sort, Sorted, TICKET_FILE};
 
 /// How long the agents of a stopped server have to be gone.
@@ -154,16 +155,21 @@ fn read_links(root: &Path) -> Links {
         .unwrap_or_default()
 }
 
-/// The two files a clean writes again are this person's own, whatever they say.
-/// The daemon follows a link that a clean does not, so one that is taken for
-/// "no links" would leave this project's in force.
+/// The links file, where a newer mesimon wrote it: what it says is not this
+/// one's to change or remove.
+fn newer_links(root: &Path) -> Option<PathBuf> {
+    let file = root.join(LINKS_FILE);
+    let text = read_own(&file)?;
+    let v: toml::Value = toml::from_str(&String::from_utf8_lossy(&text)).ok()?;
+    (v.get("schema_version")?.as_integer()? > i64::from(Links::NEWEST)).then_some(file)
+}
+
+/// The two files a clean writes again are this person's own and can be read,
+/// whatever they say. The daemon follows a link that a clean does not, and one
+/// taken for an empty file would be removed with what it says of this project.
 fn hold_records(paths: &Paths) -> Result<()> {
-    ensure_plain(&worktree::bindings_file(paths))?;
-    let links = paths.state_dir.parent().context("no state folder")?.join(LINKS_FILE);
-    ensure_plain(&links)?;
-    let there = links.symlink_metadata().is_ok();
-    ensure!(!there || read_own(&links).is_some(), "{} cannot be read", links.display());
-    Ok(())
+    ensure_readable(&worktree::bindings_file(paths))?;
+    ensure_readable(&paths.state_dir.parent().context("no state folder")?.join(LINKS_FILE))
 }
 
 /// Everything of mesimon's on this computer, read before it asks. Only what
@@ -178,6 +184,8 @@ pub struct Found {
     pub crown: Option<PathBuf>,
     /// What mesimon did not make in the folders it keeps for all of them.
     pub strangers: Vec<PathBuf>,
+    /// The links between boards, where a newer mesimon wrote them: they stay.
+    pub links: Option<PathBuf>,
     crown_print: Option<Print>,
     root: Pin,
     team: Pin,
@@ -187,8 +195,10 @@ pub struct Found {
 impl Found {
     /// Every folder of every board and of mesimon's own is still the one the
     /// preview read. Asked before the first board is touched: a team board is
-    /// inside `team/`, so what holds for one has to hold for the other.
+    /// inside `team/`, so what holds for one has to hold for the other. The
+    /// links are asked of here too: there may be no board to ask it for.
     pub fn hold(&self, plans: &[Plan]) -> Result<()> {
+        ensure_readable(&self.root.path.join(LINKS_FILE))?;
         [&self.root, &self.team, &self.team_boards].into_iter().try_for_each(Pin::hold)?;
         plans.iter().try_for_each(Plan::hold)
     }
@@ -199,6 +209,7 @@ pub fn discover() -> Result<Found> {
 }
 
 fn discover_at(root: &Path) -> Result<Found> {
+    ensure_readable(&root.join(LINKS_FILE))?;
     let team = root.join("team");
     let mut found = Found {
         boards: Vec::new(),
@@ -206,6 +217,7 @@ fn discover_at(root: &Path) -> Result<Found> {
         crown: Some(root.join("CROWN.md")).filter(|p| p.symlink_metadata().is_ok()),
         crown_print: print_of(&root.join("CROWN.md")),
         strangers: machine_strangers(root),
+        links: newer_links(root),
         root: Pin::new(root)?,
         team: Pin::new(&team)?,
         team_boards: Pin::new(&team.join("boards"))?,
@@ -403,6 +415,9 @@ pub struct Plan {
     pub tickets: Option<Tickets>,
     /// Branches named like mesimon's that this board has no record of.
     pub unowned: usize,
+    /// The record of the board's worktrees, where it is damaged or a newer
+    /// mesimon's: what it ties to a ticket is unknown, so it stays.
+    pub record: Option<PathBuf>,
     /// There is state or a runtime directory to remove.
     pub state: bool,
     /// What is in the board's folders that mesimon did not make.
@@ -591,6 +606,7 @@ pub fn look(board: &Board) -> Result<Plan> {
         terminals,
         work: there.work,
         unowned: there.unowned,
+        record: read_record(paths).is_err().then(|| worktree::bindings_file(paths)),
         phones: grants(&paths.state_dir.join("mesophon.json")),
         assistants: grants(&paths.state_dir.join("assistants.json")),
         shared: paths.team_file().exists(),
@@ -1292,7 +1308,7 @@ pub fn clean(seen: &Plan, delete_tickets: bool) -> Result<Done> {
         }
     }
     seen.hold_but(&gone)?;
-    remove_state(seen, &done.kept)?;
+    done.notes.extend(remove_state(seen, &done.kept)?);
     done.notes.extend(unlink_boards(seen)?);
     gone.push(&paths.state_dir);
     seen.hold_but(&gone)?;
@@ -1434,10 +1450,10 @@ fn release_lock(leg: &Leg, seen: &Plan) -> Result<()> {
 /// `worktrees/` with anything in it and the record of the work that stays: a
 /// board opened here again finds it, and so does the next clean. The
 /// directory itself goes only when that leaves it empty.
-fn remove_state(seen: &Plan, kept: &[Work]) -> Result<()> {
+fn remove_state(seen: &Plan, kept: &[Work]) -> Result<Option<String>> {
     let paths = &seen.board.paths;
     if !paths.state_dir.exists() {
-        return Ok(());
+        return Ok(None);
     }
     let trees = paths.worktrees_root();
     let empty = std::fs::read_dir(&trees).is_ok_and(|mut entries| {
@@ -1451,27 +1467,31 @@ fn remove_state(seen: &Plan, kept: &[Work]) -> Result<()> {
     }
     let record = worktree::bindings_file(paths);
     let mut stays: Vec<&Path> = kept.iter().flat_map(Work::folders).collect();
-    if !kept.is_empty() {
-        match read_record(paths) {
-            Ok(mut bindings) => {
-                // By its folder too: a project that is not there names no branch.
-                let holds = |w: &Work, b: &Binding| {
-                    w.name == b.branch
-                        || w.dir.as_ref().is_some_and(|d| d.file_name() == b.path.file_name())
-                };
-                bindings.retain(|_, b| kept.iter().any(|w| holds(w, b)));
-                if !bindings.is_empty() {
-                    let text = worktree::bindings_text(&bindings)?;
-                    seen.pin(&paths.state_dir)?.replace("worktrees.json", &text)?;
-                    stays.push(&record);
-                }
+    let mut note = None;
+    match read_record(paths) {
+        Ok(mut bindings) => {
+            // By its folder too: a project that is not there names no branch.
+            let holds = |w: &Work, b: &Binding| {
+                w.name == b.branch
+                    || w.dir.as_ref().is_some_and(|d| d.file_name() == b.path.file_name())
+            };
+            bindings.retain(|_, b| kept.iter().any(|w| holds(w, b)));
+            if !bindings.is_empty() {
+                let text = worktree::bindings_text(&bindings)?;
+                seen.pin(&paths.state_dir)?.replace("worktrees.json", &text)?;
+                stays.push(&record);
             }
-            Err(_) => stays.push(&record),
+        }
+        // Whether any work was kept or not: what it says is not known.
+        Err(_) => {
+            stays.push(&record);
+            let file = record.display();
+            note = Some(format!("Left the record of its worktrees, not understood: {file}"));
         }
     }
     sort(&paths.state_dir, shape::STATE).remove(&stays)?;
     let _ = std::fs::remove_dir(&paths.state_dir); // Only when empty.
-    Ok(())
+    Ok(note)
 }
 
 /// Take the project off the board links, whatever the preview counted. What
@@ -1479,21 +1499,20 @@ fn remove_state(seen: &Plan, kept: &[Work]) -> Result<()> {
 fn unlink_boards(seen: &Plan) -> Result<Option<String>> {
     let paths = &seen.board.paths;
     let root = paths.state_dir.parent().context("no state folder")?;
-    let file = root.join(LINKS_FILE);
     hold_records(paths)?;
     let me = paths.repo_root.to_string_lossy();
-    if read_links(root).partners(&me).is_empty() {
-        return Ok(None);
-    }
-    let mut links = crate::store::load_machine_file::<Links>(&file);
-    if links.barred {
+    if let Some(file) = newer_links(root) {
         return Ok(Some(format!(
-            "Left the project's links to other boards: {} is from a newer mesimon.",
+            "Left the links between boards as they are: {} is from a newer mesimon.",
             file.display()
         )));
     }
-    links.body.pairs.retain(|p| p.a != me && p.b != me);
-    let text = crate::store::machine_file_text(&links.body)?;
+    let mut links = read_links(root);
+    if links.partners(&me).is_empty() {
+        return Ok(None);
+    }
+    links.pairs.retain(|p| p.a != me && p.b != me);
+    let text = crate::store::machine_file_text(&links)?;
     seen.pin(root)?.replace(LINKS_FILE, &text)?;
     Ok(None)
 }
@@ -1634,7 +1653,9 @@ fn clean_machine_at(found: &Found, delete_tickets: bool) -> Result<Vec<PathBuf>>
         );
         std::fs::remove_file(crown).with_context(|| format!("remove {}", crown.display()))?;
     }
-    sort(root, shape::MACHINE).remove(&[])?;
+    let links = found.links.clone().or_else(|| newer_links(root));
+    let stays: Vec<&Path> = links.iter().map(PathBuf::as_path).collect();
+    sort(root, shape::MACHINE).remove(&stays)?;
     found.hold(&[])?;
     if found.team.there() {
         sort(&found.team.path, shape::TEAM).remove(&[])?;

@@ -73224,6 +73224,9 @@ removes only what both looks call finished. `src/clean.rs` in the binary is the 
   link found there instead of following it. Either file being a link itself, or unreadable, refuses the
   preview and the clean before anything stops (`hold_records`), **never by the count of links read**: the
   daemon follows a linked `links.toml`, and a clean that read it as "no links" left the pair in force.
+  `uninstall --all` asks it of `links.toml` with no board on the computer too. **A file that can be read
+  and not understood stays, and is named**: `worktrees.json` damaged or from a newer mesimon, and a newer
+  `links.toml`, through the machine clean as well. `--all --dry-run` exits 1 when a board cannot be read.
 - **Every folder is pinned** (`clean/pin.rs`): read without following a link, owned by the person, and
   held to the same device, inode **and real path** right before anything in it goes. The real path is
   what a swapped *ancestor* changes: `team/` moved away with a link left behind keeps every inode below

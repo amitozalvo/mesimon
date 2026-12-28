@@ -316,3 +316,74 @@ fn a_joined_team_boards_tickets_are_listed_and_take_the_word() {
     assert!(said.contains("exit 0") && !state.join("team").exists(), "{said}");
     assert!(!h.repo.join(".mesimon").exists());
 }
+
+/// What `uninstall --all` cannot trust, it neither removes nor takes for
+/// nothing: a board whose record cannot be read, links a newer mesimon wrote,
+/// and links that are not a plain file where there is no board at all.
+#[test]
+fn uninstall_all_stops_at_a_record_it_cannot_read_and_keeps_newer_links() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some((h, [merged, _])) = board("clean-records") else { return };
+    let state = h.paths.state_dir.parent().unwrap().to_path_buf();
+    let mode = |file: &Path, mode| {
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let record = h.paths.state_dir.join("worktrees.json");
+    mode(&record, 0);
+    for args in [
+        &["clean", "--dry-run"][..],
+        &["clean", "--delete-tickets", "--yes"],
+        &["uninstall", "--all", "--dry-run"],
+        &["uninstall", "--all", "--delete-tickets", "--yes"],
+    ] {
+        let (code, text) = run(&h, args);
+        assert!(code == 1 && text.contains("worktrees.json cannot be read"), "{args:?}: {text}");
+        assert!(merged.is_dir() && record.is_file() && h.paths.sessions_file().is_file());
+        assert!(h.repo.join(".mesimon/board/tickets/T-1").is_dir());
+        assert!(listening(&h.paths.orch_sock()) && listening(&h.paths.tmux_sock()));
+    }
+    mode(&record, 0o600);
+
+    let links = state.join("links.toml");
+    let newer = format!(
+        "schema_version = 99\n[[pairs]]\na = \"{}\"\nb = \"/x\"\n[[pairs]]\na = \"/x\"\nb = \"/y\"\n",
+        h.repo.display()
+    );
+    std::fs::write(&links, &newer).unwrap();
+    let (code, text) = run(&h, &["uninstall", "--all", "--yes"]);
+    assert_eq!(code, 0, "{text}");
+    for words in ["written by a newer mesimon", "Left the links between boards", "links.toml."] {
+        assert!(text.contains(words), "{words}: {text}");
+    }
+    assert!(!merged.exists() && !h.paths.sessions_file().exists());
+    assert_eq!(std::fs::read_to_string(&links).unwrap(), newer);
+
+    // A computer with no board on it.
+    let home = h.dir.join("empty");
+    let state = home.join(".local/state/mesimon");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("prefs.json"), "{}").unwrap();
+    let all = |more: &str| {
+        let mut cmd = h.command(&["uninstall", "--all", more]);
+        cmd.env("HOME", &home);
+        said(cmd)
+    };
+    let file = state.join("links.toml");
+    for linked in [true, false] {
+        if linked {
+            std::os::unix::fs::symlink(&links, &file).unwrap();
+        } else {
+            std::fs::remove_file(&file).unwrap();
+            std::fs::write(&file, "").unwrap();
+            mode(&file, 0);
+        }
+        for more in ["--dry-run", "--yes"] {
+            let (code, text) = all(more);
+            assert!(code == 1 && text.contains("links.toml"), "{text}");
+            assert!(file.symlink_metadata().is_ok() && state.join("prefs.json").is_file());
+        }
+    }
+    mode(&file, 0o600);
+    let (code, text) = all("--yes");
+    assert!(code == 0 && !state.exists(), "{text}");
+}

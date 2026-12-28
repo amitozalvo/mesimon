@@ -1308,8 +1308,7 @@ fn links_that_cannot_be_rewritten_stop_the_clean_before_it_begins() {
             "dangling" => symlink("/nowhere/links.toml", &file).unwrap(),
             _ => {
                 std::fs::write(&file, &pair).unwrap();
-                let none = std::os::unix::fs::PermissionsExt::from_mode(0);
-                std::fs::set_permissions(&file, none).unwrap();
+                unreadable(&file);
             }
         }
         if kind == "soft" {
@@ -1327,6 +1326,125 @@ fn links_that_cannot_be_rewritten_stop_the_clean_before_it_begins() {
         assert_eq!(listing(bed._dir.path()), before, "{kind}: nothing is removed");
         assert!(merged.is_dir() && ticket.is_dir());
         assert_eq!(std::fs::read_to_string(&theirs).unwrap(), pair);
+    }
+}
+
+fn unreadable(file: &Path) {
+    let none = std::os::unix::fs::PermissionsExt::from_mode(0);
+    std::fs::set_permissions(file, none).unwrap();
+}
+
+/// A record that cannot be read is no empty one: the branch it alone ties to
+/// a ticket, with no worktree left, would lose its ticket for good.
+#[test]
+fn a_record_that_cannot_be_read_stops_the_clean_before_it_begins() {
+    let _ = crate::paths::own_private_dir(&crate::paths::runtime_root());
+    let bed = Bed::new();
+    let paths = &bed.board.paths;
+    let tree = bed.ticket("T-1");
+    std::fs::write(tree.join("draft.txt"), "words").unwrap();
+    run(&tree, &["add", "."]);
+    run(&tree, &["commit", "-qm", "work"]);
+    run(bed.repo(), &["worktree", "unlock", tree.to_str().unwrap()]);
+    run(bed.repo(), &["worktree", "remove", tree.to_str().unwrap()]);
+    let ticket = file_ticket(paths, "T-1", ulid::Ulid(1));
+    let agreed = bed.look();
+    assert_eq!(agreed.kept().count(), 1, "the branch alone");
+    unreadable(&worktree::bindings_file(paths));
+    let heard = a_daemon(paths, hello_from(bed.repo()), || ());
+    let before = listing(bed._dir.path());
+    // Never previewed, and agreed to while it could still be read.
+    for ran in [look(&bed.board).err(), clean(&agreed, true).err()] {
+        let why = format!("{:#}", ran.unwrap());
+        assert!(why.contains("worktrees.json cannot be read"), "{why}");
+    }
+    assert!(!heard_shutdown(&heard), "nothing is stopped");
+    assert_eq!(listing(bed._dir.path()), before, "nothing is removed");
+    assert!(ticket.is_dir());
+}
+
+/// One that can be read and not understood stays as it is, and is told, with
+/// or without a folder in `worktrees/` to keep it for.
+#[test]
+fn a_record_that_is_not_understood_stays() {
+    for text in ["{\"schema_version\": 99, \"trees\": []}", "not a record"] {
+        for folder in [false, true] {
+            let bed = Bed::new();
+            let paths = &bed.board.paths;
+            if folder {
+                bed.ticket("T-1");
+            }
+            let record = worktree::bindings_file(paths);
+            std::fs::write(&record, text).unwrap();
+            let plan = bed.look();
+            assert_eq!(plan.record.as_ref(), Some(&record));
+            let done = clean(&plan, true).unwrap();
+            assert_eq!(std::fs::read_to_string(&record).unwrap(), text);
+            assert!(done.notes.iter().any(|n| n.contains("worktrees.json")), "{:?}", done.notes);
+            assert!(!paths.sessions_file().exists());
+        }
+    }
+}
+
+/// With no board to ask it for, the links are still checked: at the preview,
+/// and when they changed while the question was open.
+#[test]
+fn links_that_cannot_be_trusted_stop_the_machine_with_no_board_in_it() {
+    for kind in ["soft", "hard", "dangling", "unreadable"] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap().join("mesimon");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("prefs.json"), "{}").unwrap();
+        let agreed = discover_at(&root).unwrap();
+        assert!(agreed.boards.is_empty());
+        let (file, theirs) = (root.join(LINKS_FILE), dir.path().join("theirs.toml"));
+        std::fs::write(&theirs, "[[pairs]]\na = \"/x\"\nb = \"/y\"\n").unwrap();
+        match kind {
+            "soft" => symlink(&theirs, &file).unwrap(),
+            "hard" => std::fs::hard_link(&theirs, &file).unwrap(),
+            "dangling" => symlink("/nowhere/links.toml", &file).unwrap(),
+            _ => {
+                std::fs::copy(&theirs, &file).unwrap();
+                unreadable(&file);
+            }
+        }
+        let before = listing(dir.path());
+        let whys = [
+            discover_at(&root).err(),
+            agreed.hold(&[]).err(),
+            clean_machine_at(&agreed, true).err(),
+        ];
+        for why in whys {
+            let why = why.expect(kind).to_string();
+            assert!(why.contains("links.toml"), "{kind}: {why}");
+        }
+        assert_eq!(listing(dir.path()), before, "{kind}");
+    }
+}
+
+/// Links from a newer mesimon stay through the end, and are named before:
+/// found there, or written while the question was open, in a shape this one
+/// cannot read either.
+#[test]
+fn links_from_a_newer_mesimon_outlive_the_machine_clean() {
+    for late in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap().join("mesimon");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("prefs.json"), "{}").unwrap();
+        let file = root.join(LINKS_FILE);
+        let text = "schema_version = 99\npairs = \"elsewhere\"\n";
+        let write = |then: bool| {
+            if late == then {
+                std::fs::write(&file, text).unwrap();
+            }
+        };
+        write(false);
+        let found = discover_at(&root).unwrap();
+        assert_eq!(found.links.is_some(), !late);
+        write(true);
+        assert_eq!(names(clean_machine_at(&found, true).unwrap()), [LINKS_FILE]);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
     }
 }
 

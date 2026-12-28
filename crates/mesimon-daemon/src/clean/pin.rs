@@ -150,6 +150,15 @@ pub fn ensure_plain(path: &Path) -> Result<()> {
     }
 }
 
+/// [`ensure_plain`], and every byte of it can be read: one that cannot is not
+/// an empty one.
+pub fn ensure_readable(path: &Path) -> Result<()> {
+    ensure_plain(path)?;
+    let there = path.symlink_metadata().is_ok();
+    ensure!(!there || read_own(path).is_some(), "{} cannot be read", path.display());
+    Ok(())
+}
+
 /// A file as it was seen: which one, how long and when it was written. `None`
 /// where there is none. A link is itself here, not what it points at.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]

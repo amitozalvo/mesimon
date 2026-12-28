@@ -271,7 +271,7 @@ fn whole_computer(args: &Args) -> Result<i32> {
     }
     if args.dry_run {
         println!("Dry run: nothing changed.");
-        return Ok(0);
+        return Ok(i32::from(!unread.is_empty()));
     }
     if let Some(why) = refusal(&plans) {
         println!("{why}");
@@ -383,6 +383,10 @@ fn computer_plan(plans: &[Plan], found: &Found, delete_tickets: bool) -> String 
     let mut others = strangers(&all, delete_tickets);
     others.extend(found.strangers.iter().map(|p| shown(p)));
     stays += &untouched(others);
+    if let Some(links) = &found.links {
+        stays += "  the links between your boards, written by a newer mesimon\n";
+        stays += &table(std::iter::once((shown(links), String::new())));
+    }
     if !delete_tickets {
         stays += &tickets;
     }
@@ -506,6 +510,10 @@ fn kept_work(plans: &[&Plan]) -> String {
     if unowned > 0 {
         let what = if unowned == 1 { "branch" } else { "branches" };
         out += &format!("  {unowned} msmn/ {what} that mesimon has no record of making\n");
+    }
+    for record in plans.iter().filter_map(|p| p.record.as_ref()) {
+        out += "  a record of worktrees that is damaged or from a newer mesimon\n";
+        out += &table(std::iter::once((shown(record), String::new())));
     }
     out
 }
@@ -663,7 +671,9 @@ fn outcome(done: &[(&Plan, &Done)]) -> String {
         out += "Kept after all:\n";
         out += &table(after_all.into_iter());
     }
-    for note in done.iter().flat_map(|(_, d)| &d.notes) {
+    // Several projects can say the same of a file they share.
+    let notes: std::collections::BTreeSet<_> = done.iter().flat_map(|(_, d)| &d.notes).collect();
+    for note in notes {
         out += &format!("{}\n", scrub_text(note));
     }
     out
