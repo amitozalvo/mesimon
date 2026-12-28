@@ -654,7 +654,7 @@ pub struct Differ {
     /// already-woken ticket is news — it arrives with words.
     woke: std::collections::HashSet<Ulid>,
     /// Every open hand by ticket and id (phase 1: each newly opened id is
-    /// news, in its own words); the crown's single worker mark is id "".
+    /// news, in its own words); worker marks use their delivery occurrence.
     raised: std::collections::HashSet<(Ulid, String)>,
     /// Sessions that never got their first prompt (T-570).
     unsent: std::collections::HashSet<Uuid>,
@@ -757,14 +757,41 @@ impl Differ {
         // Phase 1: every newly opened hand for the person is its own news;
         // a replay, a reworded hand and a partial close are not.
         let mut raised: std::collections::HashSet<(Ulid, String)> = Default::default();
-        for t in next.raised_tickets() {
-            // The crown's single worker mark (id "") is the crown's on a
-            // ticket it started; a person hand is the person's whoever holds
-            // the crown now, so a re-crown cannot swallow it.
-            if let Some(r) = &t.raised {
-                let key = (t.id, String::new());
+        // The crown notice and a later fallback share one occurrence. An
+        // opt-in announcement at raise spends that same edge. A quiet mark
+        // otherwise seeds nothing, so fallback is still a rising edge.
+        let waits = &next.crown_waits;
+        for t in next.tickets.iter().filter(|t| !t.is_archived()) {
+            for r in t.marks() {
+                let wait = waits.get(t.id, r);
+                let key = (
+                    t.id,
+                    wait.map_or_else(|| format!("mark/{}", r.by), |w| format!("mark/{}", w.id)),
+                );
+                if self.raised.contains(&key) {
+                    raised.insert(key);
+                    continue;
+                }
+                if let Some(w) = wait {
+                    if w.by_notice {
+                        if waits.notice == Some(w.id) {
+                            if let Some(crown) = next.crown_holder() {
+                                events.push(Event::needs_you(
+                                    crown.id,
+                                    crown.short_key.clone(),
+                                    "Your crown needs you",
+                                ));
+                            }
+                            raised.insert(key);
+                        }
+                        continue;
+                    }
+                    if w.quiet && !hush.crown_too {
+                        continue;
+                    }
+                }
                 let agent = hand_session(next, t.id, &r.by).or_else(|| next.live_agent(t.id));
-                if !self.raised.contains(&key) && !agent.is_some_and(crowns) {
+                if r.for_crown || !agent.is_some_and(crowns) {
                     let mut event = Event::raised(t.id, t.short_key.clone(), r.reason.clone());
                     if let Some(s) = agent {
                         event = event.for_session(s);
@@ -1651,6 +1678,70 @@ mod tests {
         b.tickets[0].woke_at = Some("@1000".into());
         assert_eq!(d.scan(&b, true, Hush::default()), vec![Event::needs_you(Ulid(1), "T-1", "")]);
         assert!(d.scan(&b, true, Hush::default()).is_empty(), "still woken is not woken again");
+    }
+
+    #[test]
+    fn crown_wait_announces_once_on_either_edge_for_primary_and_helper() {
+        use crate::board::{CrownWait, CrownWakeNotice, Raised};
+        use crate::seat::SeatKey;
+        for (opt_in, notice_first) in [(false, false), (true, false), (false, true), (true, true)] {
+            for helper in [false, true] {
+                let (mut d, mut b) = seeded(SessionState::Running);
+                b.crown = Some(Ulid(3));
+                let id = Ulid(1);
+                let by = format!("agent:{}", b.sessions[0].id);
+                let seat = if helper {
+                    SeatKey::helper(id, b.sessions[0].id)
+                } else {
+                    SeatKey::primary(id)
+                };
+                b.tickets[0].set_mark(
+                    seat,
+                    Some(Raised {
+                        at: "@1".into(),
+                        by: by.clone(),
+                        reason: "What next?".into(),
+                        for_crown: true,
+                    }),
+                );
+                b.crown_waits
+                    .hands
+                    .insert(seat, CrownWait { id, by, quiet: true, by_notice: false });
+                let hush = Hush { train: &[], crown_too: opt_in };
+                let mut tracker = push::Tracker::default();
+                let mut pushes = |b: &Board| {
+                    let levels = push::Levels::read(b, &[]);
+                    tracker.observe(&levels, false, false, &Default::default());
+                    let pending = tracker.pending(&levels);
+                    let n = pending.len();
+                    tracker.cover(&pending.into_keys().collect());
+                    n
+                };
+                assert_eq!(d.scan(&b, true, hush).len(), usize::from(opt_in));
+                assert_eq!(pushes(&b), 0);
+                for first in [true, false] {
+                    if first == notice_first {
+                        b.crown_wake_notice = Some(CrownWakeNotice::Turn);
+                        b.crown_waits.notice = Some(id);
+                        b.crown_waits.hands.get_mut(&seat).unwrap().by_notice = notice_first;
+                    } else {
+                        b.crown_waits.hands.get_mut(&seat).unwrap().quiet = false;
+                    }
+                    assert_eq!(d.scan(&b, true, hush).len(), usize::from(first && !opt_in));
+                    assert_eq!(pushes(&b), usize::from(first));
+                }
+                assert_eq!(b.needs_you_count(), 2);
+                // A fresh pane read can clear and restore the same notice.
+                b.crown_wake_notice = None;
+                b.crown_waits.notice = None;
+                assert!(d.scan(&b, true, hush).is_empty());
+                assert_eq!(pushes(&b), 0);
+                b.crown_wake_notice = Some(CrownWakeNotice::Draft);
+                b.crown_waits.notice = Some(id);
+                assert!(d.scan(&b, true, hush).is_empty());
+                assert_eq!(pushes(&b), 0);
+            }
+        }
     }
 
     /// T-107's producer: an agent that asked for a person at the end of a

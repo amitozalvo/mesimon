@@ -210,7 +210,7 @@ pub(crate) fn queued_over(
 }
 
 /// The marks that do not move: done (seen or not), idle, asleep, interrupted.
-fn is_still_mark(g: char, tier: Tier) -> bool {
+pub(crate) fn is_still_mark(g: char, tier: Tier) -> bool {
     if tier == Tier::Ascii {
         matches!(g, '+' | '.' | 'z' | ';')
     } else {

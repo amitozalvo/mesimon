@@ -57,10 +57,98 @@ impl Daemon {
         now: Instant,
         read: Option<Instant>,
     ) -> bool {
-        let notice = self.overdue_wake(now, read, threshold());
+        let overdue = self.overdue_wake(now, read, threshold());
+        let notice = overdue.map(|(reason, _)| reason);
         let changed = self.board.crown_wake_notice != notice;
         self.board.crown_wake_notice = notice;
-        changed
+        self.refresh_hand_waits(now, now_ms(), overdue.and_then(|(_, id)| id)) || changed
+    }
+
+    /// The mark is durable, its route is live. Follow the exact raise through
+    /// the save broadcast, queued news and the provider's receipt window.
+    /// A lost route is visible even if a different crown now owns the seat.
+    pub(in crate::server) fn refresh_hand_waits(
+        &mut self,
+        now: Instant,
+        wall: u64,
+        notice: Option<ulid::Ulid>,
+    ) -> bool {
+        use mesimon_core::board::{stamp_secs, CrownWait, CrownWaits};
+        use mesimon_core::hand::{CROWN_IDLE_MS, CROWN_UNABLE_MS};
+        let mut next = CrownWaits::default();
+        let previous = &self.board.crown_waits;
+        let mut unable = std::collections::HashMap::new();
+        let crown = self.board.crown_holder();
+        let available = self.crown_wake_failed_on.is_none()
+            && crown.and_then(|t| self.board.live_agent(t.id)).is_some_and(|s| {
+                matches!(s.state, SessionState::Running | SessionState::Idle { .. })
+            });
+        let queued = self
+            .crown_wakes
+            .iter()
+            .chain(self.crown_wake_entering.iter().flat_map(|e| &e.wakes))
+            .chain(self.crown_wakes_taken.iter().flat_map(|e| &e.wakes))
+            .chain(
+                self.crown_agy_wakes
+                    .iter()
+                    .filter(|e| e.expires_ms.is_some())
+                    .flat_map(|e| &e.wakes),
+            )
+            .filter(|w| w.cause == WakeCause::Raised)
+            .filter_map(|w| Some((w.worker, w.hand_id?)));
+        // Last wins: a replacement can be preparing over the same preview.
+        let preparing = self.preparing_hand.as_ref();
+        let routes = queued.chain(preparing.map(|(key, h)| (*key, h.id)));
+        for (seat, id) in routes {
+            let Some(t) = self.board.ticket(seat.ticket).filter(|t| !t.is_archived()) else {
+                continue;
+            };
+            let Some(mark) = t.mark_of(seat).filter(|r| r.for_crown) else { continue };
+            let occurrence = preparing
+                .filter(|(key, h)| *key == seat && h.id == id)
+                .map(|(_, h)| h)
+                .or_else(|| self.open_crown_hands.get(seat));
+            if crown.is_none() || !occurrence.is_some_and(|h| h.id == id && h.matches(Some(mark))) {
+                continue;
+            }
+            let before = previous.hands.get(&seat).filter(|w| w.id == id);
+            let in_time = stamp_secs(&mark.at)
+                .and_then(|s| s.checked_mul(1000))
+                .and_then(|at| wall.checked_sub(at))
+                .is_some_and(|age| age < CROWN_IDLE_MS);
+            let quiet = in_time
+                && before.is_none_or(|w| w.quiet)
+                && (available || {
+                    let since = self.unable_since.get(&id).copied().unwrap_or(now);
+                    unable.insert(id, since);
+                    now.saturating_duration_since(since) < Duration::from_millis(CROWN_UNABLE_MS)
+                });
+            let by_notice = before.is_some_and(|w| w.by_notice)
+                || (notice == Some(id) && before.is_none_or(|w| w.quiet));
+            if notice == Some(id) {
+                next.notice = notice;
+            }
+            next.hands.insert(seat, CrownWait { id, by: mark.by.clone(), quiet, by_notice });
+        }
+        // Uncrowning drops the private occurrence but leaves the mark.
+        // Keep its announcement identity until the mark itself comes down.
+        for (seat, old) in &previous.hands {
+            if !next.hands.contains_key(seat)
+                && self
+                    .board
+                    .ticket(seat.ticket)
+                    .and_then(|t| t.mark_of(*seat))
+                    .is_some_and(|r| r.for_crown && r.by == old.by)
+            {
+                next.hands.insert(*seat, CrownWait { quiet: false, ..old.clone() });
+            }
+        }
+        self.unable_since = unable;
+        if next == *previous {
+            return false;
+        }
+        self.board.crown_waits = next;
+        true
     }
 
     fn overdue_wake(
@@ -68,7 +156,7 @@ impl Daemon {
         now: Instant,
         mut read: Option<Instant>,
         bound: Duration,
-    ) -> Option<Notice> {
+    ) -> Option<(Notice, Option<ulid::Ulid>)> {
         let active_agy = self.crown_agy_wakes.iter().any(|w| w.expires_ms.is_some());
         if self.crown_wakes.is_empty() && self.crown_wake_entering.is_none() && !active_agy {
             self.wake_watch = WakeWatch::default();
@@ -120,8 +208,8 @@ impl Daemon {
             }
             let since = wake.held_since.get().unwrap_or(now);
             wake.held_since.set(Some(since));
-            if oldest.is_none_or(|(at, _)| since < at) {
-                oldest = Some((since, road));
+            if oldest.is_none_or(|(at, _, _)| since < at) {
+                oldest = Some((since, road, wake.hand_id));
             }
         };
         for w in self.crown_wakes.iter() {
@@ -146,7 +234,7 @@ impl Daemon {
                 observe(w, Some(Notice::Unavailable));
             }
         }
-        let (since, road) = oldest?;
+        let (since, road, hand) = oldest?;
         if now.saturating_duration_since(since) < bound {
             return None;
         }
@@ -166,7 +254,7 @@ impl Daemon {
                 return None;
             }
         }
-        Some(reason)
+        Some((reason, hand))
     }
 
     fn queued_wake_notice(

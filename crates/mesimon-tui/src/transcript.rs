@@ -130,6 +130,8 @@ const AGY_WAKE_SLACK_MS: u64 = 60_000;
 pub(crate) enum Raise {
     /// The call in the file, its hand down since (or raised again later).
     Down,
+    /// Still open for the crown, with no person action.
+    Waiting,
     /// The call in the file, the board's hand up with its words.
     Up,
     /// The board's hand alone, its call not among the held rows (a Codex
@@ -149,6 +151,7 @@ impl Raise {
 /// file does not hold its call.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Hand {
+    pub waiting: bool,
     /// When it went up, epoch ms: the board's stamp is whole seconds.
     pub ms: u64,
     pub reason: String,
@@ -164,13 +167,18 @@ pub(crate) fn hand_of(
     let t = board.ticket(ticket)?;
     let marks = t.raised.iter().filter(|r| r.ms_for(session).is_some());
     let raised = marks.chain(t.helper_hands.iter().filter(|r| r.is_by(session))).next()?;
-    Some(Hand { ms: raised.ms_for(session)?, reason: raised.reason.clone() })
+    Some(Hand {
+        waiting: board.crown_waits.quiet(ticket, raised),
+        ms: raised.ms_for(session)?,
+        reason: raised.reason.clone(),
+    })
 }
 
 /// One of the ticket's hands for the person (phase 1), in its asker's
 /// conversation: open, or closed with who closed it and when.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct PersonHand {
+    pub waiting: bool,
     pub id: String,
     /// When it went up, epoch ms.
     pub ms: u64,
@@ -241,6 +249,7 @@ impl PersonHand {
     /// A board hand as its conversation shows it.
     pub(crate) fn of(h: &mesimon_core::person_hand::OpenHand, closed: Option<String>) -> Self {
         PersonHand {
+            waiting: false,
             id: h.id.clone(),
             ms: h.at_ms,
             reason: ask_words(h),
@@ -268,6 +277,7 @@ impl PersonHand {
             seen.push(old.at_ms);
             let next = h.history.get(i + 1).map_or(h.at_ms, |n| n.at_ms);
             out.push(PersonHand {
+                waiting: false,
                 id: format!("{}@{}", h.id, old.at_ms),
                 ms: old.at_ms,
                 reason: ask_words(old),
@@ -585,7 +595,14 @@ pub(crate) fn pair_in_order(
 /// conversation with no clock has it last; one whose every message is
 /// later never held the ask (an earlier page, another conversation).
 fn place_hand(out: &mut Vec<Message>, hand: &Hand) {
-    insert_hand(out, hand.ms, hand.ms + 999, Raise::Board, None, usize::MAX);
+    insert_hand(
+        out,
+        hand.ms,
+        hand.ms + 999,
+        if hand.waiting { Raise::Waiting } else { Raise::Board },
+        None,
+        usize::MAX,
+    );
 }
 
 /// A board hand for the person at its own millisecond (phase 1): after the
@@ -1146,7 +1163,7 @@ impl Transcript {
             return &d.shown;
         }
         match (&self.hand, m.hand) {
-            (Some(h), Some(Raise::Board)) => &h.reason,
+            (Some(h), Some(Raise::Board | Raise::Waiting)) => &h.reason,
             _ => self.row_slice(m),
         }
     }
@@ -1159,7 +1176,7 @@ impl Transcript {
         let Some(h) = &self.hand else { return out };
         let newest = out.iter().rposition(|m| m.hand.is_some() && m.person.is_none());
         match newest.filter(|&i| same_words(&self.rows[out[i].row].text, &h.reason)) {
-            Some(i) => out[i].hand = Some(Raise::Up),
+            Some(i) => out[i].hand = Some(if h.waiting { Raise::Waiting } else { Raise::Up }),
             None => place_hand(&mut out, h),
         }
         out
@@ -2020,6 +2037,7 @@ pub(crate) mod tests {
         }
         let hands: Vec<PersonHand> = (0..d.roll(4))
             .map(|i| PersonHand {
+                waiting: false,
                 id: format!("h{i}"),
                 ms: 95_000 + d.roll(40) * 1_000,
                 reason: "Which?".into(),
@@ -2033,8 +2051,11 @@ pub(crate) mod tests {
         let page = Page { rows, next_before: (d.roll(4) == 0).then_some(1), ..Page::default() };
         let (record, path) = (PathBuf::new(), PathBuf::new());
         let first = FirstRead { kind, record, path, stat: (0, 0), ident: None, page };
-        let hand = (d.roll(4) == 0)
-            .then(|| Hand { reason: "Look?".into(), ms: 95_000 + d.roll(40) * 1_000 });
+        let hand = (d.roll(4) == 0).then(|| Hand {
+            waiting: false,
+            reason: "Look?".into(),
+            ms: 95_000 + d.roll(40) * 1_000,
+        });
         let mut t = Transcript::from_first(first, hand, hands);
         t.newest = d.roll(3) > 0;
         t.acts = (0..d.roll(24))
@@ -2344,7 +2365,7 @@ pub(crate) mod tests {
             timed(30, RowKind::Tool, "mcp__mesimon__raise_hand", 5_600),
             timed(40, RowKind::Reply, "waiting on the person", 9_000),
         ];
-        let hand = Hand { ms: 5_000, reason: "Auth0 or cookie?".into() };
+        let hand = Hand { waiting: false, ms: 5_000, reason: "Auth0 or cookie?".into() };
         let mut m = messages(&rows);
         place_hand(&mut m, &hand);
         let hands: Vec<usize> = (0..m.len()).filter(|&i| m[i].hand.is_some()).collect();
@@ -2387,11 +2408,11 @@ pub(crate) mod tests {
         held.rows = rows.to_vec();
         held.rebuild();
         // The board's hand up with the newest call's words: that one is up.
-        held.set_hand(Some(Hand { ms: 5_000, reason: "second ask".into() }));
+        held.set_hand(Some(Hand { waiting: false, ms: 5_000, reason: "second ask".into() }));
         let up = Some(Raise::Up);
         assert_eq!(marks(held.messages()), [None, down, None, None, up]);
         // Up with words the file does not hold yet: the board's, placed.
-        held.set_hand(Some(Hand { ms: 6_000, reason: "third ask".into() }));
+        held.set_hand(Some(Hand { waiting: false, ms: 6_000, reason: "third ask".into() }));
         let board = Some(Raise::Board);
         assert_eq!(marks(held.messages()), [None, down, None, None, down, board]);
         assert_eq!(held.text(&held.messages()[5]), "third ask");
@@ -2402,6 +2423,7 @@ pub(crate) mod tests {
         // match. The first call's hand was reworded; two hands went up in
         // the second call's second, one of them with no call held.
         let native = |id: &str, ms: u64, reason: &str| PersonHand {
+            waiting: false,
             id: id.into(),
             ms,
             reason: reason.into(),
@@ -2445,6 +2467,7 @@ pub(crate) mod tests {
         ];
         t.rebuild();
         let hand = |id: &str, ms: u64, closed: bool| PersonHand {
+            waiting: false,
             id: id.into(),
             ms,
             reason: format!("ask {id}"),
@@ -2497,6 +2520,7 @@ pub(crate) mod tests {
         std::fs::write(&path, lines(&[("user", "pick one"), ("a", "asking")])).unwrap();
         let mut t = Transcript::open(&rec(&path), None).expect("a conversation");
         let hand = PersonHand {
+            waiting: false,
             id: "h1".into(),
             ms: 0,
             reason: "Auth0 or cookie?".into(),
@@ -2510,7 +2534,8 @@ pub(crate) mod tests {
         assert_eq!(t.messages().len(), 3);
         let on = t.messages().last().map(|m| (m.hand, t.text(m)));
         assert_eq!(on, Some((Some(Raise::Board), "Auth0 or cookie?")));
-        let closed = PersonHand { closed: Some("lowered by you".into()), ..hand.clone() };
+        let closed =
+            PersonHand { waiting: false, closed: Some("lowered by you".into()), ..hand.clone() };
         assert!(t.set_person_hands(vec![closed]));
         assert_eq!(texts(&t), ["pick one", "asking", "Auth0 or cookie?"]);
         let on =

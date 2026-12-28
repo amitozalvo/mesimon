@@ -162,7 +162,7 @@ impl Daemon {
             return Some("agent working");
         }
         let t = self.board.ticket(id)?;
-        (t.hand_raised() || t.answer_pending()).then_some("hand open")
+        (t.has_open_hand() || t.answer_pending()).then_some("hand open")
     }
 
     /// One ticket, judged: moved, held, or left with why in the feed.

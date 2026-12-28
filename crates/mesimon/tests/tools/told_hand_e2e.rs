@@ -91,7 +91,7 @@ fn the_crown_reads_the_reason_of_a_hand_it_was_told_of() {
         "the sentence says why (T-1266)"
     );
     wait_until(std::time::Duration::from_secs(5), "the told hand to come down", || {
-        !c.board().ticket(w).unwrap().hand_raised()
+        !c.board().ticket(w).unwrap().has_open_hand()
     });
     let view = c.agent_read(sa, &kw).unwrap();
     assert_eq!(view.told_hand.as_ref().map(|h| h.reason.as_str()), Some(first), "{view:?}");
@@ -123,7 +123,7 @@ fn the_crown_reads_the_reason_of_a_hand_it_was_told_of() {
     assert!(h.paths.state_dir.join("crown.json").is_file(), "the ledger was kept");
     let mut c = h.client("told_hand_2");
     assert_eq!(told(&mut c, sa, &kw).as_deref(), Some(first), "read back from crown.json");
-    assert!(!c.board().ticket(w).unwrap().hand_raised(), "and the hand stays down");
+    assert!(!c.board().ticket(w).unwrap().has_open_hand(), "and the hand stays down");
     // The restart left both agents' state to their next hooks.
     h.one_turn(&mut c, sa);
     assert_eq!(told(&mut c, sa, &kw).as_deref(), Some(first), "the crown's own turn keeps it");
@@ -142,7 +142,7 @@ fn the_crown_reads_the_reason_of_a_hand_it_was_told_of() {
     wait_until(std::time::Duration::from_secs(5), "the second told hand", || {
         told(&mut c, sa, &kw).as_deref() == Some(second)
     });
-    assert!(!c.board().ticket(w).unwrap().hand_raised());
+    assert!(!c.board().ticket(w).unwrap().has_open_hand());
 
     // ---- 5. the worker's next turn takes it: it was given something -------
     stop(&mut c, ws);
@@ -255,7 +255,7 @@ fn an_answer_read_against_one_told_hand_is_refused_for_the_next() {
             lines_with(&format!("{kw} \"mesimon-probe-85 worker\" raised its hand")) == n
         });
         wait_until(std::time::Duration::from_secs(5), "the told hand to come down", || {
-            !c.board().ticket(w).unwrap().hand_raised()
+            !c.board().ticket(w).unwrap().has_open_hand()
         });
         // The stub crown fires no hook of its own: its turn on the wake is
         // walked here, so the next wake finds it idle.

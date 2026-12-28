@@ -67,7 +67,7 @@ fn a_raised_hand_outlives_the_turn_and_is_lowered_by_the_person_or_the_next_turn
     let board = c.board();
     assert_eq!(board.needs_you_count(), 1, "the header's count sees it");
     let t = board.ticket(ticket).unwrap();
-    assert!(t.hand_raised());
+    assert!(t.has_open_hand());
     let raised = &t.open_hands[0];
     assert_eq!(raised.reason, "Auth0, or the session cookie?");
     assert_eq!(raised.by, format!("agent:{sid}"), "the asker is named the way a note's author is");
@@ -107,7 +107,7 @@ fn a_raised_hand_outlives_the_turn_and_is_lowered_by_the_person_or_the_next_turn
             s.id == sid && matches!(s.state, mesimon_core::board::SessionState::Idle { .. })
         })
     });
-    assert!(c.board().ticket(ticket).unwrap().hand_raised(), "a finished turn is not an answer");
+    assert!(c.board().ticket(ticket).unwrap().has_open_hand(), "a finished turn is not an answer");
 
     // ---- the words are the board's, not the agent's ----------------------
     // Sanitized and capped at the boundary, and the receipt says what was
@@ -129,14 +129,14 @@ fn a_raised_hand_outlives_the_turn_and_is_lowered_by_the_person_or_the_next_turn
 
     // ---- the person lowers each by its id ---------------------------------
     lower_all(&mut c);
-    assert!(!c.board().ticket(ticket).unwrap().hand_raised());
+    assert!(!c.board().ticket(ticket).unwrap().has_open_hand());
     assert_eq!(c.board().needs_you_count(), 0);
     let file = std::fs::read_to_string(&ticket_file).unwrap();
     assert!(!file.contains("[[open_hands]]"), "{file}");
 
     // ---- an ordinary prompt keeps it --------------------------------------
     shim.call_ok("raise_hand", json!({ "reason": "still stuck" }));
-    assert!(c.board().ticket(ticket).unwrap().hand_raised());
+    assert!(c.board().ticket(ticket).unwrap().has_open_hand());
     hook_send(&hook_sock, &sid.to_string(), "UserPromptSubmit", r#"{"session_id":"x"}"#);
     wait_until(Duration::from_secs(6), "the prompt starts a turn", || {
         c.board()
@@ -144,7 +144,7 @@ fn a_raised_hand_outlives_the_turn_and_is_lowered_by_the_person_or_the_next_turn
             .iter()
             .any(|s| s.id == sid && matches!(s.state, mesimon_core::board::SessionState::Running))
     });
-    assert!(c.board().ticket(ticket).unwrap().hand_raised(), "a prompt is no explicit lower");
+    assert!(c.board().ticket(ticket).unwrap().has_open_hand(), "a prompt is no explicit lower");
     assert_eq!(c.board().needs_you_count(), 1);
     lower_all(&mut c);
 
@@ -167,7 +167,7 @@ fn a_raised_hand_outlives_the_turn_and_is_lowered_by_the_person_or_the_next_turn
                 )
         })
     });
-    assert!(c.board().ticket(ticket).unwrap().hand_raised(), "the Stop is still not an answer");
+    assert!(c.board().ticket(ticket).unwrap().has_open_hand(), "the Stop is still not an answer");
     hook_send(
         &hook_sock,
         &sid.to_string(),
@@ -180,7 +180,7 @@ fn a_raised_hand_outlives_the_turn_and_is_lowered_by_the_person_or_the_next_turn
             .iter()
             .any(|s| s.id == sid && matches!(s.state, mesimon_core::board::SessionState::Running))
     });
-    assert!(c.board().ticket(ticket).unwrap().hand_raised(), "a new turn is no explicit lower");
+    assert!(c.board().ticket(ticket).unwrap().has_open_hand(), "a new turn is no explicit lower");
     assert_eq!(c.board().needs_you_count(), 1);
     lower_all(&mut c);
 
@@ -195,10 +195,10 @@ fn a_raised_hand_outlives_the_turn_and_is_lowered_by_the_person_or_the_next_turn
     }
     let by_id = Command::LowerHandById { ticket, hand: mine.clone(), revision: None };
     assert!(matches!(c.send(Principal::Agent { session: sid }, by_id), Response::Err { .. }));
-    assert!(c.board().ticket(ticket).unwrap().hand_raised());
+    assert!(c.board().ticket(ticket).unwrap().has_open_hand());
     let withdrawn = shim.call_ok("lower_hand", json!({ "id": mine }));
     assert_eq!(withdrawn["status"], "withdrawn");
-    assert!(!c.board().ticket(ticket).unwrap().hand_raised());
+    assert!(!c.board().ticket(ticket).unwrap().has_open_hand());
     shim.call_ok("raise_hand", json!({ "reason": "one more" }));
 
     // ---- an archived ticket has no card to light --------------------------
@@ -269,7 +269,7 @@ fn a_raised_hand_comes_down_with_the_dialog_it_stood_for() {
         c.board().sessions.iter().any(|r| r.id == sid && r.state == *want)
     };
     let asking = SessionState::RequiresAction { reason: Reason::Question };
-    let raised = |c: &mut TestClient| c.board().ticket(ticket).unwrap().hand_raised();
+    let raised = |c: &mut TestClient| c.board().ticket(ticket).unwrap().has_open_hand();
     let question = |request: &str| {
         json!({
             "tool_name": "AskUserQuestion",
@@ -365,7 +365,7 @@ fn a_raised_hand_comes_down_when_the_person_steps_in_or_parks_the_agent() {
         other => panic!("spawn: {other:?}"),
     };
     let mut shim = Shim::ready(&sock, sid);
-    let raised = |c: &mut TestClient| c.board().ticket(ticket).unwrap().hand_raised();
+    let raised = |c: &mut TestClient| c.board().ticket(ticket).unwrap().has_open_hand();
 
     // ---- stepping into the pane -------------------------------------------
     shim.call_ok("raise_hand", json!({ "reason": "Auth0, or the session cookie?" }));

@@ -1469,6 +1469,8 @@ pub struct Daemon {
     /// seats going down with it (`exits_gathering`, T-1975).
     exits_since: Option<u64>,
     wake_watch: crownwake::WakeWatch,
+    // Monotonic, per occurrence. Restart never extends the wall-clock cap.
+    unable_since: std::collections::HashMap<ulid::Ulid, Instant>,
     /// The session `paste_at` last refused for a person at its pane, before
     /// any key (T-958): the dispatch's own answer that the words are still
     /// the sender's, which a queue road reads (`took_person_refusal`) to
@@ -2203,6 +2205,7 @@ pub fn run(paths: Paths) -> Result<()> {
     d.adopt_unclaimed_hands();
     d.recover_answers();
     d.resume_crown_entering();
+    d.refresh_wake_notice(Instant::now(), None);
     for id in found_crashed {
         d.journal_exit(id, "with no daemon running");
     }
@@ -3156,6 +3159,7 @@ impl Daemon {
             crown_wake_held: Default::default(),
             exits_since: None,
             wake_watch: Default::default(),
+            unable_since: Default::default(),
             refused_for_person: None,
             refused_why: A_PERSON_ATTACHED,
             agy_unready: HashMap::new(),
@@ -16284,7 +16288,7 @@ impl Daemon {
                 ),
             };
         }
-        if t.hand_raised() {
+        if t.has_open_hand() {
             return view("crown", "its hand is up, which the train leaves alone");
         }
         // The seat, as `train::lane` reads it (T-809): a parked agent is off

@@ -3929,7 +3929,7 @@ by = "local"
         assert_eq!(back.ticket.previous_column, t.previous_column);
         assert_eq!(back.ticket.raised, t.raised);
         assert_eq!(back.ticket.picked, t.picked);
-        assert!(back.ticket.hand_raised());
+        assert!(back.ticket.has_open_hand());
         // No hand, no key — an older build's file and this one agree.
         let mut plain = f;
         plain.ticket.raised = None;

@@ -2040,7 +2040,7 @@ fn a_mark_without_an_owner_comes_down_with_an_empty_ledger() {
     b.d.retire_unowned_marks();
     assert_eq!(saved_mark(&b, review), None, "the next tick's try");
     assert_eq!(i64::from(store::TICKET_SCHEMA), ticket_stamp(&b));
-    assert!(!b.d.board.ticket(b.worker).unwrap().hand_raised(), "the merge is free");
+    assert!(!b.d.board.ticket(b.worker).unwrap().has_open_hand(), "the merge is free");
 }
 
 /// A mark another computer of the seat states is that computer's to lower,
@@ -2140,7 +2140,7 @@ fn a_dismissed_helpers_mark_goes_with_it() {
 
         // The replacement's own clear leaves nothing for the merge to wait on.
         assert!(b.d.lower_hand_on(new), "{case}");
-        assert!(!b.d.board.ticket(b.worker).unwrap().hand_raised(), "{case}");
+        assert!(!b.d.board.ticket(b.worker).unwrap().has_open_hand(), "{case}");
         assert_eq!(i64::from(store::TICKET_SCHEMA), ticket_stamp(&b), "{case}");
     }
 }

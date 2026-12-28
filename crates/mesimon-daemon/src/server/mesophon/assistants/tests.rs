@@ -661,6 +661,28 @@ fn a_local_client_claiming_to_be_an_assistant_is_refused() {
     assert!(b.d.control.assistants.code.is_none(), "no code was minted");
 }
 
+#[test]
+fn crown_wait_assistant_reports_only_visible_marks() {
+    use mesimon_core::board::{CrownWait, Raised};
+    let mut b = bed();
+    let id = b.ticket("Proof", "Check paper");
+    let session = b.d.board.sessions[0].id;
+    let by = mesimon_core::person_hand::author(session);
+    let key = mesimon_core::seat::SeatKey::helper(id, session);
+    b.d.board.ticket_mut(id).unwrap().set_mark(
+        key,
+        Some(Raised { by: by.clone(), at: "@1".into(), reason: "Paper?".into(), for_crown: true }),
+    );
+    for quiet in [true, false] {
+        b.d.board
+            .crown_waits
+            .hands
+            .insert(key, CrownWait { id, by: by.clone(), quiet, by_notice: false });
+        let card = b.d.assistant_card(b.d.board.ticket(id).unwrap(), false);
+        assert_eq!(card.needs, (!quiet).then_some(Needs::Hand));
+    }
+}
+
 /// What an assistant is sent is built from the short list: no permission
 /// input, question, plan, hand text, queued words or prompt, with the notes
 /// switch on or off. The needs word is one of four.

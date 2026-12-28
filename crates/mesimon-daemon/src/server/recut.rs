@@ -200,7 +200,7 @@ impl Daemon {
                 t.workspace_strategy() == WorkspaceStrategy::Worktree
                     && t.archived.is_none()
                     && t.open_hands.is_empty()
-                    && !t.hand_raised()
+                    && !t.has_open_hand()
                     && !t.answer_pending()
             })
             && self.worktrees.get(&id).is_some_and(|b| b.status == BindingStatus::Attached)

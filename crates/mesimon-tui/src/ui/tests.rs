@@ -4932,6 +4932,7 @@ fn test_tag_count_keeps_the_title_editor_aligned() {
                 names_key: true,
                 row: false,
                 elsewhere: &Default::default(),
+                waits: &Default::default(),
                 no_worktree: false,
             };
             let mut previous = None;

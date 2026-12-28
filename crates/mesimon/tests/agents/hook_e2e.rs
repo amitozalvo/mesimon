@@ -689,7 +689,7 @@ fn a_task_notification_leaves_a_raised_hand_up() {
     let mut c = h.client("hook_notified");
     let t = c.create_ticket("mesimon-probe-1287 raises its hand");
     let s = c.spawn_claude(t);
-    let hand_up = |c: &mut TestClient| c.board().ticket(t).unwrap().hand_raised();
+    let hand_up = |c: &mut TestClient| c.board().ticket(t).unwrap().has_open_hand();
 
     h.prompt_turn(&mut c, s);
     match c.send(

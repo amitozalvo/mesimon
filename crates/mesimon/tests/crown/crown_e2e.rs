@@ -1574,7 +1574,7 @@ fn raise_crown_hand(c: &mut TestClient, session: uuid::Uuid) {
 
 fn assert_crown_hand(c: &mut TestClient, crown: ulid::Ulid, up: bool) {
     let board = c.board();
-    assert_eq!(board.ticket(crown).unwrap().hand_raised(), up);
+    assert_eq!(board.ticket(crown).unwrap().has_open_hand(), up);
     assert_eq!(board.needs_you_count(), usize::from(up));
 }
 
@@ -1858,7 +1858,10 @@ fn the_board_wakes_the_crown_when_a_started_worker_delivers() {
     // Told, the crown holds the question and the worker's hand is down
     // (T-861): one card asks a person one thing, never two.
     received(&mut c, a);
-    assert!(!c.board().ticket(w1).unwrap().hand_raised(), "the hand the crown was told of is down");
+    assert!(
+        !c.board().ticket(w1).unwrap().has_open_hand(),
+        "the hand the crown was told of is down"
+    );
     // …and the reason the sentence said stays the crown's to read (T-922):
     // `told_hand` on its keyed `get_ticket`.
     let told = c.agent_read(sa, &kw1).unwrap().told_hand.map(|h| h.reason);
@@ -11875,7 +11878,7 @@ fn the_crown_watches_a_ticket_a_person_started() {
     });
     assert!(lines_with(&worker)[2]
         .starts_with(&format!("{worker} raised its hand: \"mesimon-probe-94 the reason\"")));
-    assert!(!c.board().ticket(w).unwrap().hand_raised(), "told, the hand is down (T-861)");
+    assert!(!c.board().ticket(w).unwrap().has_open_hand(), "told, the hand is down (T-861)");
     // A watched ticket's reason is the crown's to read as a started one's
     // (T-922).
     let told = c.agent_read(sa, &kw).unwrap().told_hand.map(|h| h.reason);

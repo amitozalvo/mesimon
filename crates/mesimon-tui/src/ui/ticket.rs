@@ -917,6 +917,7 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
             names_key: false,
             row: false,
             elsewhere: &app.proposals.elsewhere,
+            waits: &app.board.crown_waits,
             no_worktree: app.git.no_worktree,
         };
         super::card::render_ask_field(
@@ -5340,6 +5341,7 @@ fn alone_layout(
             match open {
                 Some(h) => crate::transcript::PersonHand::of(h, None),
                 None => crate::transcript::PersonHand {
+                    waiting: false,
                     id: hand.id.clone(),
                     ms: 0,
                     reason: hand.reason.clone(),
@@ -5543,7 +5545,9 @@ fn hand_rows(
                 rows.push(Line::default());
             }
             let start = rows.len();
-            let raise = if h.up() {
+            let raise = if h.waiting {
+                crate::transcript::Raise::Waiting
+            } else if h.up() {
                 crate::transcript::Raise::Board
             } else {
                 crate::transcript::Raise::Down
@@ -5560,7 +5564,15 @@ fn hand_rows(
             if let Some(clause) = &h.closed {
                 time = format!("{time} ∙ {clause}");
             }
-            let who = format!("{mark} {} raised a hand", asker_words(*word));
+            let who = if h.waiting {
+                format!(
+                    "{} {} waiting for crown",
+                    crate::glyphs::bolt(theme.glyph_tier()),
+                    asker_words(*word)
+                )
+            } else {
+                format!("{mark} {} raised a hand", asker_words(*word))
+            };
             let head = Line::from(vec![
                 Span::styled(who, ink.add_modifier(Modifier::BOLD)),
                 Span::styled(format!("  {time}"), theme.dim2()),
@@ -6010,6 +6022,7 @@ fn standalone_hands(
             || (newest == Some(rec.id) && !asker_here(&r.by))
     }) {
         let mark = crate::transcript::PersonHand {
+            waiting: app.board.crown_waits.quiet(rec.ticket, r),
             id: String::new(),
             ms: mesimon_core::board::stamp_secs(&r.at).unwrap_or(0) * 1000,
             reason: r.reason.clone(),
@@ -6070,6 +6083,11 @@ pub(super) fn who_word(
         return format!("{mark} {}", fit_title(&c.head, &c.title, room));
     }
     match (m.hand, m.kind) {
+        (Some(crate::transcript::Raise::Waiting), _) => format!(
+            "{} {} waiting for crown",
+            crate::glyphs::bolt(theme.glyph_tier()),
+            asker_words(asker.word(agent))
+        ),
         (Some(raise), _) => {
             let mark =
                 if raise.up() { '!' } else { crate::glyphs::lowered_mark(theme.glyph_tier()) };
@@ -6185,7 +6203,9 @@ fn clip_plain_spans(spans: &mut Vec<Span<'static>>, max_width: usize) {
 /// A raised hand's ink (T-1155), as the board's hand row inks one: the
 /// needs-you colour while it is up, that colour faded once it is down.
 pub(super) fn hand_ink(theme: &crate::theme::Theme, raise: crate::transcript::Raise) -> Style {
-    if raise.up() {
+    if raise == crate::transcript::Raise::Waiting {
+        theme.dim2()
+    } else if raise.up() {
         theme.attn_text()
     } else {
         theme.attn_faded()

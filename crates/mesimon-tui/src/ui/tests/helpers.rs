@@ -1253,3 +1253,146 @@ fn the_offers_are_checked_once_and_never_stale() {
 fn rail_text(app: &App) -> String {
     render(app, 120, 40).join("\n")
 }
+
+fn crown_wait(b: &mut Board, ticket: u128, n: u128, helper: bool) {
+    use mesimon_core::seat::SeatKey;
+    let id = ulid_n(ticket);
+    let key = if helper { SeatKey::helper(id, uuid_n(n)) } else { SeatKey::primary(id) };
+    let by = format!("agent:{}", uuid_n(n));
+    b.ticket_mut(id).unwrap().set_mark(
+        key,
+        Some(Raised {
+            by: by.clone(),
+            at: "@100".into(),
+            for_crown: true,
+            reason: "Review the draft?".into(),
+        }),
+    );
+    b.crown_waits.hands.insert(
+        key,
+        mesimon_core::board::CrownWait { id: ulid_n(n), by, quiet: true, by_notice: false },
+    );
+}
+
+#[test]
+fn golden_board_crown_wait() {
+    let mut b = board();
+    // Keep the two controls in the visible columns even at 80 cells.
+    b.ticket_mut(ulid_n(5)).unwrap().column = "todo".into();
+    b.ticket_mut(ulid_n(5)).unwrap().order = "c".into();
+    crown_wait(&mut b, 5, 51, false);
+    seat(&mut b, 34, "reviewer", "astra", DONE);
+    crown_wait(&mut b, 3, 34, true);
+    b.ticket_mut(ulid_n(4)).unwrap().open_hands.push(hand(41, "Which paper?"));
+    assert_eq!(b.needs_you_tickets(), [ulid_n(4)].into());
+    let mut app = app_graphite(b);
+    app.cursor_col = 0;
+    app.cursor_row = Some(1);
+    for (w, h) in [(120, 30), (80, 24)] {
+        let buf = cells(&app, w, h);
+        let rows = lines_of(&buf);
+        assert!(rows[0].contains("!1"));
+        assert!(!rows.join("\n").contains("Review the draft?"));
+        assert!(rows.iter().any(|s| s.contains("reviewer ↯")), "{rows:#?}");
+        assert!(rows.iter().any(|s| s.contains("↯ Grapheme")), "{rows:#?}");
+        let bolt = find_cell(&buf, "↯ Grapheme").unwrap();
+        assert_eq!(buf[bolt].fg, app.theme.rest.dim2);
+        golden(&format!("board_crown_wait_{w}x{h}"), &rows);
+    }
+    app.screen = Screen::Ticket { ticket: ulid_n(5), rail_idx: 0 };
+    let rows = render(&app, 120, 30);
+    click(&mut app, spot_of(&rows, "!1"));
+    assert_eq!(app.ticket_page(), Some(ulid_n(4)));
+}
+
+#[test]
+fn crown_wait_helper_keeps_spinner_and_has_a_quiet_page() {
+    let mut b = board();
+    seat(&mut b, 34, "reviewer", "astra", DONE);
+    crown_wait(&mut b, 3, 34, true);
+    let (rows, _) = card(b.clone());
+    assert!(rows[0].contains("⠋ Fix"), "{rows:#?}");
+    let (app, _) = page(b.clone(), on_session(34));
+    let buf = cells(&app, 120, 30);
+    let words = lines_of(&buf).join("\n");
+    assert!(words.contains("waiting for crown") && words.contains("Review the draft?"), "{words}");
+    assert_ne!(
+        Some(buf[find_cell(&buf, "Review the draft?").unwrap()].fg),
+        app.theme.attn_text().fg
+    );
+    b.sessions.iter_mut().find(|s| s.id == uuid_n(31)).unwrap().state = DONE;
+    let mut app = app_graphite(b);
+    app.cursor_col = 1;
+    app.cursor_row = Some(0);
+    app.peek = false;
+    let rows = render(&app, 160, 30).join("\n");
+    assert!(rows.contains("reviewer ↯") && !rows.contains("↯ Fix"), "{rows}");
+    app.board_prefs.set_board_view(crate::prefs::BoardView::Table);
+    assert!(render(&app, 120, 30).iter().any(|row| row.contains("↯ Fix")));
+}
+
+#[test]
+fn crown_wait_incoming_bolt_without_owed_occupies_only_one_cell() {
+    use super::super::card::{self, CardCtx, CrownMark};
+    let mut b = board();
+    crown_wait(&mut b, 5, 51, false);
+    let t = b.ticket(ulid_n(5)).unwrap();
+    let theme = Theme::new(Flavor::Graphite, Profile::TrueColor);
+    for row in [false, true] {
+        let ctx = CardCtx {
+            theme: &theme,
+            width: 90,
+            now_ms: 0,
+            spin: 0,
+            names_key: true,
+            row,
+            elsewhere: &Default::default(),
+            waits: &b.crown_waits,
+            no_worktree: false,
+        };
+        for (wake, owed) in [(true, false), (true, true), (false, false)] {
+            let (lines, _) = card::render(
+                &ctx,
+                t,
+                &[],
+                false,
+                None,
+                true,
+                false,
+                false,
+                None,
+                true,
+                None,
+                &[],
+                false,
+                false,
+                false,
+                None,
+                owed,
+                None,
+                None,
+                None,
+                None,
+                CrownMark::None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                false,
+                None,
+                &[],
+                None,
+                wake,
+                false,
+                false,
+                None,
+                None,
+                None,
+            );
+            let words = lines.iter().map(|l| l.to_string()).collect::<String>();
+            assert_eq!(words.matches('↯').count(), 1, "{words}");
+            assert_eq!(words.contains("↯ Grapheme"), !wake, "{words}");
+        }
+    }
+}

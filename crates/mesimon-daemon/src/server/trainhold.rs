@@ -99,7 +99,7 @@ impl Daemon {
             || !self.committed_branch_waits(ticket)
             || self.board.ticket(ticket).is_none_or(|t| {
                 t.is_archived()
-                    || t.hand_raised()
+                    || t.has_open_hand()
                     || t.answer_pending()
                     || !t.effective_execution_policy().allows_automation()
             })

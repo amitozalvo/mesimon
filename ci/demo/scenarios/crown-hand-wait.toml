@@ -1,0 +1,55 @@
+title = "A worker waiting for the crown beside a question for you"
+pane_quiet_ms = 300000
+start_here = [
+    "The crown is busy. Watch the proof ticket finish its turn. Its spinner gives way to a grey bolt.",
+    "Only the print run needs you. Open the proof ticket with Space to read its question. Click !1 there to jump to the print run.",
+    "Use P to expand the cards. After the crown receives the question, the grey bolt goes away.",
+]
+
+[[ticket]]
+name = "Crown"
+title = "Plan the catalogue"
+crown = true
+move_to = "REVIEW"
+steps = [
+    { call = "get_ticket", args = { key = "T-2" } },
+    { call = "start_agent", args = { key = "T-2", workspace = "worktree", seen = "$seen", plan = false }, mark = "start-requested" },
+    { wait = 120 },
+    { turn = "end" },
+]
+
+[[ticket]]
+name = "Proof"
+title = "Check the proof"
+agent = false
+steps = [
+    { wait = 3 },
+    { call = "raise_hand", args = { reason = "Can you review the cover proof?" }, mark = "raised" },
+    { wait = 6 },
+    { turn = "end" },
+]
+
+[[ticket]]
+name = "Print"
+title = "Set the print run"
+steps = [
+    { call = "raise_hand", args = { reason = "Print 200 or 400 copies?" }, mark = "raised" },
+    { turn = "end" },
+]
+
+[[check]]
+until = "Proof:turn-ended"
+
+[[check]]
+until = "Print:turn-ended"
+
+[[check]]
+expect = "the worker mark is still up"
+ticket = "Proof"
+reasons = ["Can you review the cover proof?"]
+
+[[check]]
+expect = "the person's hand is still open"
+ticket = "Print"
+reasons = ["Print 200 or 400 copies?"]
+kinds = ["plain"]

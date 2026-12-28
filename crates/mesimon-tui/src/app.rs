@@ -12367,11 +12367,18 @@ impl App {
         };
         self.lowered.retain(|id, l| {
             now.saturating_sub(l.at_ms) < LOWERED_HAND_MS
-                && next.ticket(*id).is_some_and(|t| !t.hand_raised_by(here))
+                && next
+                    .ticket(*id)
+                    .is_some_and(|t| t.attention_hand_by(&next.crown_waits, here).is_none())
         });
         for t in &self.board.tickets {
-            let Some(reason) = t.hand_reason_by(here) else { continue };
-            if next.ticket(t.id).is_some_and(|n| !n.hand_raised_by(here)) {
+            let Some((reason, _)) = t.attention_hand_by(&self.board.crown_waits, here) else {
+                continue;
+            };
+            if next
+                .ticket(t.id)
+                .is_some_and(|n| n.attention_hand_by(&next.crown_waits, here).is_none())
+            {
                 self.lowered.insert(t.id, LoweredHand { reason: reason.to_string(), at_ms: now });
             }
         }
@@ -12380,7 +12387,9 @@ impl App {
     /// The hand the cursor card's hand row shows (T-888): up, or lowered
     /// within [`LOWERED_HAND_MS`] — its words and whether it is still up.
     pub(crate) fn hand_words<'a>(&'a self, ticket: &'a Ticket) -> Option<(&'a str, bool)> {
-        if let Some(reason) = ticket.hand_reason_by(self.needs_here()) {
+        if let Some((reason, _)) =
+            ticket.attention_hand_by(&self.board.crown_waits, self.needs_here())
+        {
             return Some((reason, true));
         }
         let l = self.lowered.get(&ticket.id)?;
@@ -27608,7 +27617,7 @@ mod tests {
         assert_eq!(hold.borrow().asks, 2, "the queued hand is sent after the first reply");
         release(&hold);
         app.poll_acknowledgements().unwrap();
-        assert!(!app.board.ticket(id).unwrap().hand_raised());
+        assert!(!app.board.ticket(id).unwrap().has_open_hand());
         assert!(!app.board.ticket(id).unwrap().is_woke());
     }
 
@@ -42025,12 +42034,12 @@ mod tests {
         // readable on the frame it draws.
         app.on_key(KeyCode::Char(' '), KeyModifiers::NONE).unwrap();
         assert!(matches!(app.screen, Screen::Ticket { ticket, .. } if ticket == ulid::Ulid(1)));
-        assert!(app.board.ticket(ulid::Ulid(1)).unwrap().hand_raised(), "still up while read");
+        assert!(app.board.ticket(ulid::Ulid(1)).unwrap().has_open_hand(), "still up while read");
         // Leaving it does not either (phase 1).
         app.on_key(KeyCode::Char('q'), KeyModifiers::NONE).unwrap();
         assert!(matches!(app.screen, Screen::Board));
-        assert!(app.board.ticket(ulid::Ulid(1)).unwrap().hand_raised(), "read, and still up");
-        assert!(app.board.ticket(ulid::Ulid(2)).unwrap().hand_raised(), "the other is untouched");
+        assert!(app.board.ticket(ulid::Ulid(1)).unwrap().has_open_hand(), "read, and still up");
+        assert!(app.board.ticket(ulid::Ulid(2)).unwrap().has_open_hand(), "the other is untouched");
         assert_eq!(app.board.needs_you_count(), 2);
         // The person lowers it by its id.
         app.on_key(KeyCode::Char(' '), KeyModifiers::NONE).unwrap();
@@ -42044,8 +42053,8 @@ mod tests {
         app.on_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
         app.on_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
         app.on_key(KeyCode::Char('q'), KeyModifiers::NONE).unwrap();
-        assert!(!app.board.ticket(ulid::Ulid(1)).unwrap().hand_raised(), "lowered by its id");
-        assert!(app.board.ticket(ulid::Ulid(2)).unwrap().hand_raised(), "the other is untouched");
+        assert!(!app.board.ticket(ulid::Ulid(1)).unwrap().has_open_hand(), "lowered by its id");
+        assert!(app.board.ticket(ulid::Ulid(2)).unwrap().has_open_hand(), "the other is untouched");
         assert_eq!(app.board.needs_you_count(), 1);
         // The words outlive the hand on the hand row (T-888), quietly, and
         // only the lowered one's: the other is still up.

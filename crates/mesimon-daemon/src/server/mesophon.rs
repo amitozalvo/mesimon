@@ -9187,7 +9187,7 @@ impl Daemon {
             helpers: Vec::new(),
             helpers_omitted: 0,
             shell: None,
-            hand: t.hand_reason().map(|reason| api::CardHand {
+            hand: t.attention_reason(&self.board.crown_waits).map(|reason| api::CardHand {
                 reason: mesimon_core::text::scrub_text(reason),
                 more: u32::try_from(t.hand_more()).unwrap_or(u32::MAX),
             }),
@@ -9259,7 +9259,7 @@ impl Daemon {
                 .control_dialog_of(s)
                 .map(|d| dialog_card_answers(s.kind, d) && !self.holds_text(s.id)),
             text_left: false,
-            hand: phone_hand_of(t, s, &hands),
+            hand: phone_hand_of(t, s, &hands, &self.board.crown_waits),
             hands,
         }
     }
@@ -12474,12 +12474,20 @@ fn bare_ticket(id: ulid::Ulid, key: impl Into<String>, title: impl Into<String>)
 /// hand is not this conversation's.
 #[cfg(test)]
 fn phone_hand(t: &Ticket, s: &SessionRecord) -> Option<api::Hand> {
-    phone_hand_of(t, s, &phone_hands(t, s))
+    phone_hand_of(t, s, &phone_hands(t, s), &Default::default())
 }
 
 /// `hands` being `phone_hands(t, s)`.
-fn phone_hand_of(t: &Ticket, s: &SessionRecord, hands: &[api::HandRow]) -> Option<api::Hand> {
-    if let Some(raised) = t.raised.as_ref() {
+fn phone_hand_of(
+    t: &Ticket,
+    s: &SessionRecord,
+    hands: &[api::HandRow],
+    waits: &mesimon_core::board::CrownWaits,
+) -> Option<api::Hand> {
+    // Like the ticket transcript, accept a legacy primary without an
+    // author. A helper mark always belongs to its named session.
+    let marks = t.raised.iter().chain(t.helper_hands.iter().filter(|r| r.is_by(s.id)));
+    for raised in marks.filter(|r| !waits.quiet(t.id, r)) {
         if let Some(ms) = raised.ms_for(s.id).filter(|_| {
             !t.open_hands
                 .iter()
@@ -19529,6 +19537,31 @@ mod board_fit_tests {
         assert!(!hand.reason.contains('\u{202e}'), "{:?}", hand.reason);
         assert!(hand.reason.starts_with("pick a name"));
         assert_eq!(phone_hand(&t, &other), None, "another agent's hand");
+    }
+
+    #[test]
+    fn crown_wait_phone_card_and_conversation_follow_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _rx) = crowded(dir.path(), 1);
+        let t = &mut d.board.tickets[0];
+        let id = t.id;
+        let by = mesimon_core::person_hand::author(d.board.sessions[0].id);
+        t.raised = Some(mesimon_core::board::Raised {
+            by: by.clone(),
+            at: "@100".into(),
+            for_crown: true,
+            reason: "Review?".into(),
+        });
+        for quiet in [true, false] {
+            d.board.crown_waits.hands.insert(
+                SeatKey::primary(id),
+                mesimon_core::board::CrownWait { id, by: by.clone(), quiet, by_notice: false },
+            );
+            let row = d.control_ticket_row(&d.board.tickets[0], &d.tier_book(), &[], false, false);
+            assert_eq!(row.hand.is_none(), quiet);
+            assert_eq!(row.agent.unwrap().hand.is_none(), quiet);
+            assert!(row.person_hands.is_empty());
+        }
     }
 
     /// T-2142: a phone's card speaks for the newest waiting hand, and where

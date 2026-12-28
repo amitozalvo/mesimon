@@ -3381,6 +3381,50 @@ pub struct Raised {
     pub for_crown: bool,
 }
 
+/// Live projection only. No hand text or delivery authority crosses with it.
+/// Missing evidence (including an older host) leaves a mark visible.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CrownWaits {
+    pub hands: std::collections::BTreeMap<crate::seat::SeatKey, CrownWait>,
+    /// The hand behind the current held-wake notice, when it is a raise.
+    pub notice: Option<ulid::Ulid>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrownWait {
+    pub id: ulid::Ulid,
+    pub by: String,
+    pub quiet: bool,
+    /// The crown notice won the race with this hand's fallback.
+    pub by_notice: bool,
+}
+
+impl CrownWaits {
+    pub fn is_empty(&self) -> bool {
+        self.hands.is_empty() && self.notice.is_none()
+    }
+
+    pub fn get(&self, ticket: ulid::Ulid, r: &Raised) -> Option<&CrownWait> {
+        if !r.for_crown || self.hands.is_empty() {
+            return None;
+        }
+        let primary = crate::seat::SeatKey::primary(ticket);
+        self.hands.get(&primary).filter(|w| w.by == r.by).or_else(|| {
+            let id = r.by.strip_prefix("agent:")?.parse().ok()?;
+            self.hands.get(&crate::seat::SeatKey::helper(ticket, id))
+        })
+    }
+
+    pub fn quiet(&self, ticket: ulid::Ulid, r: &Raised) -> bool {
+        self.get(ticket, r).is_some_and(|w| w.quiet)
+    }
+
+    pub fn announce_notice(&self) -> bool {
+        self.notice.is_none_or(|id| self.hands.values().any(|w| w.id == id && w.by_notice))
+    }
+}
+
 impl Raised {
     /// Raise order, the same on every computer that holds the marks.
     pub fn sort(marks: &mut [Raised]) {
@@ -3734,17 +3778,37 @@ impl Ticket {
         self.woke_at.is_some()
     }
 
-    /// An agent asked for a person and nobody has answered yet (T-107): the
-    /// other ticket-level way to wear needs-you.
-    pub fn hand_raised(&self) -> bool {
-        self.hand_raised_by(crate::person_hand::OpenHand::needs_person)
+    /// Raw work hold. Even a hand queued for the crown blocks a merge.
+    pub fn has_open_hand(&self) -> bool {
+        self.raised.is_some()
+            || !self.helper_hands.is_empty()
+            || self.open_hands.iter().any(crate::person_hand::OpenHand::needs_person)
     }
 
-    /// `hand_raised`, with `needs` saying which open hands wait on the
-    /// person here: a client that knows a hand is another computer's to
-    /// answer (T-1573 S3) counts it out.
-    pub fn hand_raised_by(&self, needs: impl Fn(&crate::person_hand::OpenHand) -> bool) -> bool {
-        self.raised.is_some() || !self.helper_hands.is_empty() || self.open_hands.iter().any(needs)
+    pub fn marks(&self) -> impl Iterator<Item = &Raised> {
+        self.raised.iter().chain(&self.helper_hands)
+    }
+
+    /// Person attention, including marks the crown can no longer take.
+    pub fn attention_hand_by(
+        &self,
+        waits: &CrownWaits,
+        needs: impl Fn(&crate::person_hand::OpenHand) -> bool,
+    ) -> Option<(&str, &str)> {
+        self.open_hands
+            .iter()
+            .rev()
+            .find(|h| needs(h))
+            .map(|h| (h.reason.as_str(), h.by.as_str()))
+            .or_else(|| {
+                self.marks()
+                    .find(|r| !waits.quiet(self.id, r))
+                    .map(|r| (r.reason.as_str(), r.by.as_str()))
+            })
+    }
+
+    pub fn attention_reason(&self, waits: &CrownWaits) -> Option<&str> {
+        self.attention_hand_by(waits, crate::person_hand::OpenHand::needs_person).map(|a| a.0)
     }
 
     /// The crown's mark on one agent of this ticket.
@@ -3783,7 +3847,7 @@ impl Ticket {
         self.hand_reason_by(crate::person_hand::OpenHand::needs_person)
     }
 
-    /// `hand_reason`, with `needs` as in [`Ticket::hand_raised_by`].
+    /// `hand_reason`, with `needs` as in [`Ticket::attention_hand_by`].
     pub fn hand_reason_by(
         &self,
         needs: impl Fn(&crate::person_hand::OpenHand) -> bool,
@@ -3797,16 +3861,7 @@ impl Ticket {
         &self,
         needs: impl Fn(&crate::person_hand::OpenHand) -> bool,
     ) -> Option<(&str, &str)> {
-        // Raise order: the last that waits is the newest.
-        match self.open_hands.iter().rev().find(|h| needs(h)) {
-            Some(h) => Some((h.reason.as_str(), h.by.as_str())),
-            None => self
-                .raised
-                .iter()
-                .chain(&self.helper_hands)
-                .next()
-                .map(|r| (r.reason.as_str(), r.by.as_str())),
-        }
+        self.attention_hand_by(&CrownWaits::default(), needs)
     }
 
     /// How many open hands for the person stand behind the one shown.
@@ -3814,7 +3869,7 @@ impl Ticket {
         self.hand_more_by(crate::person_hand::OpenHand::needs_person)
     }
 
-    /// `hand_more`, with `needs` as in [`Ticket::hand_raised_by`].
+    /// `hand_more`, with `needs` as in [`Ticket::attention_hand_by`].
     pub fn hand_more_by(&self, needs: impl Fn(&crate::person_hand::OpenHand) -> bool) -> usize {
         self.open_hands.iter().filter(|h| needs(h)).count().saturating_sub(1)
     }
@@ -4268,6 +4323,8 @@ pub struct Board {
     /// A live snapshot field. The columns file never carries a hold across handover.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crown_wake_notice: Option<CrownWakeNotice>,
+    #[serde(default, skip_serializing_if = "CrownWaits::is_empty")]
+    pub crown_waits: CrownWaits,
     /// This board's agent tiers (T-443): its own, and its overrides of the
     /// machine's by id (`tier::Book`). The machine's live in `tiers.toml`
     /// and ride the snapshot separately.
@@ -4418,6 +4475,7 @@ impl Default for Board {
             crown: None,
             had_crown: false,
             crown_wake_notice: None,
+            crown_waits: CrownWaits::default(),
             tiers: Vec::new(),
             default_tier: None,
             helpers: Vec::new(),
@@ -5579,12 +5637,17 @@ impl Board {
         self.raised_tickets_by(crate::person_hand::OpenHand::needs_person)
     }
 
-    /// `raised_tickets`, with `needs` as in [`Ticket::hand_raised_by`].
+    /// `raised_tickets`, with `needs` as in [`Ticket::attention_hand_by`].
     pub fn raised_tickets_by(
         &self,
         needs: impl Fn(&crate::person_hand::OpenHand) -> bool,
     ) -> Vec<&Ticket> {
-        self.tickets.iter().filter(|t| t.hand_raised_by(&needs) && !t.is_archived()).collect()
+        self.tickets
+            .iter()
+            .filter(|t| {
+                t.attention_hand_by(&self.crown_waits, &needs).is_some() && !t.is_archived()
+            })
+            .collect()
     }
 
     /// Tickets whose agent never got its first prompt (T-570): a seat with
@@ -5611,7 +5674,7 @@ impl Board {
         self.needs_you_tickets_by(crate::person_hand::OpenHand::needs_person)
     }
 
-    /// `needs_you_tickets`, with `needs` as in [`Ticket::hand_raised_by`].
+    /// `needs_you_tickets`, with `needs` as in [`Ticket::attention_hand_by`].
     pub fn needs_you_tickets_by(
         &self,
         needs: impl Fn(&crate::person_hand::OpenHand) -> bool,
@@ -5639,7 +5702,7 @@ impl Board {
         self.needs_you_tickets().len()
     }
 
-    /// `needs_you_count`, with `needs` as in [`Ticket::hand_raised_by`].
+    /// `needs_you_count`, with `needs` as in [`Ticket::attention_hand_by`].
     pub fn needs_you_count_by(
         &self,
         needs: impl Fn(&crate::person_hand::OpenHand) -> bool,
@@ -5935,6 +5998,7 @@ impl Board {
             crown: self.crown,
             had_crown: self.had_crown,
             crown_wake_notice: self.crown_wake_notice,
+            crown_waits: self.crown_waits.clone(),
             tiers: self.tiers.clone(),
             default_tier: self.default_tier.clone(),
             helpers: self.helpers.clone(),
@@ -7323,7 +7387,7 @@ mod tests {
         let plain = ticket(1, "TODO", "a");
         let json = serde_json::to_string(&plain).expect("serializes");
         assert!(!json.contains("raised"), "absent, not empty: {json}");
-        assert!(!plain.hand_raised());
+        assert!(!plain.has_open_hand());
 
         let mut t = ticket(2, "REVIEW", "b");
         t.raised = Some(Raised {
@@ -7334,13 +7398,13 @@ mod tests {
         });
         let json = serde_json::to_string(&t).expect("serializes");
         let back: Ticket = serde_json::from_str(&json).expect("parses");
-        assert!(back.hand_raised());
+        assert!(back.has_open_hand());
         assert_eq!(back.raised.as_ref().map(|r| r.reason.as_str()), Some("which auth provider?"));
         // Phase 1: the new reader migrates the v7 hand and projects its reason.
         let mut migrated = back.clone();
         assert!(migrated.adopt_legacy_hand());
         assert_eq!(migrated.hand_reason(), Some("which auth provider?"));
-        assert!(migrated.hand_raised() && migrated.raised.is_none());
+        assert!(migrated.has_open_hand() && migrated.raised.is_none());
 
         // A ticket from before the field reads as no hand, never as a broken
         // one: the whole board must not fall over an older file. (The TOML
@@ -7349,7 +7413,7 @@ mod tests {
         let older = r#"{"id":"00000000000000000000000001","short_key":"T-1","title":"t",
                         "column":"TODO","order":"a","created_at":"@0"}"#;
         let old: Ticket = serde_json::from_str(older).expect("an older ticket still parses");
-        assert!(!old.hand_raised());
+        assert!(!old.has_open_hand());
 
         let mut b = Board::default();
         b.tickets.push(t);
@@ -8802,7 +8866,7 @@ mod helper_tests {
         assert_eq!(ticket.mark_of(SeatKey::helper(t, one)).unwrap().reason, "again");
         assert_eq!(ticket.mark_of(SeatKey::primary(t)).unwrap().reason, "primary");
         ticket.set_mark(SeatKey::primary(t), None);
-        assert!(ticket.hand_raised(), "the helper still asks");
+        assert!(ticket.has_open_hand(), "the helper still asks");
         assert_eq!(ticket.hand_reason(), Some("again"));
         let back: Ticket = toml::from_str(&toml::to_string(&*ticket).unwrap()).unwrap();
         assert_eq!(back.helper_hands, ticket.helper_hands);

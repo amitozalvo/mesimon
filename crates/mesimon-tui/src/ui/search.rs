@@ -382,6 +382,7 @@ fn draw_preview(f: &mut Frame, app: &App, s: &Search, area: Rect) {
         names_key: false,
         row: false,
         elsewhere: &app.proposals.elsewhere,
+        waits: &app.board.crown_waits,
         no_worktree: app.git.no_worktree,
     };
     let sessions: Vec<&SessionRecord> =

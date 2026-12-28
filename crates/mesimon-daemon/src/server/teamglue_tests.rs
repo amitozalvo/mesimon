@@ -7502,7 +7502,7 @@ fn the_sharing_state_is_stamped_ahead_of_the_ticket() {
         |b: &mut Bed| b.d.save_ticket_change(t, |t| drop(t.set_mark(key, Some(mark.clone()))));
     assert!(raise(&mut b).is_err());
     let on_disk = |b: &Bed| store::load(&b.d.paths).unwrap().board.ticket(t).unwrap().clone();
-    assert!(on_disk(&b).helper_hands.is_empty() && !b.d.board.ticket(t).unwrap().hand_raised());
+    assert!(on_disk(&b).helper_hands.is_empty() && !b.d.board.ticket(t).unwrap().has_open_hand());
     std::fs::remove_dir(&tmp).unwrap();
 
     // There, and unreadable as the daemon starts: not the same as not shared.
@@ -7512,7 +7512,7 @@ fn the_sharing_state_is_stamped_ahead_of_the_ticket() {
     b.d.team_read_state();
     assert!(b.d.team.state.is_none());
     assert!(raise(&mut b).is_err());
-    assert!(on_disk(&b).helper_hands.is_empty() && !b.d.board.ticket(t).unwrap().hand_raised());
+    assert!(on_disk(&b).helper_hands.is_empty() && !b.d.board.ticket(t).unwrap().has_open_hand());
     // It reads again, and is stamped though this run shares nothing.
     unblock(&path);
     assert_eq!(team_stamp(&b), 4);

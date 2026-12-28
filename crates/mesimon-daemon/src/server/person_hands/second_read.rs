@@ -162,7 +162,7 @@ fn a_second_crown_and_page_departure_take_the_mark_down_and_leave_the_persons_cl
         let saved = store::load(&d.paths).unwrap();
         for board in [&d.board, &saved.board] {
             let ticket = board.ticket(t).unwrap();
-            assert!(!ticket.hand_raised(), "leaving the page took the crown's mark down");
+            assert!(!ticket.has_open_hand(), "leaving the page took the crown's mark down");
             assert!(ticket.raised.is_none() && ticket.open_hands.is_empty());
             assert_eq!(ticket.closed_hands[0].hand.id, "legacy");
         }
@@ -380,7 +380,7 @@ fn cancelling_the_unattempted_batch_keeps_its_destination_and_releases_the_ticke
         );
         d.board.sessions[0].claude_session_id = Some(uuid::Uuid::new_v4());
         d.drain_hand_answers();
-        assert!(d.board.ticket(ticket).unwrap().hand_raised());
+        assert!(d.board.ticket(ticket).unwrap().has_open_hand());
         assert!(d.pending_on(SeatKey::primary(ticket), None).words);
         assert_eq!(lane(d.board.ticket(ticket).unwrap(), &reading), None);
         d.board.sessions[0].claude_session_id = Some(original);
@@ -389,7 +389,7 @@ fn cancelling_the_unattempted_batch_keeps_its_destination_and_releases_the_ticke
         assert!(matches!(local(d, cmd), Response::Ok));
         d.drain_hand_answers();
         let t = d.board.ticket(ticket).unwrap();
-        assert!(!t.answer_pending() && !t.hand_raised());
+        assert!(!t.answer_pending() && !t.has_open_hand());
         assert!(!d.pending_on(SeatKey::primary(ticket), None).words);
         assert!(d.owed.get(&sid).is_none());
         assert_eq!(lane(t, &reading), Some(Lane::Merge));

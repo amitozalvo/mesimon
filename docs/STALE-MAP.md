@@ -73383,3 +73383,27 @@ image, its licence and its publishing steps: see mesimon-relay (T-2101).
 
 Refreshed 2026-12-28 for v0.1.0-beta.35. Remote Control's pages had not moved. Phone
 notifications had arrived (T-1829), and this setup sends none, so the page says so.
+
+## A hand queued for the crown can wait quietly (T-2155, 2026-12-29)
+
+The ticket keeps the worker or helper mark for delivery and the merge hold.
+The daemon matches a live wake to the exact raise, including the prepared save
+on its first broadcast, before computing the tmux count. It reconstructs the
+match on restart. A crown badge or a persisted `for_crown` bit alone cannot
+prove the crown can take a hand. An uncrowned mark can survive both uncrowning
+and restart. Losing the route exposes it immediately. An unable crown gets
+60 seconds in memory, bounded by 15 minutes from the original raise. The
+10-minute held-wake warning and worker fallback share one announcement per
+occurrence. Both can count once visible. The desktop opt-in can announce earlier.
+
+An idle session or helper shows a grey `↯`. The spinner, owed animation and
+incoming key-row bolt keep their places. A helper with its own row carries its
+own mark. The ticket page keeps the question under “waiting for crown”.
+The header, attention jump, Remote Control and phone pushes use the same
+distinction. The ticket page's `!N` jumps to attention. Tab still opens the
+board description or switches the page preview to full screen.
+
+Follow-up for HARNESS. “Lights the card” in the worker text in `core/mcp.rs`
+and RH4 in `ci/rig/tests.toml` remains loose for crown-routed hands. Changing
+that text needs its own provider checks. This change leaves the tool contract,
+wake delivery and the agent's view of open work intact.

@@ -88,7 +88,7 @@ fn same_preview_late_ack_after_restart_cannot_lower_the_replacement() {
     reload(&mut b);
     let (telling, wakes): (Telling, Vec<CrownWake>) = serde_json::from_str(&delivery).unwrap();
     b.d.apply_telling(telling, &wakes);
-    assert!(b.d.board.ticket(b.worker).unwrap().hand_raised());
+    assert!(b.d.board.ticket(b.worker).unwrap().has_open_hand());
     assert_eq!(told(&b), None);
     acknowledge(&mut b);
     assert_eq!(told(&b), Some(z));
@@ -109,7 +109,7 @@ fn interrupted_telling_keeps_the_private_tail_before_and_after_ticket_clear() {
     assert_eq!(std::fs::read(&path).unwrap(), marked);
     reload(&mut b);
     assert_eq!(told(&b).as_deref(), Some(reason.as_str()));
-    assert!(!b.d.board.ticket(b.worker).unwrap().hand_raised());
+    assert!(!b.d.board.ticket(b.worker).unwrap().has_open_hand());
     reload(&mut b);
     assert_eq!(told(&b), Some(reason));
 }
@@ -120,12 +120,16 @@ fn refused_preview_save_retains_the_previous_occurrence_and_wake() {
     let a = "x".repeat(1000);
     raise(&mut b, &a);
     let first = b.d.seen_token(b.worker);
+    let waits = b.d.board.crown_waits.clone();
+    assert!(!waits.is_empty());
     let barrier = store::ticket_path(&b.d.paths, "T-2").with_extension("tmp");
     std::fs::create_dir(&barrier).unwrap();
     assert!(matches!(raise(&mut b, "replacement"), Response::Err { .. }));
     std::fs::remove_dir(barrier).unwrap();
     reload(&mut b);
     assert_eq!(b.d.seen_token(b.worker), first);
+    b.d.broadcast();
+    assert_eq!(b.d.board.crown_waits, waits);
     acknowledge(&mut b);
     assert_eq!(told(&b), Some(a));
 }
@@ -266,7 +270,7 @@ fn each_delayed_provider_receipt_restores_the_raise_it_delivered() {
             }
             _ => assert!(b.d.wake_not_entered(session)),
         }
-        assert!(b.d.board.ticket(b.worker).unwrap().hand_raised(), "{road}");
+        assert!(b.d.board.ticket(b.worker).unwrap().has_open_hand(), "{road}");
         assert_eq!(told(&b), None, "{road}");
         acknowledge(&mut b);
         assert_eq!(told(&b), Some(second), "{road}");
@@ -289,9 +293,9 @@ fn a_failed_private_write_neither_dispatches_a_raise_nor_clears_a_delivered_mark
     b.d.forget_told_hand(SeatKey::primary(b.worker));
     assert_eq!(b.d.seen_token(b.worker), prior);
     acknowledge(&mut b);
-    assert!(b.d.board.ticket(b.worker).unwrap().hand_raised());
+    assert!(b.d.board.ticket(b.worker).unwrap().has_open_hand());
     assert!(matches!(b.d.lower_hand(b.worker), Response::Err { .. }));
-    assert!(store::load_ticket_by_key(&b.d.paths, "T-2").unwrap().hand_raised());
+    assert!(store::load_ticket_by_key(&b.d.paths, "T-2").unwrap().has_open_hand());
     std::fs::remove_dir(barrier).unwrap();
     reload(&mut b);
     assert_eq!(told(&b), None);
@@ -310,7 +314,7 @@ fn an_explicit_lower_and_its_echoed_projection_never_publish_a_told_record() {
     // The sibling writes back the old public mark before the next ledger tick.
     std::fs::write(&ticket, preview).unwrap();
     reload(&mut b);
-    assert!(!b.d.board.ticket(b.worker).unwrap().hand_raised());
+    assert!(!b.d.board.ticket(b.worker).unwrap().has_open_hand());
     assert!(b.d.crown_wake_text().contains("hand since lowered"));
     acknowledge(&mut b);
     assert_eq!(told(&b), None);
@@ -332,7 +336,7 @@ fn old_pending_and_told_ledgers_still_return_their_stored_preview() {
     std::fs::remove_dir(barrier).unwrap();
     reload(&mut b);
     let preview = "x".repeat(400);
-    assert!(!b.d.board.ticket(b.worker).unwrap().hand_raised());
+    assert!(!b.d.board.ticket(b.worker).unwrap().has_open_hand());
     assert_eq!(told(&b), Some(preview.clone()));
 
     // A told row written by the old daemon predates both ID and clear intent.
@@ -341,4 +345,86 @@ fn old_pending_and_told_ledgers_still_return_their_stored_preview() {
     std::fs::write(&path, serde_json::to_vec(&old_told).unwrap()).unwrap();
     reload(&mut b);
     assert_eq!(told(&b), Some(preview));
+}
+
+#[test]
+fn crown_wait_first_broadcast_restore_and_timeout() {
+    use mesimon_core::hand::{CROWN_IDLE_MS, CROWN_UNABLE_MS};
+    let mut b = worker("wait-first");
+    let seat = SeatKey::primary(b.worker);
+    let now = Instant::now();
+    let mark = mesimon_core::board::Raised {
+        by: format!("agent:{}", b.seat),
+        reason: "Review?".into(),
+        at: now_iso(),
+        for_crown: true,
+    };
+    let wall = mesimon_core::board::stamp_secs(&mark.at).unwrap() * 1000;
+    let hand = HandOccurrence::new(&mark, &mark.reason);
+    *b.d.preparing_hand = Some((seat, hand.clone()));
+    b.d.save_ticket_change(b.worker, |t| {
+        t.set_mark(seat, Some(mark));
+    })
+    .unwrap();
+    assert!(b.d.crown_wakes.is_empty());
+    assert_eq!(b.d.board.needs_you_count(), 0, "first broadcast and status line");
+    assert!(b.d.board.ticket(b.worker).unwrap().has_open_hand());
+    let snapshot = b.d.board.for_snapshot().0;
+    let snapshot: Board = serde_json::from_str(&serde_json::to_string(&snapshot).unwrap()).unwrap();
+    assert_eq!(snapshot.crown_waits, b.d.board.crown_waits);
+    store::save_columns(&b.d.paths, &b.d.board).unwrap();
+    let disk = store::load(&b.d.paths).unwrap().board;
+    assert!(disk.crown_waits.is_empty());
+    assert_eq!(disk.needs_you_count(), 1, "no route without the live projection");
+    b.d.preparing_hand.take();
+    b.d.commit_prepared_hand(seat, hand);
+    assert!(b.d.save_hand_ledger());
+    b.d.board.crown_waits = Default::default();
+    b.d.unable_since.clear();
+    reload(&mut b);
+    b.d.refresh_hand_waits(now, wall, None);
+    assert_eq!(b.d.board.needs_you_count(), 0);
+    for ms in [CROWN_UNABLE_MS - 1, CROWN_UNABLE_MS] {
+        b.d.refresh_hand_waits(now + Duration::from_millis(ms), wall + ms, None);
+        assert_eq!(b.d.board.needs_you_count(), usize::from(ms == CROWN_UNABLE_MS));
+    }
+    // Even a freshly restarted grace period cannot extend the cap.
+    for ms in [CROWN_IDLE_MS - 1, CROWN_IDLE_MS] {
+        b.d.unable_since.clear();
+        b.d.board.crown_waits = Default::default();
+        b.d.refresh_hand_waits(now, wall + ms, None);
+        assert_eq!(b.d.board.needs_you_count(), usize::from(ms == CROWN_IDLE_MS));
+    }
+}
+
+#[test]
+fn crown_wait_only_current_occurrence_and_one_announcement() {
+    use mesimon_core::hand::CROWN_IDLE_MS;
+    for notice_first in [true, false] {
+        let mut b = worker("wait-edge");
+        let seat = SeatKey::primary(b.worker);
+        let mut crown = b.d.board.sessions[0].clone();
+        crown.id = uuid::Uuid::new_v4();
+        crown.ticket = b.crown;
+        crown.started_by = None;
+        b.d.board.sessions.push(crown);
+        assert!(matches!(raise(&mut b, "Review?"), Response::AgentRaised { .. }));
+        let telling = b.d.telling();
+        let old = std::mem::take(&mut *b.d.crown_wakes);
+        assert!(matches!(raise(&mut b, "Review again?"), Response::AgentRaised { .. }));
+        b.d.apply_telling(telling, &old);
+        let id = b.d.current_crown_hand(seat).unwrap().id;
+        let now = Instant::now();
+        let wall = now_ms();
+        b.d.refresh_hand_waits(now, wall, notice_first.then_some(id));
+        assert_eq!(b.d.board.needs_you_count(), 0);
+        b.d.refresh_hand_waits(now, wall + CROWN_IDLE_MS, None);
+        assert_eq!(b.d.board.needs_you_count(), 1);
+        b.d.refresh_hand_waits(now, wall + CROWN_IDLE_MS, Some(id));
+        assert_eq!(b.d.board.crown_waits.announce_notice(), notice_first);
+        acknowledge(&mut b);
+        b.d.broadcast();
+        assert!(!b.d.board.ticket(b.worker).unwrap().has_open_hand());
+        assert!(b.d.board.crown_waits.is_empty());
+    }
 }

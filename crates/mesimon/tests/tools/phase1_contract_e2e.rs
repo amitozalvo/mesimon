@@ -143,7 +143,7 @@ fn prompt_and_stop_keep_both_hands_while_the_session_changes_state() {
                 .collect::<Vec<_>>(),
             ["Name?", "Date?"]
         );
-        assert!(c.board().ticket(t).unwrap().hand_raised());
+        assert!(c.board().ticket(t).unwrap().has_open_hand());
     }
 }
 
@@ -201,7 +201,9 @@ fn third_read_a_crowns_mark_stays_the_crowns_across_a_real_daemon_restart() {
     );
     assert!(matches!(mark, Response::AgentRaised { .. }), "{mark:?}");
     let file = h.paths.board_dir.join("board/tickets").join(key).join("ticket.toml");
-    assert!(client.board().ticket(ticket).unwrap().raised.is_some());
+    let queued = client.board();
+    assert!(queued.ticket(ticket).unwrap().raised.is_some());
+    assert!(!queued.needs_you_tickets().contains(&ticket), "busy crown owns this hand");
     let blocked = file.with_extension("tmp");
     fs::create_dir(&blocked).unwrap();
     client.request(Command::Uncrown);
@@ -211,6 +213,7 @@ fn third_read_a_crowns_mark_stays_the_crowns_across_a_real_daemon_restart() {
     h.restart_after(|| fs::remove_dir(blocked).unwrap());
     let board = h.client("ph-promotion-restored").board();
     let restored = board.ticket(ticket).unwrap();
+    assert!(board.needs_you_tickets().contains(&ticket), "uncrowned mark survives restart visibly");
     for published in before {
         assert!(
             restored.open_hands.contains(&published),

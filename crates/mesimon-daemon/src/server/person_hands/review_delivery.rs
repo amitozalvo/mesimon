@@ -53,7 +53,7 @@ fn parked_answer_is_invalidated_before_paste_or_enter_and_never_retried_on_expir
             d.send_hand_answers(ticket, op, vec![answer("/tmp/export.csv")]),
             Response::HandReceipt { .. }
         ));
-        assert!(!d.board.ticket(ticket).unwrap().hand_raised());
+        assert!(!d.board.ticket(ticket).unwrap().has_open_hand());
         assert!(d.pending_on(SeatKey::primary(ticket), None).words);
         assert_eq!(lane(d.board.ticket(ticket).unwrap(), &reading), None);
         let batch = d.batch(ticket, op).unwrap();

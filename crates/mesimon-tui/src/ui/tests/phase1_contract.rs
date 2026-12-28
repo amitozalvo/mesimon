@@ -202,10 +202,10 @@ fn leaving_a_page_does_not_acknowledge_a_hand() {
     app.cursor_row = Some(0);
     app.on_key(KeyCode::Char(' '), KeyModifiers::NONE).unwrap();
     assert!(matches!(app.screen, Screen::Ticket { .. }));
-    assert!(app.board.ticket(ulid_n(5)).unwrap().hand_raised());
+    assert!(app.board.ticket(ulid_n(5)).unwrap().has_open_hand());
     app.on_key(KeyCode::Char('q'), KeyModifiers::NONE).unwrap();
     assert!(matches!(app.screen, Screen::Board));
-    assert!(app.board.ticket(ulid_n(5)).unwrap().hand_raised());
+    assert!(app.board.ticket(ulid_n(5)).unwrap().has_open_hand());
 }
 
 #[test]

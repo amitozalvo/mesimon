@@ -97,6 +97,8 @@ pub fn helper_label(board: &Board, book: Option<&Book<'_>>, s: &SessionRecord) -
 pub struct Levels {
     items: BTreeMap<String, Item>,
     uncertain: BTreeSet<Uuid>,
+    // A draft can temporarily hide the notice for the same overdue wake.
+    held_notices: BTreeSet<String>,
     running: BTreeSet<Uuid>,
 }
 
@@ -123,6 +125,11 @@ impl Levels {
             }
         };
         let mut levels = Self::default();
+        if let Some(crown) = board.crown {
+            for wait in board.crown_waits.hands.values().filter(|w| w.by_notice) {
+                levels.held_notices.insert(format!("{crown}/crown/{}", wait.id));
+            }
+        }
         let mut tickets = BTreeSet::new();
         for t in board.tickets.iter().filter(|t| !t.is_archived()) {
             tickets.insert(t.id);
@@ -138,20 +145,35 @@ impl Levels {
                 let reason = named(helper.as_deref(), &h.reason);
                 add(format!("hand/{}", h.id), format!("Hand raised: {reason}"));
             }
-            if let Some(r) = &t.raised {
+            for r in t.marks() {
+                let wait = board.crown_waits.get(t.id, r);
+                if wait.is_some_and(|w| w.quiet || w.by_notice) {
+                    continue;
+                }
                 let agent =
                     super::hand_session(board, t.id, &r.by).or_else(|| board.live_agent(t.id));
-                if !r.for_crown && !agent.is_some_and(|s| board.crown_owns_session(s)) {
+                if r.for_crown || !agent.is_some_and(|s| board.crown_owns_session(s)) {
                     let helper = agent.and_then(|s| helper_label(board, Some(book), s));
                     let reason = named(helper.as_deref(), &r.reason);
-                    add(format!("raised/{}", r.at), format!("Hand raised: {reason}"));
+                    let key = wait.map_or_else(
+                        || format!("raised/{}/{}", r.at, r.by),
+                        |w| format!("raised/{}", w.id),
+                    );
+                    add(key, format!("Hand raised: {reason}"));
                 }
             }
             if let Some(at) = &t.woke_at {
                 add(format!("wake/{at}"), "Snooze ended".into());
             }
-            if board.crown == Some(t.id) && board.crown_wake_notice.is_some() {
-                add("crown".into(), "Your crown needs you".into());
+            if board.crown == Some(t.id)
+                && board.crown_wake_notice.is_some()
+                && board.crown_waits.announce_notice()
+            {
+                let key = board
+                    .crown_waits
+                    .notice
+                    .map_or_else(|| "crown".into(), |id| format!("crown/{id}"));
+                add(key, "Your crown needs you".into());
             }
         }
         for s in &board.sessions {
@@ -236,8 +258,9 @@ impl Tracker {
         quiet: bool,
         visible: &BTreeSet<Visible>,
     ) {
-        self.open.retain(|key, _| {
+        self.open.retain(|key, mark| {
             levels.items.contains_key(key)
+                || (mark.covered && levels.held_notices.contains(key))
                 || (key.contains("/stop/") || key.contains("/done/"))
                     && session(key).is_some_and(|s| levels.uncertain.contains(&s))
         });

@@ -39,6 +39,7 @@ it. `INCONCLUSIVE` is a failure to fix, in the fixture or the walk, never a pass
 | 10 | Approve a setup proposal with a neighboring ask open. After delivery, press `X dismiss (ends undo)`, then leave and reopen. On a fresh Approve, press `u` twice instead. | Approve applies every change; there are no per-change ticks. Dismissal keeps the applied receipt in history and the neighbor answerable. Undo restores the written changes and its delivered receipt closes. |
 | 11 | On `answerable-asks`, answer the catalogue’s paper ask while the print-run ask is still open. Wait for delivery, then press Down. | The paper ask stays selected through delivery and shows its answer. Down selects the print-run ask. |
 | 12 | On `walk-scroll`, open Scroll proof's ask with a draft. Wheel the preview from the tail (long list → blank rows → short reply → tail) up one notch a frame to the top, then down to the tail. | In every consecutive frame the draft, its rule and Jump to bottom hold their rows; no frame drops, doubles or flickers them, and the tail frame returns (T-1745). |
+| 13 | On `crown-hand-wait`, leave the cursor on the crown. At 120×30 and 80×24 toggle `P`, then check Table View. Open the proof ticket and click `!1`. | The proof spinner becomes one grey `↯`. Only the print run lights up. The proof page shows “waiting for crown” and the question in grey. The badge jumps to the print run. Once the crown receives the hand, the bolt clears. |
 
 Row 8, at both widths:
 

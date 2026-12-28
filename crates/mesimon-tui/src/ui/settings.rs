@@ -625,6 +625,7 @@ fn sample_card(
         names_key: false,
         row: false,
         elsewhere: &app.proposals.elsewhere,
+        waits: &app.board.crown_waits,
         no_worktree: app.git.no_worktree,
     };
     super::card::render(

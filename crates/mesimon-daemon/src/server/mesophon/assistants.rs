@@ -1415,7 +1415,7 @@ impl Daemon {
         let agent = self.board.live_agent(t.id).filter(|s| s.kind.is_agent());
         let needs = match agent.map(|s| &s.state) {
             Some(SessionState::RequiresAction { reason }) => Some(needs_word(*reason)),
-            _ => t.hand_reason().map(|_| Needs::Hand),
+            _ => t.attention_reason(&self.board.crown_waits).map(|_| Needs::Hand),
         };
         let latest = agent
             .filter(|_| words)

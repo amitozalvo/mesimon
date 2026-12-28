@@ -42,6 +42,7 @@ pub(super) struct CardCtx<'a> {
     /// Hands whose setup proposal is another computer's (T-1573 S3): they
     /// wait on the person there, not here.
     pub elsewhere: &'a std::collections::HashSet<String>,
+    pub waits: &'a mesimon_core::board::CrownWaits,
     /// No worktree can be cut here yet (`RepoGit::no_worktree`): a card
     /// that asks for one wears no mark of it, since a start gives none.
     pub no_worktree: bool,
@@ -700,6 +701,8 @@ pub(super) fn state_glyph(
     elsewhere: &std::collections::HashSet<String>,
     unseen: bool,
     owed: bool,
+    waits: &mesimon_core::board::CrownWaits,
+    show_wait: bool,
     tier: glyphs::Tier,
     spin: usize,
 ) -> Option<(char, Register)> {
@@ -715,7 +718,7 @@ pub(super) fn state_glyph(
     // at an empty prompt and the person is the only way forward.
     let glyph = if crown_wake
         || ticket.is_woke()
-        || ticket.hand_raised_by(|h| here(h, elsewhere))
+        || ticket.attention_hand_by(waits, |h| here(h, elsewhere)).is_some()
         || is_unsent(sessions)
         || sessions.iter().any(|s| s.tasks_need_you && s.state.on_tasks())
     {
@@ -748,6 +751,13 @@ pub(super) fn state_glyph(
     // never over a moving or a loud one (`glyphs::queued_over`).
     if owed {
         glyphs::queued_over(glyph, tier, spin)
+    } else if show_wait
+        && glyph.is_none_or(|(g, reg)| {
+            !matches!(reg, Register::Attn | Register::Err) && glyphs::is_still_mark(g, tier)
+        })
+        && ticket.marks().any(|r| waits.quiet(ticket.id, r))
+    {
+        Some((glyphs::bolt(tier).chars().next().expect("one cell"), Register::Grey))
     } else {
         glyph
     }
@@ -1043,6 +1053,21 @@ pub(super) fn render(
         CrownMark::Holder { wake, .. } => wake,
         _ => None,
     };
+    // Incoming words keep the key/tier bolt. A helper's own row
+    // carries its wait unless this layout has only a title glyph.
+    let incoming = wake && if ctx.row { row_fields_drawn(ctx.width) } else { open };
+    let helper_row = !ctx.row
+        && !held
+        // A selected card with sessions lists helpers even with peek off.
+        && (selected || !(trail || doomed))
+        && sessions.iter().any(|s| {
+            s.role.is_some()
+                && ticket
+                    .helper_hands
+                    .iter()
+                    .any(|r| r.is_by(s.id) && ctx.waits.quiet(ticket.id, r))
+        });
+    let primary_wait = ticket.raised.as_ref().is_some_and(|r| ctx.waits.quiet(ticket.id, r));
     let glyph = state_glyph(
         ticket,
         sessions,
@@ -1052,6 +1077,8 @@ pub(super) fn render(
         ctx.elsewhere,
         unseen,
         owed,
+        ctx.waits,
+        !incoming && (!helper_row || primary_wait),
         tier,
         ctx.spin,
     );
@@ -1514,8 +1541,10 @@ pub(super) fn render(
     // reply, which is the transcript's and waits; the PR marks keep their
     // place beside it. Not on a trail, the delete flash or the move ghost,
     // which say something else.
-    let raised =
-        ticket.hand_reason_by(|h| here(h, ctx.elsewhere)).filter(|_| !(trail || doomed || held));
+    let raised = ticket
+        .attention_hand_by(ctx.waits, |h| here(h, ctx.elsewhere))
+        .map(|a| a.0)
+        .filter(|_| !(trail || doomed || held));
     // The newest open hand stays in view (T-2142); ` +N` counts the earlier
     // ones, and the words give up the cells it needs.
     let more = match ticket.hand_more_by(|h| here(h, ctx.elsewhere)) {
@@ -1646,11 +1675,21 @@ pub(super) fn render(
         .iter()
         .filter(|s| s.role.is_some())
         .filter_map(|s| {
-            let asks = asks_here(ticket, s, ctx.elsewhere);
-            glyphs::helper_mark(s, asks, tier, ctx.spin).map(|mark| (*s, mark))
+            let waiting =
+                ticket.helper_hands.iter().any(|r| r.is_by(s.id) && ctx.waits.quiet(ticket.id, r));
+            let asks = asks_person(ticket, s, ctx.elsewhere)
+                || (!waiting && ticket.helper_hands.iter().any(|r| r.is_by(s.id)));
+            glyphs::helper_mark(s, asks, tier, ctx.spin)
+                .or_else(|| {
+                    (waiting && !incoming).then(|| {
+                        (glyphs::bolt(tier).chars().next().expect("one cell"), Register::Grey)
+                    })
+                })
+                .map(|mark| (*s, mark))
         })
         .collect();
-    let shown_by = ticket.hand_shown_by(|h| here(h, ctx.elsewhere)).map(|(_, by)| by);
+    let shown_by =
+        ticket.attention_hand_by(ctx.waits, |h| here(h, ctx.elsewhere)).map(|(_, by)| by);
     let helpers = helpers_first(marked, shown_by);
     if !(selected || trail || held || doomed || ctx.row || helpers.is_empty()) {
         let mut row = bar_spans();
@@ -2326,17 +2365,24 @@ fn underline_row(
 }
 
 /// Whether helper `s` has a hand up (T-2034): one the person answers here,
-/// or its mark for the crown. Each lights the card whatever the helper is at.
+/// or its mark for the crown. Both keep its seat on the card.
 pub(super) fn asks_here(
     ticket: &Ticket,
     s: &SessionRecord,
     elsewhere: &std::collections::HashSet<String>,
 ) -> bool {
-    ticket.helper_hands.iter().any(|r| r.is_by(s.id))
-        || ticket
-            .open_hands
-            .iter()
-            .any(|h| here(h, elsewhere) && mesimon_core::person_hand::is_author(&h.by, s.id))
+    ticket.helper_hands.iter().any(|r| r.is_by(s.id)) || asks_person(ticket, s, elsewhere)
+}
+
+fn asks_person(
+    ticket: &Ticket,
+    s: &SessionRecord,
+    elsewhere: &std::collections::HashSet<String>,
+) -> bool {
+    ticket
+        .open_hands
+        .iter()
+        .any(|h| here(h, elsewhere) && mesimon_core::person_hand::is_author(&h.by, s.id))
 }
 
 /// Does this card need you — a usable-confidence attention session, the
@@ -2351,7 +2397,7 @@ pub(super) fn needs_you(
 ) -> bool {
     (app.board.crown_wake_notice.is_some() && app.board.is_crowned(ticket.id))
         || ticket.is_woke()
-        || ticket.hand_raised_by(|h| here(h, &app.proposals.elsewhere))
+        || ticket.attention_hand_by(&app.board.crown_waits, app.needs_here()).is_some()
         || is_waiting(sessions)
         || is_unsent(sessions)
         || sessions.iter().any(|s| s.tasks_need_you && s.state.on_tasks())

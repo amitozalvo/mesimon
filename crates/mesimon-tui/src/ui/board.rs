@@ -193,7 +193,7 @@ pub(super) fn card_peek(
 /// resume failed, and a helper that ended with its hand still up (T-2034),
 /// so the card its hand lights says whose it is.
 fn ticket_sessions<'a>(app: &'a App, t: &Ticket) -> Vec<&'a SessionRecord> {
-    let (ticket, asked) = (t.id, t.hand_raised());
+    let (ticket, asked) = (t.id, t.has_open_hand());
     let asks = |s: &SessionRecord| {
         asked && s.role.is_some() && card::asks_here(t, s, &app.proposals.elsewhere)
     };
@@ -231,6 +231,8 @@ pub(super) fn ticket_glyph(app: &App, id: ulid::Ulid) -> Option<(char, crate::gl
         &app.proposals.elsewhere,
         app.spoke_unseen(id),
         app.owed(id),
+        &app.board.crown_waits,
+        true,
         app.theme.glyph_tier(),
         app.spin_frame(),
     )
@@ -299,6 +301,7 @@ fn column_groups(app: &App, ci: usize, name: &str, width: u16, row: bool) -> (Ve
         names_key: true,
         row,
         elsewhere: &app.proposals.elsewhere,
+        waits: &app.board.crown_waits,
         no_worktree: app.git.no_worktree,
     };
 
@@ -884,6 +887,7 @@ fn flatten(app: &App, ci: usize, name: &str, width: u16) -> Flat {
         names_key: true,
         row: false,
         elsewhere: &app.proposals.elsewhere,
+        waits: &app.board.crown_waits,
         no_worktree: app.git.no_worktree,
     };
     let (groups, count) = column_groups(app, ci, name, width, false);
@@ -1271,6 +1275,7 @@ pub(super) fn draw_table(f: &mut Frame, area: Rect, app: &App) {
         names_key: true,
         row: true,
         elsewhere: &app.proposals.elsewhere,
+        waits: &app.board.crown_waits,
         no_worktree: app.git.no_worktree,
     };
     let crown_glyph = crate::glyphs::crown(theme.glyph_tier());

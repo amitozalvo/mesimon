@@ -706,6 +706,20 @@ lights the card as the ticket's agent does. A helper never moves its ticket. `x`
 ticket's agent and every helper on it, and wakes the agent alone. A ticket with an awake helper is
 not archived or snoozed until the helper sleeps.
 
+**Waiting for the crown.** When an agent or helper raises a hand for the crown, its
+spinner keeps turning while it works. At rest a grey `↯` (`~` in ASCII) shows the wait.
+A helper wears it beside its name when the card shows helpers. A bolt beside the ticket key
+or tier still means words are queued for that ticket. Incoming work keeps its usual marks.
+Open the ticket to read the question under `waiting for crown`. The hand still holds the
+merge train.
+
+Only hands that need you light the card, count in `!N` and appear in Remote Control.
+**Settings › Notifications › Crown's agents** can still announce a raise on your computer.
+If the crown goes away, the worker's unanswered question lights up. A sleeping or failed
+crown gets one minute to recover. After 15 minutes from the raise, the worker's card lights
+even if the crown is still busy. An earlier warning on the crown for that same wake counts
+as the alert.
+
 **What it leaves** is notes under its name. They are never the ticket's description, and a
 checklist or a pull request in one does not count for the ticket. A helper edits only its own
 notes. When it needs an answer it raises a hand under its name, and your answer wakes it if it

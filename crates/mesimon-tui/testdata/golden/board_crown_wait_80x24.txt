@@ -1,0 +1,24 @@
+ BOARD   mesimon › kanban-tui  !1    7 tickets
+
+   TODO                           3    IN PROGRESS                   2   1   1
+
+   Decay treatments             >1y    ⠋ Fix OSC-11 detection      >1y   R   D
+                                         > reviewer ↯                    E   O
+   Keymap validator             >1y                                      V   N
+                                T-2    ! Adopt drawer import       >1y   I   E
+                                         Which paper?                    E
+   ↯ Grapheme truncation        >1y                                      W
+
+
+
+
+
+
+
+
+
+
+
+
+ T-2 Keymap validator ∙ created >1y ago
+ enter ticket ∙ alt+enter start + ask agent                   esc menu ∙ ? keys

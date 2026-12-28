@@ -42,14 +42,14 @@ reason = "Pick a date"
     // Same import and defaults as a board restart.
     d.board.tickets = store::load(&d.paths).unwrap().board.tickets;
     d.queued.clear();
-    assert!(d.board.ticket(ticket).unwrap().hand_raised());
+    assert!(d.board.ticket(ticket).unwrap().has_open_hand());
     f(&mut d, ticket, sid);
 }
 
 fn stayed(d: &Daemon, t: ulid::Ulid) {
-    assert!(d.board.ticket(t).unwrap().hand_raised(), "the event closed the hand in memory");
+    assert!(d.board.ticket(t).unwrap().has_open_hand(), "the event closed the hand in memory");
     assert!(
-        store::load(&d.paths).unwrap().board.ticket(t).unwrap().hand_raised(),
+        store::load(&d.paths).unwrap().board.ticket(t).unwrap().has_open_hand(),
         "the event closed the saved hand"
     );
 }
@@ -170,7 +170,7 @@ fn undoing_the_offered_archive_restores_both_askers_exactly() {
         d.board.sessions.clear(); // The person's archive requires sleeping seats.
         assert!(matches!(d.archive_ticket(t, &Principal::Local), Response::Ok));
         assert!(d.board.ticket(t).unwrap().is_archived());
-        assert!(!d.board.ticket(t).unwrap().hand_raised());
+        assert!(!d.board.ticket(t).unwrap().has_open_hand());
         assert!(d.board.raised_tickets().is_empty());
         // This is the ticket that the terminal's archive undo still offers.
         assert!(matches!(d.unarchive_ticket(t), Response::Ok));
@@ -195,7 +195,7 @@ fn restoring_from_the_archive_after_undo_moves_on_has_no_open_hand() {
         let disk = store::load(&d.paths).unwrap();
         for board in [&d.board, &disk.board] {
             let restored = board.ticket(t).unwrap();
-            assert!(!restored.is_archived() && !restored.hand_raised());
+            assert!(!restored.is_archived() && !restored.has_open_hand());
             assert!(board.ticket(newer).unwrap().is_archived());
         }
     });
@@ -222,7 +222,7 @@ fn writer_binds_withdrawal_to_the_session_and_target_ticket() {
             ),
             Response::Err { .. }
         ));
-        assert!(!d.board.ticket(other).unwrap().hand_raised());
+        assert!(!d.board.ticket(other).unwrap().has_open_hand());
         stayed(d, t);
     });
 }
@@ -279,7 +279,7 @@ fn old_empty_ticket_stays_readable_by_both_versions() {
         store::save_ticket(&d.paths, t).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(v7_ticket(&text).unwrap().get("raised").is_none());
-        assert!(!t.hand_raised());
+        assert!(!t.has_open_hand());
         let wire = serde_json::to_value(t).unwrap();
         assert_eq!(wire.get("open_hands"), None);
         assert_eq!(wire.get("closed_hands"), None);
@@ -540,7 +540,7 @@ fn a_legacy_hand_without_an_author_is_still_the_persons_to_lower() {
             d.edit_person_hand(&Principal::Local, t, Edit::Lower { id: "legacy", revision: None }),
             Response::Ok
         ));
-        assert!(!d.board.ticket(t).unwrap().hand_raised());
+        assert!(!d.board.ticket(t).unwrap().has_open_hand());
     });
 }
 
@@ -559,7 +559,7 @@ fn a_closed_only_ticket_preserves_who_and_when_through_a_restart_and_downgrade()
         assert_eq!(v7_ticket(&text), None);
         let reload = store::load(&d.paths).unwrap();
         let ticket = reload.board.ticket(t).unwrap();
-        assert!(!ticket.hand_raised());
+        assert!(!ticket.has_open_hand());
         assert_eq!(serde_json::to_value(ticket).unwrap()["closed_hands"], closed);
     });
 }
