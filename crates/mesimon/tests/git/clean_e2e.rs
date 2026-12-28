@@ -211,6 +211,19 @@ fn a_link_in_mesimons_folders_stops_it_before_anything_does() {
     assert!(theirs.join("device.toml").is_file() && merged.is_dir());
     assert!(listening(&h.paths.orch_sock()) && listening(&h.paths.tmux_sock()));
     std::fs::remove_file(state.join("team")).unwrap();
+    // The daemon would read the links to other boards through this one.
+    let pair = format!("[[pairs]]\na = \"{}\"\nb = \"/sibling\"\n", h.repo.display());
+    std::fs::write(h.dir.join("links.toml"), &pair).unwrap();
+    std::os::unix::fs::symlink(h.dir.join("links.toml"), state.join("links.toml")).unwrap();
+    for verb in [&["clean"][..], &["uninstall", "--all"]] {
+        let (code, text) = run(&h, &[verb, &["--delete-tickets", "--yes"]].concat());
+        assert!(code == 1 && text.contains("links.toml is a link"), "{text}");
+        assert!(merged.is_dir() && h.repo.join(".mesimon/board/tickets/T-1").is_dir());
+        assert!(h.paths.sessions_file().is_file());
+        assert!(listening(&h.paths.orch_sock()) && listening(&h.paths.tmux_sock()));
+        assert_eq!(std::fs::read_to_string(h.dir.join("links.toml")).unwrap(), pair);
+    }
+    std::fs::remove_file(state.join("links.toml")).unwrap();
 
     let (_, other) = h.sibling("other");
     let mut o = TestClient::connect(&other.orch_sock());

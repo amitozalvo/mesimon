@@ -73221,7 +73221,9 @@ removes only what both looks call finished. `src/clean.rs` in the binary is the 
   truncation, and a link of either kind at that name was a way into a person's draft outside mesimon's
   folders. The new file is made with `O_EXCL` in the folder's own descriptor. The shared save
   (`store::write_atomic`) keeps its fixed name, which its callers and tests count on, and now drops a
-  link found there instead of following it.
+  link found there instead of following it. Either file being a link itself, or unreadable, refuses the
+  preview and the clean before anything stops (`hold_records`), **never by the count of links read**: the
+  daemon follows a linked `links.toml`, and a clean that read it as "no links" left the pair in force.
 - **Every folder is pinned** (`clean/pin.rs`): read without following a link, owned by the person, and
   held to the same device, inode **and real path** right before anything in it goes. The real path is
   what a swapped *ancestor* changes: `team/` moved away with a link left behind keeps every inode below

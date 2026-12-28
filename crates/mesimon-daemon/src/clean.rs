@@ -154,6 +154,18 @@ fn read_links(root: &Path) -> Links {
         .unwrap_or_default()
 }
 
+/// The two files a clean writes again are this person's own, whatever they say.
+/// The daemon follows a link that a clean does not, so one that is taken for
+/// "no links" would leave this project's in force.
+fn hold_records(paths: &Paths) -> Result<()> {
+    ensure_plain(&worktree::bindings_file(paths))?;
+    let links = paths.state_dir.parent().context("no state folder")?.join(LINKS_FILE);
+    ensure_plain(&links)?;
+    let there = links.symlink_metadata().is_ok();
+    ensure!(!there || read_own(&links).is_some(), "{} cannot be read", links.display());
+    Ok(())
+}
+
 /// Everything of mesimon's on this computer, read before it asks. Only what
 /// is in here is ever removed.
 pub struct Found {
@@ -558,6 +570,7 @@ impl Plan {
 pub fn look(board: &Board) -> Result<Plan> {
     let paths = &board.paths;
     let pins = pins(board)?;
+    hold_records(paths)?;
     let orch = own_socket(&paths.rt_dir, "orch.sock")?;
     let tmux = own_socket(&paths.rt_dir, "tmux.sock")?;
     let orch = orch.filter(|sock| mesimon_backend_tmux::listening(sock));
@@ -1222,11 +1235,7 @@ pub fn clean(seen: &Plan, delete_tickets: bool) -> Result<Done> {
         }
         same_tickets(paths, tickets).context("nothing was removed")?;
     }
-    // Asked while nothing is stopped: both may be written again at the end.
-    ensure_plain(&worktree::bindings_file(paths))?;
-    if let Some(root) = paths.state_dir.parent().filter(|_| seen.links > 0) {
-        ensure_plain(&root.join(LINKS_FILE))?;
-    }
+    hold_records(paths)?; // While nothing is stopped.
 
     own_socket(&paths.rt_dir, "orch.sock")?;
     crate::control::stop_at(paths, true).context("the background process was not stopped")?;
@@ -1284,9 +1293,7 @@ pub fn clean(seen: &Plan, delete_tickets: bool) -> Result<Done> {
     }
     seen.hold_but(&gone)?;
     remove_state(seen, &done.kept)?;
-    if seen.links > 0 {
-        unlink_boards(seen)?;
-    }
+    done.notes.extend(unlink_boards(seen)?);
     gone.push(&paths.state_dir);
     seen.hold_but(&gone)?;
     sort(&paths.rt_dir, shape::RUNTIME).remove(&stays)?;
@@ -1467,21 +1474,28 @@ fn remove_state(seen: &Plan, kept: &[Work]) -> Result<()> {
     Ok(())
 }
 
-fn unlink_boards(seen: &Plan) -> Result<()> {
+/// Take the project off the board links, whatever the preview counted. What
+/// could not be is told in words.
+fn unlink_boards(seen: &Plan) -> Result<Option<String>> {
     let paths = &seen.board.paths;
     let root = paths.state_dir.parent().context("no state folder")?;
     let file = root.join(LINKS_FILE);
-    if read_own(&file).is_none() {
-        return Ok(()); // Gone, or a link since.
-    }
+    hold_records(paths)?;
     let me = paths.repo_root.to_string_lossy();
-    let mut links = crate::store::load_machine_file::<Links>(&file);
-    if !links.barred {
-        links.body.pairs.retain(|p| p.a != me && p.b != me);
-        let text = crate::store::machine_file_text(&links.body)?;
-        seen.pin(root)?.replace(LINKS_FILE, &text)?;
+    if read_links(root).partners(&me).is_empty() {
+        return Ok(None);
     }
-    Ok(())
+    let mut links = crate::store::load_machine_file::<Links>(&file);
+    if links.barred {
+        return Ok(Some(format!(
+            "Left the project's links to other boards: {} is from a newer mesimon.",
+            file.display()
+        )));
+    }
+    links.body.pairs.retain(|p| p.a != me && p.b != me);
+    let text = crate::store::machine_file_text(&links.body)?;
+    seen.pin(root)?.replace(LINKS_FILE, &text)?;
+    Ok(None)
 }
 
 const CHANGED: &str = "the board's tickets, their files or CROWN.md changed since you were asked; \

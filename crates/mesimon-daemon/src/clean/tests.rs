@@ -1280,6 +1280,78 @@ fn a_draft_behind_a_link_at_a_saves_temp_name_is_never_written() {
     }
 }
 
+/// The daemon follows a link at `links.toml` and a clean does not: one that was
+/// there all along is no "no links", nor is a file that cannot be read.
+#[test]
+fn links_that_cannot_be_rewritten_stop_the_clean_before_it_begins() {
+    let _ = crate::paths::own_private_dir(&crate::paths::runtime_root());
+    for (kind, words) in [
+        ("soft", "is a link, or a file used elsewhere"),
+        ("hard", "is a link, or a file used elsewhere"),
+        ("dangling", "is a link, or a file used elsewhere"),
+        ("unreadable", "cannot be read"),
+    ] {
+        let bed = Bed::new();
+        let paths = &bed.board.paths;
+        let merged = bed.ticket("T-1");
+        let ticket = file_ticket(paths, "T-1", ulid::Ulid(1));
+        let file = paths.state_dir.parent().unwrap().join(LINKS_FILE);
+        let agreed = bed.look();
+        assert_eq!(agreed.links, 0);
+        let me = bed.repo().to_string_lossy().into_owned();
+        let pair = format!("[[pairs]]\na = \"{me}\"\nb = \"/sibling\"\n");
+        let theirs = bed._dir.path().join("theirs.toml");
+        std::fs::write(&theirs, &pair).unwrap();
+        match kind {
+            "soft" => symlink(&theirs, &file).unwrap(),
+            "hard" => std::fs::hard_link(&theirs, &file).unwrap(),
+            "dangling" => symlink("/nowhere/links.toml", &file).unwrap(),
+            _ => {
+                std::fs::write(&file, &pair).unwrap();
+                let none = std::os::unix::fs::PermissionsExt::from_mode(0);
+                std::fs::set_permissions(&file, none).unwrap();
+            }
+        }
+        if kind == "soft" {
+            let daemons = crate::store::load_machine_file::<Links>(&file).body;
+            assert_eq!(daemons.partners(&me).len(), 1, "the daemon does see the pair");
+        }
+        let heard = a_daemon(paths, hello_from(bed.repo()), || ());
+        let before = listing(bed._dir.path());
+        // Never previewed, and agreed to before the link was there.
+        for ran in [look(&bed.board).err(), clean(&agreed, true).err()] {
+            let why = format!("{:#}", ran.expect(kind));
+            assert!(why.contains(words), "{kind}: {why}");
+        }
+        assert!(!heard_shutdown(&heard), "{kind}: nothing is stopped");
+        assert_eq!(listing(bed._dir.path()), before, "{kind}: nothing is removed");
+        assert!(merged.is_dir() && ticket.is_dir());
+        assert_eq!(std::fs::read_to_string(&theirs).unwrap(), pair);
+    }
+}
+
+/// A pair made after the preview goes with the project all the same, a
+/// sibling's own stays, and a file from a newer mesimon is said to stay.
+#[test]
+fn a_project_leaves_the_links_whatever_the_preview_counted() {
+    for (stamp, goes) in [(1, true), (99, false)] {
+        let bed = Bed::new();
+        let root = bed.board.paths.state_dir.parent().unwrap().to_path_buf();
+        let plan = bed.look();
+        let me = bed.repo().to_string_lossy().into_owned();
+        let text = format!(
+            "schema_version = {stamp}\n[[pairs]]\na = \"{me}\"\nb = \"/x\"\n\
+             [[pairs]]\na = \"/x\"\nb = \"/y\"\n"
+        );
+        std::fs::write(root.join(LINKS_FILE), text).unwrap();
+        let done = clean(&plan, false).unwrap();
+        let left = read_links(&root);
+        assert_eq!(left.partners(&me).is_empty(), goes);
+        assert_eq!(left.partners("/y").len(), 1);
+        assert_eq!(done.notes.is_empty(), goes, "{:?}", done.notes);
+    }
+}
+
 /// The record or the links file itself being a link stops it before anything.
 #[test]
 fn a_record_that_is_a_link_stops_the_clean_before_it_begins() {
