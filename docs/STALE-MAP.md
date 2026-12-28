@@ -73161,3 +73161,27 @@ effects for that. What a delivery holds is outside the idle rule. (7) *Measuring
 pictures went up*: the links can pass 32 KiB, and the refused save left its uploads staged. It is
 measured with them first (`asLinked`), and a closed sheet lets go what a save that did not leave had sent.
 No rig case: no words an agent reads changed.
+
+## Remote Control: the raised hand over the message box is a pill you press (T-2152, 2026-12-28)
+
+**The gap.** With one hand up the mascot's line said "Waiting for you" in grey, with no icon, colour or
+sign that a press shows the hand (Amit: *"not easily understood that it's clickable and that it is a
+raised hand even"*). This replaces `T-2141`'s "one hand has no count or steps: the line says 'Waiting
+for you'".
+
+- **`HandWalk` draws a pill**: 16% needs-you tint, hand icon, the hand's words in ink, a chevron. Several
+  hands put "3 of 3" in it, and the older/newer steps stand in the chevron's place. The newest is first.
+- **Words that are not the hand's stay outside it**: a turn's step, "Crashed", "Gone", and "Waiting for
+  you" at a permission, question or plan keep the grey line, with a short pill beside them ("Raised
+  hand", or the count). `asks` in `AgentRow` now excludes `waitsOnYou`, so a dialog's line no longer
+  takes a hand's title until that hand is shown.
+- No hand, no pill: "Idle" and a permission alone are unchanged, 28 px high. With hands it is 44 px as before.
+- Keyboard up: the named pill is 28 px; the short one gives way to the chip beside Send.
+
+**Refuted.** (1) *The words in the needs-you colour*: on the tint they fall under 4.5:1 in Latte,
+Solarized and Gruvbox light. Ink holds at least 5.5:1 in all fifteen; the icons carry the colour, over 3:1.
+(2) *The hand's title while the agent works*: at 360 px neither it nor the step can be read.
+(3) *A chevron beside the steps*: three arrows, one of them not a step.
+
+The TUI is unchanged: its board and page already ink a hand's words in the needs-you colour behind `!`,
+and the full-screen preview has a `raised hand` pill of its own.

@@ -10667,7 +10667,7 @@ async function slideFlow(browser, engineName) {
         fixture.update();
       }, reasons);
       const wantCount = reasons.length > 1 ? `${reasons.length} of ${reasons.length}` : "";
-      const wantWords = reasons.length > 1 ? reasons.at(-1) : "Waiting for you";
+      const wantWords = reasons.at(-1);
       await until(page, ([c, w]) => {
         const row = document.querySelector(".detail-tab-page .agent-row");
         return (
@@ -15837,7 +15837,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
           '</div>' +
           // The mascot's line with hands (T-2141), the Chat tab's count, the
           // header's mark and a phone's count on Back.
-          '<div class="agent-row hand-walk" id="p-walk"><button class="hand-walk-main"><span class="hand-walk-count">1 of 3</span><span class="hand-walk-mark">x</span><span class="agent-activity">x</span></button><button class="hand-walk-step">x</button></div>' +
+          '<div class="agent-row hand-walk" id="p-walk"><button class="hand-walk-main"><span class="hand-walk-pill hand-walk-named"><span class="hand-walk-mark">x</span><span class="hand-walk-count">1 of 3</span><span class="agent-activity">x</span><span class="hand-walk-go">x</span></span></button><button class="hand-walk-step">x</button></div>' +
           '<span class="back-count" id="p-back">3</span>' +
           '<div class="agent-row"><span class="agent-activity">Waiting for you</span></div>' +
           '<span class="tab-count tab-count-hand">2</span><span class="needs-mark"><span class="needs-mark-pill">!2</span></span>' +
@@ -15866,7 +15866,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
           ...livePairs,
           [probe.querySelector(".option-desc"), probe.querySelector(".option")],
           [probe.querySelector(".chat-edge"), document.body],
-          ...[".hand-walk-count", ".hand-walk-mark", ".agent-activity", ".hand-walk-step"].map((at) => [walk.querySelector(at), document.body]),
+          [walk.querySelector(".hand-walk-step"), document.body],
           ...(matchMedia("(max-width: 700px)").matches ? [[backCount, backCount]] : []),
           [probe.querySelector(".tab-count-hand"), document.body],
           [probe.querySelector(".needs-mark-pill"), document.body],
@@ -15891,6 +15891,19 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
             y = rgb(getComputedStyle(ground).backgroundColor);
           return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
         });
+        // The hand's pill is a tint, so its ground is painted over the page's
+        // (T-2152). Its words read as text, its two icons as graphics.
+        const pen = Object.assign(document.createElement("canvas"), { width: 1, height: 1 }).getContext("2d");
+        for (const at of [document.body, walk.querySelector(".hand-walk-pill")]) {
+          pen.fillStyle = getComputedStyle(at).backgroundColor;
+          pen.fillRect(0, 0, 1, 1);
+        }
+        const tint = rgb(`rgb(${[...pen.getImageData(0, 0, 1, 1).data].slice(0, 3).join(", ")})`);
+        const onPill = (at) => {
+          const x = rgb(getComputedStyle(walk.querySelector(at)).color);
+          return (Math.max(x, tint) + 0.05) / (Math.min(x, tint) + 0.05);
+        };
+        drawn.push(...[".hand-walk-count", ".agent-activity"].map(onPill), ...[".hand-walk-mark", ".hand-walk-go"].map((at) => onPill(at) * 1.5));
         inboxProbe?.remove();
         probe.remove();
         return [...tokens, ...drawn];
@@ -18213,7 +18226,7 @@ async function helperHandCue(browser, engineName, size, viewport, alone) {
       return row.bottom < document.querySelector("#chat").getBoundingClientRect().top;
     });
     await page.screenshot({ path: path.join(output, `${engineName}-${size}-helper-hand-cue${alone ? "-alone" : ""}.png`) });
-    assert.equal(await words.textContent(), "Waiting for you", `${what} says its hand waits`);
+    assert.equal(await words.textContent(), "The export drops a column", `${what} names its hand`);
     assert.equal(await page.locator(".agent-row .shin").getAttribute("data-anim"), "needs");
     await noBarOverComposer(page, what);
     await page.locator("#hand-walk-main").click();
@@ -18222,7 +18235,8 @@ async function helperHandCue(browser, engineName, size, viewport, alone) {
     // Another session's hand: the helper is idle, and the hand is still marked.
     await hands([{ id: "other", session: await page.evaluate(() => fixture.mainSession), asker: "claude" }]);
     await until(page, () => document.querySelector(".agent-activity")?.textContent === "Idle");
-    assert(await page.locator(".hand-walk-mark").isVisible(), `${what}: an idle line marks the open hand`);
+    assert.equal(await page.locator(".hand-walk-pill").textContent().then((t) => t.trim()), "Raised hand", `${what}: an idle line marks the open hand`);
+    assert(await page.locator(".hand-walk-mark").isVisible());
     if (!alone) {
       // A helper that has gone keeps that word beside the count.
       await hands([{}, { id: "other", session: await page.evaluate(() => fixture.mainSession), asker: "claude" }]);
@@ -18332,17 +18346,55 @@ async function handWalkFlow(browser, engineName, size, viewport) {
     assert.equal(await count.textContent(), "2 of 4");
     await clear("a crashed agent");
     await page.evaluate(() => { const a = fixture.tickets[0].agent; delete a.exit; a.state = "idle"; fixture.update(); });
-    // One hand: the line says what it always said, and its press shows it.
+    // One hand: the pill holds its words (T-2152), and its press shows it.
     await page.evaluate(() => { fixture.tickets[0].person_hands.splice(1); fixture.update(); });
-    await until(page, () => !document.querySelector(".hand-walk-count") && document.querySelector(".agent-activity")?.textContent === "Waiting for you");
+    await until(page, () => !document.querySelector(".hand-walk-count") && document.querySelector(".hand-walk-named .agent-activity")?.textContent === "Which runner builds the release?");
     assert.equal(await page.locator("#hand-older, #hand-newer").count(), 0);
     await clear("one hand");
+    assert.equal(await main.getAttribute("aria-label"), "Show hand 1 of 1: Which runner builds the release?");
+    assert(await page.locator(".hand-walk-mark").isVisible() && await page.locator(".hand-walk-go").isVisible());
+    await shot("one");
+    // Long words, on the narrowest phone too: one line, cut inside the pill.
+    const cut = async (what) => {
+      const at = await page.evaluate(() => {
+        const box = (s) => document.querySelector(s).getBoundingClientRect(), words = document.querySelector(".hand-walk-named .agent-activity");
+        return { cut: words.scrollWidth > words.clientWidth, room: words.clientWidth, go: box(".hand-walk-go").right <= box(".hand-walk-pill").right,
+          pill: box(".hand-walk-pill").right <= innerWidth, line: box(".hand-walk-pill").height };
+      });
+      assert(at.cut && at.room > 150 && at.go && at.pill && at.line === 36, `${what}: ${JSON.stringify(at)}`);
+      await clear(what);
+    };
+    const reword = (reason) => page.evaluate((reason) => { fixture.tickets[0].person_hands[0].reason = reason; fixture.update(); }, reason);
+    await reword("Which runner builds the release? ".repeat(6).trim());
+    await until(page, () => document.querySelector(".hand-walk-named .agent-activity")?.textContent.length > 100);
+    await cut("long words");
+    if (size === "phone") {
+      await page.setViewportSize({ width: 360, height: 740 });
+      await cut("long words at 360");
+      await page.setViewportSize({ width: 393, height: 851 });
+    }
+    await reword("Which runner builds the release?");
+    await until(page, () => document.querySelector(".hand-walk-named .agent-activity")?.textContent === "Which runner builds the release?");
     await main.click();
     await until(page, () => document.querySelector("#chat .chat-hand-target")?.dataset.hand === "own");
+    const pill = () => page.locator(".hand-walk-pill").textContent().then((t) => t.trim());
     await set({ state: "working", doing: "Running the tests" });
-    await page.locator(".hand-walk-mark").waitFor();
-    assert.equal(await words.textContent(), "Running the tests");
+    await until(page, () => document.querySelector(".agent-activity")?.textContent === "Running the tests");
+    assert.equal(await pill(), "Raised hand");
+    await clear("one hand while it works");
     await shot("one-working");
+    // A permission is not the hand: the line says it waits, beside the pill,
+    // and with no hand up it says so alone, with no pill and no colour.
+    await set({ state: "needs attention", doing: "", permission: { request: "p-walk", tool: "Bash", input: { command: "cargo test" }, expires_at: Date.now() + 600000 } });
+    await until(page, () => document.querySelector(".agent-activity")?.textContent === "Waiting for you");
+    assert.equal(await pill(), "Raised hand");
+    await shot("one-permission");
+    const kept = await page.evaluate(() => { const [hand] = fixture.tickets[0].person_hands.splice(0); fixture.update(); return hand; });
+    await until(page, () => !document.querySelector("#hand-walk"));
+    assert.equal(await words.textContent(), "Waiting for you");
+    assert.equal(await page.locator(".hand-walk-pill").count(), 0);
+    await page.evaluate((hand) => { const t = fixture.tickets[0]; t.person_hands.push(hand); t.agent.state = "idle"; delete t.agent.permission; fixture.update(); }, kept);
+    await walk.waitFor();
     // No agent on the ticket: its hands are walked from the same line.
     await page.evaluate(() => {
       const t = fixture.tickets[0], own = t.person_hands[0];

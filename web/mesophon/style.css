@@ -8280,8 +8280,24 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
 }
 /* The mascot is part of the press. */
 .hand-walk-main::before { content: ""; position: absolute; inset-block: 0; inset-inline-start: -41px; width: 41px; }
+/* What is pressed, in the needs-you colour (T-2152): the hand's words in it,
+   or beside the agent's own. The words stay ink, which reads on the tint in
+   every theme; the icons carry the colour. */
+.hand-walk-pill {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--attn) 16%, transparent);
+  color: var(--ink);
+  font-weight: 500;
+}
+.hand-walk-named { flex: 1; min-width: 0; }
 .hand-walk-count { flex: none; color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
-.hand-walk-mark { flex: none; display: inline-flex; color: var(--attn); }
+:is(.hand-walk-mark, .hand-walk-go) { flex: none; display: inline-flex; color: var(--attn); }
 .hand-walk-step {
   flex: none;
   width: 44px;
@@ -8293,6 +8309,7 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
   background: none;
   color: var(--ink);
 }
+.hand-walk-main + .hand-walk-step { margin-inline-start: -9px; }
 .hand-walk-step + .hand-walk-step { margin-inline: -9px -4px; }
 .hand-walk-step:disabled { color: var(--ink4); }
 .hand-walk :is(.hand-walk-main, .hand-walk-step):focus-visible { outline-offset: -4px; border-radius: 14px; }
@@ -8300,7 +8317,8 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
 :root[data-keyboard="up"] .hand-walk { min-height: 28px; margin-bottom: -4px; }
 /* Its press keeps to the line's own height, off the hand's answer above. */
 :root[data-keyboard="up"] .hand-walk-main { margin-block: -8px; clip-path: inset(8px -41px); }
-:root[data-keyboard="up"] :is(.hand-walk-count, .hand-walk-step) { display: none; }
+:root[data-keyboard="up"] .hand-walk-pill { height: 28px; }
+:root[data-keyboard="up"] :is(.hand-walk-count, .hand-walk-step, .hand-walk-pill:not(.hand-walk-named)) { display: none; }
 @media (max-width: 700px) {
   .back-count {
     position: absolute;

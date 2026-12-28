@@ -388,17 +388,19 @@ function startLabel(store, ticket, asleep, stopped, words) {
 
 // The hands on the mascot's own line (T-2141; T-1598's bar over the field is
 // gone: nothing stands between this line and the input). Several say which
-// one is selected, its words and the steps to older and newer, which stop at
-// either end. One is "Waiting for you", or a hand icon before any other
-// words, and a press shows it. A turn's words stay beside the count until a
-// hand is shown, and come back as the reader scrolls on; an agent that
-// crashed, ended or has gone keeps its own.
+// one is selected and the steps to older and newer, which stop at either end.
+// The needs-you pill is the press that shows the hand (T-2152): it holds the
+// hand's words while the agent only waits on them. A turn's words, a dialog's
+// "Waiting for you" and a crashed, ended or gone agent's keep the line, and
+// the pill beside them says a hand is up. Shown one of several, a turn's or a
+// dialog's line names it until the reader scrolls on.
 // Lower itself is only ever the hand's own button, where its words are whole.
-function HandWalk({ store, stops, words, waits, asks, turn }) {
+function HandWalk({ store, stops, words, asks, dialog, turn }) {
   const at = store.handIndex;
   const stop = stops[at];
   const many = stops.length > 1;
-  const said = many && (asks || (turn && store.entry?.handTarget === stop.id)) ? stop.reason : words;
+  const named = asks || (many && (turn || dialog) && store.entry?.handTarget === stop.id);
+  const said = named ? stop.reason : words;
   const show = `Show hand ${at + 1} of ${stops.length}: ${stop.reason}`;
   // A step that reaches its end hands the focus to the other one, once the
   // page has drawn it on (it may have been off until this step).
@@ -413,11 +415,16 @@ function HandWalk({ store, stops, words, waits, asks, turn }) {
     if (end) handoff.current = other;
     store.stepHand(by);
   };
-  return html`<button id="hand-walk-main" type="button" class="hand-walk-main" aria-label=${said === stop.reason ? show : `${words}. ${show}`}
+  const line = html`<span key=${said} class=${turn && !named ? "agent-activity agent-activity-live" : "agent-activity"} dir="auto">${said}</span>`;
+  return html`<button id="hand-walk-main" type="button" class="hand-walk-main" aria-label=${named ? show : `${words}. ${show}`}
       onClick=${() => store.showHand(stop.id, "main")}>
-      ${many ? html`<span class="hand-walk-count">${at + 1} of ${stops.length}</span>`
-        : !waits && html`<span class="hand-walk-mark" aria-hidden="true"><${Icon} name="hand" size=${14} width=${2.2} /></span>`}
-      <span key=${said} class=${turn && said === words ? "agent-activity agent-activity-live" : "agent-activity"} dir="auto">${said}</span>
+      ${!named && line}
+      <span class=${`hand-walk-pill${named ? " hand-walk-named" : ""}`}>
+        <span class="hand-walk-mark" aria-hidden="true"><${Icon} name="hand" size=${15} width=${2.2} /></span>
+        ${many && html`<span class="hand-walk-count">${at + 1} of ${stops.length}</span>`}
+        ${named ? line : !many && html`<span>Raised hand</span>`}
+        ${!many && html`<span class="hand-walk-go" aria-hidden="true"><${Icon} name="chevronRight" size=${15} width=${2.2} /></span>`}
+      </span>
     </button>
     ${many && html`<button id="hand-older" type="button" class="hand-walk-step" aria-label="Older hand" disabled=${at === 0}
         onClick=${() => step(-1, "hand-newer")}><${Icon} name="chevronUp" size=${16} width=${2.2} /></button>
@@ -568,13 +575,16 @@ function AgentRow({ store, ticket, entry, running, hands }) {
                 : state
                   ? state.charAt(0).toUpperCase() + state.slice(1)
                   : "";
-  const atRest = live && !agent?.gone && !waking;
-  const waits = atRest && waiting;
+  // The hand's own words take the line when it is what the agent waits on. A
+  // permission, a question or a plan is another thing to answer (T-2152), and
+  // so is another session's one hand on an idle helper's line.
+  const dialog = live && waitsOnYou(agent);
+  const asks = live && !dialog && !agent?.gone && !waking && (waiting || (state === "idle" && stops.length > 1));
   const shin = html`<${Shin} scale=${2} anim=${live ? anim : "stale"} />`;
   if (stops.length)
     return html`<div id="hand-walk" class="agent-row hand-walk" role="group" aria-label=${`Raised hands · ${stops.length} waiting on you`}>
       ${shin}
-      <${HandWalk} store=${store} stops=${stops} words=${words} waits=${waits} asks=${waits || (atRest && state === "idle")} turn=${turn} />
+      <${HandWalk} store=${store} stops=${stops} words=${words} asks=${asks} dialog=${dialog} turn=${turn} />
     </div>`;
   return html`<div class="agent-row">
     ${shin}
