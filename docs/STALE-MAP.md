@@ -73407,3 +73407,17 @@ Follow-up for HARNESS. “Lights the card” in the worker text in `core/mcp.rs`
 and RH4 in `ci/rig/tests.toml` remains loose for crown-routed hands. Changing
 that text needs its own provider checks. This change leaves the tool contract,
 wake delivery and the agent's view of open work intact.
+
+## A hand's links open on the first tap (T-2156, 2026-12-29)
+
+On a 390×844 phone, Chromium focused the link on mousedown, resumed the
+answer and scrolled its controls into view before mouseup. WebKit focused
+the row. With the keyboard up, blurring the answer brought the composer
+back under the finger in both engines. The click reached an ancestor, so
+changing the sit-still guard would have missed the cause.
+
+In `web/mesophon/transcript.js`, link focus leaves the reader's scroll alone.
+A primary press on a hand link keeps a focused field and its selection,
+including for links outside the editor. Answer receipts use `Linked` too.
+The `hand-links` walk checks the opened URL and zero chat movement for
+direct and walked hands, with the phone keyboard viewport up and down.

@@ -18253,6 +18253,112 @@ async function helperHandCue(browser, engineName, size, viewport, alone) {
   }
 }
 
+// A first press follows the actual link, even with an answer in progress (T-2156).
+async function handLinksFlow(browser, engine, size, viewport) {
+  const context = await browser.newContext({ viewport, hasTouch: size !== "desktop", isMobile: size === "phone",
+    reducedMotion: "reduce", serviceWorkers: "block" });
+  await context.addInitScript(fixture);
+  await context.addInitScript(() => {
+    const f = window.fixture, t = f.tickets[0], now = Date.now();
+    f.features.push("transcript", "hand_decision_v1", "hand_answers_v2", "hand_text_v1", "lower_hand_by_id");
+    t.agent.state = "idle";
+    t.hand_board = "board-a";
+    const ask = { id: "ask", session: t.agent.session, asker: t.agent.provider, kind: "question",
+      actions: ["answer"], reason: "Check https://example.org/reason", revision: 1, has_detail: true,
+      ms: now - 2000, status: "open", waits: true };
+    t.person_hands = [
+      { ...ask, id: "done", ms: now - 3000, reason: "Where?", has_detail: false, status: "delivered",
+        closed_by: "answered", waits: false, actions: [], option: "See https://example.org/answer" },
+      ask, { ...ask, id: "last", ms: now, reason: "Next question?", has_detail: false },
+    ];
+    t.hand = { reason: ask.reason, more: 1 };
+    const why = "Read https://example.org/why";
+    f.handDetails = { ask: { why, context_url: "https://example.org/row" }, last: { why: "" } };
+    f.handTexts = { ask: { why, detail: "See https://example.org/detail" } };
+    f.transcript = Array.from({ length: 6 }, (_, i) => ({ kind: "reply", at: i * 10,
+      ms: now - (10 - i) * 1000, text: "Pass " + i + ". " + "Several lines of the transcript. ".repeat(15) }));
+    const visual = Object.assign(new EventTarget(), { width: innerWidth, height: innerHeight, offsetTop: 0, pageTop: 0 });
+    Object.defineProperty(window, "visualViewport", { value: visual, configurable: true });
+  });
+  await context.route("https://example.org/**", route => route.fulfill({ contentType: "text/html", body: "Opened" }));
+  const { page, errors } = await fixturePage(context);
+  page.setDefaultTimeout(5000);
+  try {
+    const chat = page.locator("#chat"), row = chat.locator('[data-hand="ask"]');
+    const field = row.locator("textarea");
+    const open = async (press, href, tag) => {
+      const [popup] = await Promise.all([page.waitForEvent("popup").catch(() => null), press()]);
+      assert(popup, tag + " should open on the first press");
+      await popup.waitForURL(href);
+      await popup.close();
+    };
+    await page.goto(origin);
+    await pairPage(page);
+    await page.locator('.ticket[data-id="ticket-0"]').first().waitFor();
+    const inputs = size === "phone" ? ["touch", "mouse"] : [size === "tablet" ? "touch" : "mouse"];
+    for (const input of inputs) for (const walked of [true, false]) {
+      await page.goto(origin);
+      await page.locator('.ticket[data-id="ticket-0"]').first().click();
+      if (walked) {
+        await page.locator("#hand-older").click();
+        await chat.locator('.chat-hand-target[data-hand="ask"]').waitFor();
+      }
+      // Questions open automatically on phones. On a wide page press Answer.
+      if (size !== "phone") await row.locator('[data-press="open"]').click();
+      await row.locator(".hand-more").click();
+      await field.evaluate(el => el.blur());
+      for (const up of size === "phone" ? [true, false] : [false]) {
+        if (up) {
+          await field.fill("draft");
+          await field.evaluate(el => {
+            el.setSelectionRange(1, 3);
+            visualViewport.height = 455;
+            visualViewport.dispatchEvent(new Event("resize"));
+          });
+          await page.locator(".composer-area").waitFor({ state: "hidden" });
+        }
+        for (const part of ["row", "why", "detail", "reason", "answer"]) {
+          const href = "https://example.org/" + part;
+          const link = chat.locator('a[href="' + href + '"]');
+          // Read just above the foot, with the editor controls below it. A
+          // locator click could scroll the link or retry the missed press.
+          await link.evaluate(a => {
+            const chat = a.closest("#chat");
+            chat.dispatchEvent(new WheelEvent("wheel"));
+            chat.scrollTop += a.getBoundingClientRect().bottom - chat.getBoundingClientRect().bottom + 78;
+          });
+          await page.waitForTimeout(600);
+          const { x, y, top, ready } = await link.evaluate(a => {
+            const chat = a.closest("#chat"), r = a.getClientRects()[0];
+            const x = r.left + r.width / 2, y = r.top + r.height / 2;
+            window.shifts = [];
+            chat.onscroll = () => window.shifts.push(chat.scrollTop);
+            return { x, y, top: chat.scrollTop, ready: !a.hasAttribute("data-wait") && document.elementFromPoint(x, y)?.closest("a") === a };
+          });
+          const tag = [engine, size, input, walked ? "walked" : "direct", up ? "keyboard" : "reading", part].join(" ");
+          assert(ready, tag);
+          await open(() => input === "touch" ? page.touchscreen.tap(x, y) : page.mouse.click(x, y), href, tag);
+          assert.deepEqual(await chat.evaluate(n => [n.scrollTop, ...window.shifts]), [top], tag);
+          if (up) assert.deepEqual(await field.evaluate(el => [el === document.activeElement, el.selectionStart, el.selectionEnd]), [true, 1, 3], tag);
+        }
+        if (up) {
+          await page.keyboard.type("a");
+          assert.equal(await field.inputValue(), "daft");
+          await field.evaluate(el => {
+            el.blur();
+            visualViewport.height = innerHeight;
+            visualViewport.dispatchEvent(new Event("resize"));
+          });
+        }
+      }
+      const why = row.locator('a[href="https://example.org/why"]');
+      await why.focus();
+      await open(() => page.keyboard.press("Enter"), "https://example.org/why", "keyboard activation");
+    }
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+}
+
 // Every kind of hand walked from the mascot's line (T-2141): the agent's own,
 // a helper's and two setup proposals, with nothing between that line and the
 // words. An agent that works, crashed or is out of reach keeps its own words.
@@ -25461,7 +25567,7 @@ async function notSentFlow(browser, engineName, size, viewport) {
 const flows = {
   "not-sent": notSentFlow, helpers: helpersFlow, "helper-writes": helperWritesFlow,
   "chat-edge": chatEdgeFlow,
-  decision: decisionFlow,
+  decision: decisionFlow, "hand-links": handLinksFlow,
   push: pushFlow,
   "empty-boot": emptyBootFlow, navigation: navigationFlow, "tag-ink": tagInkFlow, ticket: ticketFlow, start: startFlow, tier: tierFlow, pictures: picturesFlow,
   edit: editFlow, details: detailsFlow, workspace: workspaceFlow, archive: archiveFlow, crown: crownFlow, restart: restartFlow,

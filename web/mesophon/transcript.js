@@ -987,6 +987,11 @@ function Hand({ row, provider, store, ticket, target, rk }) {
   const pos = waiting.length > 1 && id ? waiting.findIndex((h) => h.id === id) + 1 : 0;
   const asker = hand?.asker || provider || "claude";
   return html`<div class=${`chat-row chat-hand${row.up ? " chat-hand-up" : ""}${id && id === target ? " chat-hand-target" : ""}`}
+    onMouseDown=${e => {
+      // A touch also sends mousedown before click. Blurring the answer here
+      // brings the composer back over the link, even in the reason (T-2156).
+      if (e.button === 0 && e.target.closest("a[href]") && document.activeElement?.matches("textarea, input")) e.preventDefault();
+    }}
     data-hand=${id} data-acts-on=${id && ticket ? JSON.stringify(["hand", ticket.id, id, hand?.revision ?? null]) : undefined} data-row-key=${rk} tabindex=${id ? "-1" : undefined} aria-label=${row.up ? "Raised hand, waiting on you" : "Raised hand"}>
     <p class="chat-hand-head" dir="auto"><${Icon} name="hand" size=${phone ? 16 : 13} width=${phone ? 1.8 : 2.2} /><span>${asker} raised a hand${phone && row.up && (hand?.revision ?? 0) > 1 && !hand?.review ? " · renewed" : ""}</span>${pos > 0
       ? html`<span class="chat-hand-n">${pos} of ${waiting.length}</span>`
@@ -1277,7 +1282,8 @@ function Decision({ store, ticket, hand, questionShown, phone = false, lowers = 
     button("Clarify…", () => openMode("clarify"), "btn btn-quiet", draft?.pending, "clarify");
   const close = button("Close", fold, "btn btn-quiet decision-close", draft?.pending, "close");
   // Jump and reader scrolls can leave the field focused while releasing the hand.
-  const resumeAnswer = () => {
+  const resumeAnswer = e => {
+    if (e?.target.tagName === "A") return;
     if (store.entry?.handTarget !== hand.id) store.showHand(hand.id, "answer");
   };
   const send = () => { const d = ensureDraft(); if (d) d.open = true; store.sendDecision(ticket, hand); };
@@ -1308,8 +1314,10 @@ function Decision({ store, ticket, hand, questionShown, phone = false, lowers = 
     ${!noteShown && button("Add a note", openNote, "btn btn-quiet", draft?.pending, "note")}${clarify}${review && close}</div>`;
   const openerLabel = reviewLabel[actions[0]] || (actions[0] === "clarify" ? "Clarify…" : "Answer");
   return html`${status && html`<div class="hand-receipt" ref=${receiptRow}><span>${status}</span>
-      ${hand.option && !questionShown && (hand.kind === "decision" ? html`<p>${phone ? "Your choice" : "Your answer"}</p><strong>${hand.option}</strong>` :
-        html`<p class="hand-words" dir="auto">${hand.option}</p>`)}${hand.note && html`<p dir="auto">${hand.note}</p>`}</div>`}
+      ${hand.option && !questionShown && (hand.kind === "decision"
+        ? html`<p>${phone ? "Your choice" : "Your answer"}</p><strong><${Linked} text=${hand.option} /></strong>`
+        : html`<p class="hand-words" dir="auto"><${Linked} text=${hand.option} /></p>`)}
+      ${hand.note && html`<p dir="auto"><${Linked} text=${hand.note} /></p>`}</div>`}
     ${hand.status === "queued" && ticket.agent?.state === "sleeping" && html`<p class="hand-status">Waiting for ${hand.asker} to resume.</p>`}
     ${phone && hand.status === "waiting" && ticket.agent?.state !== "sleeping" && html`<p class="hand-wait"><i class="hand-spin" aria-hidden="true"></i><span>Answering unlocks when ${hand.asker} renews the hand.</span></p>`}
     ${reviewStatus && !can && !proposalControls && hand.action !== "lower" && html`<p class="hand-status">Check on the board</p>`}
@@ -1966,6 +1974,9 @@ export class ChatViewport {
   }
 
   focus(event) {
+    // Following a link in the editor does not resume writing. Holding the
+    // controls here can move the link between mousedown and mouseup.
+    if (event.target.tagName === "A") return;
     if (!this.entry || !event.target.closest(".decision-open, #attention, input, textarea, select, [contenteditable]")) return;
     // A dialog's caret can scroll the chat without reclaiming a released hand.
     this.protectCaret = true;

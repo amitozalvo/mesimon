@@ -48,7 +48,7 @@ MESOPHON_UX_FLOW=notes MESOPHON_UX_ENGINE=chromium MESOPHON_UX_SIZES=phone node 
 | Pictures going up: a photo’s JPEG, a screenshot’s PNG, eight at once, what a failed send lets go, an older host | `pictures` |
 | Questions, notes and pictures, conversation, offline shelf | `batch`, `notes`, `chat`, `shelf` |
 | The conversation's scroll: anchors, a held tail, the keyboard, a tab away | `scroll`, `chat`, `hands`, `hand-keys` |
-| Hands walked from the mascot’s line, and the count on a phone’s Back | `hand-walk`, `hands`, `hand-keys` |
+| Walking hands, following links, and the count on a phone’s Back | `hand-walk`, `hands`, `hand-keys`, `hand-links` |
 | New words arriving: the thinking block, line-by-line rows, words crossing over (motion on) | `arrive`, `scroll`, `chat` |
 | The live step and the running call's own row (one call, one row) | `one-call`, `arrive` |
 | Ticket tabs (tablet and phone) | `tabs` |
