@@ -36,6 +36,11 @@
 //! crossterm event, because a text field strips Alt (`keys::to_key_text`) and
 //! would miss the prefix exactly where a stray reply does the most damage.
 //!
+//! Startup reads the terminal in four places: the home folder's question, the
+//! loader, the intro, the board. ONE filter goes through them all, by value
+//! or `&mut` (T-2181): a reply can start under one and end under the next,
+//! and a filter of the next one's own would never have seen the opener.
+//!
 //! The prefix keys are HELD while they could still be a reply and replayed in
 //! order if they turn out not to be, so a real alt+`]` costs one keystroke of
 //! latency and nothing else. Once the prefix is complete the reply is proven,

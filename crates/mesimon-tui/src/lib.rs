@@ -172,7 +172,7 @@ pub fn run(repo_root: &Path) -> Result<()> {
     let flavor = detected.forced.unwrap_or(resolved.for_ground(detected.ground));
     let term_program = std::env::var("TERM_PROGRAM").ok();
     let theme = theme::Theme::new(flavor, detected.profile)
-        .on_terminal(theme::Ground::of_terminal(detected.background, detected.ground))
+        .on_terminal(detected.background, detected.ground)
         .for_terminal(term_program.as_deref());
 
     // A `U` hands its screen over with the board still on it (T-1102).
@@ -210,11 +210,14 @@ pub fn run(repo_root: &Path) -> Result<()> {
     };
     let inherited = matches!(mode, loader::Mode::Reload { .. });
     let (mut terminal, rich_keys) = init_terminal(!inherited)?;
+    // One filter from here to the board: a colour reply that missed its
+    // budget can start under one screen and end under the next (T-2181).
+    let mut swallow = osc::ReplySwallow::default();
     // The home folder is asked about before the connect below, whose daemon
     // makes `.mesimon/` (T-2134).
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
     if !inherited && home::asks(repo_root, home.as_deref()) {
-        let make = home::ask(&mut terminal, &theme);
+        let make = home::ask(&mut terminal, &theme, &mut swallow);
         if !matches!(make, Ok(true)) {
             restore_terminal()?;
             make?;
@@ -232,7 +235,7 @@ pub fn run(repo_root: &Path) -> Result<()> {
     if inherited && theme.bg.is_none() && matches!(behind, loader::Behind::Ground) {
         quiet::clear(&mut terminal)?;
     }
-    let show = loader::Loader::start(terminal, inks, mode, behind, give_back);
+    let show = loader::Loader::start(terminal, inks, mode, behind, swallow, give_back);
     let client = Client::connect(repo_root)?;
     let connected = client.connected();
     loader::step(loader::Step::Read);
@@ -280,7 +283,7 @@ pub fn run(repo_root: &Path) -> Result<()> {
     app.follow_release_channel();
 
     // The veil the board's first frames lift, when the wait was seen.
-    let (mut terminal, veil) =
+    let (mut terminal, veil, mut swallow) =
         show.finish(if connected { loader::End::Ready } else { loader::End::Failed })?;
     app.rich_keys = rich_keys;
     app.legacy_shift_enter = term_program.as_deref() == Some("Apple_Terminal");
@@ -295,7 +298,8 @@ pub fn run(repo_root: &Path) -> Result<()> {
     } else {
         intro::animate_asked(std::env::var_os("MESIMON_ANIMATE").as_deref())
     };
-    intro::before_board(&mut terminal, &app.theme, animate)?;
+    intro::before_board(&mut terminal, &app.theme, animate, &mut swallow)?;
+    app.reply_swallow = swallow;
     // Setup over a board that was just made (T-816), with the prefs and
     // the keys it draws in now known; it may ask git and the forge's CLI.
     arm_first_run(&mut app, crate::boards::discover, true);
@@ -434,7 +438,8 @@ fn reexec(
     loader::step(loader::Step::Stop);
     let from = loader::Mode::Reload { from: loader::VERSION.to_string() };
     let behind = board.map_or(loader::Behind::Ground, |b| loader::Behind::board(b, &inks));
-    let show = loader::Loader::start(terminal, inks, from, behind, give_back);
+    let swallow = osc::ReplySwallow::default();
+    let show = loader::Loader::start(terminal, inks, from, behind, swallow, give_back);
     // Socket unlinked AND lock released, up to `HANDOVER_MAX` — the fresh
     // client only tolerates a few seconds of no daemon, and a shutdown
     // (every pending settle committed through automove) is not bounded by

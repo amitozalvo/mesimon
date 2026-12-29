@@ -2628,7 +2628,7 @@ mod tests {
         };
         for flavor in Flavor::ALL {
             for profile in [Profile::TrueColor, Profile::Ansi256, Profile::Ansi16] {
-                let theme = Theme::new(flavor, profile).on_terminal(Ground::Light);
+                let theme = Theme::new(flavor, profile).on_terminal(None, Ground::Light);
                 if theme.ground() == Ground::Dark {
                     assert!(theme.bg.is_some(), "{flavor:?} {profile:?} paints no page");
                     continue;

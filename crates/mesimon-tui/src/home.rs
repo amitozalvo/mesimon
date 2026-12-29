@@ -54,11 +54,14 @@ impl Warning {
     }
 }
 
-/// Ask on `term` until answered: true to make the board there.
-pub(crate) fn ask(term: &mut crate::Term, theme: &Theme) -> io::Result<bool> {
+/// Ask on `term` until answered: true to make the board there. `swallow` is
+/// the startup's one filter (`osc::ReplySwallow`).
+pub(crate) fn ask(
+    term: &mut crate::Term,
+    theme: &Theme,
+    swallow: &mut ReplySwallow,
+) -> io::Result<bool> {
     let mut warning = Warning::default();
-    // A late answer to the colour query is not a person's key.
-    let mut swallow = ReplySwallow::default();
     loop {
         crate::quiet::draw(term, |f| crate::ui::home::draw(f, theme, &warning))?;
         let Event::Key(key) = event::read()? else { continue };

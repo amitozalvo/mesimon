@@ -3939,7 +3939,7 @@ pub struct App {
     /// The flavor query's reply, when it comes back after the query gave up
     /// on it, arrives as keystrokes; this recognises and discards it ahead
     /// of everything else (`osc.rs`).
-    reply_swallow: crate::osc::ReplySwallow,
+    pub(crate) reply_swallow: crate::osc::ReplySwallow,
     /// Daemon connection lost: keep the last board, re-dial on a slow cadence.
     pub(crate) daemon_down: bool,
     last_reconnect: Option<Instant>,
@@ -10012,7 +10012,7 @@ impl App {
             self.terminal_background = None;
         }
         self.ground = ground;
-        self.theme = self.theme.on_terminal(self.terminal_ground());
+        self.theme = self.theme.on_terminal(self.terminal_background, self.ground);
         self.force_redraw = true;
         self.preview(self.prefs.for_ground(ground));
         self.reconcile_worn_theme();
@@ -26689,7 +26689,7 @@ fn held_for_a_client(why: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     mod remote;
     mod subtasks;
 
@@ -26737,7 +26737,7 @@ mod tests {
         }
     }
 
-    fn board_three_columns() -> Board {
+    pub(crate) fn board_three_columns() -> Board {
         let mut b = Board::default();
         for (i, name) in ["todo", "doing", "done"].iter().enumerate() {
             b.columns.push(Column::new(*name, format!("{i}")));

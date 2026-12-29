@@ -38,6 +38,7 @@ use ratatui::style::Style;
 use ratatui::Terminal;
 
 use crate::creature::{self, Anim, Eyes, Frame, Mouth, Role, Size, Stroke};
+use crate::osc::ReplySwallow;
 use crate::theme::{CreatureInk, Theme};
 
 // -- the word -------------------------------------------------------------------
@@ -778,7 +779,9 @@ fn is_interrupt(&(code, mods): &crate::osc::RawKey) -> bool {
 /// Play the storyboard on `term`, `pace` times as fast as it was cut. A key
 /// skips to its end, where the shin keeps the seat's invitation until a key
 /// opens the board; Ctrl+C opens it at once. The marker is written the
-/// moment it is seen, so a run killed before that plays again.
+/// moment it is seen, so a run killed before that plays again. `swallow`
+/// keeps a late answer to the colour query, which is not a person, from
+/// skipping anything.
 fn play<B: Backend<Error = io::Error>>(
     term: &mut Terminal<B>,
     word: &Word,
@@ -786,6 +789,7 @@ fn play<B: Backend<Error = io::Error>>(
     ink: &CreatureInk,
     marker: Option<&Path>,
     pace: u64,
+    swallow: &mut ReplySwallow,
 ) -> io::Result<()> {
     let beats = storyboard(word);
     let end = total(&beats);
@@ -793,9 +797,6 @@ fn play<B: Backend<Error = io::Error>>(
     let start = Instant::now();
     let mut ahead = 0u64;
     let mut seen = None;
-    // A late answer to the colour query is the one thing on stdin that is
-    // not a person, and it must not skip anything.
-    let mut swallow = crate::osc::ReplySwallow::default();
     loop {
         let ms = start.elapsed().as_millis() as u64 * pace + ahead;
         let beat = beat_at(&beats, ms).unwrap_or_else(|| Beat {
@@ -1018,8 +1019,9 @@ pub(crate) fn before_board<B: Backend<Error = io::Error>>(
     term: &mut Terminal<B>,
     theme: &Theme,
     ask: Ask,
+    swallow: &mut ReplySwallow,
 ) -> io::Result<()> {
-    road(term, theme, 1, ask)
+    road(term, theme, 1, ask, swallow)
 }
 
 fn road<B: Backend<Error = io::Error>>(
@@ -1027,12 +1029,13 @@ fn road<B: Backend<Error = io::Error>>(
     theme: &Theme,
     pace: u64,
     ask: Ask,
+    swallow: &mut ReplySwallow,
 ) -> io::Result<()> {
     let Some((marker, ink, word)) = due(theme, ask) else { return Ok(()) };
     term.hide_cursor()?;
     // A terminal it cannot read keys from ends it unmarked; the board's own
     // loop is what says so.
-    let _ = play(term, word, theme, &ink, marker.as_deref(), pace);
+    let _ = play(term, word, theme, &ink, marker.as_deref(), pace, swallow);
     crate::quiet::clear(term)
 }
 
@@ -1105,7 +1108,7 @@ mod tests {
     /// and depth (T-2181), on the ground the cells really have; a dark
     /// theme brings its own page. The dark themes' prompt keeps its ink.
     #[test]
-    fn the_opening_reads_on_a_white_terminal() {
+    fn the_opening_reads_on_a_white_terminal_and_on_a_black_one() {
         use crate::live::{contrast, fixed_rgb, indexed_rgb};
         use crate::theme::Ground;
         let rgb = |c: Color, unset: (u8, u8, u8)| match c {
@@ -1114,9 +1117,13 @@ mod tests {
             c => fixed_rgb(c).unwrap(),
         };
         let area = Rect::new(0, 0, 120, 30);
-        for profile in [Profile::TrueColor, Profile::Ansi256, Profile::Ansi16, Profile::Ansi8] {
-            for flavor in Flavor::ALL {
-                let theme = Theme::new(flavor, profile).on_terminal(Ground::Light);
+        let (white, black) = ((255, 255, 255), (0, 0, 0));
+        let profiles = [Profile::TrueColor, Profile::Ansi256, Profile::Ansi16, Profile::Ansi8];
+        for (paper, words_on_it) in [(white, black), (black, white)] {
+            for (profile, flavor) in profiles.into_iter().flat_map(|p| Flavor::ALL.map(|f| (p, f)))
+            {
+                let theme = Theme::new(flavor, profile)
+                    .on_terminal(Some(Color::Rgb(paper.0, paper.1, paper.2)), Ground::Light);
                 let ink = theme.creature_ink(false).unwrap();
                 let beats = storyboard(&ENGLISH);
                 let skip = beats.iter().rfind(|b| b.skip && b.fade > 0.0 && b.tail == 0).unwrap();
@@ -1125,7 +1132,7 @@ mod tests {
                 {
                     let mut buf = Buffer::empty(area);
                     render(&mut buf, area, &ENGLISH, beat, &theme, &ink);
-                    let what = format!("{flavor:?} {profile:?}");
+                    let what = format!("{flavor:?} {profile:?} on {paper:?}");
                     let page = theme.bg.unwrap_or(Color::Reset);
                     assert_eq!(buf[(0, 0)].bg, page, "{what}: the page is painted");
                     for &said in words {
@@ -1135,8 +1142,7 @@ mod tests {
                             .find_map(|y| row(y).find(said).map(|x| (y, x as u16)))
                             .unwrap_or_else(|| panic!("{what}: no {said}"));
                         let cell = &buf[(x, y)];
-                        let ratio =
-                            contrast(rgb(cell.fg, (0, 0, 0)), rgb(cell.bg, (255, 255, 255)));
+                        let ratio = contrast(rgb(cell.fg, words_on_it), rgb(cell.bg, paper));
                         let floor = match (said == TAGLINE, theme.ground()) {
                             (true, _) => 7.0,
                             (_, Ground::Light) => 3.9,
@@ -1147,7 +1153,7 @@ mod tests {
                     }
                     // No pixel of a letter is the paper's own colour.
                     for c in [ink.hi, ink.body, ink.shade, ink.deep] {
-                        let ratio = contrast(rgb(c, (0, 0, 0)), rgb(page, (255, 255, 255)));
+                        let ratio = contrast(rgb(c, words_on_it), rgb(page, paper));
                         assert!(ratio >= 1.4, "{what} {c:?}: {ratio:.2}:1");
                     }
                 }
@@ -1514,7 +1520,7 @@ mod tests {
             Theme::new(Flavor::Graphite, if mono { Profile::Mono } else { Profile::TrueColor });
         let mut term = Terminal::new(crate::quiet::Quiet::new(io::stdout())).expect("terminal");
         let ask = animate_asked(std::env::var_os("MESIMON_ANIMATE").as_deref());
-        road(&mut term, &theme, pace, ask).expect("the road");
+        road(&mut term, &theme, pace, ask, &mut ReplySwallow::default()).expect("the road");
         disable_raw_mode().expect("cooked mode");
     }
 

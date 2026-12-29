@@ -33,12 +33,13 @@ use std::time::{Duration, Instant};
 
 use ratatui::backend::Backend;
 use ratatui::buffer::Buffer;
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::Terminal;
 
 use crate::glyphs::{self, Tier};
+use crate::osc::{Feed, ReplySwallow};
 use crate::theme::{mix, Profile, Theme};
 
 // -- what the client reports ------------------------------------------------------
@@ -676,7 +677,14 @@ struct Ctl {
     abandon: bool,
 }
 
-type Out<B> = io::Result<(Terminal<B>, Option<Veil>)>;
+/// Ctrl+C, behind the filter every reader of the terminal shares.
+fn interrupts(swallow: &mut ReplySwallow, key: KeyEvent) -> bool {
+    let Feed::Pass(keys) = swallow.feed(key.code, key.modifiers) else { return false };
+    keys.iter()
+        .any(|(code, mods)| *code == KeyCode::Char('c') && mods.contains(KeyModifiers::CONTROL))
+}
+
+type Out<B> = io::Result<(Terminal<B>, Option<Veil>, ReplySwallow)>;
 
 /// The screen, playing on a thread of its own that holds the terminal until
 /// the wait ends.
@@ -692,12 +700,15 @@ where
 {
     /// Start playing on `term`, over `behind`. Set the first [`step`]
     /// before this. `restore` gives the terminal back: on Ctrl+C, and on
-    /// any way out but [`Loader::finish`] and [`Loader::stop`].
+    /// any way out but [`Loader::finish`] and [`Loader::stop`]. `swallow` is
+    /// the startup's one filter: it comes back from `finish` for the next
+    /// reader, since a late colour reply can begin here and end there.
     pub(crate) fn start(
         mut term: Terminal<B>,
         inks: Inks,
         mode: Mode,
         behind: Behind,
+        mut swallow: ReplySwallow,
         restore: fn(),
     ) -> Self {
         let ctl = Arc::new(Mutex::new(Ctl::default()));
@@ -714,7 +725,7 @@ where
                     (c.end, c.abandon)
                 };
                 if abandon {
-                    return Ok((term, None));
+                    return Ok((term, None, swallow));
                 }
                 show.advance(now, reported());
                 if let Some(end) = end {
@@ -727,7 +738,7 @@ where
                         crate::quiet::clear(&mut term)?;
                     }
                     let veil = if show.seen() { Veil::after(&mode, inks) } else { None };
-                    return Ok((term, veil));
+                    return Ok((term, veil, swallow));
                 }
                 term.draw(|f| {
                     let area = f.area();
@@ -742,9 +753,7 @@ where
                 // way out it was before the wait moved onto this screen.
                 if event::poll(Duration::from_millis(40))? {
                     if let Event::Key(k) = event::read()? {
-                        let ctrl_c = k.code == KeyCode::Char('c')
-                            && k.modifiers.contains(KeyModifiers::CONTROL);
-                        if k.kind == KeyEventKind::Press && ctrl_c {
+                        if k.kind == KeyEventKind::Press && interrupts(&mut swallow, k) {
                             restore();
                             std::process::exit(130);
                         }
@@ -765,7 +774,7 @@ where
     /// Stop at once (the `exec`, whose new image carries on).
     pub(crate) fn stop(mut self) -> io::Result<Terminal<B>> {
         self.ctl.lock().unwrap_or_else(|e| e.into_inner()).abandon = true;
-        self.join().map(|(term, _)| term)
+        self.join().map(|(term, ..)| term)
     }
 
     fn join(&mut self) -> Out<B> {

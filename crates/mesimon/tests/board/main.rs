@@ -10,6 +10,7 @@ mod common;
 mod guard;
 
 mod assistant_e2e;
+mod colour_reply_e2e;
 mod column_ask_e2e;
 mod column_description_e2e;
 mod column_e2e;

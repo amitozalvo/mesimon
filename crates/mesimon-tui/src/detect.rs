@@ -233,23 +233,44 @@ fn forced_flavor() -> Option<Flavor> {
 /// `/dev/tty`, sidestepping the T-4 stdin race). `None` is "no usable
 /// answer" — unsupported, timed out, or unparseable — and is discarded
 /// silently (06 §2.9).
+///
+/// A terminal that says its background and not its foreground fails the pair,
+/// so there the background is asked alone. Not after a timeout: a terminal
+/// that slow would only be waited on twice.
 fn query_palette() -> Option<(Ground, Color)> {
-    let mut opts = terminal_colorsaurus::QueryOptions::default();
-    // 06 §2.9: 150 ms budget. Terminals that can't answer are detected as
-    // such well before the timeout; the ladder must not stall startup.
-    opts.timeout = Duration::from_millis(150);
+    use terminal_colorsaurus::Error;
+    let opts = || {
+        let mut opts = terminal_colorsaurus::QueryOptions::default();
+        // 06 §2.9: 150 ms budget. Terminals that can't answer are detected as
+        // such well before the timeout; the ladder must not stall startup.
+        opts.timeout = Duration::from_millis(150);
+        opts
+    };
     // `OSC 10` and `OSC 11`, then `DA1`: a reply that misses the budget is
     // still coming, and `osc::ReplySwallow` takes it out of the key stream.
     let asked = std::time::Instant::now();
-    let answer = terminal_colorsaurus::color_palette(opts);
+    let answer = terminal_colorsaurus::color_palette(opts());
     crate::osc::log(&format!("asked OSC 10, OSC 11, DA1: {answer:?} in {:?}", asked.elapsed()));
-    let palette = answer.ok()?;
-    let ground = match palette.theme_mode() {
-        terminal_colorsaurus::ThemeMode::Light => Ground::Light,
-        terminal_colorsaurus::ThemeMode::Dark => Ground::Dark,
+    let rgb = |c: terminal_colorsaurus::Color| {
+        let (r, g, b) = c.scale_to_8bit();
+        Color::Rgb(r, g, b)
     };
-    let (r, g, b) = palette.background.scale_to_8bit();
-    Some((ground, Color::Rgb(r, g, b)))
+    match answer {
+        Ok(palette) => {
+            let ground = match palette.theme_mode() {
+                terminal_colorsaurus::ThemeMode::Light => Ground::Light,
+                terminal_colorsaurus::ThemeMode::Dark => Ground::Dark,
+            };
+            Some((ground, rgb(palette.background)))
+        }
+        Err(Error::UnsupportedTerminal(_) | Error::Parse(_)) => {
+            let answer = terminal_colorsaurus::background_color(opts());
+            crate::osc::log(&format!("asked OSC 11 alone, DA1: {answer:?}"));
+            let background = rgb(answer.ok()?);
+            Some((Ground::of_terminal(Some(background), Ground::Dark), background))
+        }
+        Err(_) => None,
+    }
 }
 
 #[cfg(test)]
@@ -455,35 +476,188 @@ mod tests {
         assert_eq!(ground_from_word("Dark"), None);
     }
 
-    /// The pty test's child: the startup colour query on the terminal it was
-    /// born on, then the board's key road — crossterm under the reply swallow
-    /// — until a `z`, printing every key that got through.
+    /// The pty tests' child: the startup colour query on the terminal it was
+    /// born on, then the readers `DETECT_PTY_CHILD` names, the real ones,
+    /// sharing one filter as `lib.rs::run` has them.
     #[test]
-    #[ignore = "run by a_colour_reply_after_the_budget_is_never_keys, inside its pty"]
+    #[ignore = "run by the tests below, inside their pty"]
     fn pty_child() {
-        if std::env::var_os("DETECT_PTY_CHILD").is_none() {
-            return;
-        }
-        use ratatui::crossterm::event::{self, Event, KeyCode};
+        use crate::app::{tests::board_three_columns, App, Mode};
+        use crate::loader::{Behind, End, Inks, Loader, Mode as Show};
+        use crate::osc::{Feed, ReplySwallow};
+        use ratatui::crossterm::event::{self, Event};
         use ratatui::crossterm::terminal::{disable_raw_mode, enable_raw_mode};
-        let ground = query_palette().map(|(ground, _)| ground);
+        let Ok(reader) = std::env::var("DETECT_PTY_CHILD") else { return };
+        let palette = query_palette();
+        if reader == "query" {
+            return print!("palette {palette:?}\r\n");
+        }
         enable_raw_mode().expect("raw mode");
-        print!("asked {ground:?}, reading\r\n");
-        let mut swallow = crate::osc::ReplySwallow::default();
-        let mut passed = Vec::new();
-        'read: while event::poll(Duration::from_secs(10)).expect("poll") {
+        print!("asked {palette:?}, reading\r\n");
+        let mut swallow = ReplySwallow::default();
+        let keys = |swallow: &mut ReplySwallow| loop {
+            assert!(event::poll(Duration::from_secs(20)).expect("poll"), "no more keys");
             let Event::Key(key) = event::read().expect("read") else { continue };
-            if let crate::osc::Feed::Pass(keys) = swallow.feed(key.code, key.modifiers) {
-                for k in keys {
-                    passed.push(k);
-                    if k.0 == KeyCode::Char('z') {
-                        break 'read;
+            if let Feed::Pass(keys) = swallow.feed(key.code, key.modifiers) {
+                return keys;
+            }
+        };
+        if reader == "keys" {
+            print!("passed {:?}\r\n", keys(&mut swallow));
+            return disable_raw_mode().expect("cooked mode");
+        }
+        let theme = crate::theme::Theme::new(Flavor::Graphite, Profile::TrueColor);
+        let term = ratatui::Terminal::new(crate::quiet::Quiet::new(std::io::stdout())).unwrap();
+        crate::loader::step(crate::loader::Step::Dial);
+        let show =
+            Loader::start(term, Inks::of(&theme), Show::Open, Behind::Ground, swallow, || {
+                print!("given back\r\n")
+            });
+        print!("loader up\r\n");
+        // The test's word that the opener went in, not a guess at when.
+        let read = std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join("go");
+        while !read.exists() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let (mut term, _, mut swallow) = show.finish(End::Ready).unwrap();
+        print!("handed over\r\n");
+        let said = match reader.as_str() {
+            "home" => format!("{:?}", crate::home::ask(&mut term, &theme, &mut swallow)),
+            "intro" => {
+                let ask = crate::intro::animate_asked(Some("en".as_ref()));
+                format!("{:?}", crate::intro::before_board(&mut term, &theme, ask, &mut swallow))
+            }
+            _ => {
+                let mut board = board_three_columns();
+                board.register_tag(1, "BUG").expect("registered");
+                board.register_tag(10, "LATER").expect("registered");
+                let (mut app, sent) = App::for_test_logged(board, theme, false);
+                (app.cursor_col, app.cursor_row) = (0, Some(0));
+                app.reply_swallow = swallow;
+                // The real key is `1`: the last thing sent, and one tag.
+                while !matches!(app.mode, Mode::Input { .. })
+                    && !sent.borrow().iter().any(|c| c.contains("SetTag"))
+                {
+                    let Event::Key(key) = event::read().expect("read") else { continue };
+                    app.on_key(key.code, key.modifiers).unwrap();
+                }
+                while event::poll(Duration::from_millis(100)).expect("poll") {
+                    if let Event::Key(key) = event::read().expect("read") {
+                        app.on_key(key.code, key.modifiers).unwrap();
                     }
                 }
+                let sent = sent.borrow();
+                let tags: Vec<_> = sent.iter().filter(|c| c.contains("SetTag")).collect();
+                format!("{} typing {}", tags.len(), matches!(app.mode, Mode::Input { .. }))
+            }
+        };
+        print!("the reader said {said}.\r\n");
+        disable_raw_mode().expect("cooked mode");
+    }
+
+    /// [`pty_child`] on a pty of its own, under a `HOME` of its own.
+    struct Pty {
+        child: std::process::Child,
+        master: std::fs::File,
+        out: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+        home: std::path::PathBuf,
+    }
+
+    const ASKED: &str = "\x1b]10;?\x07\x1b]11;?\x07\x1b[c";
+    const LATE: &str = "\x1b]10;rgb:dcaa/dcab/dcaa\x07\x1b]11;rgb:53ec/53ec/53ec\x07\x1b[?62;4c";
+
+    impl Pty {
+        fn start(reader: &str) -> Pty {
+            use std::io::Read;
+            use std::os::fd::{FromRawFd, OwnedFd};
+            use std::os::unix::process::CommandExt;
+            let (mut m, mut s) = (0, 0);
+            let (name, termp) = (std::ptr::null_mut(), std::ptr::null_mut());
+            let mut size = libc::winsize { ws_row: 40, ws_col: 120, ws_xpixel: 0, ws_ypixel: 0 };
+            // macOS lets its kernel's "open it again" (`EREDRIVEOPEN`, -6) out
+            // of an open that meets the tty's last session still ending.
+            while unsafe { libc::openpty(&mut m, &mut s, name, termp, &mut size) } != 0 {
+                let error = std::io::Error::last_os_error();
+                assert_eq!(error.raw_os_error(), Some(-6), "openpty: {error}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let master = unsafe { std::fs::File::from_raw_fd(m) };
+            let slave = unsafe { OwnedFd::from_raw_fd(s) };
+            let tty = || std::process::Stdio::from(slave.try_clone().expect("slave"));
+            let home = std::env::temp_dir().join(format!("msmn-pty-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&home).unwrap();
+            let exe = mesimon_core::exe::current_exe().expect("exe");
+            let mut cmd = std::process::Command::new(exe);
+            cmd.args(["--exact", "detect::tests::pty_child", "--ignored", "--nocapture"])
+                .env("DETECT_PTY_CHILD", reader)
+                .env("HOME", &home)
+                .env("TERM", "xterm-256color")
+                .env_remove("TMUX")
+                .stdin(tty())
+                .stdout(tty())
+                .stderr(tty());
+            unsafe {
+                cmd.pre_exec(|| {
+                    if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+            let child = cmd.spawn().expect("spawn the child");
+            let out = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let (mut reader, sink) = (master.try_clone().expect("master"), out.clone());
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 8192];
+                while let Ok(n @ 1..) = reader.read(&mut buf) {
+                    sink.lock().expect("out").extend_from_slice(&buf[..n]);
+                }
+            });
+            let pty = Pty { child, master, out, home };
+            pty.shows(ASKED);
+            pty
+        }
+
+        fn text(&self) -> String {
+            String::from_utf8_lossy(&self.out.lock().expect("out")).into_owned()
+        }
+
+        fn shows(&self, what: &str) {
+            let until = std::time::Instant::now() + Duration::from_secs(30);
+            while !self.text().contains(what) {
+                assert!(std::time::Instant::now() < until, "no {what:?} in {:?}", self.text());
+                std::thread::sleep(Duration::from_millis(10));
             }
         }
-        print!("passed {passed:?}\r\n");
-        disable_raw_mode().expect("cooked mode");
+
+        fn write(&mut self, bytes: &str) {
+            use std::io::Write;
+            self.master.write_all(bytes.as_bytes()).expect("write");
+        }
+
+        /// The query's budget passes; the late reply's first `split` bytes
+        /// reach the loader, and the rest is what is returned.
+        fn split_in_the_loader(reader: &str, split: usize) -> (Pty, &'static str) {
+            let mut pty = Pty::start(reader);
+            pty.shows("asked None, reading");
+            pty.shows("loader up");
+            pty.write(&LATE[..split]);
+            std::thread::sleep(Duration::from_millis(250));
+            (pty, &LATE[split..])
+        }
+
+        fn hand_over(&mut self) {
+            std::fs::write(self.home.join("go"), "").unwrap();
+            self.shows("handed over");
+        }
+    }
+
+    impl Drop for Pty {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            let _ = std::fs::remove_dir_all(&self.home);
+        }
     }
 
     /// T-953: the colour query at startup misses its 150 ms budget, and the
@@ -492,70 +666,77 @@ mod tests {
     /// bytes is a key: the `z` typed after it is the only thing that passes.
     #[test]
     fn a_colour_reply_after_the_budget_is_never_keys() {
-        use std::io::{Read, Write};
-        use std::os::fd::{FromRawFd, OwnedFd};
-        use std::os::unix::process::CommandExt;
-        use std::sync::{Arc, Mutex};
-        use std::time::Instant;
-        let (mut m, mut s) = (0, 0);
-        let (name, termp, winp) =
-            (std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
-        assert_eq!(unsafe { libc::openpty(&mut m, &mut s, name, termp, winp) }, 0, "openpty");
-        let mut master = unsafe { std::fs::File::from_raw_fd(m) };
-        let slave = unsafe { OwnedFd::from_raw_fd(s) };
-        let tty = || std::process::Stdio::from(slave.try_clone().expect("slave"));
-        let mut cmd = std::process::Command::new(mesimon_core::exe::current_exe().expect("exe"));
-        cmd.args(["--exact", "detect::tests::pty_child", "--ignored", "--nocapture"])
-            .env("DETECT_PTY_CHILD", "1")
-            .env("TERM", "xterm-256color")
-            .env_remove("TMUX")
-            .stdin(tty())
-            .stdout(tty())
-            .stderr(tty());
-        unsafe {
-            cmd.pre_exec(|| {
-                if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-        let mut child = cmd.spawn().expect("spawn the child");
-        drop(cmd);
-        drop(slave);
-        let out = Arc::new(Mutex::new(Vec::new()));
-        let (mut reader, sink) = (master.try_clone().expect("master"), out.clone());
-        std::thread::spawn(move || {
-            let mut buf = [0u8; 8192];
-            while let Ok(n @ 1..) = reader.read(&mut buf) {
-                sink.lock().expect("out").extend_from_slice(&buf[..n]);
-            }
-        });
-        let shows = |what: &str| {
-            let until = Instant::now() + Duration::from_secs(30);
-            while Instant::now() < until {
-                let out = out.lock().expect("out");
-                if out.windows(what.len()).any(|w| w == what.as_bytes()) {
-                    return true;
-                }
-                drop(out);
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            false
-        };
-        assert!(shows("\x1b]10;?\x07\x1b]11;?\x07\x1b[c"), "the child never asked");
+        let mut pty = Pty::start("keys");
         // The child gave up on its own: the answer comes after its budget.
-        assert!(shows("asked None, reading"), "the query did not time out");
-        master
-            .write_all(b"\x1b]10;rgb:dcaa/dcab/dcaa\x07\x1b]11;rgb:53ec/53ec/53ec\x07\x1b[?62;4c")
-            .expect("answer");
-        master.flush().expect("flush");
+        pty.shows("asked None, reading");
+        pty.write(LATE);
         std::thread::sleep(Duration::from_millis(200));
-        master.write_all(b"z").expect("type");
-        assert!(shows("passed ["), "the child never read the z");
-        let _ = child.wait();
-        let text = String::from_utf8_lossy(&out.lock().expect("out")).into_owned();
-        let passed = text.lines().find(|l| l.starts_with("passed ")).expect("the passed line");
-        assert_eq!(passed.trim_end(), r#"passed [(Char('z'), KeyModifiers(0x0))]"#, "{text}");
+        pty.write("z");
+        pty.shows("passed [(Char('z'), KeyModifiers(0x0))]");
+    }
+
+    /// A late reply the loader began to read and the next screen ends
+    /// (T-2181): cut after the opener, inside the number, and inside the
+    /// colour. The board tagged a ticket and opened a rename; the real `1`
+    /// straight after it is its one tag.
+    #[test]
+    fn a_reply_split_between_the_loader_and_the_board_is_never_keys() {
+        for split in [2, 3, 12] {
+            let (mut pty, rest) = Pty::split_in_the_loader("board", split);
+            pty.hand_over();
+            pty.write(&format!("{rest}1"));
+            pty.shows("the reader said ");
+            let text = pty.text();
+            assert!(text.contains("the reader said 1 typing false."), "split {split}: {text:?}");
+        }
+    }
+
+    /// The same into the opening, which any key skips and a second one ends,
+    /// and the home folder's question, where the first real keys choose.
+    #[test]
+    fn a_reply_split_before_the_opening_or_the_home_question_is_never_keys() {
+        let (mut pty, rest) = Pty::split_in_the_loader("intro", 2);
+        pty.hand_over();
+        pty.write(rest);
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(!pty.text().contains("the reader said"), "a colour reply ended the opening");
+        let marker = pty.home.join(".local/state/mesimon/welcomed");
+        assert!(!marker.exists(), "a colour reply skipped the opening");
+        pty.write("\x03");
+        pty.shows("the reader said Ok(())");
+
+        let (mut pty, rest) = Pty::split_in_the_loader("home", 2);
+        pty.hand_over();
+        pty.write(&format!("{rest}j\r"));
+        pty.shows("the reader said Ok(true)");
+    }
+
+    /// Ctrl+C leaves the loader wherever a late reply stopped: none, a held
+    /// opener, a half-read colour, a whole one.
+    #[test]
+    fn ctrl_c_leaves_the_loader_through_a_late_reply() {
+        for split in [0, 2, 12, LATE.len()] {
+            let (mut pty, _) = Pty::split_in_the_loader("board", split);
+            pty.write("\x03");
+            pty.shows("given back");
+            assert_eq!(pty.child.wait().unwrap().code(), Some(130), "split {split}");
+        }
+    }
+
+    /// A terminal that says its background and not its foreground is still
+    /// known by its background; one that says neither is not.
+    #[test]
+    fn a_background_without_a_foreground_is_kept() {
+        for (reply, palette) in [
+            ("\x1b]11;rgb:ffff/ffff/ffff\x07", "palette Some((Light, Rgb(255, 255, 255)))"),
+            ("\x1b]11;rgb:1000/1000/1000\x07", "palette Some((Dark, Rgb(15, 15, 15)))"),
+            ("", "palette None"),
+        ] {
+            let mut pty = Pty::start("query");
+            pty.write(&format!("{reply}\x1b[?62;4c"));
+            pty.shows(&format!("{ASKED}\x1b]11;?\x07\x1b[c"));
+            pty.write(&format!("{reply}\x1b[?62;4c"));
+            pty.shows(palette);
+        }
     }
 }

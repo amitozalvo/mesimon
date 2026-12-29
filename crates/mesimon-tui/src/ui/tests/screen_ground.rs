@@ -1086,7 +1086,7 @@ fn pale_pane_code_reads_on_a_white_terminal_and_is_untouched_on_a_dark_one() {
                 (Ground::Dark, Some(Color::Rgb(0, 0, 0))),
                 (Ground::Dark, None),
             ] {
-                app.theme = Theme::new(flavor, profile).on_terminal(ground);
+                app.theme = Theme::new(flavor, profile).on_terminal(None, ground);
                 app.ground = ground;
                 app.terminal_background = asked;
                 app.live = Some(Live::fixed(uuid_n(31), shot(&raw, None)));

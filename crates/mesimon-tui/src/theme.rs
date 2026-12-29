@@ -1286,9 +1286,9 @@ pub(crate) struct Theme {
     pub underline_colors: bool,
     /// Block glyphs may stop short of cell edges in font-based renderers.
     pub block_gaps: bool,
-    /// The terminal's own background is light (T-2181). Sixteen and eight
+    /// The terminal's own ground, where known (T-2181). Sixteen and eight
     /// colours paint no page under most themes, so there it is the ground.
-    light_terminal: bool,
+    terminal: Option<Ground>,
     pub flavor: Flavor,
     /// Painted page background; None rides the terminal default.
     pub bg: Option<Color>,
@@ -1634,16 +1634,31 @@ impl Theme {
     /// rather than tabled: every ramp step is `Reset`, every register is
     /// `Reset`, and only the ink survives (for the profiles that paint it).
     pub fn new(flavor: Flavor, profile: Profile) -> Self {
-        Self::dress(flavor, profile, false)
+        Self::dress(flavor, profile, None)
     }
 
-    fn dress(flavor: Flavor, profile: Profile, light_terminal: bool) -> Self {
+    fn dress(flavor: Flavor, profile: Profile, terminal: Option<Ground>) -> Self {
         let p = flavor.palette();
-        // A dark theme that leaves the page to a light terminal would write
-        // its light greys on white: there it wears the light greys' table.
-        let lit = light_terminal && p.ansi16.bg.is_none();
-        let ansi16 = if lit && p.ground == Ground::Dark { &LIGHT_ANSI16 } else { &p.ansi16 };
-        let ansi8 = if light_terminal { &LIGHT_ANSI8 } else { p.ansi8 };
+        // A theme that leaves the page to a terminal of the other ground
+        // would write light greys on white, or dark ones on black: there it
+        // wears that ground's own table. A page of its own would not do: some
+        // words are left to the terminal's ink, which is the page's colour.
+        let other = terminal.filter(|t| *t != p.ground);
+        let ansi16 = match other.filter(|_| p.ansi16.bg.is_none()) {
+            Some(Ground::Light) => &LIGHT_ANSI16,
+            Some(Ground::Dark) => &GRAPHITE.ansi16,
+            None => &p.ansi16,
+        };
+        let ansi8 = match other {
+            Some(Ground::Light) => &LIGHT_ANSI8,
+            Some(Ground::Dark) => GRAPHITE.ansi8,
+            None => p.ansi8,
+        };
+        // Only light Chalk leaves its page here, so only black is the other.
+        let ansi256 = match other.filter(|_| p.ansi256.bg.is_none()) {
+            Some(Ground::Dark) => &GRAPHITE.ansi256,
+            _ => &p.ansi256,
+        };
         let idx = Color::Indexed;
         let (bg, selected_bg, rest, sel, attn, err, calm, attn_ink, ghost, dormant, cursor) =
             match profile {
@@ -1664,7 +1679,7 @@ impl Theme {
                     )
                 }
                 Profile::Ansi256 => {
-                    let a = &p.ansi256;
+                    let a = ansi256;
                     let r = Ramp::of(a.ramp.map(idx));
                     (
                         a.bg.map(idx),
@@ -1732,7 +1747,7 @@ impl Theme {
             profile,
             underline_colors: true,
             block_gaps: false,
-            light_terminal,
+            terminal,
             flavor,
             bg,
             selected_bg,
@@ -1758,26 +1773,27 @@ impl Theme {
         self
     }
 
-    /// The same theme on a terminal whose own background is `ground`.
-    pub(crate) fn on_terminal(&self, ground: Ground) -> Self {
-        Self::dress(self.flavor, self.profile, ground == Ground::Light)
+    /// The same theme on a terminal whose own background is `background`,
+    /// or, where it did not say, `unasked`. Light is taken on that word;
+    /// dark is not, being also what a board with no word at all goes by.
+    pub(crate) fn on_terminal(&self, background: Option<Color>, unasked: Ground) -> Self {
+        let ground = Ground::of_terminal(background, unasked);
+        let known = background.is_some() || ground == Ground::Light;
+        Self::dress(self.flavor, self.profile, known.then_some(ground))
             .with_underline_colors(self.underline_colors)
             .with_block_gaps(self.block_gaps)
     }
 
     /// The ground this theme's inks stand on: its own, except where the page
-    /// is left to a light terminal (`dress`).
+    /// is left to the terminal's (`dress`).
     pub(crate) fn ground(&self) -> Ground {
         let bare = match self.profile {
+            Profile::Ansi256 => self.flavor.palette().ansi256.bg.is_none(),
             Profile::Ansi16 => self.bg.is_none(),
             Profile::Ansi8 => true,
             _ => false,
         };
-        if self.light_terminal && bare {
-            Ground::Light
-        } else {
-            self.flavor.ground()
-        }
+        self.terminal.filter(|_| bare).unwrap_or(self.flavor.ground())
     }
 
     pub fn for_terminal(self, program: Option<&str>) -> Self {
@@ -1787,7 +1803,7 @@ impl Theme {
 
     /// Theme previews and appearance changes retain the endpoint's capabilities.
     pub fn variant(&self, flavor: Flavor) -> Self {
-        Self::dress(flavor, self.profile, self.light_terminal)
+        Self::dress(flavor, self.profile, self.terminal)
             .with_underline_colors(self.underline_colors)
             .with_block_gaps(self.block_gaps)
     }
@@ -3049,6 +3065,34 @@ const MONO_RAMP: Ramp =
 mod tests {
     use super::*;
     use crate::glyphs::Register;
+
+    /// A theme that leaves its page to the terminal goes by the terminal's
+    /// ground and never paints a page against it: words with no ink of
+    /// their own would be the page's colour (T-2181: `TICKET (T-1)`).
+    #[test]
+    fn a_theme_with_no_page_never_paints_one_against_the_terminal() {
+        let mut met = 0;
+        for profile in [Profile::Ansi256, Profile::Ansi16, Profile::Ansi8] {
+            for flavor in Flavor::ALL {
+                let bare = Theme::new(flavor, profile);
+                if bare.bg.is_some() {
+                    continue;
+                }
+                for (c, ground) in [(0, Ground::Dark), (255, Ground::Light)] {
+                    met += 1;
+                    let what = format!("{flavor:?} {profile:?} on {c}");
+                    let worn = bare.on_terminal(Some(Color::Rgb(c, c, c)), Ground::Light);
+                    assert_eq!(worn.ground(), ground, "{what}");
+                    let page = worn.bg.map(|bg| Ground::of_terminal(Some(bg), ground));
+                    assert_eq!(page.unwrap_or(ground), ground, "{what}");
+                }
+                // A board with no answer keeps the theme as it was.
+                let unasked = bare.on_terminal(None, Ground::Dark);
+                assert_eq!((unasked.bg, unasked.base()), (bare.bg, bare.base()), "{flavor:?}");
+            }
+        }
+        assert!(met > 20, "{met}");
+    }
 
     /// The jump pill's hover (T-1174) shows on every profile: a lighter
     /// ground in true colour, on every flavour, light and dark; weight
