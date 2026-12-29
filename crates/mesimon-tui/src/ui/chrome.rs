@@ -1298,12 +1298,16 @@ fn footer_on(app: &App, width: u16, surface: Option<ratatui::style::Color>) -> L
         spans.push(Span::raw(" ".repeat(width.saturating_sub(used + right_w + 1))));
         spans.extend(right);
     }
-    if surface.is_none() && theme.selected_bg.is_some() {
-        // The ticket footer keeps its resting ink. Its shortcut caps share the
-        // closed composer's tested foreground/background pair.
+    if let Some(bg) = theme.selected_bg {
+        // The ticket page already painted this band. Its shortcut caps
+        // share the closed composer's foreground/background pair.
         for span in &mut spans {
-            if span.style.add_modifier.contains(Modifier::BOLD) {
+            if surface.is_none() && span.style.add_modifier.contains(Modifier::BOLD) {
                 span.style = span.style.patch(theme.ticket_keycap());
+            } else if span.style.fg == Some(bg) {
+                // Dark 16-colour themes use index 8 for both the band
+                // and the quiet hint words. Keep the words visible.
+                span.style = span.style.fg(ink.dim1);
             }
         }
     }

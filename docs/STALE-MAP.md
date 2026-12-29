@@ -73508,3 +73508,9 @@ share one pass. The structural test draws two frames on each screen without
 setting a mode. The Board test now opens a populated Summary, and the Cost
 test checks for chart colour leaks against the dimmed page. Text and layout
 goldens stay unchanged. The four standing rules live in the TUI's `CLAUDE.md`.
+
+The 16-colour captures exposed a separate footer collision. Graphite's hint
+words used index 8 on a band also painted with 8, even with no dialog open.
+Leaving that band untouched preserved invisible hints. The footer now uses
+`dim1` where an ink matches the band, keeping the ticket's keycaps intact.
+The Links check reads the final Board and Ticket cells in every 16-colour theme.

@@ -11211,6 +11211,26 @@ fn the_first_dialog_frame_recedes_each_screen_once_and_spares_the_footer() {
 }
 
 #[test]
+fn dialog_footer_words_never_match_their_sixteen_colour_band() {
+    for flavor in Flavor::ALL {
+        let mut app = app_links();
+        app.theme = Theme::new(flavor, Profile::Ansi16);
+        for screen in [Screen::Board, Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 }] {
+            app.screen = screen;
+            let buf = cells(&app, 80, 24);
+            let footer = lines_of(&buf).pop().unwrap();
+            assert!(footer.contains("LINKS") && footer.contains("keys"), "{footer}");
+            for x in 0..80 {
+                let cell = &buf[(x, 23)];
+                if cell.symbol() != " " && cell.bg != Color::Reset {
+                    assert_ne!(cell.fg, cell.bg, "{flavor:?} {:?} {cell:?}", app.screen);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn rename_backdrop_quiets_the_whole_screen_except_the_dialog_and_footer() {
     use crate::live::{contrast, fixed_rgb};
 
