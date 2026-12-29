@@ -100,6 +100,7 @@ impl Job {
         // A fixture holds a changed save before the atomic replacement.
         if let Some(path) = gate.filter(|_| text != *written) {
             if let Ok(mut socket) = UnixStream::connect(path) {
+                let _ = mesimon_backend_tmux::set_clofork(&socket);
                 socket.set_read_timeout(Some(Duration::from_secs(30)))?;
                 std::io::Read::read_exact(&mut socket, &mut [0])?;
             }

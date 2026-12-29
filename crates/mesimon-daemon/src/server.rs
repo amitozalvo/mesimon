@@ -1833,6 +1833,7 @@ pub fn run(paths: Paths) -> Result<()> {
 
     let _ = std::fs::remove_file(&sock_path); // stale — we hold the lock
     let listener = UnixListener::bind(&sock_path).context("bind orch.sock")?;
+    mesimon_backend_tmux::set_clofork(&listener).context("protect orch.sock across fork")?;
     // Same-uid only, like hook.sock: the socket's mode is the whole auth.
     std::fs::set_permissions(&sock_path, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
 
@@ -2135,6 +2136,7 @@ pub fn run(paths: Paths) -> Result<()> {
     let hook_path = paths.hook_sock();
     let _ = std::fs::remove_file(&hook_path);
     let hook_listener = UnixListener::bind(&hook_path).context("bind hook.sock")?;
+    mesimon_backend_tmux::set_clofork(&hook_listener).context("protect hook.sock across fork")?;
     std::fs::set_permissions(&hook_path, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
     let hook_tx = tx.clone();
     // Readers may finish out of order; enqueue frames in ACCEPT order. Otherwise
@@ -2168,16 +2170,18 @@ pub fn run(paths: Paths) -> Result<()> {
     });
     std::thread::spawn(move || {
         for (ordinal, stream) in hook_listener.incoming().flatten().enumerate() {
+            let _ = mesimon_backend_tmux::set_clofork(&stream);
             let tx = read_tx.clone();
             std::thread::spawn(move || {
                 // Every reader sends completion, including malformed/timed-out
                 // frames, so a missing event cannot strand the ordered queue.
-                let frame = stream.try_clone().ok().and_then(|reader| {
-                    ingest::read_hook_frame(reader, Duration::from_millis(750)).map(|frame| {
-                        let agy_automatic = crate::agents::agy::automatic_invocation(&frame);
-                        (frame, stream, agy_automatic)
-                    })
-                });
+                let frame =
+                    mesimon_backend_tmux::try_clone_clofork(&stream).ok().and_then(|reader| {
+                        ingest::read_hook_frame(reader, Duration::from_millis(750)).map(|frame| {
+                            let agy_automatic = crate::agents::agy::automatic_invocation(&frame);
+                            (frame, stream, agy_automatic)
+                        })
+                    });
                 let _ = tx.send((ordinal as u64, frame));
             });
         }
@@ -4844,16 +4848,22 @@ const ACCEPT_SAID_EVERY: Duration = Duration::from_secs(60);
 
 /// The next `orch.sock` connection, or `None` after an accept that failed:
 /// journalled (`said`: its kind and when, so a repeat is one line a minute)
-/// and never spun on. A listener found non-blocking is made blocking again:
-/// `O_NONBLOCK` is on the open file description, which a forked child shares
-/// until its exec, and macOS hands it to every socket accepted (T-2184).
+/// and never spun on. A listener found non-blocking is made blocking again
+/// as defense-in-depth (T-2184), and accepted streams get `FD_CLOFORK` on
+/// macOS so `fork`/`posix_spawn` never exposes them to a concurrent
+/// `PROC_PIDFDSOCKETINFO` scan setting XNU's `SS_DRAINING` (`EBADF` past
+/// the 8 KiB `AF_UNIX` buffer; `sonewconn` also inherits `SS_DRAINING`
+/// from a poisoned listener, T-2185).
 fn accept_client(
     listener: &UnixListener,
     tx: &Sender<Msg>,
     said: &mut Option<(std::io::ErrorKind, Instant)>,
 ) -> Option<UnixStream> {
     let error = match listener.accept() {
-        Ok((stream, _)) => return Some(stream),
+        Ok((stream, _)) => {
+            let _ = mesimon_backend_tmux::set_clofork(&stream);
+            return Some(stream);
+        }
         Err(e) => e,
     };
     let kind = error.kind();
@@ -4874,17 +4884,21 @@ fn accept_client(
 }
 
 fn client_loop(stream: UnixStream, tx: Sender<Msg>, diff_ctx: Arc<DiffCtx>) {
-    // Every read and write below waits. macOS hands an accepted socket its
-    // listener's `O_NONBLOCK`, and with it the first read ahead of the
-    // client's write, or the first write past the socket's buffer (8 KiB
-    // there), ended the connection (T-2184).
+    // Every read and write below waits. Keep `set_nonblocking(false)` as
+    // defense-in-depth (T-2184) and mark both descriptors `FD_CLOFORK` on
+    // macOS so child spawns cannot race `PROC_PIDFDSOCKETINFO` into setting
+    // `SS_DRAINING` (`EBADF` in `sbwait` on empty reads or >8 KiB replies,
+    // T-2185).
     let dropped = |why: &str, e: std::io::Error| {
         let _ = tx.send(Msg::Journal(format!("orch.sock connection dropped: {why}: {e}")));
     };
+    if let Err(e) = mesimon_backend_tmux::set_clofork(&stream) {
+        return dropped("not protected across fork", e);
+    }
     if let Err(e) = stream.set_nonblocking(false) {
         return dropped("not made blocking", e);
     }
-    let writer = Arc::new(Mutex::new(match stream.try_clone() {
+    let writer = Arc::new(Mutex::new(match mesimon_backend_tmux::try_clone_clofork(&stream) {
         Ok(s) => s,
         Err(e) => return dropped("no second descriptor", e),
     }));
@@ -5058,7 +5072,11 @@ fn client_loop(stream: UnixStream, tx: Sender<Msg>, diff_ctx: Arc<DiffCtx>) {
 fn subscriber(stream: Arc<Mutex<UnixStream>>) -> std::sync::mpsc::SyncSender<()> {
     let (notify, pending) = std::sync::mpsc::sync_channel(1);
     std::thread::spawn(move || {
-        let Some(peer) = stream.lock().ok().and_then(|s| s.try_clone().ok()) else { return };
+        let Some(peer) =
+            stream.lock().ok().and_then(|s| mesimon_backend_tmux::try_clone_clofork(&s).ok())
+        else {
+            return;
+        };
         let mut line = serde_json::to_vec(&Event::BoardChanged).expect("unit event");
         line.push(b'\n');
         while pending.recv().is_ok() {

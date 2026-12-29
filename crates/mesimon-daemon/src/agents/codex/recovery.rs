@@ -755,6 +755,7 @@ mod tests {
     }
     #[test]
     fn endpoint_probe_refuses_live_listener_and_accepts_stale_socket() {
+        let _allow = mesimon_backend_tmux::allow_test_listener_pid(std::process::id() as i32);
         struct Fixture(PathBuf);
         impl Drop for Fixture {
             fn drop(&mut self) {

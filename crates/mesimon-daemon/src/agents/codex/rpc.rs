@@ -17,6 +17,7 @@ pub struct Client {
 impl Client {
     pub fn connect(path: &Path) -> Result<Self> {
         let stream = UnixStream::connect(path).context("connect Codex observer")?;
+        mesimon_backend_tmux::set_clofork(&stream).context("protect Codex observer socket")?;
         stream.set_read_timeout(Some(Duration::from_secs(2)))?;
         stream.set_write_timeout(Some(Duration::from_secs(2)))?;
         let config = WebSocketConfig::default()

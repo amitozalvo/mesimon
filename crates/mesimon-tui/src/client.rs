@@ -800,7 +800,10 @@ fn connect_or_spawn(repo_root: &Path, sock: &Path, budget: Duration) -> Result<U
     let mut next_spawn = start;
     loop {
         let last = match UnixStream::connect(sock) {
-            Ok(s) => return Ok(s),
+            Ok(s) => {
+                mesimon_backend_tmux::set_clofork(&s)?;
+                return Ok(s);
+            }
             Err(e) => e,
         };
         let now = Instant::now();
@@ -844,7 +847,10 @@ fn open_existing(repo_root: &Path) -> Result<Conn> {
 /// The listening daemon's socket, dialled, or why not.
 fn connect_existing(repo_root: &Path) -> Result<UnixStream> {
     let sock = Paths::for_repo(repo_root)?.orch_sock();
-    UnixStream::connect(&sock).with_context(|| format!("no daemon on {}", sock.display()))
+    let stream =
+        UnixStream::connect(&sock).with_context(|| format!("no daemon on {}", sock.display()))?;
+    mesimon_backend_tmux::set_clofork(&stream)?;
+    Ok(stream)
 }
 
 fn open(repo_root: &Path) -> Result<Conn> {
@@ -932,8 +938,9 @@ fn hello(stream: UnixStream, version: u32, wait: Duration) -> Result<Conn> {
     // A write the daemon never drains ends within the same wait a reply
     // gets (T-812 re-review): the lane's thread, and the board's, never
     // hang on a full socket buffer.
+    mesimon_backend_tmux::set_clofork(&stream)?;
     stream.set_write_timeout(Some(RESPONSE_WAIT))?;
-    let write = stream.try_clone()?;
+    let write = mesimon_backend_tmux::try_clone_clofork(&stream)?;
     let (rtx, rrx): (Sender<Response>, Receiver<Response>) = channel();
     let (etx, erx) = channel();
     let reader = BufReader::new(stream);

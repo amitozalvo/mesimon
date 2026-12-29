@@ -6,7 +6,9 @@ pub mod agy_stage;
 pub mod conf;
 mod listener;
 mod opening;
-pub use listener::{connect_probe, ProbeFail};
+#[doc(hidden)]
+pub use listener::allow_test_listener_pid;
+pub use listener::{connect_probe, set_clofork, try_clone_clofork, ProbeFail};
 pub use opening::during_open;
 mod rebind;
 mod routes;
@@ -2132,6 +2134,7 @@ mod tests {
 
     #[test]
     fn an_unlinked_listener_still_owns_the_address() {
+        let _allow = allow_test_listener_pid(std::process::id() as i32);
         let f = fixture("unlinked", "t.sock");
         let path = f.dir.join("t.sock");
         let be = TmuxBackend::new(path.clone(), &f.dir, None).unwrap();

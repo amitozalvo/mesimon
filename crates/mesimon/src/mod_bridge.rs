@@ -79,7 +79,12 @@ fn poll(
     backoff: &mut Duration,
 ) -> Ended {
     let Ok(stream) = UnixStream::connect(sock) else { return Ended::Disconnected };
-    let Ok(mut writer) = stream.try_clone() else { return Ended::Disconnected };
+    if mesimon_backend_tmux::set_clofork(&stream).is_err() {
+        return Ended::Disconnected;
+    }
+    let Ok(mut writer) = mesimon_backend_tmux::try_clone_clofork(&stream) else {
+        return Ended::Disconnected;
+    };
     let mut reader = BufReader::new(stream);
     let mut out = std::io::stdout().lock();
     loop {

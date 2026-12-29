@@ -116,7 +116,11 @@ impl Daemon {
         let (backend, by) = (self.backend.clone(), by.clone());
         self.open_worker(move || {
             let result = (|| {
-                let peer = by.try_lock().ok().and_then(|s| s.try_clone().ok()).ok_or(TryAgain)?;
+                let peer = by
+                    .try_lock()
+                    .ok()
+                    .and_then(|s| mesimon_backend_tmux::try_clone_clofork(&s).ok())
+                    .ok_or(TryAgain)?;
                 let panes = backend.panes_for_open(&name).map_err(|e| {
                     if e.downcast_ref::<std::io::Error>()
                         .is_some_and(|e| e.kind() == std::io::ErrorKind::WouldBlock)
@@ -288,7 +292,7 @@ impl Daemon {
                 let peer = by
                     .try_lock()
                     .ok()
-                    .and_then(|s| s.try_clone().ok())
+                    .and_then(|s| mesimon_backend_tmux::try_clone_clofork(&s).ok())
                     .ok_or("terminal client disconnected")?;
                 let began = Instant::now();
                 // An inspection failure is not permission to destroy a live shell.

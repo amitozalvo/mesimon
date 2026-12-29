@@ -219,6 +219,7 @@ fn ping(args: &[String]) -> Result<()> {
     let paths = mesimon_daemon::Paths::for_repo(&repo)?;
     let socket = UnixStream::connect(paths.orch_sock())
         .context("no reachable daemon for this repository; ping does not start one")?;
+    let _ = mesimon_backend_tmux::set_clofork(&socket);
     // The daemon answers within its five-second ping timeout.
     socket.set_read_timeout(Some(Duration::from_secs(10)))?;
     socket.set_write_timeout(Some(Duration::from_secs(5)))?;
@@ -272,6 +273,7 @@ fn explain(args: &[String]) -> Result<()> {
     let paths = mesimon_daemon::Paths::for_repo(&repo)?;
     let socket = UnixStream::connect(paths.orch_sock())
         .context("no reachable daemon for this repository; explain does not start one")?;
+    let _ = mesimon_backend_tmux::set_clofork(&socket);
     socket.set_read_timeout(Some(Duration::from_secs(5)))?;
     socket.set_write_timeout(Some(Duration::from_secs(5)))?;
     let mut stream = BufReader::new(socket);

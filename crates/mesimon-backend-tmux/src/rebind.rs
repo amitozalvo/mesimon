@@ -12,7 +12,7 @@ pub(super) fn check(pid: i32, sock: &Path, conf: &Path, send: bool) -> Result<()
     // The launch arguments and bound listener belong to the running process.
     let argv = os::arguments(pid)?;
     ensure!(matches_launch(&argv, sock, conf), "unrecognized private server launch");
-    ensure!(listener::owners(sock)?.contains(&pid), "listener changed");
+    ensure!(listener::pid_owns(pid, sock)?, "listener changed");
     if send {
         ensure!(
             matches!(sock.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound),

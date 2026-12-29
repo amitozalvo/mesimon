@@ -151,6 +151,7 @@ impl TestFixture {
         fixture.set_env("MESIMON_AGY_BIN", fixture.dir.join("no-such-agy"));
         fixture.set_env("CODEX_HOME", fixture.dir.join("codex-home"));
         fixture.set_env("MESIMON_CLAUDE_ROAD", test_road());
+        fixture.set_env("MESIMON_TEST_LISTENER_PID", std::process::id().to_string());
         fixture
     }
 
@@ -310,8 +311,9 @@ impl TestClient {
                 Err(_) => return None,
             }
         };
+        mesimon_backend_tmux::set_clofork(&stream).unwrap();
         stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-        let read = BufReader::new(stream.try_clone().unwrap());
+        let read = BufReader::new(mesimon_backend_tmux::try_clone_clofork(&stream).unwrap());
         Some(Self { write: stream, read })
     }
 
@@ -1757,6 +1759,7 @@ impl WsSocket {
     pub fn open(http_port: u16) -> Self {
         use std::io::Read;
         let mut sock = std::net::TcpStream::connect(("127.0.0.1", http_port)).unwrap();
+        mesimon_backend_tmux::set_clofork(&sock).unwrap();
         sock.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
         sock.set_write_timeout(Some(Duration::from_secs(10))).unwrap();
         write!(

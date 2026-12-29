@@ -148,6 +148,7 @@ impl Line {
         read: Option<Duration>,
     ) -> Result<Self, Fault> {
         let stream = UnixStream::connect(sock).map_err(Fault::Connect)?;
+        mesimon_backend_tmux::set_clofork(&stream).map_err(Fault::Connect)?;
         if write.is_some() {
             stream.set_write_timeout(write).map_err(Fault::Connect)?;
         }

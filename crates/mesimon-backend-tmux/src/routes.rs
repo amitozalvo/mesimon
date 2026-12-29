@@ -296,15 +296,16 @@ impl TmuxBackend {
             ensure!(out.status.success(), "cannot retire empty server");
             let until = opening::deadline(SERVER_START_WAIT);
             loop {
-                if !listener::owners(&self.sock)?.contains(&second.pid) {
-                    if let Some(file) = entry(&self.sock)? {
-                        ensure!(
-                            file == second.file && !listening(&self.sock),
-                            "retired name changed"
-                        );
+                if !listener::pid_owns(second.pid, &self.sock)? {
+                    let Some(file) = entry(&self.sock)? else { return Ok(()) };
+                    ensure!(file == second.file, "retired name changed");
+                    // XNU sets P_LEXIT (ESRCH to proc_pidinfo) in exit1() before
+                    // fdfree() closes the listening socket; wait out fdfree() on
+                    // the verified inode before unlinking.
+                    if !listening(&self.sock) {
                         std::fs::remove_file(&self.sock)?;
+                        return Ok(());
                     }
-                    return Ok(());
                 }
                 if sessions(&self.sock).is_ok_and(|names| !names.is_empty()) {
                     break;

@@ -219,6 +219,47 @@ impl std::io::Write for ControlStream {
 
 pub type ControlSocket = tungstenite::WebSocket<ControlStream>;
 
+/// Mark a relay `TcpStream` `FD_CLOEXEC | FD_CLOFORK` on macOS so daemon
+/// child spawns (`git`, `gh`, `glab`, `tmux`) never copy it into an embryonic
+/// child where a concurrent `PROC_PIDFDSOCKETINFO` scan sets XNU's
+/// `SS_DRAINING` (`EBADF` on `sbwait`, T-2185).
+#[cfg(target_os = "macos")]
+fn set_clofork(stream: &std::net::TcpStream) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    const F_GETFD: i32 = 1;
+    const F_SETFD: i32 = 2;
+    const FD_CLOEXEC: i32 = 1;
+    const FD_CLOFORK: i32 = 2;
+    const EINVAL: i32 = 22;
+    extern "C" {
+        fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+    }
+    let raw = stream.as_raw_fd();
+    // SAFETY: F_GETFD/F_SETFD operate only on descriptor flags of a live TcpStream.
+    let flags = unsafe { fcntl(raw, F_GETFD) };
+    if flags < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let wanted = flags | FD_CLOEXEC | FD_CLOFORK;
+    if flags == wanted || unsafe { fcntl(raw, F_SETFD, wanted) } == 0 {
+        return Ok(());
+    }
+    let err = std::io::Error::last_os_error();
+    if err.raw_os_error() == Some(EINVAL) {
+        let cloexec = flags | FD_CLOEXEC;
+        if flags == cloexec || unsafe { fcntl(raw, F_SETFD, cloexec) } == 0 {
+            return Ok(());
+        }
+        return Err(std::io::Error::last_os_error());
+    }
+    Err(err)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn set_clofork(_stream: &std::net::TcpStream) -> std::io::Result<()> {
+    Ok(())
+}
+
 impl RelayClient {
     pub fn control_socket(&self, origin: &str) -> Result<ControlSocket, ErrorCode> {
         let uri: tungstenite::http::Uri = origin.parse().map_err(|_| ErrorCode::InvalidRequest)?;
@@ -248,6 +289,7 @@ impl RelayClient {
             std::net::TcpStream::connect((host, port))
         }
         .map_err(|_| ErrorCode::Unavailable)?;
+        set_clofork(&stream).map_err(|_| ErrorCode::Unavailable)?;
         stream
             .set_read_timeout(Some(Duration::from_secs(10)))
             .map_err(|_| ErrorCode::Unavailable)?;
@@ -294,6 +336,7 @@ impl RelayClient {
         let stream =
             std::net::TcpStream::connect((self.endpoint.host.as_str(), self.endpoint.port))
                 .map_err(|_| ErrorCode::Unavailable)?;
+        set_clofork(&stream).map_err(|_| ErrorCode::Unavailable)?;
         stream.set_read_timeout(Some(self.timeout)).map_err(|_| ErrorCode::Unavailable)?;
         stream.set_write_timeout(Some(self.timeout)).map_err(|_| ErrorCode::Unavailable)?;
         let session = rustls::ClientConnection::new(self.config.clone(), name)

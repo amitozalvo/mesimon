@@ -73787,10 +73787,15 @@ coincidence. A non-blocking client changes nothing on the daemon's side. The cro
 made it worse and did not cause it: a reply whose write fails tells nobody (T-930), so
 once the rules were owed every reply passed 8 KiB. That rule stays.
 
-**Not found: what set the flag.** That daemon was gone before it could be read. No code
-here touches the listener's flags. `O_NONBLOCK` is on the open file description, which a
-forked child shares until its exec (T-981's gap; `lsof +fg` showed the listener shared in
-2 of 25 samples). The accept loop's journal line now dates the next one.
+**Not found at the time (`T-2184`); corrected in `T-2185` (same evening).** That first daemon was
+gone before its flags could be read, and `T-2184`'s new `daemon.log` lines immediately caught the
+recurrence on the replacement daemon (`pid 72003`, running with `T-2184`). Live `lsof +fg` showed
+**zero** `NB` (`O_NONBLOCK`) flags on any `orch.sock` descriptor, and `daemon.log` showed the real
+kernel error on **both** waiting reads (`orch.sock request not read: Bad file descriptor (os error
+9) ∙ 0 bytes read`) and >8,192-byte replies (`orch.sock reply not written: Bad file descriptor (os
+error 9) ∙ 0 of N bytes sent`) was **`EBADF` from XNU's permanent `SS_DRAINING` socket state**
+(`T-2185`), not `EAGAIN` from `O_NONBLOCK`. `T-2184`'s `set_nonblocking(false)` defense-in-depth
+and `orch.sock` journal diagnostics stay.
 
 **What changed**, all in `server.rs`:
 - `client_loop` makes its stream blocking first, and a connection it cannot serve is
@@ -74154,3 +74159,62 @@ than a fresh attempt id. And `libc::openpty` takes `*mut winsize` on Darwin
 but `*const winsize` on Linux, so passing `&mut size` tripped
 `unnecessary_mut_passed` only under `--target *-linux-musl`; binding
 `std::ptr::from_mut(&mut size)` satisfies both signatures.
+## Prevent XNU `SS_DRAINING` (`EBADF` on waiting reads and >8 KiB writes) on macOS sockets (T-2185, 2026-12-29)
+
+Even with `T-2184`'s `set_nonblocking(false)` and `orch.sock` error logging, a live macOS daemon
+(`pid 72003`) failed **both** waiting reads on an empty receive buffer (`orch.sock request not read:
+Bad file descriptor (os error 9) ∙ 0 bytes read`) **and** every reply over 8,192 bytes (`orch.sock
+reply not written: Bad file descriptor (os error 9) ∙ 0 of N bytes sent`) while delivering exactly
+8,192 bytes + EOF to clients and succeeding on shorter replies. Live `lsof +fg` on `pid 72003`
+showed zero `NB` (`O_NONBLOCK`) flags on any `orch.sock` descriptor and `5u` (`orch.sock` listener)
+still valid at its startup fd, while parallel e2e runs hit client-side `"daemon response to
+snapshot: Bad file descriptor (os error 9)"`.
+
+- **Root cause (XNU `soo_drain` / `SS_DRAINING`):** On macOS (`xnu-13432.61.2`), whenever a second
+  process (an embryonic pre-`exec` child after `fork1()`/`fdcopy()`, or an already-`exec`'d child
+  closing an inherited descriptor) closes a `fileproc` sharing a `struct socket *so` while a
+  concurrent `proc_pidfdinfo(..., PROC_PIDFDSOCKETINFO, ...)` call (`T-2157`'s `listener::owners`,
+  or external `lsof`) holds `f_iocount > 1`, XNU's `fp_close_and_unlock` runs `fileproc_drain` →
+  `soo_drain` and sets `SS_DRAINING` (`0x4000`) on `so->so_state`, which nothing clears while the
+  surviving owner holds `fg_count >= 1`. Once `SS_DRAINING` is set:
+  - **Waiting reads fail with `EBADF`:** `read()` when `so_rcv` already holds data returns without
+    sleeping, whereas `read()` on an empty `so_rcv` enters `sbwait()` and fails immediately with
+    `EBADF` (`0 bytes read`).
+  - **Writes >8,192 bytes fail with `EBADF` after delivering 8,192 bytes:** writes up to
+    `net.local.stream.sendspace` (8,192 B) finish in Pass 1 of `sosend()` without `sbwait()`;
+    larger writes copy 8,192 B into the peer's `so_rcv` in Pass 1 and fail in Pass 2's `sbwait()`
+    with `EBADF` (`dofilewrite` converts partial writes into short counts only for
+    `{ERESTART, EINTR, EWOULDBLOCK}`, not `EBADF`).
+  - **Listener inheritance:** poisoning a `UnixListener` wakes `accept()` with `ECONNABORTED` (`os
+    error 53`) and XNU's `sonewconn()` copies `head->so_state`'s `SS_DRAINING` onto 100% of
+    subsequent accepted streams until the listener is rebound.
+- **Two-prong fix:**
+  1. **Protect Mesimon's own sockets (`FD_CLOFORK` + `F_DUPFD_CLOFORK`):** mark macOS listeners and
+     stream sockets (`orch.sock`, `hook.sock`, `oneshot`, Codex `runtime`/`rpc`, TUI `client`,
+     `mod_bridge`, `state`, `mesimon-team` relay `TcpStream`, and e2e `TestClient`/`WsSocket`)
+     `FD_CLOEXEC | FD_CLOFORK` (`set_clofork`) and clone `UnixStream`s atomically via
+     `F_DUPFD_CLOFORK` (`try_clone_clofork`), preventing `fdcopy()` from copying them across
+     `posix_spawn`/`fork` even when external `lsof` scans the user's processes. `T-2184`'s
+     `set_nonblocking(false)` and `orch.sock` journal lines stay.
+  2. **Never scan unrelated processes in `mesimon-backend-tmux`:** `rebind::check` and
+     `TmuxBackend::move_second` now call `listener::pid_owns(pid, sock)` to inspect only the single
+     known server PID, and `listener::owners` on macOS filters `PROC_UID_ONLY` PIDs **before**
+     `PROC_PIDLISTFDS` / `PROC_PIDFDSOCKETINFO` strictly to `tmux` / `mesimon-tmux` (and
+     `MESIMON_TMUX_BIN`) binaries (via `proc_pidpath` basename, falling back to
+     `proc_bsdinfo.pbi_name`/`pbi_comm` when a running `tmux` binary was unlinked on disk during an
+     upgrade) while also skipping `PROC_FLAG_EXEC == 0` embryonic pre-`exec` forks. This prevents
+     Mesimon from poisoning `claude`, `codex`, `agy`, or any other application on the user's Mac.
+- **Refuted:**
+  - **Inherited `O_NONBLOCK` (`T-2184`) as the cause of the 8,192-byte cutoff and short-request
+    drops:** live `lsof +fg` confirmed zero `NB` flags on any `orch.sock` fd during active failures,
+    and `T-2184`'s journal lines proved the kernel error on both waiting reads and >8 KiB writes was
+    `EBADF` (`os error 9`), not `EAGAIN`.
+  - **Skipping only `PROC_FLAG_EXEC == 0` children in `listener::owners`:** an already-`exec`'d
+    process closing an inherited socket copy races `PROC_PIDFDSOCKETINFO` into `SS_DRAINING` in
+    milliseconds (`drain2` reproducer), so `listener::owners` must never inspect non-tmux processes.
+  - **Relying on `proc_pidpath` alone for the tmux candidate filter:** on macOS, `proc_pidpath`
+    returns `0` (`""`) once a running `tmux` binary's file/keg is unlinked during an upgrade
+    (`a_server_outlives_its_removed_keg`), whereas `proc_bsdinfo.pbi_name`/`pbi_comm` preserves the
+    executable name.
+  - **Userspace stray `close(fd)` / fd reuse:** `5u` (`orch.sock` listener) remained open on its
+    original fd while poisoning every newly accepted stream via `sonewconn()`.

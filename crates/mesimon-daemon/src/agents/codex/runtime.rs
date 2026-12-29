@@ -53,10 +53,12 @@ struct Signals {
 impl Signals {
     fn install() -> io::Result<Self> {
         let (read, wake) = UnixStream::pair()?;
+        mesimon_backend_tmux::set_clofork(&read)?;
+        mesimon_backend_tmux::set_clofork(&wake)?;
         wake.set_nonblocking(true)?;
         let pending = SignalDelivery::with_pipe(
             read,
-            wake.try_clone()?,
+            mesimon_backend_tmux::try_clone_clofork(&wake)?,
             SignalOnly,
             [libc::SIGTERM, libc::SIGHUP, libc::SIGINT, libc::SIGCHLD],
         )?;
@@ -570,6 +572,7 @@ struct RelayStream {
 }
 impl RelayStream {
     fn new(socket: UnixStream) -> io::Result<Self> {
+        mesimon_backend_tmux::set_clofork(&socket)?;
         // macOS can inherit the proxy listener's O_NONBLOCK across accept.
         socket.set_nonblocking(false)?;
         socket.set_read_timeout(Some(Duration::from_secs(2)))?;
@@ -714,6 +717,7 @@ fn relay(
     signals: &mut Signals,
 ) -> Result<()> {
     let listener = UnixListener::bind(&config.proxy_socket).context("bind native Codex relay")?;
+    mesimon_backend_tmux::set_clofork(&listener).context("protect native Codex relay")?;
     owned.sockets.push(config.proxy_socket.clone());
     listener.set_nonblocking(true)?;
     if config.upstream_socket.exists() {
@@ -1816,7 +1820,7 @@ impl Observation {
         let socket = config.upstream_socket.clone();
         let revision = self.revision;
         let (sender, receiver) = mpsc::sync_channel(1);
-        let mut wake = wake.try_clone()?;
+        let mut wake = mesimon_backend_tmux::try_clone_clofork(wake)?;
         self.audit = Some(receiver);
         std::thread::spawn(move || {
             let _ = sender.send(audit_idle(&socket, &thread, &known, revision));
