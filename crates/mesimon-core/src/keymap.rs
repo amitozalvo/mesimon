@@ -128,6 +128,7 @@ impl fmt::Display for Key {
 pub enum Scope {
     /// The board's duplicate dialog owns every key, including text.
     Duplicate,
+    SleepConfirm,
     Global,
     Board,
     Ticket,
@@ -350,7 +351,7 @@ impl Scope {
     /// Every scope, for the validators. Beside the enum so a new variant is
     /// added here in the same edit; `scope_list_is_complete` catches the one
     /// that is not.
-    pub const ALL: [Scope; 53] = [
+    pub const ALL: [Scope; 54] = [
         Scope::Global,
         Scope::Board,
         Scope::Ticket,
@@ -404,6 +405,7 @@ impl Scope {
         Scope::Remote,
         Scope::RemoteField,
         Scope::SharedFolder,
+        Scope::SleepConfirm,
     ];
 
     /// The scope a key falls through to when this one does not bind it.
@@ -460,6 +462,7 @@ impl Scope {
             | Scope::Editor
             | Scope::Search
             | Scope::MergeChord
+            | Scope::SleepConfirm
             // Asked before the surface's own scope, which is the fall
             // through (T-1192): `q` must stay the page's, not quit.
             | Scope::Link
@@ -503,6 +506,7 @@ impl Scope {
             Scope::Usage => "USAGE",
             Scope::Brief => "AGENT BRIEF",
             Scope::SharedFolder => "SHARED CHECKOUT",
+            Scope::SleepConfirm => "PARK AGENT",
             Scope::CrownOffer => "CROWN",
             Scope::CrownPlaybook => "CROWN PLAYBOOK",
             Scope::Releases => "RELEASES",
@@ -775,6 +779,7 @@ pub enum Verb {
     /// walk a paired phone's trust card asks for. Never an automation.
     AcceptTrust,
     Sleep,
+    SleepConfirm,
     SleepAllDone,
     // ---- ticket lifecycle ----
     /// `a` — arms the archive chord, or restores at once when the ticket is
@@ -5043,6 +5048,31 @@ static MERGE_CHORD: &[Binding] = &[
         group: Group::Worktree,
         mutates: false,
         prio: 20,
+    },
+];
+
+static SLEEP_CONFIRM: &[Binding] = &[
+    Binding {
+        keys: &[Key::Char('x')],
+        verb: Verb::SleepConfirm,
+        show: "x",
+        hint: |_| "discard and park",
+        avail: always,
+        class: Class::Plain,
+        group: Group::Ticket,
+        mutates: true,
+        prio: 20,
+    },
+    Binding {
+        keys: &[Key::Esc],
+        verb: Verb::Cancel,
+        show: "esc",
+        hint: |_| "cancel",
+        avail: always,
+        class: Class::Plain,
+        group: Group::Ticket,
+        mutates: false,
+        prio: 10,
     },
 ];
 
@@ -10904,6 +10934,7 @@ pub fn bindings(scope: Scope) -> &'static [Binding] {
         Scope::Usage => USAGE,
         Scope::Brief => BRIEF,
         Scope::SharedFolder => SHARED_FOLDER,
+        Scope::SleepConfirm => SLEEP_CONFIRM,
         Scope::CrownOffer => CROWN_OFFER,
         Scope::CrownPlaybook => CROWN_PLAYBOOK,
         Scope::Releases => RELEASES,
@@ -11488,6 +11519,7 @@ mod tests {
                 Scope::Remote => 50,
                 Scope::RemoteField => 51,
                 Scope::SharedFolder => 52,
+                Scope::SleepConfirm => 53,
             }
         }
         for (i, s) in Scope::ALL.iter().enumerate() {
@@ -14555,6 +14587,7 @@ mod tests {
                     | Scope::Editor
                     | Scope::DiffView
                     | Scope::Duplicate
+                    | Scope::SleepConfirm
                     | Scope::DeleteChord
                     | Scope::ArchiveChord
                     | Scope::SnoozeChord

@@ -182,7 +182,7 @@ fn live_and_mailed_prompts_share_one_delivery_and_status_follows_the_original() 
     assert!(!applied);
     assert_eq!(serde_json::to_value(reply).unwrap(), first);
     assert_eq!(b.d.control.pending[&session].command, 1);
-    let cancel = b.d.control_cancel_kept(session).unwrap();
+    let cancel = b.d.control_cancel_kept(session, false).unwrap();
     assert!(
         matches!(b.d.control.receipt(b.grant,b.phone.id(),1), Reply::Delivery {status,..} if status=="rejected")
     );
@@ -1024,7 +1024,10 @@ fn a_letter_tracks_its_own_delivery_after_reconnect_until_settled() {
             _ => b.d.control.operations.clear(),
         }
         if matches!(end, "policy" | "ended" | "access") {
-            assert!(b.d.authorize_queued_delivery(session).is_err(), "{end}");
+            assert!(
+                b.d.authorize_queued_delivery(session, b.d.control_owns_queued(session)).is_err(),
+                "{end}"
+            );
             assert!(b.d.queued.is_empty());
             b.d.control.withheld.clear();
         }

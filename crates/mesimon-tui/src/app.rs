@@ -769,15 +769,14 @@ pub enum Mode {
         idx: usize,
         from: Option<usize>,
     },
+    SleepConfirm {
+        ticket: ulid::Ulid,
+        seats: Vec<(uuid::Uuid, Vec<u64>)>,
+    },
     /// The CLAUDE.md offer's confirm dialog (T-217): the snippet that would
     /// be written, shown verbatim over the board, with four ways out. No
     /// `idx` — it is a question, not a list, and its answers are its keys.
     ///
-    /// The agent-brief dialog, the one modal confirmation in mesimon. Every
-    /// other one is a chord tail (`d`, `a`, `z`) or the `m` key's arm, which
-    /// say their question in the status line and draw nothing; none of them
-    /// can show a paragraph of text, and showing the exact words before they
-    /// go into every agent's system prompt is the whole point of this one.
     /// Reached from the offer (chip or menu row) OR from the Settings row
     /// when the brief is off — a switch that adds to a system prompt is never
     /// thrown without the words on the screen — and `from_settings` is where
@@ -7468,7 +7467,12 @@ impl App {
             }
             KeyEventKind::Press if self.rich_keys && !text_key => self.last_ticket_up = None,
             // A reported repeat of the first press cannot confirm a deletion.
-            KeyEventKind::Repeat if self.pending_chord().is_some() => return Ok(false),
+            KeyEventKind::Repeat
+                if self.pending_chord().is_some()
+                    || matches!(self.mode, Mode::SleepConfirm { .. }) =>
+            {
+                return Ok(false);
+            }
             // A held Enter or digit acts once on a hand (T-1607, T-1633):
             // the press that opens it never repeats into one that sends.
             KeyEventKind::Repeat
@@ -13117,6 +13121,7 @@ impl App {
             Mode::Boards { .. } => Scope::Boards,
             Mode::Import { .. } => Scope::Import,
             Mode::Brief { .. } => Scope::Brief,
+            Mode::SleepConfirm { .. } => Scope::SleepConfirm,
             Mode::SharedFolder { .. } => Scope::SharedFolder,
             Mode::CrownOffer { .. } => Scope::CrownOffer,
             Mode::CrownPlaybook { .. } => Scope::CrownPlaybook,
@@ -15863,6 +15868,13 @@ impl App {
                 }
             }
             Verb::Sleep => self.sleep_verb(scope, ctx)?,
+            Verb::SleepConfirm => {
+                if let Mode::SleepConfirm { ticket, seats } =
+                    std::mem::replace(&mut self.mode, Mode::Normal)
+                {
+                    self.park_seats(ticket, seats)?;
+                }
+            }
             Verb::AcceptTrust => {
                 // The daemon reads the pane and presses the dialog's own keys
                 // (T-844); a pane it does not recognise refuses in words, and
@@ -18635,6 +18647,11 @@ impl App {
                 return Ok(());
             };
             let ticket = self.board.sessions.iter().find(|s| s.id == sid).map(|s| s.ticket);
+            if let Some(rec) = self.board.session(sid).filter(|s| s.kind.is_agent()) {
+                if !ctx.sel_sleeping {
+                    return self.confirm_park(rec.ticket, vec![sid]);
+                }
+            }
             let cmd = if ctx.sel_sleeping {
                 Command::WakeSession { id: sid }
             } else {
@@ -18667,19 +18684,74 @@ impl App {
             self.refuse(id, if wake { "nothing to wake" } else { "already asleep" });
             return Ok(());
         }
+        if !wake {
+            return self.confirm_park(id, ids);
+        }
         let n = ids.len();
         for sid in ids {
-            let cmd = if wake {
-                Command::WakeSession { id: sid }
-            } else {
-                Command::SleepSession { id: sid }
-            };
-            if let Response::Err { message } = self.req(cmd) {
+            if let Response::Err { message } = self.req(Command::WakeSession { id: sid }) {
                 self.refuse(id, message);
                 return self.refresh_soon();
             }
         }
-        self.status = if wake { format!("woke {n}") } else { format!("slept {n}") };
+        self.status = format!("woke {n}");
+        self.refresh_soon()
+    }
+
+    fn park_targets(
+        &self,
+        ids: impl IntoIterator<Item = uuid::Uuid>,
+    ) -> Vec<(uuid::Uuid, Vec<u64>)> {
+        ids.into_iter()
+            .filter_map(|id| {
+                let session = self.board.session(id)?;
+                let waiting = self
+                    .pending_rows(session.seat_key())
+                    .filter(|p| p.is_queued_ask() && !p.in_flight)
+                    .map(|p| p.entry)
+                    .collect();
+                Some((id, waiting))
+            })
+            .collect()
+    }
+
+    fn confirm_park(&mut self, ticket: ulid::Ulid, ids: Vec<uuid::Uuid>) -> Result<()> {
+        let seats = self.park_targets(ids);
+        if seats.iter().any(|(_, waiting)| !waiting.is_empty()) {
+            self.mode = Mode::SleepConfirm { ticket, seats };
+            return Ok(());
+        }
+        self.park_seats(ticket, seats)
+    }
+
+    fn park_seats(&mut self, ticket: ulid::Ulid, seats: Vec<(uuid::Uuid, Vec<u64>)>) -> Result<()> {
+        let n = seats.len();
+        let mut seats = seats.into_iter();
+        while let Some((id, discard)) = seats.next() {
+            match self.req(Command::SleepSessionChecked { id, discard }) {
+                Response::NeedsConfirm { message } => {
+                    // A message arrived since the last snapshot. Show the
+                    // new queue before any message can be discarded.
+                    self.refresh()?;
+                    let seats =
+                        self.park_targets(std::iter::once(id).chain(seats.map(|(id, _)| id)));
+                    if seats.iter().any(|(_, waiting)| !waiting.is_empty()) {
+                        self.mode = Mode::SleepConfirm { ticket, seats };
+                    } else {
+                        self.refuse(ticket, message);
+                    }
+                    return Ok(());
+                }
+                Response::Err { message } => {
+                    self.refuse(ticket, message);
+                    return self.refresh_soon();
+                }
+                _ => {}
+            }
+        }
+        if matches!(self.screen, Screen::Board) {
+            self.status = format!("slept {n}");
+        }
         self.refresh_soon()
     }
 
@@ -40154,7 +40226,13 @@ mod tests {
                         None => Response::Ok,
                     });
                 }
-                assert!(!matches!(cmd, Command::SleepSession { .. }), "the agent stays awake");
+                assert!(
+                    !matches!(
+                        cmd,
+                        Command::SleepSession { .. } | Command::SleepSessionChecked { .. }
+                    ),
+                    "the agent stays awake"
+                );
                 self.0.request(cmd)
             }
             fn poll_event(&mut self) -> bool {

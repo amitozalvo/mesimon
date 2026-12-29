@@ -254,6 +254,7 @@ enum Park {
     /// A checked `sleep_agent` write; its receipt chain owns this park.
     Crown,
     Automatic,
+    Relaunch,
     Inactivity,
 }
 
@@ -1655,6 +1656,8 @@ pub struct Daemon {
     /// the pick a person stopped at rather than on every `^n` on the way
     /// (`tiers::TIER_SETTLE_MS`). In memory: a restart settles at once.
     tier_set_at: SeatMap<u64>,
+    /// Pane messages waiting across a tier or plan relaunch.
+    relaunching: std::collections::HashSet<uuid::Uuid>,
     /// The user's own shell environment, as their login shell last reported
     /// it. Every spawn hands this to the pane, because a Claude pane is exec'd
     /// directly by tmux and so reads no rc file of its own.
@@ -3256,6 +3259,7 @@ impl Daemon {
             machine_tiers: tiers::MachineTierCache::new(crate::paths::machine_tiers_file().ok()),
             usage: crate::usage::UsageState::new(crate::usage::shared_file()),
             tier_set_at: SeatMap::new(),
+            relaunching: Default::default(),
             shell_env: crate::shellenv::ShellEnv::default(),
             installed_agents: None,
             shell_env_capturing: false,
@@ -3661,6 +3665,7 @@ struct Ack {
     by: &'static str,
     word: &'static str,
     board_authored: bool,
+    keep_queue: bool,
     /// The notice of a merge that just landed (T-2045): its reads and keys
     /// are a worker's.
     landed: bool,
@@ -3677,27 +3682,44 @@ impl Ack {
     /// request. Every launch road takes this one whatever its caller says
     /// (`Daemon::park`), so a queued Start or Wake never reads as an
     /// in-flight ASK (`ask_in_flight`).
-    const PROMPT: Ack =
-        Ack { by: "user", word: "prompt_submitted", board_authored: false, landed: false };
+    const PROMPT: Ack = Ack {
+        by: "user",
+        word: "prompt_submitted",
+        board_authored: false,
+        keep_queue: false,
+        landed: false,
+    };
     /// A queued ask's paste landed — the one word the snapshot's
     /// `Pending::in_flight` row and the ask receipts read.
     const QUEUED: Ack = Ack {
         by: "automation",
         word: "queued_ask_delivered",
         board_authored: false,
+        keep_queue: false,
         landed: false,
     };
-    const HAND_ANSWER: Ack =
-        Ack { by: "user", word: "hand_answer_submitted", board_authored: true, landed: false };
+    const HAND_ANSWER: Ack = Ack {
+        by: "user",
+        word: "hand_answer_submitted",
+        board_authored: true,
+        keep_queue: false,
+        landed: false,
+    };
     const BACKGROUND_TASK: Ack = Ack {
         by: "automation",
         word: "background_task_notice",
         board_authored: true,
+        keep_queue: false,
         landed: false,
     };
     /// The board's sentence to the crown landed (T-414).
-    const CROWN_WAKE: Ack =
-        Ack { by: "automation", word: "crown_wake_delivered", board_authored: true, landed: false };
+    const CROWN_WAKE: Ack = Ack {
+        by: "automation",
+        word: "crown_wake_delivered",
+        board_authored: true,
+        keep_queue: false,
+        landed: false,
+    };
 }
 
 /// What a Codex crown's box says about the wake pasted into it (T-918,
@@ -5108,7 +5130,8 @@ impl Daemon {
             Command::ReadAttachment { ticket, .. } | Command::SaveNoteWithAttachments { ticket, .. } => Resource::Ticket { id: *ticket },
             Command::ReviewPlan { session, .. }
             | Command::ShellCapture { session }
-            | Command::PaneTail { session, .. } => Resource::Session { id: *session },
+            | Command::PaneTail { session, .. }
+            | Command::SleepSessionChecked { id: session, .. } => Resource::Session { id: *session },
             // Same rule as the line above, for the pane the user is inside
             // (T-299). `Board` where nothing is focused: there is no session
             // to name and the command answers `None` anyway.
@@ -5879,7 +5902,14 @@ impl Daemon {
                 self.review_agy_plan(ticket, session, &request, accept, feedback)
             }
             Command::ShellCapture { session } => self.local_shell_capture(session),
-            Command::SleepSession { id } => match self.sleep_one(id, false, Park::Deliberate) {
+            Command::SleepSessionChecked { id, discard }
+                if self.board.session(id).is_some_and(|rec| {
+                    self.queued.iter().any(|q| q.key() == rec.seat_key() && !discard.contains(&q.queued_order))
+                }) =>
+            {
+                Response::NeedsConfirm { message: "Waiting messages changed. Press x to review them.".into() }
+            }
+            Command::SleepSession { id } | Command::SleepSessionChecked { id, .. } => match self.sleep_one(id, false, Park::Deliberate) {
                 Ok(()) => {
                     self.persist_and_notify();
                     Response::Ok
@@ -10735,6 +10765,7 @@ impl Daemon {
             self.feed.board_outcome("local", "prompt_not_sent", Some(ticket), PROMPT_AHEAD_OF_ASK);
         }
         let mut acked_owed = false;
+        let mut keep_queue = false;
         if let Some(ask) = ahead {
             self.drop_owed(id);
             self.crown_ask_dropped(key, Some(ask), "person", PROMPT_AHEAD_OF_ASK);
@@ -10766,6 +10797,7 @@ impl Daemon {
             // Neither settled nor dropped: a person's prompt ahead of it.
         } else if let Some(owed) = self.drop_owed(id) {
             acked_owed = true;
+            keep_queue = owed.ack.keep_queue;
             // A Codex crown's turn began while its wake was owed (T-918).
             // The board's own Enter tells the wake as it presses it
             // (`wake_entered`), so a wake still entering here met a
@@ -10837,7 +10869,7 @@ impl Daemon {
         if self.queued.iter().any(|q| q.key() == key && q.staged_at.is_some()) {
             return changed;
         }
-        if board_prompt || command || boards_own {
+        if board_prompt || command || boards_own || keep_queue {
             return changed;
         }
         changed
@@ -21668,12 +21700,9 @@ impl Daemon {
                 if self.hand_input_reserved(*id) {
                     return Response::Err { message: PROMPT_WAITING.into() };
                 }
-                self.forget_queued(
-                    SeatKey::primary(ticket),
-                    "queued_ask_dropped",
-                    "local",
-                    "person",
-                );
+                if !matches!(seat, QueuedSeat::Pane(id) if plan || self.tier_owed(id)) {
+                    self.forget_queued(key, "queued_ask_dropped", "local", "person");
+                }
                 return self.send_brief(ticket, seat, plan);
             }
             (None, _) => return Response::Err { message: "nothing to send".into() },
@@ -21697,9 +21726,23 @@ impl Daemon {
                 }
             }
         }
-        // Sending now while an ask waits is the user talking to the agent
-        // ahead of it: the waiting words are theirs to drop, and they just
-        // did (the TUI's status says so).
+        self.deliver_person_prompt(key, seat, text, plan, immediately)
+    }
+
+    fn deliver_person_prompt(
+        &mut self,
+        key: SeatKey,
+        seat: QueuedSeat,
+        text: String,
+        plan: bool,
+        immediately: bool,
+    ) -> Response {
+        if matches!(seat, QueuedSeat::Pane(id) if self.relaunches(id, plan)
+            && (self.session_kind(id) != SessionKind::Codex || self.tier_owed(id)))
+        {
+            return self.deliver(key, seat, text, Ack::PROMPT, plan, immediately);
+        }
+        // A person's direct send past their queue replaces its waiting words.
         self.ahead_of_queue(key, "queued_ask_dropped", "local", |d| {
             d.deliver(key, seat, text, Ack::PROMPT, plan, immediately)
         })
@@ -21862,9 +21905,7 @@ impl Daemon {
                 continue;
             }
             let resp =
-                self.ahead_of_queue(SeatKey::primary(ticket), "queued_ask_dropped", "local", |d| {
-                    d.deliver(SeatKey::primary(ticket), seat, text, Ack::PROMPT, false, false)
-                });
+                self.deliver_person_prompt(SeatKey::primary(ticket), seat, text, false, false);
             match resp {
                 Response::Err { message } => {
                     eprintln!("mesimon: column ask failed: {message}");
@@ -22369,7 +22410,8 @@ impl Daemon {
         let key = key.into();
         let ticket = key.ticket;
         let person = matches!(asker, Asker::Person);
-        let board_relaunch = matches!(asker, Asker::BoardRelaunch);
+        let relaunch = matches!(asker, Asker::Relaunch { .. });
+        let board_relaunch = matches!(asker, Asker::Relaunch { board_authored: true });
         let wakes_for = match (&asker, &seat) {
             (Asker::CrownWake(crown), _) | (Asker::Agent(crown), QueuedSeat::Wake(_)) => {
                 Some(*crown)
@@ -22377,7 +22419,7 @@ impl Daemon {
             _ => None,
         };
         let (by, peer) = match asker {
-            Asker::Person | Asker::BoardRelaunch | Asker::CrownWake(_) => (None, None),
+            Asker::Person | Asker::Relaunch { .. } | Asker::CrownWake(_) => (None, None),
             Asker::Agent(crown) => (Some(crown), None),
             Asker::Board(from) => (None, Some(from)),
         };
@@ -22449,7 +22491,7 @@ impl Daemon {
         // The PTY budget is deliberately NOT consulted here: a start that
         // would be refused for resources now may be fine when its turn comes,
         // and `spawn_session` says so at delivery either way.
-        if peer.is_none() {
+        if peer.is_none() && !relaunch {
             // The entry these words replace (T-1872): never a linked
             // board's, which stays queued beside the person's.
             if let Some(id) =
@@ -22495,6 +22537,7 @@ impl Daemon {
         match by {
             Some(crown) => self.crown_ask_queued(key, crown),
             None if peer.is_none()
+                && !relaunch
                 && self.queued.iter().any(|q| q.key() == key && q.by.is_some()) =>
             {
                 self.crown_ask_dropped(
@@ -22518,8 +22561,7 @@ impl Daemon {
         // What these words replace (T-1872): the person's own or the
         // crown's (T-568), never a linked board's, which keeps its place
         // behind them.
-        let existing_pos = peer
-            .is_none()
+        let existing_pos = (peer.is_none() && !relaunch)
             .then(|| self.queued.iter().position(|q| q.key() == key && q.from_board.is_none()))
             .flatten();
         if let Some(pos) = existing_pos {
@@ -22566,6 +22608,11 @@ impl Daemon {
             // queued (T-1872), whose order among themselves is untouched;
             // a linked board's own words join the end.
             let at = match peer {
+                // These words wake the replacement pane first. The entries
+                // already waiting for it retain their own authors and order.
+                None if relaunch => {
+                    self.queued.iter().position(|q| q.key() == key).unwrap_or(self.queued.len())
+                }
                 None => self
                     .queued
                     .iter()
@@ -23123,7 +23170,8 @@ impl Daemon {
             // Carbon B1-R2a).
             let phone_held = matches!(self.queued[i].seat,
                 QueuedSeat::Pane(id) | QueuedSeat::Wake(id)
-                    if self.control_owns_queued(id) && self.control_delivery_held(id));
+                    if self.control_owns_queue_seat(id, &self.queued[i].seat)
+                        && self.control_delivery_held(id));
             if self.pane_of_seat(key).is_some_and(|s| s.agy_review_count > 0)
                 || self.queued[i].held_for_person()
                 || phone_held
@@ -23326,7 +23374,8 @@ impl Daemon {
     }
 
     /// Is the seat an entry was queued at still the seat it named? A pane
-    /// must be the same pane, a parked claude the same record (woken by hand
+    /// must be on the same session, including while it is parked for
+    /// relaunch. A queued wake also needs the same record (woken by hand
     /// in the meantime is fine — same session, same conversation), and a
     /// `Start` needs the seat still EMPTY, since a claude somebody started
     /// there is not one to start beside. A seat that changed drops the
@@ -23334,7 +23383,14 @@ impl Daemon {
     fn seat_stands(&self, key: impl Into<SeatKey>, seat: &QueuedSeat) -> bool {
         let key = key.into();
         match seat {
-            QueuedSeat::Pane(id) => self.prompt_target(key) == Some(*id),
+            QueuedSeat::Pane(id) => {
+                self.prompt_target(key) == Some(*id)
+                    || self.board.seat(key).is_some_and(|s| {
+                        s.id == *id
+                            && s.state == SessionState::Sleeping
+                            && (s.tier_wake || self.relaunching.contains(id))
+                    })
+            }
             // A wake's record is a parked agent or the corpse `seat_of` named
             // (T-1119). Read off the live seat alone, a queued ask to a
             // crashed agent was dropped as "gone" the tick it was due (T-1190).
@@ -23344,7 +23400,7 @@ impl Daemon {
     }
 
     /// Drop the asks whose ticket or seat is gone: the ticket deleted or
-    /// archived, the pane dead or parked, a different session in the seat,
+    /// archived, the agent gone, a different session in the seat,
     /// or — for a queued start — a claude somebody started there by hand
     /// (`seat_stands`). The explicit cancels (`kill_session`, `sleep_one`,
     /// `delete_ticket`, a send-now) name their reason; this is the net.
@@ -23366,6 +23422,9 @@ impl Daemon {
                 self.persist_queue();
             }
         }
+        self.relaunching.retain(|id| {
+            self.queued.iter().any(|q| matches!(q.seat, QueuedSeat::Pane(pane) if pane == *id))
+        });
         !stale.is_empty()
     }
 
@@ -23464,7 +23523,9 @@ impl Daemon {
         dropped_by: &'static str,
     ) -> Option<Forgotten> {
         let key = key.into();
-        let i = self.queued.iter().position(|q| q.key() == key && which(q))?;
+        if !self.queued.iter().any(|q| q.key() == key && which(q)) {
+            return None;
+        }
         let ask = self.crown_ask_latest_clone(key);
         if self.queued.iter().any(|q| q.key() == key && which(q) && q.by.is_some()) {
             let why = match dropped_by {
@@ -23475,10 +23536,18 @@ impl Daemon {
         }
         // Read before the entries leave: a staged entry is the queue's slot
         // (T-1679, Carbon B1-R2), and a delivery in flight is none of it.
-        let first_seat = match self.queued[i].seat {
-            QueuedSeat::Pane(id) | QueuedSeat::Wake(id) if self.control_owns_queued(id) => Some(id),
-            _ => None,
-        };
+        let phone =
+            self.queued.iter().filter(|q| q.key() == key && q.persons() && which(q)).find_map(
+                |q| match q.seat {
+                    QueuedSeat::Pane(id) | QueuedSeat::Wake(id)
+                        if self.control_owns_queue_seat(id, &q.seat) =>
+                    {
+                        Some(id)
+                    }
+                    _ => None,
+                },
+            );
+        let keep_relaunch = phone.is_some_and(|id| self.control_waits_behind_relaunch(id));
         let mut entries = Vec::new();
         let mut positions = Vec::new();
         let mut idx = 0;
@@ -23490,7 +23559,7 @@ impl Daemon {
                 idx += 1;
             }
         }
-        let control = first_seat.and_then(|id| self.control_cancel_kept(id));
+        let control = phone.and_then(|id| self.control_cancel_kept(id, keep_relaunch));
         Some(Forgotten { entries, positions, ask, control })
     }
 
@@ -23559,10 +23628,13 @@ impl Daemon {
         sent
     }
 
-    fn authorize_queued_delivery(&mut self, id: uuid::Uuid) -> Result<(), &'static str> {
+    fn authorize_queued_delivery(
+        &mut self,
+        id: uuid::Uuid,
+        phone: bool,
+    ) -> Result<(), &'static str> {
         // A phone's delivery in flight on another entry is not these words'
         // (T-1679, Carbon B1-R2b): they go on the board's own authority.
-        let phone = self.control_owns_queued(id);
         if phone && !self.control_delivery_allowed(id) {
             return Err("prompt authorization expired");
         }
@@ -23617,7 +23689,7 @@ impl Daemon {
         };
         // Whether these queued words are the phone's (T-1679, Carbon B1-R2):
         // a delivery already in flight on its own entry is none of theirs.
-        let phone = id.is_some_and(|id| self.control_owns_queued(id));
+        let phone = id.is_some_and(|id| self.control_owns_queue_seat(id, &seat));
         if let Some(id) = id {
             // Held (T-1669): no key, and the caller puts the entry back as
             // it was, the phone's receipt waiting with it.
@@ -23628,7 +23700,7 @@ impl Daemon {
             if phone && matches!(seat, QueuedSeat::Wake(_)) {
                 self.control_hand_wake(id);
             }
-            if let Err(message) = self.authorize_queued_delivery(id) {
+            if let Err(message) = self.authorize_queued_delivery(id, phone) {
                 return Response::Err { message: message.into() };
             }
         }
@@ -24070,6 +24142,18 @@ impl Daemon {
         let Some(i) = self.queued.iter().position(|q| q.key() == key) else {
             return Response::Err { message: "nothing queued on this ticket".into() };
         };
+        let waiting_for_wake = match self.queued[i].seat {
+            QueuedSeat::Pane(id) => {
+                self.board.session(id).is_some_and(|s| s.state == SessionState::Sleeping)
+            }
+            QueuedSeat::Wake(id) => {
+                self.board.session(id).is_some_and(|s| s.tier_wake && s.codex_stopping)
+            }
+            QueuedSeat::Start(..) => false,
+        };
+        if waiting_for_wake {
+            return Response::Err { message: "waiting for the agent to wake".into() };
+        }
         if let QueuedSeat::Pane(id) = self.queued[i].seat {
             // A manual release keeps the queued ask through a foreground
             // switch's idle audit. Its Enter must not become a mid-turn steer.
@@ -24115,7 +24199,9 @@ impl Daemon {
                 if self.control_owns_queued(id) && self.control_delivery_held(id) {
                     return Response::Err { message: REMOTE_CONTROL_HELD.into() };
                 }
-                if let Err(message) = self.authorize_queued_delivery(id) {
+                if let Err(message) =
+                    self.authorize_queued_delivery(id, self.control_owns_queued(id))
+                {
                     return Response::Err { message: message.into() };
                 }
                 return self.dispatch_staged_queue(i, id);
@@ -24403,6 +24489,7 @@ impl Daemon {
         ack: Ack,
         cause: ResumeCause,
     ) -> Response {
+        let ack = Ack { keep_queue: ack.keep_queue || cause == ResumeCause::Relaunch, ..ack };
         let resp = self.resume_session_for(id, false, plan, cause);
         match &resp {
             Response::Spawned { .. } => self.park(id, ticket, words, ack),
@@ -29987,13 +30074,15 @@ impl Daemon {
         if rec.agy_starting() {
             return Err("agy is starting ∙ retry shortly".into());
         }
-        if matches!(park, Park::Automatic | Park::Inactivity) {
+        if matches!(park, Park::Automatic | Park::Inactivity | Park::Relaunch) {
             mesimon_core::quiet::bulk_sleep_eligible(rec.kind, &rec.state)
                 .map_err(str::to_owned)?;
         }
         self.sleep_eligible(rec, now, enforce_floor, park)?;
         // Nobody asked for this one, and the merge's notice needs the pane.
-        if matches!(park, Park::Automatic | Park::Inactivity) && self.merging(rec.ticket) {
+        if matches!(park, Park::Automatic | Park::Inactivity | Park::Relaunch)
+            && self.merging(rec.ticket)
+        {
             return Err(WORKTREE_BUSY.into());
         }
         let sid = rec.sid16();
@@ -30033,10 +30122,11 @@ impl Daemon {
             let _ = self.backend.signal_session(&sid);
             self.reaping.insert(sid, Instant::now() + REAP_GRACE);
         }
-        // The user parked the claude an ask was waiting for: a queued ask
-        // needs an awake pane, and waking it later against their gesture is
-        // not what they asked for.
-        if let Some(seat) = self.board.session(id).map(SessionRecord::seat_key) {
+        // A relaunch keeps the seat's messages for the replacement pane.
+        if park == Park::Relaunch {
+            self.relaunching.insert(id);
+        } else if let Some(seat) = self.board.session(id).map(SessionRecord::seat_key) {
+            self.relaunching.remove(&id);
             self.forget_queued(seat, "queued_ask_dropped", "local", "board");
         }
         Ok(())
@@ -30098,7 +30188,7 @@ impl Daemon {
             self.park_plan_dialog(id);
             self.park_crown_plan(id);
         }
-        if !matches!(park, Park::Automatic | Park::Inactivity) {
+        if !matches!(park, Park::Automatic | Park::Inactivity | Park::Relaunch) {
             self.lower_hand_of(id);
         }
         self.recovery.remove(&id);
@@ -30161,7 +30251,9 @@ impl Daemon {
 
         let now = now_ms();
         // The person left the session from inside it: a park of their own.
+        let seat = rec.seat_key();
         self.park_record(id, now, Park::Deliberate);
+        self.forget_queued(seat, "queued_ask_dropped_target_gone", "automation", "board");
         // No SIGTERM: the process left on its own. The pane is only still
         // standing because remain-on-exit is holding the corpse, so hand it
         // to the same reaper sleep uses rather than killing it inline.
@@ -30943,7 +31035,9 @@ fn entry_url(entry: &str, repo: Option<&mesimon_core::forge::Remote>) -> Option<
 /// ticket) or a linked board's crown's (T-733).
 enum Asker {
     Person,
-    BoardRelaunch,
+    Relaunch {
+        board_authored: bool,
+    },
     /// A wake that crown asked for, queued again to wait for the main
     /// checkout (`replay_resumes`, T-1954).
     CrownWake(ulid::Ulid),
@@ -33027,6 +33121,43 @@ mod queued_person_push_tests {
         assert!(!d.typed_under_a_person(id, &submitted), "a submit is held by no refusal");
         let typed = QueuedAsk { text: "/compact".into(), ..submitted };
         assert!(d.typed_under_a_person(id, &typed), "typed words wait for a fresh read");
+    }
+
+    #[test]
+    fn codex_stop_for_relaunch_keeps_waiting_messages_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _, _rx) = daemon(dir.path());
+        let rec = &mut d.board.sessions[0];
+        rec.kind = SessionKind::Codex;
+        let (id, ticket) = (rec.id, rec.ticket);
+        d.board.tickets.push(worker_ticket(ticket, "TODO", "review"));
+        let person = d.queued[0].queued_order;
+        let peer = next_delivery_order();
+        d.queued.push(QueuedAsk {
+            queued_order: peer,
+            from_board: Some(peer::FromBoard {
+                name: "Linked board".into(),
+                path: "/linked".into(),
+                words: "Peer message".into(),
+                reply: false,
+                assistant: None,
+            }),
+            ..d.queued[0].clone()
+        });
+        let response =
+            d.relaunch(ticket, id, Some("Change tiers".into()), false, "local", Ack::PROMPT);
+        assert!(matches!(response, Response::Ok), "{response:?}");
+        assert!(d.board.sessions[0].tier_wake);
+        assert!(!d.sweep_queue());
+        assert_eq!(d.queued.len(), 3);
+        assert!(matches!(d.queued[0].seat, QueuedSeat::Wake(w) if w == id));
+        assert_eq!(d.queued[1].queued_order, person);
+        assert_eq!(d.queued[2].queued_order, peer);
+        assert!(d.queued.iter().all(|q| !d.queued_target_ready(q)));
+
+        let response = d.send_queued_ask(SeatKey::primary(ticket));
+        assert!(matches!(response, Response::Err { .. }));
+        assert_eq!(d.queued.len(), 3, "a send during the stop consumed nothing");
     }
 
     /// T-1399: `X` sleeps every agent its offer counted. An agy session and

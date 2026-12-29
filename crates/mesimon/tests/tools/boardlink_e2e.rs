@@ -471,10 +471,71 @@ fn second_ask_board_queues_in_fifo_order_without_dropping_standing_ask() {
             other => panic!("queued ask {probe}: {other:?}"),
         }
     }
-    let auto_q = pending_of(&mut cb, Some(tb));
-    assert_eq!(auto_q.len(), 3, "all three asks queued without overwrite: {auto_q:?}");
-
+    // Queue a person's message alongside the three linked-board messages.
+    // The next message sent directly launches the new tier. All four waiting
+    // entries must survive both the park and the launch prompt's receipt.
+    use mesimon_core::board::{AgentProvider, SessionState};
+    use mesimon_core::tier::{Effort, Tier, TierScope};
+    let prompt = |text: &str, queued, tier| Command::PromptSession {
+        ticket: tb,
+        text: text.into(),
+        queued,
+        immediately: false,
+        accept_plan: false,
+        plan: false,
+        tier,
+        recipient: None,
+        resend: false,
+        uploads: Vec::new(),
+    };
+    assert!(matches!(
+        cb.request(prompt("mesimon-waiting-2175", true, None)),
+        Response::Queued { .. }
+    ));
+    assert!(matches!(
+        cb.request(Command::SaveTier {
+            scope: TierScope::Board,
+            tier: Tier {
+                id: "01NEW".into(),
+                name: "Reviewer".into(),
+                provider: AgentProvider::ClaudeCode,
+                model: "sonnet".into(),
+                effort: Effort::High,
+                description: String::new(),
+            },
+        }),
+        Response::Ok
+    ));
+    let waiting: Vec<_> = pending_of(&mut cb, Some(tb)).iter().map(|p| p.entry).collect();
+    assert_eq!(waiting.len(), 4);
+    assert!(matches!(
+        cb.request(Command::SleepSessionChecked { id: sb, discard: vec![] }),
+        Response::NeedsConfirm { .. }
+    ));
+    let pane = cb.record(sb).pane_key;
+    let reply = cb.request(prompt("mesimon-relaunch-2175", false, Some("01NEW".into())));
+    assert!(matches!(reply, Response::Spawned { id, .. } if id == sb), "{reply:?}");
+    let rec = cb.record(sb);
+    assert_ne!(rec.pane_key, pane);
+    assert_eq!(rec.tier, "01NEW");
+    let standing = |c: &mut TestClient| {
+        pending_of(c, Some(tb)).iter().filter(|p| !p.in_flight).map(|p| p.entry).collect::<Vec<_>>()
+    };
+    assert_eq!(standing(&mut cb), waiting);
+    hook_send(&b.paths.hook_sock(), &sb.to_string(), "SessionStart", r#"{"source":"resume"}"#);
+    wait_until(std::time::Duration::from_secs(10), "the launch prompt", || {
+        landed("mesimon-relaunch-2175")
+    });
+    hook_send(&b.paths.hook_sock(), &sb.to_string(), "UserPromptSubmit", "{}");
+    cb.await_state(sb, "launch prompt acknowledged", |s| *s == SessionState::Running);
+    assert_eq!(standing(&mut cb), waiting, "launch acknowledgement left the queue intact");
+    b.end_turn(&mut cb, sb);
     b.end_turn(&mut cb, sw);
+    wait_until(std::time::Duration::from_secs(10), "the person's waiting message", || {
+        landed("mesimon-waiting-2175")
+    });
+    hook_send(&b.paths.hook_sock(), &sb.to_string(), "UserPromptSubmit", "{}");
+    b.end_turn(&mut cb, sb);
     wait_until(std::time::Duration::from_secs(10), "auto-one to drain", || {
         landed("mesimon-auto-1513-one")
     });

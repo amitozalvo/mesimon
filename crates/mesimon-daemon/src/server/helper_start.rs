@@ -316,9 +316,7 @@ impl Daemon {
         let reply = if self.helper_words_wait(id) {
             self.enqueue_ask(key, seat, text, false, false)
         } else {
-            self.ahead_of_queue(key, "queued_ask_dropped", "local", |d| {
-                d.deliver(key, seat, text, Ack::PROMPT, false, false)
-            })
+            self.deliver_person_prompt(key, seat, text, false, false)
         };
         // Ownership follows the person's wake even when the checkout
         // won't be free until another crown is worn.

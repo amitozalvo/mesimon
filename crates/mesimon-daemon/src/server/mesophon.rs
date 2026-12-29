@@ -10559,6 +10559,21 @@ impl Daemon {
             })
         })
     }
+    /// A desk prompt can wake Codex on a new tier ahead of a phone prompt
+    /// still waiting for its pane. Only the latter carries the phone receipt.
+    pub(super) fn control_owns_queue_seat(&self, id: uuid::Uuid, seat: &QueuedSeat) -> bool {
+        self.control_owns_queued(id)
+            && !(matches!(seat, QueuedSeat::Wake(_)) && self.control_waits_behind_relaunch(id))
+    }
+
+    pub(super) fn control_waits_behind_relaunch(&self, id: uuid::Uuid) -> bool {
+        self.board.session(id).is_some_and(|s| s.tier_wake)
+            && self
+                .queued
+                .iter()
+                .any(|q| matches!(q.seat, QueuedSeat::Pane(s) if s == id) && q.persons())
+    }
+
     /// The seat's hold, read at the owed entry's own keys (T-1679, Carbon
     /// B1-R2b): only a phone's delivery that entry carries waits on it.
     pub(super) fn owed_held(&self, id: uuid::Uuid) -> bool {
@@ -10707,7 +10722,10 @@ impl Daemon {
     pub(super) fn control_cancel(&mut self, id: uuid::Uuid) {
         // A mod frame the mod has not taken goes back (T-1674, Carbon B4):
         // unhanded, its receipt reads `rejected`, and nothing fills it later.
-        let frame = self.control_cancel_kept(id).and_then(|c| c.owed).filter(|o| !o.taken);
+        let frame = self
+            .control_cancel_kept(id, self.control_waits_behind_relaunch(id))
+            .and_then(|c| c.owed)
+            .filter(|o| !o.taken);
         if let Some(frame) = frame.and_then(|o| o.frame) {
             self.mod_unqueue(id, &frame);
         }
@@ -10732,7 +10750,11 @@ impl Daemon {
     /// delivery, the receipts it overwrote as they were, and the pane's owed
     /// entry and due paste, so `control_restore` can put them back when the
     /// send that replaced a queued ask was refused before any key.
-    pub(super) fn control_cancel_kept(&mut self, id: uuid::Uuid) -> Option<Cancelled> {
+    pub(super) fn control_cancel_kept(
+        &mut self,
+        id: uuid::Uuid,
+        keep_relaunch: bool,
+    ) -> Option<Cancelled> {
         // Only the entry carrying this delivery's words goes with it
         // (T-1679, Carbon B1): one it waits behind is another's.
         let owned = self.control_owns(id);
@@ -10780,6 +10802,7 @@ impl Daemon {
         } else if queued_owned {
             self.queued.retain(|q| {
                 !matches!(q.seat, QueuedSeat::Pane(s) | QueuedSeat::Wake(s) if s == id)
+                    || (keep_relaunch && matches!(q.seat, QueuedSeat::Wake(_)))
                     || q.recipient.as_ref().is_some_and(|r| r.dispatch.is_some())
                     || !q.persons()
             });
@@ -27895,7 +27918,7 @@ exit 1
             false,
         )
         .unwrap();
-        let cancelled = b.d.control_cancel_kept(id).unwrap();
+        let cancelled = b.d.control_cancel_kept(id, false).unwrap();
         assert!(b.d.pending_resumes[0].prompt.is_none());
         assert!(b.d.resume_prompt_receipt(id).is_none());
         assert_eq!(b.d.queued[0].text, "other ask");
@@ -28348,7 +28371,7 @@ exit 1
         answer_until_live(&mut b);
         let (id, _) = mailed_words(&mut b);
         assert!(!b.d.control_delivery_held(id));
-        assert!(b.d.authorize_queued_delivery(id).is_ok());
+        assert!(b.d.authorize_queued_delivery(id, b.d.control_owns_queued(id)).is_ok());
         b.d.board.sessions[0].state = SessionState::Idle { stop_reason: StopReason::EndTurn };
         let response = b.d.deliver_queued_ask(
             SeatKey::primary(b.d.queued[0].ticket),
@@ -29086,6 +29109,42 @@ exit 1
         );
         assert!(b.d.control.pending[&id].owed.is_none());
         (id, ticket)
+    }
+
+    #[test]
+    fn a_codex_relaunch_and_the_waiting_phone_prompt_keep_their_own_queue_entries() {
+        for withdraw_phone in [false, true] {
+            let desk = DeviceKeys::generate();
+            let mut b = bed(&[&desk]);
+            assert!(take(&mut b.d, &current(&desk, BoardId::random())));
+            answer_until_live(&mut b);
+            codex_phone_seat(&mut b);
+            let (id, ticket) = queued_phone_words(&mut b, 41);
+            b.d.board.sessions[0].state = SessionState::Idle { stop_reason: StopReason::EndTurn };
+            let reply = b.d.relaunch(
+                ticket,
+                id,
+                Some("desk relaunch".into()),
+                false,
+                "local",
+                super::super::Ack::PROMPT,
+            );
+            assert!(matches!(reply, Response::Ok), "{reply:?}");
+            assert_eq!(b.d.queued.len(), 2);
+            assert!(!b.d.control_owns_queue_seat(id, &b.d.queued[0].seat));
+            assert!(b.d.control_owns_queue_seat(id, &b.d.queued[1].seat));
+            if withdraw_phone {
+                b.d.control_cancel(id);
+                assert!(!b.d.control.pending.contains_key(&id));
+                assert_eq!(b.d.queued[0].text, "desk relaunch");
+            } else {
+                let entry = b.d.queued[0].queued_order;
+                assert!(matches!(b.d.drop_queued_ask(ticket, Some(entry)), Response::Ok));
+                assert!(b.d.control.pending.contains_key(&id));
+                assert_eq!(b.d.queued[0].text, "phone words");
+            }
+            assert_eq!(b.d.queued.len(), 1);
+        }
     }
 
     /// T-2114: a phone's Queue goes in at the agent's idle, its helper at work

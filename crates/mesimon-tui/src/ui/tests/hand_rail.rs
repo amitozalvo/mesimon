@@ -512,7 +512,10 @@ fn session_focus_returns_to_its_row_and_lower_and_sleep_have_distinct_targets() 
         .any(|s| s.starts_with("SleepSession") || s.starts_with("KillSession")));
     key(&mut app, KeyCode::Down);
     press(&mut app, 'x');
-    assert!(sent.borrow().contains(&format!("{:?}", Command::SleepSession { id: uuid_n(51) })));
+    assert!(sent.borrow().contains(&format!(
+        "{:?}",
+        Command::SleepSessionChecked { id: uuid_n(51), discard: vec![] }
+    )));
 }
 
 #[test]

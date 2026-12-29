@@ -188,6 +188,7 @@ impl Daemon {
 
     /// What every launch stamps on the record it launches (T-443).
     pub(super) fn stamp_tier(&mut self, id: uuid::Uuid) {
+        self.relaunching.remove(&id);
         let Some(rec) = self.board.session(id) else { return };
         let (kind, launched) = (rec.kind, self.tier_book().launch_record(rec));
         if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
@@ -586,7 +587,11 @@ impl Daemon {
                 s.tier_wake
                     && s.state == SessionState::Sleeping
                     && !s.codex_stopping
-                    && !self.queued.iter().any(|q| q.key() == s.seat_key())
+                    && !self
+                        .queued
+                        .iter()
+                        .find(|q| q.key() == s.seat_key())
+                        .is_some_and(|q| matches!(q.seat, QueuedSeat::Wake(_)))
             })
             .map(|s| s.id)
             .collect();
@@ -707,7 +712,7 @@ impl Daemon {
             };
         }
         let codex = self.board.sessions.iter().any(|s| s.id == id && s.kind == SessionKind::Codex);
-        if let Err(message) = self.sleep_one(id, false, super::Park::Automatic) {
+        if let Err(message) = self.sleep_one(id, false, super::Park::Relaunch) {
             return Response::Err { message: format!("could not park for {why}: {message}") };
         }
         self.feed.board(actor, if plan { "plan_relaunch" } else { "tier_switch" }, Some(ticket));
@@ -720,11 +725,7 @@ impl Daemon {
                     self.seat_key_of(id, ticket),
                     QueuedSeat::Wake(id),
                     text,
-                    if ack.board_authored {
-                        super::Asker::BoardRelaunch
-                    } else {
-                        super::Asker::Person
-                    },
+                    super::Asker::Relaunch { board_authored: ack.board_authored },
                     false,
                     plan,
                 ) {

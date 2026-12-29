@@ -1021,6 +1021,43 @@ fn the_boards_x_skips_a_crashed_agent() {
     assert_eq!(app.status, "slept 1");
 }
 
+#[test]
+fn parking_with_waiting_messages_requires_confirmation_on_the_board_and_helper_row() {
+    for ticket_page in [false, true] {
+        let mut b = board();
+        seat(&mut b, 34, "reviewer", "astra", DONE);
+        let (mut app, sent) = if ticket_page { page(b, on_session(34)) } else { logged(b) };
+        if !ticket_page {
+            app.cursor_col = 1;
+        }
+        app.pending = [41, 42]
+            .map(|entry| {
+                serde_json::from_value(serde_json::json!({
+                    "ticket": ulid_n(T3), "action": "ask", "helper": uuid_n(34), "entry": entry,
+                    "text": "Waiting for the reviewer"
+                }))
+                .unwrap()
+            })
+            .into();
+        key(&mut app, KeyCode::Char('x'), KeyModifiers::NONE);
+        let lines = render(&app, 80, 24).join("\n");
+        assert!(lines.contains("2 messages are waiting for this agent"), "{lines}");
+        assert!(lines.contains("discard and park"), "{lines}");
+        assert!(!sent.borrow().iter().any(|c| c.starts_with("SleepSession")));
+
+        key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        assert_eq!(app.mode, Mode::Normal);
+        assert_eq!(app.pending.len(), 2);
+        assert!(!sent.borrow().iter().any(|c| c.starts_with("SleepSession")));
+
+        key(&mut app, KeyCode::Char('x'), KeyModifiers::NONE);
+        key(&mut app, KeyCode::Char('x'), KeyModifiers::NONE);
+        let parked = last_with(&sent, "SleepSessionChecked");
+        assert!(parked.contains(&uuid_n(34).to_string()), "{parked}");
+        assert!(parked.contains("discard: [41, 42]"), "{parked}");
+    }
+}
+
 /// Enter straight into a pane is the ticket's own agent, asleep beside a
 /// helper at work.
 #[test]

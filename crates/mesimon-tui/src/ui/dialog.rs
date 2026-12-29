@@ -751,6 +751,43 @@ pub(super) fn draw_failure(f: &mut Frame, app: &App, d: &crate::app::Failure) {
     f.render_widget(Paragraph::new(rows), Rect { y: inner.y + offset, height: 3, ..inner });
 }
 
+pub(super) fn draw_sleep_confirm(f: &mut Frame, app: &App, messages: usize, agents: usize) {
+    let theme = &app.theme;
+    let area = centred(f.area(), 2, 54);
+    let inner = frame(
+        f,
+        app,
+        area,
+        None,
+        &theme.rest,
+        Edges {
+            title: title(&theme.rest, if agents > 1 { "PARK AGENTS" } else { "PARK AGENT" }),
+            tail: keys(
+                app,
+                Scope::SleepConfirm,
+                &theme.rest,
+                area.width.saturating_sub(6) as usize,
+            ),
+        },
+    );
+    let waiting = match (messages, agents) {
+        (1, _) => " A message is waiting for this agent.".into(),
+        (_, 1) => format!(" {messages} messages are waiting for this agent."),
+        _ => format!(" {messages} messages are waiting for these agents."),
+    };
+    let consequence = if agents > 1 {
+        " They will be discarded if you park the agents."
+    } else if messages == 1 {
+        " It will be discarded if you park the agent."
+    } else {
+        " They will be discarded if you park the agent."
+    };
+    f.render_widget(
+        Paragraph::new(vec![Line::from(waiting), Line::from(consequence)]).style(theme.calm_text()),
+        inner,
+    );
+}
+
 pub(super) fn draw_delete_note(f: &mut Frame, app: &App, name: &str) {
     let theme = &app.theme;
     let name = mesimon_core::text::scrub_cells(name, false);

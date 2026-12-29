@@ -472,6 +472,11 @@ fn last_row(area: ratatui::layout::Rect) -> ratatui::layout::Rect {
 /// ticket page both draw them, so no mode takes keys under a page that
 /// hides it.
 fn draw_app_dialogs(f: &mut Frame, app: &App) {
+    if let Mode::SleepConfirm { seats, .. } = &app.mode {
+        let messages = seats.iter().map(|(_, waiting)| waiting.len()).sum();
+        let agents = seats.iter().filter(|(_, waiting)| !waiting.is_empty()).count();
+        dialog::draw_sleep_confirm(f, app, messages, agents);
+    }
     if let Mode::Links { links, idx, ticket } = &app.mode {
         dialog::draw_links(f, app, *ticket, links, *idx);
     }

@@ -73667,3 +73667,24 @@ id and can open T-2158’s shared dialog while still on the ticket. A crown gets
 the failure through its own wake and ticket read. The feed retains the outcome,
 and the phone and team boards omit script output. The script can take ten
 minutes. The dialog holds input for at most three seconds before offering Esc.
+
+## Confirm parking with messages waiting and keep them through relaunch (T-2175, 2026-12-29)
+
+The Board and Ticket page show the same centred confirmation when `x` would
+discard waiting messages. The first press records the affected sessions and
+message IDs, including helpers. Esc closes the confirmation. A second `x`
+asks the daemon to park those sessions. If a new message arrived, the daemon
+asks the desk to show the updated confirmation. An empty queue needs one
+press. The daemon's existing sleep eligibility still decides when a seat can
+park.
+
+A tier or plan relaunch keeps the queue on the same session. The Codex
+cleanup interval can leave a pane entry waiting while its session is asleep.
+A prompt that carries the Codex wake goes first, keeping the rest of the
+queue in order. Its receipt cannot claim a phone's different waiting prompt.
+Acknowledging launch words keeps the existing messages for their own turns.
+
+Checking only the displayed queue missed a message accepted between the
+snapshot and the park. Skipping the park's drop alone also left two loss
+paths. Codex's wake could replace a waiting entry, and the launch prompt's
+receipt could clear older local words.

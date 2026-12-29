@@ -2888,6 +2888,7 @@ pub fn agent_allows(cmd: &Command) -> bool {
         | Command::ResumeExternal { .. }
         | Command::ResumeSession { .. }
         | Command::SleepSession { .. }
+        | Command::SleepSessionChecked { .. }
         | Command::WakeSession { .. }
         | Command::ReclaimAll
         | Command::FocusStart { .. }

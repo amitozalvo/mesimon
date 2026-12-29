@@ -1420,6 +1420,11 @@ pub enum Command {
     SleepSession {
         id: uuid::Uuid,
     },
+    /// Park only if every waiting message was shown to the person.
+    SleepSessionChecked {
+        id: uuid::Uuid,
+        discard: Vec<u64>,
+    },
     WakeSession {
         id: uuid::Uuid,
     },
@@ -2455,6 +2460,7 @@ impl Command {
             | KillSession { .. }
             | ResumeSession { .. }
             | SleepSession { .. }
+            | SleepSessionChecked { .. }
             | WakeSession { .. }
             | ReclaimAll => m(Mutate, true, None),
             AcceptTrust { ticket, .. } | ReviewPlan { ticket, .. } => m(Mutate, true, Some(*ticket)),
