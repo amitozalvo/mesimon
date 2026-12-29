@@ -2,14 +2,9 @@
 
  REVIEW for >1y ∙ created >1y ago
 
-  NEEDS YOU                                                                  2
+  ✓ ᐱ agy                                                     { } page preview
 
-  ! Which stock for the cover?
-  ! How many copies should we print?
-
-  PREVIEW
-
- ▎ ! agy raised a hand  >1y                                              1 of 2
+ ▎ ! agy raised a hand  >1y                                             1 of 2
  ▎ Which stock for the cover?
  ▎ The printer lists nine stocks for the cover.
 
@@ -19,6 +14,11 @@
  ▎   4  Stock number 4
  ▎   5  Stock number 5
  ▎   6  Stock number 6
- ▎ ❯ 7  Stock number 7                                                  n note
- ▎   ↓ 4 more rows
+ ▎ ❯ 7  Stock number 7                                                 n note
+ ▎   8  Stock number 8
+ ▎   9  Stock number 9
+ ▎   ↓ 2 more rows
+
+   ! agy raised a hand  >1y
+
  ANSWER  ↑↓ choose ∙ 1-9 send that ∙ enter send ∙ n note                 ? keys

@@ -4,8 +4,8 @@
   │                                                      │
   │   # Crown playbook                                   │
   │                                                      │
- ⠋│   - **Own the outcome:** you are in charge of        │
- ◦│     project quality so the person can stay           │
+  │   - **Own the outcome:** you are in charge of        │
+  │     project quality so the person can stay           │
   │     hands-off. Independent tasks can run in parallel │
   │     on separate tickets, each with its own focused   │
   │     conversation.                                    │

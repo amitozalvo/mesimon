@@ -496,7 +496,9 @@ saves it and `esc` leaves the editor, both back to the note, and `ctrl-g`, there
 itself, opens the text in your own editor instead. A card with no description opens the editor straight away. In the new-ticket
 composer, `tab` opens the same editor for the new ticket's description, and `ctrl-s` files the
 ticket. On the ticket page, the description is the first note under NOTES. Select it with
-`j` and `k` to read it beside the rail, or press Enter on a narrow screen. `ctrl-g` on a selected
+`j` and `k` to read it beside the rail. In a window under 107 columns or 24 rows the page is the
+conversation alone: `s` lists its raised hands, sessions, helpers and notes, `enter` there shows
+one, and `esc` on a note goes back to the conversation. `ctrl-g` on a selected
 note opens it in your own editor, and leaving that saves it. Notes you write
 with `N` and notes the agent writes follow it. Notes are markdown.
 

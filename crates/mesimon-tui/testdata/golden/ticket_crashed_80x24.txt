@@ -2,12 +2,10 @@
 
  IN PROGRESS for >1y ∙ created >1y ago
 
-  SESSIONS                                                                   1
+  x ✻ claude
 
- x ✻ claude                                                                >1y
-     enter resumes
-
-
+    FAILED
+    it left no transcript
 
 
 
@@ -21,4 +19,6 @@
 
 
 
- enter resume ∙ tab full screen                              esc board ∙ ? keys
+
+
+ s notes, sessions ∙ n describe ∙ enter resume               esc board ∙ ? keys

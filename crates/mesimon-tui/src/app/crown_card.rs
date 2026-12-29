@@ -20,9 +20,6 @@ pub(crate) struct CrownCard {
     pub(crate) bye: Option<u64>,
     /// The last frame had no room for it.
     pub(crate) cramped: std::cell::Cell<bool>,
-    /// The last frame's width, which says how a new crown's page opens;
-    /// zero before the first.
-    pub(crate) width: std::cell::Cell<u16>,
     /// A crown just made whose page opens once the starter offer closes.
     page: Option<ulid::Ulid>,
 }

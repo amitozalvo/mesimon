@@ -2,14 +2,13 @@
 
  IN PROGRESS for >1y ∙ created >1y ago
 
-  NEEDS YOU                                                                  1
-
-  ! Add a QA lane that merges by itself                              4 changes
-
-  PREVIEW
+  ⠋ ✻ claude
 
  ▎ ! claude raised a hand  >1y
- ▎   ↑ 6 more rows
+ ▎   ↑ 3 more rows
+ ▎   New column QA  between REVIEW and DONE
+ ▎       After its branch merges: moves to DONE
+ ▎       Auto merge: auto-merge
  ▎
  ▎   claude's rules for this board  CROWN.md ∙ 3 lines added
  ▎       + • Send a finished ticket to QA, not DONE
@@ -19,6 +18,7 @@
  ▎   After approving, QA merges branches and moves tickets to DONE without
  ▎   asking you.
  ▎
- ▎ ❯ Approve                                                            n note
+ ▎ ❯ Approve                                                           n note
  ▎   Reject
+
  CHANGE  ↑↓ move ∙ enter approve ∙ n note ∙ shift+enter ask agent        ? keys

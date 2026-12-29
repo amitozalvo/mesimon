@@ -3,7 +3,7 @@
 use super::crown_page_speed::{every_state, page_at, turn_full, REAL, SHORT};
 use super::full_page::on_session;
 use super::full_page_speed::{long, long_of, loose};
-use super::hand_open::{page as open_page, set_clock, SMALL};
+use super::hand_open::{page as open_page, set_clock, SMALL, SPLIT};
 use super::phase2_answers::Page;
 use super::*;
 use crate::mouse::{Hit, Target};
@@ -559,7 +559,7 @@ fn flicks_between_tabs_land_where_a_frame_for_each_step_does() {
     // 37 and 53 crossed rows of the old width before `nears_loose`.
     let runs: [(&str, (u16, u16), &[u64]); 4] = [
         ("talk", WIDE, &[1, 2]),
-        ("talk", SMALL, &[1, 2]),
+        ("talk", SPLIT, &[1, 2]),
         ("hands", WIDE, &[37, 53]),
         ("agents", WIDE, &[2, 37]),
     ];

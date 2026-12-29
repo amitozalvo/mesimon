@@ -2,17 +2,9 @@
 
  REVIEW for >1y ∙ created >1y ago
 
-  NEEDS YOU                                                                  1
+  ✓ ᐱ agy                                                      ↑↓ raised hands
 
-  ! Ship unstable from 5f92faf2 now, or fix one hint first?
-
-  SESSIONS                                                                   1
-
- ✓ ᐱ agy                                                                   >1y
-
-  PREVIEW
-
- ▎ ! agy raised a hand  >1y ∙ 2 choices                            enter answer
+ ▎ ! agy raised a hand  >1y ∙ 2 choices                           enter answer
  ▎ Ship unstable from 5f92faf2 now, or fix one hint first?
  ▎ The release gate is green and stamped. One cosmetic hint is wrong on a
  ▎ remote-held ticket; fixing it first costs a re-stamp.
@@ -21,4 +13,12 @@
 
 
 
- enter answer ∙ shift+enter ask agent ∙ jk select row        esc board ∙ ? keys
+
+
+
+
+
+
+
+
+ enter answer ∙ s notes, sessions ∙ n describe               esc board ∙ ? keys

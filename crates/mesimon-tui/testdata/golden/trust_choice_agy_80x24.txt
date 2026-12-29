@@ -2,7 +2,7 @@
 
  TODO for >1y ∙ created >1y ago
 
-  ! ᐱ agy                                                             tab back
+  ! ᐱ agy
 
     agy is waiting: do you trust this ticket's folder?
     /repo/worktrees/T-1-fix
@@ -21,4 +21,4 @@
 
 
 
- enter focus ∙ shift+enter ask agent ∙ r rename               esc back ∙ ? keys
+ s notes, sessions ∙ n describe ∙ enter focus                esc board ∙ ? keys

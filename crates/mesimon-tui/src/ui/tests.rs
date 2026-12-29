@@ -3040,8 +3040,8 @@ fn golden_ticket_corpse_120() {
     golden("ticket_corpse_120x30", &render(&app, 120, 30));
 }
 
-/// How a crashed agent went (T-1975): on its row where the row has the
-/// width, and in the zone with its pane's last rows.
+/// How a crashed agent went (T-1975), in the zone with its pane's last rows,
+/// on a small page's too (T-2180).
 #[test]
 fn golden_ticket_crash_says_how_it_went() {
     let mut b = fixture(false);
@@ -3059,7 +3059,8 @@ fn golden_ticket_crash_says_how_it_went() {
     let mut app = app_graphite(b);
     app.screen = Screen::Ticket { ticket, rail_idx: 0 };
     let narrow = render(&app, 80, 24);
-    assert!(narrow.iter().any(|l| l.contains("signal SIGKILL ∙ enter resumes")), "{narrow:#?}");
+    assert!(narrow.iter().any(|l| l.contains("signal SIGKILL ∙ 3 seats exited at once")));
+    assert!(narrow.last().unwrap().contains("enter resume"), "{narrow:#?}");
     let wide = render(&app, 120, 30);
     assert!(wide.iter().any(|l| l.contains("signal SIGKILL ∙ 3 seats exited at once")));
     golden("ticket_crash_how_120x30", &wide);
@@ -3112,6 +3113,11 @@ fn a_crashed_rows_help_and_click_offer_resume_at_both_widths() {
         app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
         let frame = render(&app, w, h).join("\n");
         assert!(frame.contains("enter resume") && !frame.contains("dismiss"), "{frame}");
+        // The small page's rows are `s`'s list (T-2180).
+        if w == 80 {
+            press(&mut app, 's');
+            render(&app, w, h);
+        }
         let at = {
             let hits = app.hits.borrow();
             (0..h)
@@ -3122,6 +3128,9 @@ fn a_crashed_rows_help_and_click_offer_resume_at_both_widths() {
                 .expect("the crashed row is clickable")
         };
         click(&mut app, at);
+        if w == 80 {
+            app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        }
         let requests = sent.borrow().join("\n");
         assert!(requests.contains(&format!("ResumeSession {{ id: {sid}")), "{requests}");
         assert!(!requests.contains("KillSession"), "{requests}");
@@ -6138,7 +6147,9 @@ fn repository_trust_names_the_wider_question_on_the_card_and_page() {
         let all = page.join("\n");
         assert!(all.contains("trust repository? ∙ w confirm"), "{all}");
         assert!(!all.contains("trust folder?"), "{all}");
-        assert!(page.iter().any(|l| l.trim_end().ends_with("    trust repository?")), "{all}");
+        if width == 120 {
+            assert!(page.iter().any(|l| l.trim_end().ends_with("    trust repository?")), "{all}");
+        }
     }
 }
 
@@ -6299,44 +6310,28 @@ fn the_trust_choice_follows_the_dialog_as_it_stands() {
     assert!(page.contains("do you trust this folder?") && !page.contains('\u{202e}'), "{page}");
 }
 
-/// With no room beside the list, the page goes to the question as it comes
-/// up, once, and never under an open field (T-2085).
+/// With no room beside the list, the page is on the question as it comes up,
+/// the words being typed still under it (T-2085, T-2180).
 #[test]
-fn a_narrow_page_goes_to_the_trust_question_as_it_comes_up() {
+fn a_small_page_shows_the_trust_question_as_it_comes_up() {
     let mut app = trust_page(SessionKind::Claude, CLAUDE_FOLDER[0], "/repo/checkout");
+    let asks = |app: &App, w, h| render(app, w, h).join("\n").contains("do you trust this folder?");
     let asking = trust_rec(&mut app).state.clone();
     trust_rec(&mut app).set_state(SessionState::Spawning);
-    render(&app, 80, 24);
-    app.lead_to_trust();
-    assert!(!app.page_full(), "nothing asked yet");
-
-    ask_field_on(&mut app, ulid_n(1), "half a thought", false, false);
-    trust_rec(&mut app).set_state(asking.clone());
-    app.lead_to_trust();
-    assert!(!app.page_full(), "a field is open");
-    app.mode = Mode::Normal;
-    app.lead_to_trust();
-    assert!(app.page_full(), "and once it closes");
-    app.end_full_slide();
-    assert!(render(&app, 80, 24).join("\n").contains("do you trust this folder?"));
-
-    app.toggle_full_page();
-    app.lead_to_trust();
-    assert!(!app.page_full(), "back stays back");
-    trust_rec(&mut app).set_state(SessionState::Spawning);
-    app.lead_to_trust();
+    assert!(!asks(&app, 80, 24), "nothing asked yet");
     trust_rec(&mut app).set_state(asking);
-    app.lead_to_trust();
-    assert!(app.page_full(), "another question");
+    assert!(asks(&app, 80, 24));
+    ask_field_on(&mut app, ulid_n(1), "half a thought", false, false);
+    assert!(asks(&app, 80, 24));
+    app.mode = Mode::Normal;
 
-    // Opened on it, the page starts there; with room beside, it stays.
     app.screen = Screen::Board;
     app.open_page(ulid_n(1));
-    assert!(app.page_full());
+    assert!(app.page_full() && asks(&app, 80, 24));
     app.screen = Screen::Board;
     render(&app, 120, 30);
     app.open_page(ulid_n(1));
-    assert!(!app.page_full());
+    assert!(!app.page_full() && asks(&app, 120, 30));
 }
 
 /// The words being typed stand under the question, which stays whole.
@@ -10815,18 +10810,19 @@ fn ticket_prompt_field_sticks_to_the_zone_foot() {
     assert!(lines.iter().any(|l| l.contains("What changed")), "the content's top stays");
 }
 
-/// Below the two-zone width the rail is the screen and there is no content
-/// to hang under: the field takes the last rows over the footer, and the
-/// rail loses exactly those rows.
+/// On a small page (T-2180) the field hangs under what the page shows, as
+/// it does beside the rail, with the footer's keys its own.
 #[test]
-fn ticket_prompt_field_sits_over_the_footer_on_a_narrow_page() {
+fn ticket_prompt_field_hangs_under_a_small_pages_content() {
     let app = ticket_prompting(3, "rebase onto main");
-    let h = 24u16;
-    let lines = render(&app, 100, h);
-    assert!(lines[h as usize - 3].contains("› rebase onto main"), "{}", lines.join("\n"));
-    assert!(lines[h as usize - 2].contains("now  shift+tab"));
-    assert!(lines[h as usize - 1].contains("ASK"));
-    assert!(lines.iter().any(|l| l.contains("SESSIONS")), "the rail is still the screen");
+    for (w, h) in [(100, 24), (60, 20)] {
+        let lines = render(&app, w, h);
+        let last = lines.iter().position(|l| l.contains("3. watch the peek")).expect("the note");
+        assert!(lines[last + 1].contains("› rebase onto main"), "{}", lines.join("\n"));
+        assert!(lines[last + 2].contains("now  shift+tab"));
+        assert!(lines[h as usize - 1].contains("ASK"));
+        assert!(!lines.iter().any(|l| l.contains("SESSIONS")), "and no rail");
+    }
 }
 
 /// T-3 with three sessions and 165 notes (T-975): the description, then
@@ -11113,37 +11109,32 @@ fn golden_ticket_rail_scrolls_as_a_list_120() {
     golden("ticket_rail_last_note_120x30", &last);
 }
 
-/// The same list on the narrow page with the prompt field open (T-975):
-/// the rail is the screen and the field takes its last rows, so the window
-/// is short, and the cursor's row stays in it.
+/// The rail's list over a small page (T-2180), longer than its window: it
+/// scrolls as one list around the cursor's row, and the wheel moves that.
 #[test]
-fn golden_ticket_rail_scrolls_as_a_list_100_prompting() {
+fn golden_page_list_scrolls_with_its_cursor_100() {
     use ratatui::crossterm::event::MouseEventKind;
     let (w, h) = (100, 24);
     let mut app = app_long_rail();
-    let shot = |app: &mut App, name: &str| {
-        ask_field(app, "rebase onto main", false);
+    render(&app, w, h);
+    press(&mut app, 's');
+    let shot = |app: &App, name: &str| {
         let lines = render(app, w, h);
-        app.mode = Mode::Normal;
-        assert!(lines[h as usize - 3].contains("› rebase onto main"), "{}", lines.join("\n"));
-        assert!(lines.iter().any(|l| l.contains(" SESSIONS")), "the sessions stay");
         golden(name, &lines);
         lines
     };
-    shot(&mut app, "ticket_rail_session_100x24");
-    walk_rail(&mut app, 'j', 3, w, h);
-    shot(&mut app, "ticket_rail_first_note_100x24");
-    walk_rail(&mut app, 'j', 80, w, h);
-    let mid = shot(&mut app, "ticket_rail_mid_100x24");
+    shot(&app, "page_list_session_100x24");
+    walk_rail(&mut app, 'j', 80 + 3, w, h);
+    let mid = shot(&app, "page_list_mid_100x24");
     assert!(mid.iter().any(|l| l.contains("run log 80 ")), "{}", mid.join("\n"));
     for _ in 0..3 {
         let lines = render(&app, w, h);
         mouse(&mut app, MouseEventKind::ScrollDown, spot_of(&lines, "run log 80 "));
     }
-    let wheel = shot(&mut app, "ticket_rail_wheel_100x24");
+    let wheel = render(&app, w, h);
     assert!(wheel.iter().any(|l| l.contains("run log 83 ")), "{}", wheel.join("\n"));
     walk_rail(&mut app, 'j', 164 - 83, w, h);
-    let last = shot(&mut app, "ticket_rail_last_note_100x24");
+    let last = shot(&app, "page_list_last_note_100x24");
     assert!(last.iter().any(|l| l.contains("run log 164 ")), "{}", last.join("\n"));
 }
 
@@ -11562,7 +11553,7 @@ fn needs_you_click_follows_visible_board_order_and_the_session_that_counts() {
 
 #[test]
 fn description_uses_the_content_surface_only_when_selected() {
-    for width in [106, 107, 120] {
+    for width in [107, 120] {
         let mut app = app_noted();
         app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
         let session = render(&app, width, 30);
@@ -11577,13 +11568,11 @@ fn description_uses_the_content_surface_only_when_selected() {
         app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 2 };
         let buf = cells(&app, width, 30);
         let reading = lines_of(&buf);
-        assert_eq!(reading.iter().any(|l| l.contains("What changed")), width >= 107);
+        assert!(reading.iter().any(|l| l.contains("What changed")));
         assert!(reading[0].contains("Fix OSC-11 detection"));
         assert!(reading[4].contains("SESSIONS"));
-        if width >= 107 {
-            assert_eq!(Some(buf[(3, 4)].bg), app.theme.bg);
-            assert_eq!(buf[(width - 2, 4)].bg, buf[(3, 2)].bg);
-        }
+        assert_eq!(Some(buf[(3, 4)].bg), app.theme.bg);
+        assert_eq!(buf[(width - 2, 4)].bg, buf[(3, 2)].bg);
     }
 }
 
@@ -19575,14 +19564,15 @@ fn scroll_transcript(name: &str, words: &str) -> (App, std::path::PathBuf) {
 fn transcript_edge_keeps_the_painted_prompt_legible_in_ansi16() {
     let words = (1..=40).map(|n| format!("row {n} review T-101")).collect::<Vec<_>>().join("\n");
     let (mut app, path) = scroll_transcript("transcript-edge-ansi16", &words);
-    app.page_reading.set(Some(uuid_n(31)));
     for flavor in Flavor::ALL {
         app.theme = Theme::new(flavor, Profile::Ansi16);
         let row = |app: &App, width, height| {
             let frame = cells(app, width, height);
             let lines = lines_of(&frame);
             let (x, y) = spot_of(&lines, "ow 5 review T-101");
-            let preview = spot_of(&lines, "PREVIEW").1;
+            // Full screen the heading is the session (T-2180).
+            let head = if width == 80 { "✻ claude" } else { "PREVIEW" };
+            let preview = spot_of(&lines, head).1;
             (frame[(x, y)].fg, frame[(x, y)].bg, y - preview)
         };
         for (width, height) in [(80, 24), (120, 24)] {
@@ -19591,7 +19581,8 @@ fn transcript_edge_keeps_the_painted_prompt_legible_in_ansi16() {
             let (normal, ground, _) = row(&app, width, height);
             app.preview.jump(5);
             let (edge, bg, after_heading) = row(&app, width, height);
-            assert_eq!(after_heading, 1, "{flavor:?} at {width}×{height}");
+            // Full screen the pills have the row under the heading.
+            assert_eq!(after_heading, 1 + u16::from(width == 80), "{flavor:?} at {width}×{height}");
             assert_eq!(bg, ground);
             let quiet = app.theme.rest.dim3;
             let expected = if quiet == ground { normal } else { quiet };
@@ -19648,11 +19639,10 @@ fn ticket_page_leaves_one_blank_row_after_the_subtitles() {
     let mut frames = Vec::new();
     for (name, width, height, workspace) in [
         ("Wide · 120×30", 120, 30, false),
-        ("Narrow · 80×24", 80, 24, false),
+        ("Small · 80×24", 80, 24, false),
         ("Wide with worktree · 120×30", 120, 30, true),
     ] {
         app.worktrees = if workspace { vec![tagged_worktree()] } else { Vec::new() };
-        app.page_reading.set(Some(uuid_n(31)));
         let lines = render(&app, width, height);
         let last_subtitle = if workspace { 3 } else { 2 };
         assert!(lines[2].contains("IN PROGRESS"));
@@ -19660,13 +19650,10 @@ fn ticket_page_leaves_one_blank_row_after_the_subtitles() {
             assert!(lines[last_subtitle].contains("msmn/T-3"));
         }
         assert!(lines[last_subtitle + 1].is_empty());
-        assert!(lines[last_subtitle + 2].contains("SESSIONS"));
-        let preview = lines.iter().position(|line| line.contains("PREVIEW")).unwrap();
-        if width == 120 {
-            assert_eq!(preview, last_subtitle + 2);
-        } else {
-            assert!(preview > last_subtitle + 2, "narrow PREVIEW follows the rail");
-        }
+        // The rail's heading and the preview's, or full screen the session's.
+        let preview = last_subtitle + 2;
+        let heads = if width == 120 { ["SESSIONS", "PREVIEW"] } else { ["✻ claude"; 2] };
+        assert!(heads.iter().all(|h| lines[preview].contains(h)), "{:?}", lines[preview]);
         frames.push(name.to_string());
         frames.extend(lines[2..=preview].iter().enumerate().map(|(row, line)| {
             if line.is_empty() {
@@ -19690,7 +19677,6 @@ fn ticket_page_leaves_one_blank_row_after_the_subtitles() {
 #[test]
 fn ticket_page_holds_still_while_background_tasks_come_and_go() {
     let (mut app, path) = scroll_transcript("ticket-tasks-still", "Check the tasks row.");
-    app.page_reading.set(Some(uuid_n(31)));
     let idle = SessionState::Idle { stop_reason: StopReason::Monitoring };
     let steps = [
         (SessionState::Running, None),
@@ -19719,10 +19705,13 @@ fn ticket_page_holds_still_while_background_tasks_come_and_go() {
                 );
                 // The header ends at the first blank row under the state line.
                 let header = 2 + lines[2..].iter().position(|l| l.is_empty()).unwrap();
-                let at = ["SESSIONS", "PREVIEW", "Check the tasks row."]
-                    .iter()
-                    .map(|w| (spot_of(&lines, w).1 as usize, *w))
-                    .collect::<Vec<_>>();
+                let words = if width == 80 {
+                    ["✻ claude", "hl your messages", "Check the tasks row."]
+                } else {
+                    ["SESSIONS", "PREVIEW", "Check the tasks row."]
+                };
+                let at =
+                    words.iter().map(|w| (spot_of(&lines, w).1 as usize, *w)).collect::<Vec<_>>();
                 let shot = (header, at);
                 match &first {
                     None => first = Some(shot),
@@ -19741,8 +19730,8 @@ fn ticket_page_holds_still_while_background_tasks_come_and_go() {
 fn transcript_scroll_edges_follow_the_rows_on_screen() {
     use unicode_width::UnicodeWidthStr;
 
-    const SIZE: (u16, u16) = (120, 20);
-    let numbered: Vec<_> = (1..=24)
+    const SIZE: (u16, u16) = (120, 24);
+    let numbered: Vec<_> = (1..=28)
         .map(|n| if n == 3 { String::new() } else { format!("{n:02} Review T-{}", 100 + n) })
         .collect();
     let shot = |app: &App| cells(app, SIZE.0, SIZE.1);
@@ -19865,7 +19854,7 @@ fn transcript_scroll_edges_follow_the_rows_on_screen() {
     app.preview.scroll(-1);
     assert_eq!(lines_of(&shot(&app)), lines_of(&top), "one step restores the gap");
     frames.pop();
-    golden("ticket_transcript_scroll_edges_120x20", &frames);
+    golden("ticket_transcript_scroll_edges_120x24", &frames);
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
 
@@ -20140,8 +20129,7 @@ fn the_fade_never_repeats_the_conversation() {
 
 /// A selected link paged off the screen is let go: Enter is the row's
 /// again, and `tab` starts from the first link the window shows (seen on
-/// the throwaway board, 2026-11-06: it let go and selected nothing). A
-/// page too narrow for the zone selects nothing either.
+/// the throwaway board, 2026-11-06: it let go and selected nothing).
 #[test]
 fn a_link_paged_away_is_let_go_and_tab_starts_on_screen() {
     let (mut app, path) = app_live("tlive-pagelink", false);
@@ -20170,10 +20158,6 @@ fn a_link_paged_away_is_let_go_and_tab_starts_on_screen() {
     next_link(&mut app);
     let link = app.page_cursor_link().expect("the first link on screen");
     assert_eq!(link.text, "https://mesimon.dev/research");
-    // Too narrow for the zone: nothing is on screen to select.
-    let _ = render(&app, 100, 30);
-    assert!(app.page_cursor_link().is_none());
-    assert!(!app.page_zone.get(), "the page drew one zone");
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
 
@@ -20656,34 +20640,41 @@ fn the_shin_throws_the_bolt_and_takes_a_reply_s_jolt() {
 #[test]
 fn a_wide_page_widens_the_rail_and_its_shin_grows() {
     use super::ticket::{RAIL_W, WIDE_PAGE_MIN_W, WIDE_RAIL_W};
-    let (app, path) = app_live("tshin-wide", false);
-    let shin = |w: u16, h: u16| {
+    let (mut app, path) = app_live("tshin-wide", false);
+    let shin = |app: &App, w: u16, h: u16| {
         app.creature_clock.set(None);
-        let _ = cells(&app, w, h);
+        let _ = cells(app, w, h);
         app.mascot.borrow().as_ref().map(|d| d.rect)
     };
-    let narrow = shin(WIDE_PAGE_MIN_W - 1, 40).expect("a shin");
+    let narrow = shin(&app, WIDE_PAGE_MIN_W - 1, 40).expect("a shin");
     assert_eq!(narrow.height, 6, "the small one under {WIDE_PAGE_MIN_W} columns");
     assert!(narrow.x >= WIDE_PAGE_MIN_W - 1 - RAIL_W, "on the rail: {narrow:?}");
-    let wide = shin(WIDE_PAGE_MIN_W, 40).expect("a shin");
+    let wide = shin(&app, WIDE_PAGE_MIN_W, 40).expect("a shin");
     assert_eq!(wide.height, 9, "the larger one from {WIDE_PAGE_MIN_W}");
     assert!(
         (WIDE_PAGE_MIN_W - WIDE_RAIL_W..WIDE_PAGE_MIN_W - RAIL_W).contains(&wide.x),
         "on the wider rail: {wide:?}"
     );
-    let heights: Vec<Option<u16>> =
-        (14..=40).map(|h| shin(WIDE_PAGE_MIN_W, h).map(|r| r.height)).collect();
-    assert!(heights.contains(&Some(6)), "a short page keeps the small one: {heights:?}");
-    let first = heights.iter().position(|h| *h == Some(9)).expect("the larger one");
-    assert!(
-        heights[first..].iter().all(|h| *h == Some(9)),
-        "and taller pages the larger: {heights:?}"
-    );
-    for h in 14..=40 {
-        if let Some(r) = shin(WIDE_PAGE_MIN_W, h) {
-            assert!(r.x >= WIDE_PAGE_MIN_W - WIDE_RAIL_W, "never in the zone at {h}: {r:?}");
+    // Under the split page's height there is no rail, and no shin (T-2180).
+    let tall = super::ticket::SPLIT_MIN_H;
+    assert_eq!(shin(&app, WIDE_PAGE_MIN_W, tall - 1), None);
+    // Notes on the rail leave a short page's shin less and less room.
+    let mut at = Vec::new();
+    for n in 0..12u128 {
+        for h in tall..=40 {
+            let r = shin(&app, WIDE_PAGE_MIN_W, h);
+            if let Some(r) = r {
+                assert!(r.x >= WIDE_PAGE_MIN_W - WIDE_RAIL_W, "never in the zone at {h}: {r:?}");
+            }
+            if h == tall {
+                at.push(r.map(|r| r.height));
+            }
         }
+        let t = app.board_mut().ticket_mut(ulid_n(3)).unwrap();
+        t.notes.push(note_meta(700 + n, &format!("note {n}"), "local"));
     }
+    assert_eq!(at[0], Some(9), "{at:?}");
+    assert!(at.contains(&Some(6)), "less room, the small one: {at:?}");
     std::fs::remove_file(&path).ok();
 }
 
@@ -23205,13 +23196,13 @@ fn crown_ghost_enter_adds_the_shown_starter_only_when_the_disk_says_absent() {
 fn crown_ghost_edits_first_where_no_preview_and_esc_writes_nothing() {
     use mesimon_core::command::CrownScope;
     use mesimon_core::crowndoc::STARTER_TEXT;
-    for (w, h, key) in [(80, 24, KeyCode::Enter), (120, 30, KeyCode::Char('n'))] {
+    for (w, h, key) in [(80, 24, KeyCode::Char('n')), (120, 30, KeyCode::Char('n'))] {
         let (mut app, sent) = crown_ghost_app(&[], &[], graphite());
         let at = on_crown_row(&mut app, CrownScope::Global);
         let frame = render(&app, w, h);
-        if w < 107 {
-            assert!(frame.last().unwrap().contains("enter edit starter"), "{:?}", frame.last());
-        }
+        let foot = frame.last().unwrap();
+        assert!(foot.contains("enter add starter"), "{foot}");
+        assert_eq!(foot.contains("n edit first"), w == 80, "{foot}");
         app.handle_key(key, KeyModifiers::NONE).unwrap();
         match &app.mode {
             Mode::Editor(ed) => {
@@ -23348,7 +23339,7 @@ fn crown_ghosts_scroll_with_the_notes_and_keep_the_cursor_drawn() {
         }
     };
     // A short page: the rail has room for a few note rows only.
-    let (w, h) = (120, 22);
+    let (w, h) = (120, 24);
     let frame = render(&app, w, h);
     let hdr = frame.iter().find(|l| l.contains("NOTES")).expect("NOTES");
     assert!(hdr.trim_end().ends_with("10"), "the count is regular notes only: {hdr}");
@@ -23473,18 +23464,19 @@ fn crown_ghost_without_room_for_the_starter_opens_the_editor() {
     let (mut app, sent) = crown_ghost_app(&[], &[], graphite());
     on_crown_row(&mut app, CrownScope::Global);
     // The crown's MR takes no header space (T-1927). The starter just
-    // fits until a held move takes the last row at minimum height.
+    // fits until a held move takes the last row.
     app.board_mut().ticket_mut(ulid_n(1)).unwrap().workspace =
         Some(mesimon_core::board::WorkspaceStrategy::Worktree);
     app.take_prs(vec![pr_on(ulid_n(1))]);
-    let frame = render(&app, 120, 20);
-    assert!(frame.last().unwrap().contains("enter add starter"), "{frame:#?}");
+    let offered = |h: u16| render(&app, 80, h).last().unwrap().contains("enter add starter");
+    let h = (20..40).find(|h| offered(*h)).expect("room for it");
+    assert!(h > 20, "none on the shortest page");
     app.automation.held.push(mesimon_core::command::HeldMove {
         ticket: ulid_n(1),
         words: "worktree unmerged — before DONE".into(),
         at_ms: mesimon_core::clock::now_ms(),
     });
-    let frame = render(&app, 120, 20);
+    let frame = render(&app, 80, h);
     assert!(frame.iter().any(|l| l.contains("held: worktree unmerged")), "{frame:#?}");
     assert!(frame.iter().any(|l| l.contains("No global playbook yet.")), "{frame:#?}");
     assert!(
@@ -24353,7 +24345,7 @@ fn golden_ticket_rail_tier() {
     build.foreground = Some("car\u{1b}[2Jgo".into());
     board.sessions.extend([claude, codex, agy, shell, build]);
     app.screen = Screen::Ticket { ticket: ulid_n(6), rail_idx: 0 };
-    for (w, h) in [(120u16, 30u16), (80, 24)] {
+    for (w, h) in [(120u16, 30u16), (107, 24)] {
         let rows = render(&app, w, h);
         let all = rows.join("\n");
         for title in ["flaky runner", "own summary", "me@host"] {
@@ -24451,7 +24443,7 @@ fn agy_thought_row_clipped_over_running_tools_is_read_once() {
 /// reaches the agent?"): a linked board's words, or the crown's on a worker,
 /// that go by themselves are the corner's count alone — no words anywhere,
 /// nothing in the box, no `^y` or `^u` in the footer. The person's own words
-/// beside them keep the box (120) or the owed row (80) and its keys; a
+/// beside them keep the box and its keys, on a small page too (T-2180); a
 /// board's words held for the person's send keep the held row, naming the
 /// board, with that row's keys.
 #[test]
@@ -24497,18 +24489,9 @@ fn golden_ticket_others_queued_words() {
                 }
                 "both_queued" => {
                     assert!(foot.contains("^y send now"), "{at}: {foot}");
-                    if w == 120 {
-                        let y = mine_at.unwrap_or_else(|| panic!("{at}: the box: {rows:#?}"));
-                        assert!(rows[y].starts_with(" ❯  and tell simbly"), "{at}: {rows:#?}");
-                        assert!(rows[y + 1].contains("queued ∙ after its turn ∙ ^y send now"));
-                    } else {
-                        assert!(mine_at.is_none(), "{at}: no box at one zone");
-                        assert!(
-                            rows.iter()
-                                .any(|l| l.contains("queued ∙ after its turn ∙ ^y send now")),
-                            "{at}: the person's row: {rows:#?}"
-                        );
-                    }
+                    let y = mine_at.unwrap_or_else(|| panic!("{at}: the box: {rows:#?}"));
+                    assert!(rows[y].starts_with(" ❯  and tell simbly"), "{at}: {rows:#?}");
+                    assert!(rows[y + 1].contains("queued ∙ after its turn ∙ ^y send now"));
                 }
                 _ => {
                     assert!(foot.contains("^y send ∙ ^u drop"), "{at}: {foot}");

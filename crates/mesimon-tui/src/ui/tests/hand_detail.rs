@@ -2,11 +2,15 @@
 //! needs-you ink, the `why` as Markdown folded to the room, and the whole of
 //! it on the whole screen on Enter, then Tab (T-1931, T-2029), the open sheet
 //! and its draft kept.
-use super::hand_open::onto_whole_screen;
+use super::hand_open::{onto_whole_screen, SPLIT};
 use super::phase2_answers::*;
 use super::*;
 use ratatui::style::Modifier;
 use serde_json::Value;
+
+/// The page's fold is its split layout's: full screen, and so on every
+/// smaller window (T-2180), a hand is whole.
+const SPLITS: [(u16, u16); 2] = [SPLIT, (120, 30)];
 
 pub(super) const UPLOADED: &str =
     "Desktop build 2.4.7 (5120) is uploaded to the store — check it in Release Desk and add your tester";
@@ -83,12 +87,11 @@ fn why_rows(lines: &[String], reason_end: &str) -> usize {
 
 /// R4 (E5, E8, E9): the owner's hand, selected, is its reason and as many
 /// `why` rows as the room takes, four at most, the cut marked `~` and the
-/// rest counted on the hint; the answer rows push the `why` up to three at
-/// 80×24, never off the screen.
+/// rest counted on the hint; the answer rows push the `why` up, never off
+/// the screen.
 #[test]
 fn the_owners_hand_is_its_reason_and_the_why_the_room_takes() {
-    let cases =
-        [((120, 30), "add your tester", 4, 4), ((80, 24), "Desk and add your tester", 3, 3)];
+    let cases = [((120, 30), "add your tester", 4, 4), (SPLIT, "Desk and add your tester", 3, 3)];
     for (size, reason_end, closed, open) in cases {
         let mut p = Page::new(snapshot(vec![uploaded()]), size);
         let lines = p.lines();
@@ -110,15 +113,15 @@ fn the_owners_hand_is_its_reason_and_the_why_the_room_takes() {
     }
 }
 
-/// R4 (D1, E8, E9): at 80×24 the open sheet takes its rows first and the
-/// `why` the room left, the hint and every answer row kept; one more hand
-/// on the rail is one row less of `why`.
+/// R4 (D1, E8, E9): on the smallest split page the open sheet takes its rows
+/// first and the `why` the room left, the hint and every answer row kept;
+/// another hand on the rail costs it nothing.
 #[test]
 fn the_why_gives_way_to_the_answer_rows_never_the_hint() {
     for (hands, rows) in
-        [(vec![vendor(VENDOR_UNBROKEN)], 4), (vec![paper(), vendor(VENDOR_UNBROKEN)], 3)]
+        [(vec![vendor(VENDOR_UNBROKEN)], 4), (vec![paper(), vendor(VENDOR_UNBROKEN)], 4)]
     {
-        let mut p = Page::new(snapshot(hands), (80, 24));
+        let mut p = Page::new(snapshot(hands), SPLIT);
         select_open_hand(&mut p.app, "vendor");
         p.enter();
         let lines = p.lines();
@@ -312,7 +315,7 @@ fn tail_links() -> Value {
 /// and is on the whole screen's (T-1931).
 #[test]
 fn a_folded_link_is_walked_in_the_reader_never_on_the_page() {
-    for size in SIZES {
+    for size in SPLITS {
         let mut p = Page::new(snapshot(vec![tail_links()]), size);
         assert!(!p.text().contains("example.com/hidden"));
         p.key(KeyCode::Char('n'), KeyModifiers::CONTROL);
@@ -365,7 +368,7 @@ fn owners_hand_frames() {
 /// does not guess at inline numbering: it stays one paragraph.
 #[test]
 fn an_unbroken_step_folds_and_the_reader_wraps_it_whole() {
-    for size in [WIDE, (80, 24)] {
+    for size in [WIDE, SPLIT] {
         let mut p = Page::new(snapshot(vec![vendor(VENDOR_UNBROKEN)]), size);
         let lines = p.lines();
         let head = row(&lines, "raised a hand");
@@ -396,6 +399,10 @@ fn an_unbroken_step_folds_and_the_reader_wraps_it_whole() {
         p.press(KeyCode::Esc);
         assert!(!p.app.hand_full());
     }
+    // No room for the rail: the page has it whole at once.
+    let p = Page::new(snapshot(vec![vendor(VENDOR_UNBROKEN)]), (80, 24));
+    assert!(p.text().contains("the portal said."), "{}", p.text());
+    golden_at("unbroken_step", &p);
 }
 
 /// The same hand with lines and a list, as an agent can send it now: the
@@ -403,7 +410,7 @@ fn an_unbroken_step_folds_and_the_reader_wraps_it_whole() {
 /// each step on its own row.
 #[test]
 fn a_listed_step_reads_its_first_words_and_its_steps_on_their_rows() {
-    for size in [WIDE, (80, 24)] {
+    for size in [WIDE, SPLIT] {
         let mut p = Page::new(snapshot(vec![vendor(VENDOR_LISTED)]), size);
         let lines = p.lines();
         assert_eq!(row(&lines, "Nothing to do yet"), row(&lines, "needs now") + 1, "{size:?}");
@@ -442,7 +449,7 @@ fn walked(p: &mut Page) -> Vec<String> {
 fn a_folded_link_is_not_walked_however_like_a_drawn_one_it_reads() {
     let why =
         "One.\n\nTwo.\n\nThree.\n\nFour.\n\nThen https://example.org/private and `cargo check`.";
-    for size in SIZES {
+    for size in SPLITS {
         let h = hand(
             "twin",
             "Read https://example.org/public then run cargo check",
@@ -461,7 +468,7 @@ fn a_folded_link_is_not_walked_however_like_a_drawn_one_it_reads() {
 #[test]
 fn the_hint_takes_a_row_only_where_rows_are_cut() {
     let h = hand("four", "Check the list", json!({"kind":"step","why":"- a\n- b\n- c\n- d"}), 1);
-    let mut p = Page::new(snapshot(vec![paper(), vendor(VENDOR_UNBROKEN), h]), (80, 24));
+    let mut p = Page::new(snapshot(vec![paper(), vendor(VENDOR_UNBROKEN), h]), SPLIT);
     select_open_hand(&mut p.app, "four");
     p.enter();
     let text = p.text();
@@ -532,10 +539,9 @@ fn reader_walk(p: &mut Page) -> Vec<String> {
 #[test]
 fn a_why_link_is_the_readers_never_a_page_stop() {
     let fenced = format!("```text\n{} https://hidden.example/report\n```", "x".repeat(100));
-    for (why, size) in [
-        (fenced.as_str(), (80, 24)),
-        ("See https://shown.example/doc before you start.", (120, 30)),
-    ] {
+    for (why, size) in
+        [(fenced.as_str(), SPLIT), ("See https://shown.example/doc before you start.", (120, 30))]
+    {
         let h = hand("why", "Read the report", json!({"kind":"step","why":why}), 1);
         let mut p = Page::new(snapshot(vec![h]), size);
         assert_eq!(walked(&mut p), Vec::<String>::new(), "{why}");
@@ -668,7 +674,7 @@ fn a_short_room_keeps_the_link_row_and_every_choice() {
     let mut v2 = vendor(VENDOR_UNBROKEN);
     v2["id"] = json!("v2");
     let hands = vec![paper(), run(), question(), vendor(VENDOR_UNBROKEN), v2, mirror];
-    let mut p = Page::new(snapshot(hands), (80, 24));
+    let mut p = Page::new(snapshot(hands), SPLIT);
     select_open_hand(&mut p.app, "mirror");
     let lines = p.lines();
     let hint = &lines[row(&lines, "tab more")];
@@ -774,7 +780,7 @@ pub(super) fn sheet_walk(p: &mut Page) -> Vec<String> {
 /// (T-1884).
 #[test]
 fn tab_and_back_keep_a_page_end_let_go_of_the_hand() {
-    for size in [(80, 24), (120, 30)] {
+    for size in SPLITS {
         for back in [KeyCode::Esc, KeyCode::Tab] {
             let mut p = Page::new(long_board(&format!("t1931-end-{}-{back:?}", size.0), 0), size);
             still(&p);

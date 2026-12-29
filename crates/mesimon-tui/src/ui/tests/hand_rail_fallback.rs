@@ -18,14 +18,8 @@ fn a_hand_with_no_record_of_its_asker_shows_alone_and_borrows_no_history() {
         let shown = cells(&app, w, h);
         let lines = lines_of(&shown);
         let page = lines.join("\n");
-        assert_eq!(marked_rail_reason(&shown).as_deref(), Some("Which width?"), "{page}");
-        // The narrow page's rail lists the other hands: read its preview.
-        let preview = if w >= 120 {
-            wide_preview(&app, h).join("\n")
-        } else {
-            let at = lines.iter().position(|l| l.trim_start().starts_with("PREVIEW")).unwrap();
-            lines[at..lines.len() - 1].join("\n")
-        };
+        assert_eq!(app.selected_hand(ulid_n(5)), Some("h2"), "{page}");
+        let preview = viewport::preview(&shown).join("\n");
         assert!(preview.contains("no longer on this board"), "{page}");
         let text = preview.to_lowercase();
         for other in ["accent", "release", "width proof", "width sample"] {
@@ -52,7 +46,7 @@ fn returning_to_a_hand_at_another_width_shows_its_raise() {
     select_open_hand(&mut app, "h2");
     let shown = cells(&app, 80, 24);
     let narrow = lines_of(&shown);
-    assert_eq!(marked_rail_reason(&shown).as_deref(), Some(REASONS[1]));
+    assert_eq!(app.selected_hand(ulid_n(5)), Some("h2"));
     transcript_head(&narrow, REASONS[1]);
 }
 
@@ -100,7 +94,7 @@ fn the_selected_question_books_no_animation_wake_with_motion_off() {
 /// own `!` while open and `¡` once lowered elsewhere, never a `›`.
 #[test]
 fn the_selected_hand_row_wears_the_highlight_and_its_own_mark_only() {
-    for (w, h) in SIZES {
+    for (w, h) in RAIL_SIZES {
         let mut app = app_graphite(proofs(3));
         open_ticket(&mut app);
         select_open_hand(&mut app, "h2");

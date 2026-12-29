@@ -2,11 +2,7 @@
 
  IN PROGRESS for >1y ∙ created >1y ago
 
-  NEEDS YOU                                                                  1
-
-  ! Add a QA tag                                                      1 change
-
-  PREVIEW
+  ⠋ ✻ claude
 
  ▎ ! claude raised a hand  >1y
  ▎ Add a QA tag
@@ -16,6 +12,10 @@
  ▎
  ▎   Approve
  ▎   Reject
+
+
+
+
 
 
 

@@ -54,58 +54,33 @@ fn expanded_csv_at_80x24_shows_and_lowers_the_selected_hand() {
         "{}",
         selected.join("\n")
     );
-    let marked = marked_rail_reason(&shown);
     let offered = selected.last().unwrap().contains("enter answer");
     lower_from_sheet(&mut app);
     assert_eq!(
-        (
-            marked.as_deref().is_some_and(|s| s.starts_with("Does anyone")),
-            offered,
-            app.open_hand_ids(ulid_n(5))
-        ),
-        (true, true, vec!["h1", "h2"]),
-        "marked row, lower hint, and surviving IDs\n{}",
+        (offered, app.open_hand_ids(ulid_n(5))),
+        (true, vec!["h1", "h2"]),
+        "the hand's Enter, and surviving IDs\n{}",
         selected.join("\n")
     );
 }
 
+/// A long question is on the page to its final words as soon as its hand is
+/// landed on, on the smallest window too (T-2180: the page is the
+/// conversation's alone there), and `X` closes nothing.
 #[test]
-fn a_long_question_can_be_read_to_its_final_words_in_the_askers_session() {
-    let mut app = csv_ticket();
-    render(&app, 80, 24);
-    select_open_hand(&mut app, "h1");
-    let shown = cells(&app, 80, 24);
-    let mut lines = lines_of(&shown);
-    assert!(marked_rail_reason(&shown).is_some_and(|s| s.starts_with("Which columns")));
-    // Join wraps only in the preview. The rail repeats the start of the
-    // question, and a wrap can split the final choice over two rows.
-    let ending = |lines: &[String]| {
-        let preview = lines.iter().position(|s| s.trim_start().starts_with("PREVIEW")).unwrap();
-        let mut words = String::new();
-        for (y, line) in lines.iter().enumerate().take(lines.len() - 1).skip(preview + 1) {
-            words.push(' ');
-            words.push_str(line.trim());
-            if words.contains("corrections into a separate adjustment row?") {
-                return Some(y);
-            }
-        }
-        None
-    };
-    assert!(ending(&lines).is_none(), "the fixture must need a page turn");
-    for _ in 0..6 {
-        page(&mut app, '}');
-        lines = render(&app, 80, 24);
-        if ending(&lines).is_some() {
-            break;
-        }
+fn a_long_question_is_whole_on_the_smallest_window() {
+    for (w, h) in [(60, 20), (80, 24)] {
+        let mut app = csv_ticket();
+        render(&app, w, h);
+        select_open_hand(&mut app, "h1");
+        let lines = render(&app, w, h);
+        let rows = lines[5..lines.len() - 1].iter().map(|l| l.trim_matches([' ', '▎']));
+        let words = rows.collect::<Vec<_>>().join(" ");
+        assert!(words.contains("Which columns and header names"), "{w}: {words}");
+        assert!(words.contains("corrections into a separate adjustment row?"), "{w}: {words}");
+        key(&mut app, KeyCode::Char('X'));
+        assert_eq!(app.open_hand_ids(ulid_n(5)), ["h1", "h2", "h3"]);
     }
-    let row = ending(&lines).unwrap_or_else(|| {
-        panic!("the final choice never reached the preview:\n{}", lines.join("\n"))
-    });
-    assert!(matches!(app.rail_row(), Some(RailRow::Session(s)) if s.id == uuid_n(51)));
-    key(&mut app, KeyCode::Char('X'));
-    assert_eq!(app.open_hand_ids(ulid_n(5)), ["h1", "h2", "h3"]);
-    assert_eq!(ending(&render(&app, 80, 24)), Some(row));
 }
 
 fn check_dismissed_ask(native: bool) {

@@ -4,8 +4,8 @@
   │                                                      │
   │ This ticket's agent can now:                         │
   │ ∙ file tickets, run agents on them, merge their work │
- ⠋│ ∙ propose work and board changes for you to approve  │
- ◦│ ∙ ask you when something needs your decision         │
+  │ ∙ propose work and board changes for you to approve  │
+  │ ∙ ask you when something needs your decision         │
   │                                                      │
   │ A starter playbook tells it how to do this well.     │
   │                                                      │

@@ -2,17 +2,8 @@
 
  IN PROGRESS for >1y ∙ created >1y ago
 
-  SESSIONS                                                                   2
+  ⠋ ✻ claude                               hl your messages ∙ { } page preview
 
- ⠋ ✻ claude                                                                >1y
- ◦ $ bash                                                                  >1y
-  x sleep
-
-  PREVIEW
-   you
- ❯ And the key?
-
-   claude
    The walk came from T-1, and the bottom-up order came later, as the notes
    say.             ╭──┴───────────────╮
                     │ Decay treatments │
@@ -21,4 +12,13 @@
    The goldens did not move.
 
    Nothing else changed in the keys.
+
+
+ ⏺ Checking Codex's composer detection, Mesophon's pane screen, and the L1 law
+   tests · 7s
+   ⎿  $ ls crates/mesimon-daemon/src/agents/
+ · Vibing… (5m 55s · ↓ 22.2k tokens)
+ -- alt+enter  ask agent ------------------------------------------------------
+   ~/…/T-1143-ticket-page-rehaul | ⎇ msmn/T-1143-ticket-page-rehaul | Fable 5.1
+   ⏵⏵ auto mode on
  LINK  enter open ∙ c copy ∙ ^n ^p link ∙ esc let go

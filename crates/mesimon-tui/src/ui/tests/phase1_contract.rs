@@ -31,8 +31,16 @@ fn walk_to_row(app: &mut App, wanted: impl Fn(&crate::app::RailRow<'_>) -> bool)
     let Screen::Ticket { ticket, rail_idx } = app.screen else { panic!("ticket page") };
     let to = app.rail_rows(ticket).iter().position(wanted).expect("fixture row");
     let key = if to < rail_idx { KeyCode::Up } else { KeyCode::Down };
+    // Full screen the rail is `s`'s list (T-2180).
+    let listed = app.page_forced() && to != rail_idx;
+    if listed {
+        app.handle_key(KeyCode::Char('s'), KeyModifiers::NONE).unwrap();
+    }
     for _ in 0..to.abs_diff(rail_idx) {
         app.handle_key(key, KeyModifiers::NONE).unwrap();
+    }
+    if listed {
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
     }
     app.poll_page_transcript();
 }
@@ -110,10 +118,11 @@ fn assert_question_ink(cell: &ratatui::buffer::Cell, theme: &Theme) {
 
 fn frame(n: usize, page: bool, closed: bool, w: u16, h: u16, want: &str) {
     let mut fixture = board(n, closed);
-    // At the supported 20-row height, a shell on the rail leaves the whole
-    // pasted frame representable in a ticket note (no block-element art).
-    if page && h == 20 {
-        fixture.sessions.push(session(52, ulid_n(5), SessionKind::Bash, SessionState::Running));
+    // Shells on the rail leave the whole pasted frame representable in a
+    // ticket note (no block-element art).
+    if page && (w, h) == (120, 24) {
+        let shell = |n| session(n, ulid_n(5), SessionKind::Bash, SessionState::Running);
+        fixture.sessions.extend((52..56).map(shell));
     }
     let mut app = app_graphite(fixture);
     app.cursor_col = 2;
@@ -190,7 +199,7 @@ screen!(
     30,
     "board_three_120x30"
 );
-screen!(page_second_selected, 3, true, false, 120, 20, "ticket_three_120x20");
+screen!(page_second_selected, 3, true, false, 120, 24, "ticket_three_120x24");
 screen!(page_person_lowered_and_asker_withdrew, 3, true, true, 120, 30, "ticket_closed_120x30");
 screen!(page_narrow, 3, true, false, 80, 24, "ticket_three_80x24");
 

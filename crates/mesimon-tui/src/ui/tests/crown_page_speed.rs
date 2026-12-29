@@ -845,8 +845,8 @@ fn a_kept_hand_reads_as_one_laid_out_anew_full_screen() {
 }
 
 #[test]
-fn a_kept_hand_reads_as_one_laid_out_anew_on_a_narrow_page() {
-    kept_hands_read_as_laid_anew("states-narrow", (80, 24), true);
+fn a_kept_hand_reads_as_one_laid_out_anew_on_the_smallest_split_page() {
+    kept_hands_read_as_laid_anew("states-narrow", super::hand_open::SPLIT, true);
 }
 
 /// Whatever the board changes of a hand the person is not on shows at once,

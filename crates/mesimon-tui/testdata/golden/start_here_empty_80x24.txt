@@ -2,7 +2,7 @@
 
  CROWN for >1y ∙ created >1y ago
 
-  START HERE                                                          tab back
+  START HERE
 
     This agent runs the board for you. Tell it what you want.
     It files tickets, starts agents, proposes changes to the board, and asks
@@ -21,4 +21,4 @@
    -- shift+enter  start + ask agent ----------------------------------------
 
 
- enter start agent ∙ shift+enter start + ask agent            esc back ∙ ? keys
+ s notes, sessions ∙ n describe ∙ enter start agent          esc board ∙ ? keys

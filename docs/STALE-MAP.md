@@ -73819,3 +73819,42 @@ The disposable-board check reproduced the old footer staying on provisioning
 after the agent was running. A gated init script lets the check see the exact
 receipt before releasing the launch. The check reads the needs-you mark and
 footer from the same tmux frame, with no Board input after starting the agent.
+## A small window's ticket page is always full screen (T-2180, 2026-12-29)
+
+Under **107 columns or 24 rows** the ticket page is the conversation alone, from its first
+frame. `tab` is no key there and no hint offers it. At 107×24 and over the rail stands beside
+the preview as before. The window decides on every frame, so a resize switches at once either
+way. A full screen the person chose with `tab` is still theirs when the window grows back.
+
+**Why 107×24** (`SPLIT_MIN_W`, `SPLIT_MIN_H` in `ui/ticket.rs`). 107 columns: 30 are the rail's
+and 3 the gap's, which leaves 74 to the preview, 70 of them words. 24 rows: 5 header and footer,
+1 branch, and 18 for the rail of a ticket with four raised hands and two sessions, whose notes
+still have three rows (two and the `↓` cue). Measured on the old page: at 107×20 that rail ends on the `NOTES`
+heading with nothing under it. The width was the old one; the height is new, so a wide, short
+window (150×23) is full screen too.
+
+- **`s` is what the rail held** (`Scope::PageList`): its rows in a dialog, drawn by the rail's
+  own function. `j` `k`, arrows, the wheel and a click choose, Enter shows the row, `s`, `q` and
+  Esc close. It is one list with one window around its cursor, and `↑ N above` `↓ N below`
+  count the rows out of sight. The rail's own rule (hands at half, notes in what is left) gave a
+  crowded ticket's notes no row at all: at 60×20 with seven hands, `NOTES 2` over a blank. It works in every full screen, not beside the rail. The hint says what it reaches:
+  `notes, sessions`, or `notes, helpers` with a helper there, or `hands, notes` while another
+  session's hand waits. `n` is the description, as it always was. The footer keeps `s` and `n`
+  before the other keys. At 60 columns with a hand lit there is no room for `n describe`; the
+  key works and `?` lists it.
+- **It opens on the latest raised hand still waiting**, the page's own session first. No list on
+  screen says one waits, so the page shows it. Beside the rail it opens on the session as before.
+- **Esc on a note goes back to the conversation**, and from there to the board.
+- Facts only the rail's rows said are now said on the page: a crash, an unsent title, `resend`,
+  trust, the queued message with `^y` `^u`.
+
+**This supersedes** the narrow page of T-1633 and T-2085 (the rail with a preview under it) and
+T-2029's "on the narrow page `tab` shows the conversation in place of the rail". That layout and
+its code are gone. The `ticket_rail_*_100x24` goldens named further up are now
+`page_list_*_100x24`, the same rows in the list. So is its hands-only preview: at 80×24 a hand lowered
+in an earlier turn now stays in the conversation, marked lowered, as it did at 120×30 (WALKS row 1).
+
+**Refuted:** the switch on the next open only (the frame between is a rail with no room); a
+remembered "was forced" flag (the window's size is the fact); a second list for each of notes
+and helpers (two more keys on a footer with room for three); opening on the first hand (the
+latest is what the person was called for).

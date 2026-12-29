@@ -2,23 +2,23 @@
 
   FTR  ∙ TODO for >1y ∙ created >1y ago
 
-  SESSIONS                                                                   0
+  GLOBAL CROWN.MD ∙ ~/.local/state/mesimon/CROWN.md           { } page preview
 
-  + agent session                                                    on claude
-  ^r agent/tier
+   No global playbook yet.
 
-  NOTES                                                                      0
+   CROWN.md is where you tell a crown how to coordinate: how it plans,
+   delegates, reviews, and when it asks you. This one applies on every board
+   on this machine, and a board's own CROWN.md adds to it. Mesimon puts it in
+   the crown's board rules, so habits written once carry to every crowned
+   ticket and you stay hands-off.
 
-  ♛ global CROWN.md                                                   none yet
-  ♛ board CROWN.md                                                    none yet
-  N new note
+   STARTER
 
+   Crown playbook
 
-
-
-
-
-
-
-
- jk select row ∙ enter edit starter ∙ tab full screen        esc board ∙ ? keys
+   • Own the outcome: you are in charge of project
+     quality so the person can stay hands-off. Independent
+     tasks can run in parallel on separate tickets, each
+     with its own focused conversation.
+   • Write self-contained briefs: workers don't see~
+ s notes, sessions ∙ enter add starter ∙ n edit first         esc back ∙ ? keys

@@ -2,12 +2,10 @@
 
  TODO for >1y ∙ created >1y ago
 
-  SESSIONS                                                                   1
+  ◦ ✻ claude
 
- ◦ ✻ claude                                                                >1y
-     title typed, unsent ∙ enter opens the session
-  x sleep
-
+    waiting for you
+    the ticket title is in its box, unsent
 
 
 
@@ -21,4 +19,6 @@
 
 
 
- enter focus ∙ tab full screen ∙ shift+enter ask agent       esc board ∙ ? keys
+
+
+ s notes, sessions ∙ n describe ∙ enter focus                esc board ∙ ? keys

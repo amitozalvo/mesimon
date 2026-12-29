@@ -61,10 +61,18 @@ fn append(app: &mut App, history: &History, from: usize, to: usize, arrived: &st
 fn at_two(app: &App, w: u16) {
     let buf = cells(app, w, 30);
     assert_eq!(app.selected_hand(ulid_n(5)), Some("h2"));
-    assert!(marked_rail_reason(&buf).unwrap().starts_with("Step 2:"));
-    let lines = preview(&buf);
+    lit_two(&buf);
+}
+
+/// Step 2 wears the selection: by `›` on its head, and on its rail row
+/// where the rail stands.
+fn lit_two(buf: &Buffer) {
+    let lines = preview(buf);
     let head = transcript_head(&lines, STEP_TWO);
-    assert!(lines[head].contains('›'), "wrong raised-hand marker\n{}", lines.join("\n"));
+    if buf.area.width >= 120 {
+        assert!(marked_rail_reason(buf).unwrap().starts_with("Step 2:"));
+    }
+    assert!(lines[head].contains("› !"), "wrong raised-hand marker\n{}", lines.join("\n"));
 }
 
 #[test]
@@ -74,6 +82,8 @@ fn arrows_land_on_the_middle_native_raise_at_both_widths() {
         key(&mut app, KeyCode::Up);
         transcript_head(&preview(&cells(&app, w, 30)), STEP_THREE);
         key(&mut app, KeyCode::Up);
+        // Full screen the walk glides there.
+        settle_preview(&mut app);
         at_two(&app, w);
     }
 }
@@ -300,10 +310,7 @@ fn shrinking_from_120x30_to_80x24_keeps_the_followed_raise_in_the_first_frame() 
     assert!(app.on_event(ratatui::crossterm::event::Event::Resize(80, 24)).unwrap());
     let narrow = term.draw(|f| crate::ui::draw(f, &app)).unwrap();
     assert_eq!(app.selected_hand(ulid_n(5)), Some("h2"));
-    assert!(marked_rail_reason(narrow.buffer).unwrap().starts_with("Step 2:"));
-    let lines = preview(narrow.buffer);
-    let head = transcript_head(&lines, STEP_TWO);
-    assert!(lines[head].contains("› ! agy raised a hand"));
+    lit_two(narrow.buffer);
 }
 
 #[test]
@@ -332,13 +339,14 @@ fn typed_two(app: &mut App, why: &str) {
 }
 
 /// T-1786 R4 on the conversation's own raise: the reason in the needs-you
-/// ink and the `why` folded in the page's, at both sizes; and the drawn
+/// ink and the `why` folded in the page's, at the smallest split page and a
+/// wide one; and the drawn
 /// message follows the selection (E15): folded to its reason while another
 /// hand is selected, open again when it is, never a stale drawing.
 #[test]
 fn a_typed_raise_in_its_conversation_folds_with_the_selection() {
     use super::hand_detail::{ink_of, UPLOADED_WHY};
-    for (w, h) in [(120u16, 30u16), (80, 24)] {
+    for (w, h) in RAIL_SIZES {
         let (mut app, _history) = csv("csv-typed", usize::MAX, 3);
         typed_two(&mut app, UPLOADED_WHY);
         select_open_hand(&mut app, "h2");
@@ -347,10 +355,8 @@ fn a_typed_raise_in_its_conversation_folds_with_the_selection() {
         assert!(text.contains("store accepted") && text.contains("more rows ∙ tab more"), "{text}");
         assert!(!text.contains("Not verified"), "{text}");
         let attn = app.theme.attn_text().fg;
-        // The rail cuts its copy of the reason before these words at 120.
-        if w == 120 {
-            assert_eq!(ink_of(&buf, "two-place decimals?").fg, attn);
-        }
+        // The rail cuts its copy of the reason before these words.
+        assert_eq!(ink_of(&buf, "two-place decimals?").fg, attn);
         assert_ne!(ink_of(&buf, "store accepted").fg, attn, "the why is no alarm");
     }
     let (mut app, _history) = csv("csv-refold", usize::MAX, 3);

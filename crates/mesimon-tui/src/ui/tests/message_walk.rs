@@ -1,7 +1,7 @@
 //! `h` and `l` on the full-screen conversation (T-2035): each step puts one
 //! of the person's messages at the window's top and the rest of the
 //! conversation steps back for a moment.
-use super::hand_open::{at, holds, now, set_clock, settle, BIG, SMALL, T0};
+use super::hand_open::{at, holds, now, set_clock, settle, BIG, SMALL, SPLIT, T0};
 use super::phase2_answers::*;
 use super::*;
 use crate::app::message_walk::{DIM_MS, HOLD_MS};
@@ -206,7 +206,7 @@ fn a_scroll_starts_the_walk_over_and_a_step_lets_the_hand_go() {
 /// conversation has a message of the person's.
 #[test]
 fn the_heading_says_hl_only_where_there_is_something_to_walk() {
-    for size in [BIG, SMALL] {
+    for size in [BIG, SPLIT] {
         let mut p = page(&format!("hint-{}", size.0), 14, 14, size);
         let says = "hl your messages ∙ tab back ∙ { } page preview";
         assert!(rest(&mut p)[4].contains(says), "{size:?}");
@@ -216,6 +216,10 @@ fn the_heading_says_hl_only_where_there_is_something_to_walk() {
         p.press(KeyCode::Char('h'));
         assert_eq!(p.app.preview.view.get(), before, "{size:?}: h is no key there");
     }
+    // No room for the rail, no `tab` (T-2180).
+    let mut p = page("hint-small", 14, 14, SMALL);
+    let head = rest(&mut p)[4].clone();
+    assert!(head.contains("hl your messages ∙ { } page preview"), "{head}");
     let b = talk("none", 14, 14);
     let path = {
         let rec = b.sessions.iter().find(|s| s.id == uuid_n(51)).unwrap();

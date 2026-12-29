@@ -8,10 +8,14 @@
    Keep the accent?                                                                        ! Which width?
                                                                                            ! Ship the change?
  › ! claude raised a hand  >1y
-   Which width?                                                                            SESSIONS                  2
+   Which width?                                                                            SESSIONS                  5
 
    ! claude raised a hand  >1y                                                            ✓ ✻ claude               >1y
    Ship the change?                                                                       ◦ $ bash                 >1y
+                                                                                          ◦ $ bash                 >1y
+                                                                                          ◦ $ bash                 >1y
+                                                                                          ◦ $ bash                 >1y
+
 
 
 

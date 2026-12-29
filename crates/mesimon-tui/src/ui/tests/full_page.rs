@@ -1,7 +1,7 @@
 //! The ticket page's preview full screen (T-2029): `tab` slides the rail
 //! off, the arrows walk the raised hands of the session read, and a drag
 //! copies the conversation's words alone.
-use super::hand_open::{at, holds, mouse, now, set_clock, settle, BIG, SMALL, T0};
+use super::hand_open::{at, holds, mouse, now, set_clock, settle, BIG, SMALL, SPLIT, T0};
 use super::phase2_answers::*;
 use super::*;
 use ratatui::crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
@@ -110,7 +110,7 @@ fn words(lines: &[String], width: usize) -> String {
 /// Esc after it the board.
 #[test]
 fn tab_takes_the_rail_away_and_tab_or_esc_brings_it_back() {
-    for size in [BIG, SMALL, WIDE] {
+    for size in [BIG, SPLIT, WIDE] {
         for back in [KeyCode::Tab, KeyCode::Esc] {
             let mut p = page(&format!("toggle-{}-{back:?}", size.0), 14, size);
             let before = rest(&mut p);
@@ -350,24 +350,10 @@ fn the_rail_slides_off_over_words_that_stand_still() {
     }
 }
 
-/// Where the page has no preview heading to say it, its footer offers the
-/// key, from the first frame.
-#[test]
-fn a_narrow_pages_footer_offers_the_full_screen_at_once() {
-    let (app, path) = app_live("t2029-narrow", false);
-    for (w, says) in [(120, false), (80, true), (120, false), (80, true)] {
-        let lines = render(&app, w, 24);
-        let foot = lines.last().unwrap();
-        assert_eq!(foot.contains("enter focus ∙ tab full screen"), says, "{w}: {foot}");
-        assert_eq!(lines[4].contains("tab full screen"), !says, "{w}: {}", lines[4]);
-    }
-    let _ = std::fs::remove_dir_all(path.parent().unwrap());
-}
-
 /// With Card moves off, or the window unfocused, it is one frame.
 #[test]
 fn with_card_moves_off_the_full_screen_is_one_frame() {
-    for size in [BIG, SMALL] {
+    for size in [BIG, SPLIT] {
         let mut p = page(&format!("still-{}", size.0), 14, size);
         p.app.prefs.card_moves = false;
         let before = p.lines();
@@ -446,7 +432,7 @@ fn leaving_the_ticket_leaves_the_full_screen() {
 #[test]
 fn x_never_dismisses_a_proposal_out_of_sight() {
     use super::change_proposals::{applied_hand, applied_on, crowned};
-    for size in [BIG, SMALL] {
+    for size in [BIG, SPLIT] {
         let spoken = talk(&format!("applied-{}", size.0), 14);
         let spoken = spoken.sessions.iter().find(|s| s.id == uuid_n(51)).unwrap();
         let mut b = crowned();
@@ -647,7 +633,7 @@ fn a_drag_copies_an_answer_without_its_label_or_a_hint() {
 /// mid-slide leaves nothing lit on the page the slide ends on.
 #[test]
 fn a_drag_does_not_outlive_the_layout_it_began_on() {
-    for size in [BIG, SMALL] {
+    for size in [BIG, SPLIT] {
         let mut p = page(&format!("held-{}", size.0), 14, size);
         rest(&mut p);
         let copied = || crate::clipboard::COPIED.with(|c| c.borrow().len());
@@ -695,7 +681,7 @@ fn a_drag_on_a_dialog_copies_nothing_from_under_it() {
 #[test]
 fn losing_focus_ends_the_slide() {
     use ratatui::crossterm::event::Event;
-    for size in [BIG, SMALL] {
+    for size in [BIG, SPLIT] {
         let mut p = page(&format!("focus-{}", size.0), 14, size);
         rest(&mut p);
         let t = now() - T0;
@@ -716,7 +702,7 @@ fn losing_focus_ends_the_slide() {
 /// stands, on every frame out and back.
 #[test]
 fn the_shin_rides_the_rail_by_the_law() {
-    for size in [BIG, SMALL, WIDE] {
+    for size in [BIG, SPLIT, WIDE] {
         let mut p = page(&format!("law-{}", size.0), 14, size);
         rest(&mut p);
         let mut rode = false;
@@ -746,7 +732,7 @@ fn the_shin_rides_the_rail_by_the_law() {
                 }
             }
         }
-        assert!(rode || size == SMALL, "{size:?}: the shin was on a moving frame");
+        assert!(rode || size == SPLIT, "{size:?}: the shin was on a moving frame");
     }
 }
 
@@ -1086,4 +1072,515 @@ fn a_drag_leaves_out_what_a_heads_right_edge_says_two_cells_off() {
     on_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), (59, y));
     let got = crate::clipboard::COPIED.with(|c| c.borrow().last().cloned()).unwrap();
     assert_eq!(got, "agy  >1y", "{head:?}");
+}
+
+// ---- a window with no room for the rail (T-2180) ---------------------------
+
+/// Every window under the split page's minimum, either way.
+const SMALLS: [(u16, u16); 5] =
+    [SMALL, (60, 20), (SPLIT.0 - 1, 40), (150, SPLIT.1 - 1), (SPLIT.0 - 1, SPLIT.1 - 1)];
+
+fn listed(p: &Page) -> Option<usize> {
+    match p.app.mode {
+        crate::app::Mode::PageList { idx, .. } => Some(idx),
+        _ => None,
+    }
+}
+
+/// Under 107×24 the page is the conversation's alone, from its first frame:
+/// `tab` changes nothing and no hint offers it. At 107×24 the rail stands.
+#[test]
+fn a_small_window_is_always_full_screen() {
+    for size in SMALLS {
+        let mut p = page(&format!("forced-{}x{}", size.0, size.1), 14, size);
+        let opened = rest(&mut p);
+        let shown = opened.join("\n");
+        assert!(p.app.page_forced() && p.app.page_full(), "{size:?}");
+        for gone in ["SESSIONS", "NEEDS YOU", "PREVIEW", "tab "] {
+            assert!(!shown.contains(gone), "{size:?} {gone}\n{shown}");
+        }
+        assert!(opened[4].contains("✓ ᐱ agy"), "{size:?}\n{shown}");
+        assert!(opened.last().unwrap().contains("esc board"), "{size:?}\n{shown}");
+        for _ in 0..2 {
+            p.press(KeyCode::Tab);
+            assert!(p.app.full_slide().is_none(), "{size:?}: nothing slides");
+            assert_eq!(rest(&mut p), opened, "{size:?}: tab is no key here");
+        }
+        p.press(KeyCode::Char('?'));
+        assert!(!holds(&rest(&mut p), "full screen"), "{size:?}: nor in the keys");
+        p.press(KeyCode::Esc);
+        p.press(KeyCode::Esc);
+        assert!(matches!(p.app.screen, Screen::Board), "{size:?}: esc is the board");
+    }
+    let mut p = page("split-least", 14, SPLIT);
+    let lines = rest(&mut p);
+    assert!(!p.app.page_forced() && !p.app.page_full());
+    for there in ["SESSIONS", "NEEDS YOU", "PREVIEW", "tab full screen"] {
+        assert!(holds(&lines, there), "{there}\n{}", lines.join("\n"));
+    }
+}
+
+/// Why 24 rows: the smallest split page has room on its rail for four raised
+/// hands, two sessions and a list of three notes. Four rows fewer would leave
+/// the notes' heading with nothing under it.
+#[test]
+fn the_smallest_split_page_shows_every_section_of_its_rail() {
+    let mut b = talk("least-rail", 14);
+    let t = b.ticket_mut(ulid_n(5)).unwrap();
+    t.notes = (0..5).map(|n| note_meta(800 + n, &format!("Note number {n}"), "local")).collect();
+    let mut app = app_graphite(b);
+    hand_rail::open_ticket(&mut app);
+    let lines = render(&app, SPLIT.0, SPLIT.1);
+    let shown = lines.join("\n");
+    let rail = |w: &str| lines.iter().filter(|l| l.contains(w)).count();
+    for reason in ["! Which paper for", "! How many copies", "! Which cover", "! Is the invoice"] {
+        assert!(rail(reason) >= 1, "{reason}\n{shown}");
+    }
+    assert!(rail("ᐱ agy ") >= 1 && rail("✻ claude") >= 1, "{shown}");
+    assert_eq!(lines.iter().filter(|l| l.contains("≡ ")).count(), 3, "{shown}");
+    assert!(holds(&lines, "↓ 2 below"), "{shown}");
+}
+
+/// The window made small and large again under an open page: the rail goes
+/// and comes back on the very next frame, the lit hand kept in view, and a
+/// full screen the person chose is still theirs.
+#[test]
+fn a_resize_takes_the_rail_and_gives_it_back() {
+    for chosen in [false, true] {
+        let mut p = page(&format!("resize-{chosen}"), 14, BIG);
+        select_open_hand(&mut p.app, "run");
+        if chosen {
+            p.press(KeyCode::Tab);
+        }
+        let before = rest(&mut p);
+        assert_eq!(p.app.page_full(), chosen);
+        for small in SMALLS {
+            p.size = small;
+            let lines = p.lines();
+            assert!(p.app.page_full() && !holds(&lines, "SESSIONS"), "{small:?}");
+            assert!(holds(&lines, RUN), "{small:?}: the hand in view\n{}", lines.join("\n"));
+            assert_eq!(lit(&p).as_deref(), Some("run"), "{small:?}");
+            p.size = BIG;
+            let lines = p.lines();
+            assert_eq!(p.app.page_full(), chosen, "{small:?}: back at once");
+            assert_eq!(holds(&lines, "SESSIONS"), !chosen, "{small:?}");
+            assert!(holds(&lines, RUN), "{small:?}: the hand in view");
+        }
+        assert_eq!(lit(&p).as_deref(), Some("run"));
+        assert_eq!(rest(&mut p)[..5], before[..5]);
+    }
+    // Slid half way as the window shrinks: the slide is over.
+    let mut p = page("resize-slide", 14, BIG);
+    rest(&mut p);
+    let t = now() - T0;
+    p.press(KeyCode::Tab);
+    at(&p, t);
+    at(&p, t + 48);
+    assert!(p.app.full_slide().is_some());
+    p.size = SMALL;
+    p.lines();
+    assert!(p.app.full_slide().is_none() && p.app.page_full());
+}
+
+/// A press held as the window crosses is nobody's.
+#[test]
+fn a_press_does_not_outlive_a_resize() {
+    let mut p = page("resize-press", 14, BIG);
+    rest(&mut p);
+    let copied = || crate::clipboard::COPIED.with(|c| c.borrow().len());
+    let before = copied();
+    mouse(&mut p, MouseEventKind::Down(MouseButton::Left), (6, 8));
+    mouse(&mut p, MouseEventKind::Drag(MouseButton::Left), (30, 10));
+    p.frame();
+    p.size = SMALL;
+    p.frame();
+    mouse(&mut p, MouseEventKind::Up(MouseButton::Left), (30, 10));
+    assert_eq!((p.app.selection.get(), copied()), (None, before));
+    p.untouched();
+}
+
+/// A small page opens on the latest hand waiting in its session, with its
+/// words on screen: no NEEDS YOU list is there to say it waits. With none
+/// there it is another session's, and with no hand at all the session.
+#[test]
+fn a_small_page_opens_on_the_waiting_hand() {
+    let open = |b: Board| {
+        set_clock(0);
+        let mut app = app_graphite(b);
+        app.now = now;
+        render(&app, 80, 24);
+        app.open_page(ulid_n(5));
+        app.poll_page_transcript();
+        let lines = render(&app, 80, 24);
+        (app.rail_hand().map(|(row, _)| row.id), lines)
+    };
+    let (id, lines) = open(talk("opens-own", 14));
+    assert_eq!(id.as_deref(), Some("cover"), "not the later one of another session");
+    assert!(holds(&lines, THIRD) && holds(&lines, "enter answer"), "{}", lines.join("\n"));
+
+    let mut b = talk("opens-other", 14);
+    b.ticket_mut(ulid_n(5)).unwrap().open_hands.retain(|h| h.id == "other");
+    let (id, lines) = open(b);
+    assert_eq!(id.as_deref(), Some("other"));
+    assert!(holds(&lines, "Is the invoice mine?"), "{}", lines.join("\n"));
+
+    let mut b = talk("opens-none", 14);
+    b.ticket_mut(ulid_n(5)).unwrap().open_hands.clear();
+    let (id, lines) = open(b);
+    assert_eq!(id, None);
+    assert!(lines[4].contains("agy") || lines[4].contains("claude"), "{}", lines[4]);
+}
+
+/// What the rail held is one key away, and nothing on it is out of reach:
+/// `s` lists every row of it, arrows and `j` `k` walk them, Enter shows the
+/// one under the cursor and starts nothing.
+#[test]
+fn s_lists_the_whole_rail_and_enter_shows_a_row() {
+    for size in [SMALL, (60, 20)] {
+        let mut b = talk(&format!("list-{}", size.0), 14);
+        let t = b.ticket_mut(ulid_n(5)).unwrap();
+        t.notes =
+            (0..5).map(|n| note_meta(800 + n, &format!("Note number {n}"), "local")).collect();
+        set_clock(0);
+        let mut p = Page::new(b, size);
+        p.app.now = now;
+        rest(&mut p);
+        let rows = p.app.rail_rows(ulid_n(5)).len();
+        assert!(rows >= 11, "four hands, two sessions, five notes: {rows}");
+        for to in (0..rows).chain((0..rows).rev()) {
+            let from = match p.app.screen {
+                Screen::Ticket { rail_idx, .. } => rail_idx,
+                _ => panic!("{size:?}: off the page"),
+            };
+            p.press(KeyCode::Char('s'));
+            assert_eq!(listed(&p), Some(from), "{size:?}: opens where the page is");
+            let key = if to < from { KeyCode::Up } else { KeyCode::Char('j') };
+            for _ in 0..to.abs_diff(from) {
+                p.press(key);
+                let lines = p.lines();
+                assert!(holds(&lines, "ON THIS TICKET ∙ T-5"), "{}", lines.join("\n"));
+            }
+            assert_eq!(listed(&p), Some(to), "{size:?}");
+            p.press(KeyCode::Enter);
+            assert_eq!(listed(&p), None);
+            assert!(
+                matches!(p.app.screen, Screen::Ticket { rail_idx, .. } if rail_idx == to),
+                "{size:?}: row {to}"
+            );
+            assert!(p.app.page_full(), "{size:?}: still full screen");
+        }
+        // Closed three ways, each leaving the page as it was.
+        let here = rest(&mut p);
+        for close in [KeyCode::Esc, KeyCode::Char('q'), KeyCode::Char('s')] {
+            p.press(KeyCode::Char('s'));
+            p.press(KeyCode::Down);
+            assert_ne!(rest(&mut p), here);
+            p.press(close);
+            assert_eq!(rest(&mut p), here, "{size:?} {close:?}");
+        }
+        p.untouched();
+    }
+}
+
+/// The list's row the mouse has at a cell.
+fn listed_at(p: &Page, x: u16, y: u16) -> Option<usize> {
+    match p.app.hits.borrow().at(x, y) {
+        crate::mouse::Hit::Spot(spot) => match spot.target {
+            crate::mouse::Target::Rail(i) => Some(i),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// A crowded list hides no row it stands on: more hands, helpers and notes
+/// than it has lines for, and the row under the cursor is drawn, lit, with
+/// its words, and is the mouse's on that very line. The rows out of sight
+/// are counted. A click shows the note it is on.
+#[test]
+fn a_crowded_list_shows_the_row_it_is_on() {
+    for (size, hands, helpers) in [((60, 20), 7, 0), (SMALL, 9, 2)] {
+        let mut b = talk(&format!("crowded-{}", size.0), 14);
+        b.helpers = (0..helpers)
+            .map(|n| mesimon_core::helper::HelperDef {
+                id: format!("01HELPER{n}"),
+                name: format!("Helper {n}"),
+                text: "Look.".into(),
+            })
+            .collect();
+        let t = b.ticket_mut(ulid_n(5)).unwrap();
+        for n in t.open_hands.len()..hands {
+            let mut h = t.open_hands[0].clone();
+            (h.id, h.reason) = (format!("more-{n}"), format!("Raised number {n}"));
+            t.open_hands.push(h);
+        }
+        t.notes = vec![
+            note_meta(800, "Written first", "local"),
+            note_meta(801, "Printer quote", "local"),
+        ];
+        set_clock(0);
+        let mut p = Page::new(b, size);
+        p.app.now = now;
+        rest(&mut p);
+        let words: Vec<String> = (p.app.rail_rows(ulid_n(5)).iter())
+            .map(|r| match r {
+                crate::app::RailRow::Hand(i) => {
+                    p.app.visit_hands(ulid_n(5))[*i].reason.chars().take(20).collect()
+                }
+                crate::app::RailRow::Session(s) if s.id == uuid_n(51) => "agy".into(),
+                crate::app::RailRow::Session(_) => "claude".into(),
+                crate::app::RailRow::HelperOffer(h) => h.name.clone(),
+                crate::app::RailRow::Note(n) if n.id == ulid_n(800) => "description".into(),
+                crate::app::RailRow::Note(n) => n.name.clone(),
+                r => panic!("{size:?}: {r:?}"),
+            })
+            .collect();
+        assert_eq!(words.len(), hands + 2 + helpers + 2, "{size:?}: {words:?}");
+        p.press(KeyCode::Char('s'));
+        for _ in &words {
+            p.press(KeyCode::Up);
+        }
+        let lit = p.app.theme.selected_row().bg.unwrap();
+        let mut counted = Vec::new();
+        let down = 0..words.len();
+        for at in down.clone().chain(down.rev()) {
+            for _ in 0..words.len() {
+                match listed(&p).unwrap() {
+                    i if i < at => p.press(KeyCode::Down),
+                    i if i > at => p.press(KeyCode::Up),
+                    _ => break,
+                }
+            }
+            assert_eq!(listed(&p), Some(at), "{size:?}");
+            let buf = cells(&p.app, size.0, size.1);
+            let lines = lines_of(&buf);
+            let shown = lines.join("\n");
+            let x = lines.iter().position(|l| l.contains("ON THIS TICKET")).unwrap() as u16;
+            let left = lines[x as usize].chars().position(|c| c == '╭').unwrap() as u16 + 1;
+            let on: Vec<u16> = (0..size.1 - 1).filter(|y| buf[(left, *y)].bg == lit).collect();
+            assert_eq!(on.len(), 1, "{size:?} row {at}: one lit row\n{shown}");
+            let row = &lines[on[0] as usize];
+            assert!(row.contains(&words[at]), "{size:?} row {at} {:?}: {row}\n{shown}", words[at]);
+            // Every row the mouse has is the one drawn there.
+            let mut hit = Vec::new();
+            for y in 0..size.1 {
+                if let Some(i) = listed_at(&p, left + 6, y) {
+                    assert!(lines[y as usize].contains(&words[i]), "{size:?} {i} at {y}\n{shown}");
+                    hit.push(i);
+                }
+            }
+            assert!(hit.contains(&at), "{size:?} row {at}: no click target\n{shown}");
+            let count = |w: &str| {
+                let line = lines.iter().find(|l| l.contains(w));
+                line.map_or(0, |l| {
+                    let n = l.split(w).next().unwrap().split_whitespace().last().unwrap();
+                    n.parse::<usize>().unwrap()
+                })
+            };
+            let hidden = (hit[0], words.len() - 1 - hit[hit.len() - 1]);
+            counted.push((shown.clone(), hidden, (count(" above"), count(" below"))));
+        }
+        for (shown, hidden, said) in counted {
+            assert_eq!(said, hidden, "{size:?}: rows above and below\n{shown}");
+        }
+        for _ in &words {
+            p.press(KeyCode::Down);
+        }
+        let end = p.lines();
+        golden(&format!("full_page/list_crowded_{}x{}", size.0, size.1), &end);
+        assert!(holds(&end, "description") && holds(&end, "Printer quote"));
+        // The other note by the mouse, as it stands.
+        let to = spot_of(&end, "description");
+        click(&mut p, to);
+        assert_eq!(listed(&p), None);
+        let note = p.app.rail_row();
+        assert!(matches!(note, Some(crate::app::RailRow::Note(n)) if n.id == ulid_n(800)));
+    }
+}
+
+/// Where a profile paints no surface, weight says which row the list is on,
+/// a hand's as a session's and a note's.
+#[test]
+fn the_lists_cursor_shows_without_a_painted_surface() {
+    let mut p = page("list-bold", 14, SMALL);
+    p.app.theme = Theme::new(Flavor::Chalk, Profile::Ansi256);
+    assert_eq!(p.app.theme.selected_row(), ratatui::style::Style::default());
+    rest(&mut p);
+    p.press(KeyCode::Char('s'));
+    let rows = p.app.rail_rows(ulid_n(5)).len();
+    for _ in 0..rows {
+        p.press(KeyCode::Up);
+    }
+    for at in 0..rows {
+        let buf = cells(&p.app, SMALL.0, SMALL.1);
+        let bold: Vec<usize> = (0..SMALL.1)
+            .filter_map(|y| listed_at(&p, 14, y).map(|i| (i, y)))
+            .filter(|(_, y)| {
+                (12..40).any(|x| {
+                    let cell = &buf[(x, *y)];
+                    cell.symbol() != " " && cell.modifier.contains(ratatui::style::Modifier::BOLD)
+                })
+            })
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(bold, [at], "only the cursor's row is bold");
+        p.press(KeyCode::Down);
+    }
+}
+
+/// The list full screen at any size, and never beside the rail it is.
+#[test]
+fn s_is_a_key_only_where_the_rail_is_not() {
+    let mut p = page("s-beside", 14, BIG);
+    let before = rest(&mut p);
+    p.press(KeyCode::Char('s'));
+    assert_eq!((listed(&p), rest(&mut p)), (None, before));
+    p.press(KeyCode::Tab);
+    assert!(holds(&rest(&mut p), "s hands, notes"));
+    p.press(KeyCode::Char('s'));
+    assert!(listed(&p).is_some());
+    golden("full_page/list_120x40", &rest(&mut p));
+    let mut p = page("s-small", 14, SMALL);
+    rest(&mut p);
+    p.press(KeyCode::Char('s'));
+    golden("full_page/list_80x24", &rest(&mut p));
+}
+
+/// The list's cursor is seen: its row alone, on a hand, a session and a note,
+/// wears the surface every dialog's cursor does, from edge to edge.
+#[test]
+fn the_lists_cursor_is_lit_on_every_kind_of_row() {
+    for flavor in Flavor::ALL {
+        let mut b = talk("list-lit", 14);
+        b.ticket_mut(ulid_n(5)).unwrap().notes = vec![note_meta(800, "Print run", "local")];
+        set_clock(0);
+        let mut p = Page::new(b, SMALL);
+        p.app.now = now;
+        p.app.theme = Theme::new(flavor, Profile::TrueColor);
+        rest(&mut p);
+        p.press(KeyCode::Char('s'));
+        let lit = p.app.theme.selected_row().bg.expect("a painted surface");
+        let rows = p.app.rail_rows(ulid_n(5)).len();
+        for _ in 0..rows {
+            p.press(KeyCode::Up);
+        }
+        let mut seen = Vec::new();
+        for _ in 0..rows {
+            let buf = cells(&p.app, SMALL.0, SMALL.1);
+            // Inside the frame: it is 64 wide, centred.
+            let on: Vec<u16> = (0..SMALL.1 - 1).filter(|y| buf[(8, *y)].bg == lit).collect();
+            assert_eq!(on.len(), 1, "{flavor:?}: one lit row, {on:?}");
+            assert!((8..72).all(|x| buf[(x, on[0])].bg == lit), "{flavor:?}: edge to edge");
+            seen.push(on[0]);
+            p.press(KeyCode::Down);
+        }
+        assert!(seen.windows(2).all(|w| w[0] < w[1]), "{flavor:?}: {seen:?}");
+    }
+}
+
+/// A click on a row of the list shows it, and none reaches the page under.
+#[test]
+fn a_click_in_the_list_shows_its_row() {
+    let mut p = page("list-click", 14, SMALL);
+    rest(&mut p);
+    p.press(KeyCode::Char('s'));
+    let lines = rest(&mut p);
+    let y = lines.iter().position(|l| l.contains("Is the invoice mine?")).unwrap() as u16;
+    let x = spot_of(&lines, "Is the invoice mine?").0;
+    click(&mut p, (x, y));
+    p.app.poll_page_transcript();
+    if listed(&p).is_some() {
+        p.press(KeyCode::Enter);
+    }
+    assert_eq!(lit(&p).as_deref(), Some("other"));
+    assert!(holds(&rest(&mut p), "Is the invoice mine?"));
+}
+
+/// A board that lands under the open list keeps its cursor on its row.
+#[test]
+fn the_list_keeps_its_row_as_the_board_changes() {
+    let mut p = page("list-refresh", 14, SMALL);
+    rest(&mut p);
+    p.press(KeyCode::Char('s'));
+    let to = p
+        .app
+        .rail_rows(ulid_n(5))
+        .iter()
+        .position(|r| matches!(r, crate::app::RailRow::Session(s) if s.id == uuid_n(52)));
+    for _ in 0..20 {
+        if listed(&p) == to {
+            break;
+        }
+        p.press(KeyCode::Down);
+    }
+    assert_eq!(listed(&p), to);
+    let mut b = talk("list-refresh-more", 14);
+    let t = b.ticket_mut(ulid_n(5)).unwrap();
+    let mut late = t.open_hands[2].clone();
+    (late.id, late.at_ms) = ("late".into(), late.at_ms + 900_000);
+    t.open_hands.push(late);
+    p.refresh(b);
+    assert_eq!(listed(&p), to.map(|i| i + 1), "a row came in over it");
+    p.press(KeyCode::Enter);
+    let at = p.app.rail_row();
+    assert!(matches!(at, Some(crate::app::RailRow::Session(s)) if s.id == uuid_n(52)));
+}
+
+/// A note read on a small page came over the conversation: Esc is back to
+/// it, and the next one the board. `n` is the description from anywhere.
+#[test]
+fn a_note_goes_back_to_the_conversation_and_n_is_the_description() {
+    let mut b = talk("note-back", 14);
+    let t = b.ticket_mut(ulid_n(5)).unwrap();
+    t.notes = vec![note_meta(800, "Print run", "local")];
+    set_clock(0);
+    let mut p = Page::new(b, SMALL);
+    p.app.now = now;
+    p.app.remember_note(ulid_n(800), 1, Some("Print it in matte.".into()));
+    p.press(KeyCode::Esc);
+    p.press(KeyCode::Char(' '));
+    p.app.poll_page_transcript();
+    let opened = rest(&mut p);
+    assert!(opened.last().unwrap().contains("∙ n describe"), "{:?}", opened.last());
+    p.press(KeyCode::Char('s'));
+    while !matches!(
+        p.app.rail_rows(ulid_n(5)).get(listed(&p).unwrap()),
+        Some(crate::app::RailRow::Note(_))
+    ) {
+        p.press(KeyCode::Down);
+    }
+    p.press(KeyCode::Enter);
+    let note = rest(&mut p);
+    assert!(note.last().unwrap().contains("esc back"), "{:?}", note.last());
+    p.press(KeyCode::Esc);
+    assert_eq!(rest(&mut p), opened, "back on the conversation");
+    p.press(KeyCode::Esc);
+    assert!(matches!(p.app.screen, Screen::Board));
+    // None written yet: `n` starts it.
+    let mut p = page("n-describes", 14, SMALL);
+    p.press(KeyCode::Char('n'));
+    assert!(matches!(p.app.mode, crate::app::Mode::Editor(_)), "{:?}", p.app.mode);
+    p.press(KeyCode::Esc);
+    assert!(p.app.page_full());
+}
+
+/// The footer names both keys at the smallest window and at 80 columns, on a
+/// raised hand and on a session, and the keys' card has them too.
+#[test]
+fn a_small_pages_hints_name_the_list_and_the_description() {
+    for (hand, size) in [(true, SMALL), (false, SMALL), (true, (60, 20)), (false, (60, 20))] {
+        let mut p = page(&format!("hints-{hand}-{}", size.0), 14, size);
+        if !hand {
+            on_session(&mut p);
+        }
+        let lines = rest(&mut p);
+        let foot = lines.last().unwrap();
+        assert!(foot.contains("s hands, notes"), "{size:?}: {foot}");
+        assert_eq!(foot.contains("n describe"), !hand || size == SMALL, "{size:?}: {foot}");
+        assert_eq!(foot.contains("enter answer"), hand, "{size:?}: {foot}");
+        assert!(lines[4].contains("↑↓ raised hands"), "{size:?}: {}", lines[4]);
+        p.press(KeyCode::Char('?'));
+        let card = rest(&mut p);
+        assert!(holds(&card, "hands, notes") && holds(&card, "describe"), "{}", card.join("\n"));
+    }
 }

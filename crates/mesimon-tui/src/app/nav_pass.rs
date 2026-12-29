@@ -101,6 +101,7 @@ pub(crate) fn only_moves(scope: Scope) -> bool {
             | Scope::Sections
             | Scope::Prompts
             | Scope::Links
+            | Scope::PageList
             | Scope::Summary
             | Scope::PullRequests
             | Scope::ColumnSettings

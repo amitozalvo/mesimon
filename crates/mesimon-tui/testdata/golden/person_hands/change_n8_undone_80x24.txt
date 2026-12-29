@@ -2,11 +2,7 @@
 
  IN PROGRESS for >1y ∙ created >1y ago
 
-  NEEDS YOU                                                                  0
-
-  ! Set up a QA lane before DONE                                 undone 5 of 5
-
-  PREVIEW
+  ⠋ ✻ claude
 
  ▎ ! claude raised a hand  >1y ∙ undone 5 of 5
  ▎ Set up a QA lane before DONE
@@ -21,4 +17,8 @@
 
 
 
- jk select row ∙ tab full screen ∙ r rename                  esc board ∙ ? keys
+
+
+
+
+ s notes, sessions ∙ n describe ∙ r rename                   esc board ∙ ? keys

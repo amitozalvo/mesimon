@@ -24,13 +24,13 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket: ulid::Ulid, rail_idx: usize
     };
     // The layout being left is drawn once, under the first frame, where the
     // conversation is still laid at its width. Nothing of it takes the
-    // pointer, a drag or a tip. A wide page coming back has its own
+    // pointer, a drag or a tip. The page coming back has its own
     // conversation under the rail, and needs none.
     let area = f.area();
     let shot = full.shot.take().filter(|s| s.page.area == area && !app.slide_starts());
     let shot = shot.or_else(|| {
-        (leaving || area.width < TWO_ZONE_MIN_W).then(|| {
-            full.under.set(Some(!leaving));
+        leaving.then(|| {
+            full.under.set(Some(false));
             app.ctx_dirty();
             let mark = app.hits.borrow().mark();
             draw_laid(f, app, ticket, rail_idx);
@@ -90,21 +90,15 @@ fn slide(buf: &mut Buffer, app: &App, shot: Option<&Buffer>, off: f32, leaving: 
         return 0;
     }
     let ground = Style::default().bg(theme.bg.unwrap_or(Color::Reset));
-    // The rail as the page has it, over the conversation: the frame's own
-    // where it is leaving; coming back, the page's to its left, or the
-    // full-screen one it is about to cover on a page with no room beside.
+    // The rail over the conversation: the kept page's where it is leaving,
+    // the frame's own coming back.
     let own = (!leaving).then(|| buf.clone());
     let Some(rail) = own.as_ref().or(shot).filter(|r| r.area == buf.area) else { return 0 };
     if !leaving {
         for y in body.y..body.bottom() {
             for x in cut..body.right() {
-                match shot {
-                    Some(under) => buf[(x, y)] = under[(x, y)].clone(),
-                    None => {
-                        buf[(x, y)].reset();
-                        buf[(x, y)].set_style(ground);
-                    }
-                }
+                buf[(x, y)].reset();
+                buf[(x, y)].set_style(ground);
             }
         }
     }

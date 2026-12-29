@@ -1434,10 +1434,12 @@ fn a_focused_hand_at_the_transcript_top_edge_keeps_its_ink() {
         p.app.preview.jump(head);
         let frame = p.frame();
         let lines = lines_of(&frame);
-        let title = spot_of(&lines, "PREVIEW").1;
+        // Full screen (T-2180) the pills have the row under the heading.
+        let small = size.0 == 80;
+        let title = spot_of(&lines, if small { "✓ ᐱ agy" } else { "PREVIEW" }).1;
         let (x, y) = spot_of(&lines, "▎ ! agy raised a hand");
         assert_eq!(p.app.preview.drawn_rows(key).unwrap().start, head);
-        assert_eq!(y, title + 1, "the hand starts directly under PREVIEW");
+        assert_eq!(y, title + 1 + u16::from(small), "the hand starts under the heading");
         assert_eq!(frame[(x, y)].fg, p.app.theme.attn);
     }
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
@@ -1488,18 +1490,6 @@ fn the_open_hand_is_one_structure_under_its_head_and_the_rail_stays() {
             assert_ne!(c.bg, theme.attn, "no needs-you ground");
         }
     }
-}
-
-#[test]
-fn the_narrow_page_steps_sessions_aside_while_a_hand_is_open() {
-    let mut p = Page::new(snapshot(vec![paper(), run(), question()]), (80, 24));
-    assert!(p.text().contains("SESSIONS"));
-    p.enter();
-    let text = p.text();
-    assert!(!text.contains("SESSIONS"), "{text}");
-    assert!(text.contains(&format!("! {RUN}")) && text.contains("Clarify…"), "{text}");
-    p.press(KeyCode::Esc);
-    assert!(p.text().contains("SESSIONS"), "back once it folds");
 }
 
 // ---- links -----------------------------------------------------------------
@@ -2558,9 +2548,7 @@ fn a_selected_answered_ask_keeps_its_answer_in_view() {
             let mut p = Page::new(board(false), size);
             p.refresh(board(true));
             for (i, (h, label, words, _)) in hands.iter().enumerate() {
-                if i > 0 {
-                    p.press(KeyCode::Char('j'));
-                }
+                select_hand_from_top(&mut p.app, i);
                 let place = format!("{size:?} conversation {conversation} {}", h["id"]);
                 assert_eq!(p.app.lit_hand().map(|l| l.id.as_str()), h["id"].as_str(), "{place}");
                 let lines = p.lines();

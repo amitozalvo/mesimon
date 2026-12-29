@@ -1070,6 +1070,7 @@ fn dialog_open(app: &App) -> bool {
                 | Mode::Usage { .. }
                 | Mode::Theme { .. }
                 | Mode::Archived { .. }
+                | Mode::PageList { .. }
                 | Mode::External { .. }
                 | Mode::Brief { .. }
                 | Mode::SharedFolder { .. }
@@ -1273,19 +1274,18 @@ fn footer_on(app: &App, width: u16, surface: Option<ratatui::style::Color>) -> L
         Vec::new()
     } else {
         // The page's hand keys lead (phase 1): the open asks are the page's
-        // first business. A narrow page on a hand row keeps that row's keys
-        // and the ticket's rename; `n` is the `?` sheet's there.
-        let narrow_hand = matches!(app.screen, Screen::Ticket { .. })
-            && width < super::ticket::TWO_ZONE_MIN_W as usize
-            && !app.page_full()
-            && app.rail_hand().is_some();
-        app.hand_hints()
-            .into_iter()
-            .chain(own.into_iter().filter(|b| {
-                !(narrow_hand && b.verb == keymap::Verb::NoteEdit)
-                    && attention.is_none_or(|a| a.verb != b.verb)
-            }))
-            .collect()
+        // first business. Where the rail has no room, what it holds comes
+        // before a hand's second key (T-2180).
+        let mut own = own;
+        own.retain(|b| attention.is_none_or(|a| a.verb != b.verb));
+        let hands = app.hand_hints();
+        let rail =
+            |b: &&&Binding| matches!(b.verb, keymap::Verb::PageList | keymap::Verb::NoteEdit);
+        let at =
+            own.iter().rposition(|b| rail(&b)).filter(|_| ctx.page_forced).map_or(0, |i| i + 1);
+        let rest = own.split_off(at);
+        let (lead, more) = hands.split_at(hands.len().min(1));
+        lead.iter().copied().chain(own).chain(more.iter().copied()).chain(rest).collect()
     };
 
     let mut spans: Vec<Span<'static>> = vec![Span::raw(" ".to_string())];

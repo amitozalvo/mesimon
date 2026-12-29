@@ -3,12 +3,10 @@
  REVIEW for >1y ∙ created >1y ago
  ⎇ msmn/T-5-grapheme-truncation ∙ 4 to merge ∙ m merge
 
-  SESSIONS                                                                   1
+  ✓ ✻ claude
 
- ✓ ✻ claude                                                                >1y
-  x sleep
-
-
+    done
+    it left no transcript
 
 
 
@@ -21,4 +19,6 @@
 
 
 
- enter focus ∙ tab full screen ∙ alt+enter ask agent         esc board ∙ ? keys
+
+
+ s notes, sessions ∙ n describe ∙ enter focus                esc board ∙ ? keys

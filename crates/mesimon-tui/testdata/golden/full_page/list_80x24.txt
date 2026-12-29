@@ -1,0 +1,24 @@
+ TICKET (T-5) - Print the winter catalogue  mesimon › kanban-tui  !1
+
+ REVIEW for >1y ∙ created >1y ago
+
+  ✓ ᐱ agy                                                     { } page preview
+       ╭─ ON THIS TICKET ∙ T-5 ─────────────────────────────────────────╮
+   Proo│   NEEDS YOU                                                 4  │
+       │                                                                │
+   agy │   ! Which paper for the winter catalogue?                      │_hand
+   Proo│   ! How many copies should we print?                           │
+       │   ! Which cover stock?                                         │
+ ▎ ! ag│   ! Is the invoice mine?                                       │nswer
+ ▎ Whic│                                                                │
+ ▎ Recy│   SESSIONS                                                  2  │
+       │                                                                │
+   agy │  ✓ ᐱ agy                                                  >1y  │
+   Part│  ⠋ ✻ claude                                               >1y  │rt on
+   the ╰─────────────────────────── jk select ∙ enter show ∙ esc close ─╯n
+   before writing this down for the printer.
+
+   agy  >1y
+   Proof 1-0 is on the wall.
+
+ LIST                                                                    ? keys

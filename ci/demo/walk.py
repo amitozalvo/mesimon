@@ -157,13 +157,18 @@ def rounds(output):
     def capture(stage):
         page = Page(output, 80, 24)
         page.select("T-1")
-        frame = page.keep(f"1-{stage}", "NEEDS YOU", "claude raised a hand", *groups[-1])
+        frame = page.keep(f"1-{stage}", "claude raised a hand", *groups[-1])
         plain = SGR.sub("", frame)
-        # The preview gives each reason its own line. NEEDS YOU prefixes it with '!'.
-        rows = [line.strip() for line in plain.splitlines()]
+        # The conversation gives each reason its own line, the lit hand's by its bar.
+        rows = [line.strip(" ▎") for line in plain.splitlines()]
         assert all(hand in rows for hand in groups[-1]), f"missing final hand in 1-{stage}.txt"
-        visible = [hand for group in groups[:2] for hand in group if hand in plain]
-        assert not visible, f"older hands visible in 1-{stage}.txt: {visible}"
+        # An earlier hand the conversation still shows reads as lowered (T-2180).
+        older = [hand for group in groups[:2] for hand in group]
+        raised = [rows[i + 1] for i, row in enumerate(rows[:-1])
+                  if re.match(r"(› )?! claude raised a hand", row)]
+        assert raised == groups[-1], f"raised in 1-{stage}.txt: {raised}"
+        heads = [rows[i - 1] for i, row in enumerate(rows) if i and row in older and rows[i - 1]]
+        assert all("lowered by you" in head for head in heads), f"1-{stage}.txt: {heads}"
         return page
 
     page = capture("before")
@@ -238,7 +243,7 @@ def background(output):
     page.keys("Space")
     # The card says the background task; the page does not (T-1896): its
     # row came and went under the subtitle and moved the whole page.
-    shown = SGR.sub("", page.keep("5-page", "NEEDS YOU"))
+    shown = SGR.sub("", page.keep("5-page", "Which paper stock?", "enter answer"))
     assert "idle ∙" not in shown, "the ticket page draws no tasks row"
     page.keys("Up", "Enter")
     page.see("Your answer ❯")

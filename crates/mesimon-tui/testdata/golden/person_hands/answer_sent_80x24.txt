@@ -2,17 +2,7 @@
 
  REVIEW for >1y ∙ created >1y ago
 
-  NEEDS YOU                                                                  2
-
-  ! Which paper for the winter catalogue?                                 sent
-  ! How many copies should we print?
-  ! What should the back cover say?
-
-  SESSIONS                                                                   1
-
- ✓ ᐱ agy                                                                   >1y
-
-  PREVIEW
+  ✓ ᐱ agy                                                      ↑↓ raised hands
 
  ▎ ! agy raised a hand  >1y ∙ sending to agy
  ▎ Which paper for the winter catalogue?
@@ -21,4 +11,14 @@
      Recycled matte
      Note: The client wants it premium.
 
- jk select row ∙ tab full screen ∙ r rename                  esc board ∙ ? keys
+   ! agy raised a hand  >1y
+   How many copies should we print?
+   A short run costs 5 cents more a copy.
+
+   ! agy raised a hand  >1y
+   What should the back cover say?
+   The printer needs it today.
+
+
+
+ s notes, sessions ∙ n describe ∙ r rename                   esc board ∙ ? keys

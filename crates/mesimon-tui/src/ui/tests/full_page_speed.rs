@@ -1,7 +1,7 @@
 //! `tab` on a long conversation lays out what its window shows and no more
 //! (T-2073).
 use super::full_page::{on_session, rest, talk_of, LONG, WIDE};
-use super::hand_open::{now, set_clock, BIG, SMALL};
+use super::hand_open::{now, set_clock, BIG, SPLIT};
 use super::phase2_answers::*;
 use super::*;
 use std::rc::Rc;
@@ -65,7 +65,7 @@ pub(super) fn loose(p: &Page) -> usize {
 /// `tab` lays out none, either way.
 #[test]
 fn tab_lays_out_only_what_its_window_reaches() {
-    for size in [BIG, SMALL, WIDE] {
+    for size in [BIG, SPLIT, WIDE] {
         for hand in [true, false] {
             let (mut p, _) = long(&format!("count-{hand}"), size, true);
             if !hand {
@@ -170,7 +170,7 @@ fn a_big_page_not_laid_out_whole_reads_as_one_that_is() {
 
 #[test]
 fn a_small_page_not_laid_out_whole_reads_as_one_that_is() {
-    reads_as_one_laid_out_whole(SMALL);
+    reads_as_one_laid_out_whole(SPLIT);
 }
 
 #[test]

@@ -1,0 +1,24 @@
+ TICKET (T-3) - Fix OSC-11 detection  mesimon › kanban-tui
+                 ╭─ ON THIS TICKET ∙ T-3 ─────────────────────────────────────────╮
+ IN PROGRESS for │   ↑ 74 above                                                   │
+                 │   ≡ run log 71                                      agent >1y  │
+  ⠋ ✻ claude     │   ≡ run log 72                                      agent >1y  │
+                 │   ≡ run log 73                                      agent >1y  │
+    ● working    │   ≡ run log 74                                      agent >1y  │
+    nothing said │   ≡ run log 75                                      agent >1y  │
+                 │   ≡ run log 76                                      agent >1y  │
+                 │   ≡ run log 77                                      agent >1y  │
+                 │   ≡ run log 78                                      agent >1y  │
+                 │   ≡ run log 79                                      agent >1y  │
+                 │   ≡ run log 80                                      agent >1y  │
+                 │   ≡ run log 81                                      agent >1y  │
+                 │   ≡ run log 82                                      agent >1y  │
+                 │   ≡ run log 83                                      agent >1y  │
+                 │   ≡ run log 84                                      agent >1y  │
+                 │   ≡ run log 85                                      agent >1y  │
+                 │   ≡ run log 86                                      agent >1y  │
+                 │   ≡ run log 87                                      agent >1y  │
+                 │   ≡ run log 88                                      agent >1y  │
+                 │   ↓ 76 below                                                   │
+                 ╰─────────────────────────── jk select ∙ enter show ∙ esc close ─╯
+ LIST                                                                                        ? keys

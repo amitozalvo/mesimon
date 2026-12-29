@@ -2,7 +2,7 @@
 
  CROWN for >1y ∙ created >1y ago
 
-  START HERE                                      tab back
+  START HERE
 
     This agent runs the board for you. Tell it what you
     want.
@@ -17,4 +17,4 @@
         project.
 
 
- enter start agent                        esc back ∙ ? keys
+ s notes, sessions ∙ n describe          esc board ∙ ? keys

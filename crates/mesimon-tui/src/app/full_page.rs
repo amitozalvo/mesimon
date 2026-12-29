@@ -17,8 +17,9 @@ pub(crate) struct FullPage {
     pub under: Cell<Option<bool>>,
     /// The layout the slide is leaving, as its first frame drew it.
     pub shot: std::cell::RefCell<Option<Shot>>,
-    /// The page last drawn has no room for a rail beside its preview.
-    pub narrow: Cell<bool>,
+    /// The window as last drawn, which says whether the rail has room
+    /// beside the preview; zero before the first frame.
+    pub window: Cell<(u16, u16)>,
     /// The page's rows between its header and its footer, and the first
     /// column that is the rail's where it has one.
     pub body: Cell<ratatui::layout::Rect>,
@@ -80,12 +81,40 @@ impl App {
     /// Whether the page draws its preview full screen.
     pub(crate) fn page_full(&self) -> bool {
         let page = self.ticket_page();
-        page.is_some() && self.full_page.under.get().unwrap_or(self.full_page.on == page)
+        let on = || self.full_page.on == page || self.page_forced();
+        page.is_some() && self.full_page.under.get().unwrap_or_else(on)
+    }
+
+    /// The window has no room for the rail beside the preview (T-2180): a
+    /// ticket page is full screen in it, whatever `tab` last said.
+    pub(crate) fn page_forced(&self) -> bool {
+        let (w, h) = self.full_page.window.get();
+        w > 0 && crate::ui::page_is_small(w, h)
+    }
+
+    /// The frame about to be drawn is `area`'s. Where that takes the page's
+    /// rail away or gives it back, the places kept by the other layout's
+    /// rows, and a press held on it, are let go, as `tab` does.
+    pub(crate) fn fit_page(&self, area: ratatui::layout::Rect) {
+        let was = self.page_full();
+        self.full_page.window.set((area.width, area.height));
+        if self.page_forced() {
+            self.full_page.slide.take();
+            self.full_page.shot.take();
+        }
+        if self.page_full() != was {
+            self.let_go_press();
+            self.visit_reads.borrow_mut().clear();
+            if let Some(p) = self.hand_pin.borrow_mut().as_mut() {
+                p.placement = None;
+            }
+            self.ctx_dirty();
+        }
     }
 
     /// `tab`, and `esc` on the way back.
     pub(crate) fn toggle_full_page(&mut self) {
-        let Some(ticket) = self.ticket_page() else { return };
+        let Some(ticket) = self.ticket_page().filter(|_| !self.page_forced()) else { return };
         let opening = !self.page_full();
         let from = self.full_slide().map_or(if opening { 0.0 } else { 1.0 }, |(off, _)| off);
         self.full_page.on = opening.then_some(ticket);
@@ -320,6 +349,84 @@ impl App {
             hands.iter().filter(|h| keep(h.row)).map(|h| h.id.clone()).collect()
         };
         (ids(&|row| row < seen.start), ids(&|row| row >= seen.end))
+    }
+
+    /// What `s` lists (T-2180), in the hint's words: another session's
+    /// raised hand, which nothing in this conversation shows, first. No
+    /// longer than the smallest window's footer has beside a hand's Enter.
+    pub(crate) fn page_list_word(&self) -> &'static str {
+        let Some(ticket) = self.ticket_page().filter(|_| self.page_full()) else { return "" };
+        let waiting = self
+            .board
+            .ticket(ticket)
+            .map_or(0, |t| t.open_hands.iter().filter(|h| self.hand_needs_you(h)).count());
+        if waiting > self.preview_hands().len() {
+            return "hands, notes";
+        }
+        let helper = |r: &RailRow| match r {
+            RailRow::Session(s) => s.role.is_some(),
+            RailRow::HelperOffer(_) => true,
+            _ => false,
+        };
+        if self.rail_rows(ticket).iter().any(helper) {
+            "notes, helpers"
+        } else {
+            "notes, sessions"
+        }
+    }
+
+    /// `s` (T-2180): the rail over the page, its cursor where the page's is.
+    pub(super) fn open_page_list(&mut self) {
+        if let Screen::Ticket { ticket, rail_idx } = self.screen {
+            let last = self.rail_rows(ticket).len().saturating_sub(1);
+            self.mode = Mode::PageList { ticket, idx: rail_idx.min(last) };
+        }
+    }
+
+    /// Enter there: the page shows that row.
+    pub(super) fn show_listed(&mut self) {
+        let Mode::PageList { ticket, idx } = self.mode else { return };
+        self.mode = Mode::Normal;
+        if self.ticket_page() == Some(ticket) {
+            self.set_screen(Screen::Ticket { ticket, rail_idx: idx });
+        }
+    }
+
+    /// Esc on a note shown where the rail has no room goes back to where the
+    /// page opened, its conversation (T-2180): the note came over it.
+    pub(crate) fn note_back(&self) -> Option<usize> {
+        let Screen::Ticket { ticket, .. } = self.screen else { return None };
+        let doc = |r: &RailRow| {
+            matches!(r, RailRow::Note(_) | RailRow::CrownDoc(_) | RailRow::CrownGhost(_))
+        };
+        let home = self.forced_home(ticket);
+        let rows = self.rail_rows(ticket);
+        (self.page_forced()
+            && self.rail_row().as_ref().is_some_and(doc)
+            && rows.get(home).is_some_and(|r| !doc(r)))
+        .then_some(home)
+    }
+
+    /// Where a page with no room for its rail opens (T-2180): on the latest
+    /// hand that waits on the person, the one no `NEEDS YOU` list is there
+    /// to show, the home session's before another's; else on the home row.
+    pub(crate) fn forced_home(&self, ticket: Ulid) -> usize {
+        let home = self.rail_home(ticket);
+        let Some(t) = self.board.ticket(ticket) else { return home };
+        let rows = self.rail_rows(ticket);
+        let seated = match rows.get(home) {
+            Some(RailRow::Session(s)) => Some(s.id),
+            _ => None,
+        };
+        let hands = self.visit_hands(ticket);
+        let waits = |id: &str| t.open_hands.iter().any(|h| h.id == id && self.hand_needs_you(h));
+        let latest = (hands.iter().enumerate())
+            .filter(|(_, h)| waits(&h.id))
+            .max_by_key(|(i, h)| (self.hand_asker(ticket, h).map(|s| s.id) == seated, *i))
+            .map(|(i, _)| i);
+        latest
+            .and_then(|i| rows.iter().position(|r| matches!(r, RailRow::Hand(j) if *j == i)))
+            .unwrap_or(home)
     }
 
     fn go_to_hand(&mut self, id: &str) {

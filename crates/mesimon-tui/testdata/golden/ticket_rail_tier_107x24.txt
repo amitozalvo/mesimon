@@ -1,0 +1,24 @@
+ TICKET (T-6) - Flaky e2e on runner  mesimon › kanban-tui
+
+ REVIEW for >1y ∙ created >1y ago
+
+  PREVIEW                                                  tab full screen    SESSIONS                  5
+
+    done                                                                     ✓ ✻ claude ∙ quick       >1y
+    it left no transcript                                                        next launch → coder
+                                                                             z > codex ∙ review-deep~ >1y
+                                                                                 next launch → codex
+                                                                             ⠋ ᐱ agy                  >1y
+                                                                             ✓ $ bash                 >1y
+                                                                             ⠋ $ car[2Jgo             >1y
+                                                                              x sleep
+
+
+
+                                                                               ▀█ ▄▀▀   █▀
+                                                                               ▄▀▀▀▄▄▄▄▄▀▀▄
+                                                                               ████████████
+                                                                               █▀▀▀█▀▀█▀▀▀█
+                                                                               ▀▀▀▀▀▀▀▀▀▀▀▀
+
+ jk select session ∙ enter focus ∙ alt+enter ask agent ∙ r rename ∙ n describe          esc board ∙ ? keys

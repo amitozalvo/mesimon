@@ -1,0 +1,40 @@
+ TICKET (T-5) - Print the winter catalogue  mesimon › kanban-tui  !1
+
+ REVIEW for >1y ∙ created >1y ago
+
+  ✓ ᐱ agy                                                                                             { } page preview
+
+
+   agy  >1y
+   Proof 0-11 is on the wall.
+
+   agy  >1y
+   Proof 0-12 is on the wall.
+
+   agy  >1y                ╭─ ON THIS TICKET ∙ T-5 ─────────────────────────────────────────╮      1 step ∙ raise_hand
+   Proof 0-13 is on the wal│   NEEDS YOU                                                 4  │
+                           │                                                                │
+ ▎ ! agy raised a hand  >1y│   ! Which paper for the winter catalogue?                      │             enter answer
+ ▎ Which paper for the wint│   ! How many copies should we print?                           │
+ ▎ Recycled matte is 42 cen│   ! Which cover stock?                                         │
+                           │   ! Is the invoice mine?                                       │
+   agy  >1y                │                                                                │
+   Part 1. The spring sheet│   SESSIONS                                                  2  │ moved every plate and
+   measured the whole signa│                                                                │
+                           │  ✓ ᐱ agy                                                  >1y  │
+   agy  >1y                │  ⠋ ✻ claude                                               >1y  │
+   Proof 1-0 is on the wall╰─────────────────────────── jk select ∙ enter show ∙ esc close ─╯
+
+   agy  >1y
+   Proof 1-1 is on the wall.
+
+   agy  >1y
+   Proof 1-2 is on the wall.
+
+   agy  >1y
+   Proof 1-3 is on the wall.
+
+   agy  >1y
+   Proof 1-4 is on the wall.
+
+ LIST                                                                                                            ? keys

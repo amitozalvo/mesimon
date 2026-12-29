@@ -1,0 +1,20 @@
+ TICKET (T-5) - Print the winter catalogue   !1
+  ╭─ ON THIS TICKET ∙ T-5 ───────────────────────────────╮
+ R│   ↑ 2 above                                          │
+  │   ! Which cover stock?                               │
+  │   ! Is the invoice mine?                             │
+  │   ! Raised number 4                                  │
+  │   ! Raised number 5                                  │
+  │   ! Raised number 6                                  │
+  │                                                      │
+ ▎│   SESSIONS                                        2  │
+ ▎│                                                      │
+ ▎│  ✓ ᐱ agy                                        >1y  │
+ ▎│  ⠋ ✻ claude                                     >1y  │
+  │                                                      │
+  │   NOTES                                           2  │
+  │                                                      │
+  │   ≡ description                             you >1y  │
+  │   ≡ Printer quote                           you >1y  │
+  ╰───────────────── jk select ∙ enter show ∙ esc close ─╯
+ LIST                                                ? keys

@@ -1,0 +1,24 @@
+ TICKET (T-5) - Print the winter catalogue  mesimon › kanban-tui  !1
+       ╭─ ON THIS TICKET ∙ T-5 ─────────────────────────────────────────╮
+ REVIEW│   ↑ 2 above                                                    │
+       │   ! Which cover stock?                                         │
+  ✓ ᐱ a│   ! Is the invoice mine?                                       │eview
+       │   ! Raised number 4                                            │
+       │   ! Raised number 5                                            │
+   ! ag│   ! Raised number 6                                            │
+   Rais│   ! Raised number 7                                            │
+   Recy│   ! Raised number 8                                            │
+       │                                                                │
+ ▎ ! ag│   SESSIONS                                                  2  │nswer
+ ▎ Whic│                                                                │
+ ▎ Recy│  ✓ ᐱ agy                                                  >1y  │
+       │  ⠋ ✻ claude                                               >1y  │
+   agy │   + Helper 0                                        on claude  │
+   Part│   + Helper 1                                        on claude  │rt on
+   the │                                                                │n
+   befo│   NOTES                                                     2  │
+       │                                                                │
+   agy │   ≡ description                                       you >1y  │
+   Proo│   ≡ Printer quote                                     you >1y  │
+       ╰─────────────────────────── jk select ∙ enter show ∙ esc close ─╯
+ LIST                                                                    ? keys

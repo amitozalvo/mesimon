@@ -2,16 +2,7 @@
 
  REVIEW for >1y ∙ created >1y ago
 
-  NEEDS YOU                                                                  1
-
-  ! Which paper for the winter catalogue?                              waiting
-  ! How many copies should we print?
-
-  SESSIONS                                                                   1
-
- ✓ ᐱ agy                                                                   >1y
-
-  PREVIEW
+  ✓ ᐱ agy                                                      ↑↓ raised hands
 
  ▎ ! agy raised a hand  >1y ∙ waiting for agy
  ▎ Which paper for the winter catalogue?
@@ -19,6 +10,15 @@
  ╰─▸ Your question for agy  >1y
      Is the silk heavier?
 
+   ! agy raised a hand  >1y
+   How many copies should we print?
+   A short run costs 5 cents more a copy.
 
 
- jk select row ∙ tab full screen ∙ r rename                  esc board ∙ ? keys
+
+
+
+
+
+
+ s notes, sessions ∙ n describe ∙ r rename                   esc board ∙ ? keys

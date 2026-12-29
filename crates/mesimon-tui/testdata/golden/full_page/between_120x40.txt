@@ -37,4 +37,4 @@
    agy  >1y
    Proof 2-4 is on the wall.
                                                      raised hand ↓
- enter answer ∙ shift+enter ask agent ∙ ↑↓ raised hands ∙ jk scroll ∙ r rename ∙ n describe           esc back ∙ ? keys
+ enter answer ∙ shift+enter ask agent ∙ s hands, notes ∙ ↑↓ raised hands ∙ jk scroll ∙ r rename       esc back ∙ ? keys

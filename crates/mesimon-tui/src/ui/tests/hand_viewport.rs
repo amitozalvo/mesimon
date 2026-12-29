@@ -5,12 +5,14 @@ use ratatui::buffer::Buffer;
 // Keep screen coordinates, but exclude duplicate words in the rail or footer.
 pub(super) fn preview(buf: &Buffer) -> Vec<String> {
     let mut lines = lines_of(buf);
-    let rail = if buf.area.width >= 120 { rail_heading_x(&lines) } else { 0 };
-    let (_, head) = spot_of(&lines, "PREVIEW");
+    // Full screen (T-2180) there is no rail, and the session is the heading.
+    let split = lines.iter().any(|l| l.contains("SESSIONS"));
+    let rail = if split { rail_heading_x(&lines) } else { 0 };
+    let head = if split { spot_of(&lines, "PREVIEW").1 } else { 4 };
     for (y, line) in lines.iter_mut().enumerate() {
         if y < head as usize || y + 1 == buf.area.height as usize {
             line.clear();
-        } else if buf.area.width >= 120 {
+        } else if split {
             *line = line
                 .chars()
                 .take(rail.saturating_sub(1) as usize)
@@ -24,11 +26,11 @@ pub(super) fn preview(buf: &Buffer) -> Vec<String> {
 
 #[test]
 fn new_raise_appends_without_moving_the_reader() {
-    for (w, h) in SIZES {
+    for (w, h) in RAIL_SIZES {
         // The fake daemon already has the new raise. First display the prior
         // snapshot, then let a normal refresh deliver the complete board.
         let mut board = proofs(3);
-        if w == 80 {
+        if w < 120 {
             // Put h2 well inside the clipped rail, with hands on both sides.
             let hands = &mut board.ticket_mut(ulid_n(5)).unwrap().open_hands;
             for i in 1..32 {
@@ -62,7 +64,7 @@ fn new_raise_appends_without_moving_the_reader() {
         assert_eq!(app.selected_hand(ulid_n(5)), Some("h2"));
         assert_eq!(app.preview.view.get().offset, offset);
         assert_eq!(samples(&after), before);
-        if w == 80 {
+        if w < 120 {
             let rail = |buf: &Buffer| {
                 lines_of(buf)
                     .into_iter()

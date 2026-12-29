@@ -138,8 +138,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     // The live window is a fact of the frame that draws it (T-1143).
     app.live_rect.set(None);
     app.page_label_at.set(None);
-    // So is a muted conversation (T-1611): a frame that draws no zone (the
-    // narrow page) leaves the pointer its latest-ask rows.
+    // So is a muted conversation (T-1611).
     app.preview_muted.set(false);
     app.tip_area.replace(None);
     // The open hand's detail rows are this frame's to record (T-1884), and
@@ -150,7 +149,6 @@ pub fn draw(f: &mut Frame, app: &App) {
     *app.answers.framed.borrow_mut() =
         app.answers.sheet.as_ref().filter(|_| page).map(|s| (s.id.clone(), s.opened_ms));
     app.answers.shown.set(false);
-    app.answers.open.room_gain.set(0);
     app.page_arrive.borrow_mut().next_frame();
     draw_screen(f, app);
     app.page_doc_stale.set(false);
@@ -257,7 +255,7 @@ fn draw_screen(f: &mut Frame, app: &App) {
 
     // Live-resize floor (07 §2.4): a notice, never a broken layout.
     let area = f.area();
-    app.crown_card.width.set(area.width);
+    app.fit_page(area);
     let too_small = !app.is_practice() && (area.width < MIN_W || area.height < MIN_H);
     app.too_small.set(too_small);
     if too_small {
@@ -417,9 +415,10 @@ fn draw_screen(f: &mut Frame, app: &App) {
     }
 }
 
-/// The ticket page this wide has no rail beside its reading.
-pub(crate) fn page_is_narrow(width: u16) -> bool {
-    width < ticket::TWO_ZONE_MIN_W
+/// The ticket page has no room for its rail beside its preview in a window
+/// this size (T-2180).
+pub(crate) fn page_is_small(width: u16, height: u16) -> bool {
+    width < ticket::SPLIT_MIN_W || height < ticket::SPLIT_MIN_H
 }
 
 fn draw_board_view(f: &mut Frame, app: &App, area: Rect, table: bool) {
@@ -479,6 +478,9 @@ fn draw_app_dialogs(f: &mut Frame, app: &App) {
     }
     if let Mode::Links { links, idx, ticket } = &app.mode {
         dialog::draw_links(f, app, *ticket, links, *idx);
+    }
+    if let Mode::PageList { ticket, idx } = &app.mode {
+        ticket::draw_list(f, app, *ticket, *idx);
     }
     if let Mode::Summary { ticket, idx } = &app.mode {
         dialog::draw_summary(f, app, *ticket, *idx);

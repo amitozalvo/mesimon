@@ -2,13 +2,9 @@
 
  IN PROGRESS for >1y ∙ created >1y ago
 
-  NEEDS YOU                                                                  0
+  ⠋ ✻ claude
 
-  ! Add a QA tag                                                      approved
-
-  PREVIEW
-
- ▎ ! claude raised a hand  >1y ∙ approved                       u undo settings
+ ▎ ! claude raised a hand  >1y ∙ approved                      u undo settings
  ▎ Add a QA tag
  ▎ Mark tickets that need a check.
  ╰─▸ You approved it  >1y
@@ -21,4 +17,8 @@
 
 
 
- jk select row ∙ u undo settings ∙ tab full screen           esc board ∙ ? keys
+
+
+
+
+ s notes, sessions ∙ n describe ∙ u undo settings            esc board ∙ ? keys

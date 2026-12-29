@@ -39,9 +39,17 @@ use crate::theme::CrownSweep;
 use super::card::CardCtx;
 use super::chrome;
 
-/// Below this width the rail IS the screen (06 §6.5 band model, simplified:
-/// M3.5 has no PTY pane on this screen yet, so the left zone is what yields).
-pub(super) const TWO_ZONE_MIN_W: u16 = 107;
+/// The smallest window with the rail beside the preview (T-2180). In a
+/// smaller one the page is full screen and stays there, and the rail is a
+/// list over it (`s`).
+///
+/// 107 columns: 30 are the rail's and 3 the gap's, which leaves a zone of 74,
+/// 70 cells of it words. 24 rows: 5 are the header's and the footer's and 1
+/// the branch's, and the 18 left are the rail of a ticket with four raised
+/// hands and two sessions, its notes still a list of `NOTES_MIN_ROWS`. A row
+/// less cuts that list, and at 20 the rail ends on the `NOTES` heading.
+pub(super) const SPLIT_MIN_W: u16 = 107;
+pub(super) const SPLIT_MIN_H: u16 = 24;
 /// The starter rows a ghost `CROWN.md` preview must have on screen before
 /// `enter` adds it as shown (T-1557): its title and first item.
 const GHOST_STARTER_MIN_ROWS: usize = 3;
@@ -370,9 +378,8 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
 /// One frame of the whole screen's motion (T-1931) over the page drawn in
 /// `f`: the page at half ink for the first half and gone after, the
 /// hand's rows from `shot` standing `round(shift·(1−e))` below their own,
-/// lifted from the page's lit head, as the narrow page's open hand rises
-/// (T-1884). The header is the hand's from half way; the footer the keys
-/// of where it is going.
+/// lifted from the page's lit head (T-1884). The header is the hand's from
+/// half way; the footer the keys of where it is going.
 fn rise(f: &mut Frame, app: &App, shot: &ratatui::buffer::Buffer, e: f32) {
     let area = f.area();
     if shot.area != area || area.height < 4 {
@@ -448,9 +455,9 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
         return draw_full_hand(f, app, ticket, area);
     }
     // The conversation's zone, where the page's bolt lands (T-1162).
-    let mut page_zone: Option<Rect> = None;
+    let page_zone;
     // Where PREVIEW draws, for the lit ask's recede and its sheet (T-1607).
-    let mut preview_area: Option<Rect> = None;
+    let preview_area;
     let mut surface = None;
     let ink = &theme.rest;
     let d1 = Style::default().fg(ink.dim1);
@@ -665,18 +672,15 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
     if let Some(RailRow::Terminal(t)) = row {
         app.drawn_terminal.replace(t.ticket.map(|id| (id, t.pane_key.clone())));
     }
-    // The preview full screen takes the rail's place whatever the width
-    // (T-2029).
+    // The preview full screen takes the rail's place (T-2029).
     let full = app.page_full();
-    let narrow = area.width < TWO_ZONE_MIN_W;
-    let two_zone = !narrow || full;
     // Whose words the page shows and sends (T-2034): the session the open
     // field is bound to, else the selected row's helper, else the ticket's
     // own agent.
     let ask_target = app.ask_target(ticket_id);
     let page_seat =
         ask_target.seat().unwrap_or_else(|| mesimon_core::seat::SeatKey::primary(ticket_id));
-    let placement = queued_ask_placement(app, page_seat, two_zone, row);
+    let placement = queued_ask_placement(app, page_seat, row);
     let ask_boxed = match &placement {
         QueuedAskPlacement::Box(ask) => Some(ask),
         _ => None,
@@ -685,8 +689,7 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
     // (T-1589, `App::page_owed_row`).
     fit_clause(&mut ident_spans, &mut cost_clause, usize::from(area.width).saturating_sub(1));
     // The zone's own trust question says it whole (T-2085).
-    let asks_trust =
-        two_zone && matches!(row, Some(RailRow::Session(s)) if app.trust_ask(s).is_some());
+    let asks_trust = matches!(row, Some(RailRow::Session(s)) if app.trust_ask(s).is_some());
     let owed = app.page_owed_row(page_seat).filter(|_| ask_boxed.is_none() && !asks_trust);
     if let Some((row, keys)) = owed {
         // A partial pane redraw can lose the composer for one capture. With no
@@ -775,11 +778,6 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
         app.hits.borrow_mut().record(rect.intersection(area), crate::mouse::Target::Prs(ticket_id));
     }
 
-    let zone_was = app.page_zone.replace(two_zone);
-    let narrow_was = app.full_page.narrow.replace(narrow);
-    if (zone_was, narrow_was) != (two_zone, narrow) {
-        app.ctx_dirty();
-    }
     app.set_ghost_drawn(None);
     let header = Rect { height: 1, ..area };
     let crowned = app.board.is_crowned(ticket_id);
@@ -843,7 +841,7 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
     let body_y = area.y + 4 + wt_row;
     let body_h = area.height.saturating_sub(5 + wt_row);
     let rail_y = body_y;
-    let mut rail_h = body_h;
+    let rail_h = body_h;
     // The ask field (T-476): the board card's Shift+Enter field, on the page
     // that shows the same ticket. The card's hangs UNDER the card because the
     // card is what names where the words go; here the whole page names it,
@@ -863,24 +861,24 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
         }
         _ => None,
     };
-    // The field's rows at the width they will be drawn at: the zone's in the
-    // two-zone layout (1 pad, 2-cell divider gap), the page's where the rail
-    // is the screen or the preview is (1 pad each side).
-    let field_w = if two_zone && !full {
+    // The field's rows at the width they will be drawn at: the zone's beside
+    // the rail (1 pad, 2-cell divider gap), the page's full screen (1 pad
+    // each side).
+    let field_w = if !full {
         area.width - rail_w(area.width, app.prefs.shin_detail) - 3
     } else {
         area.width.saturating_sub(2)
     };
     app.full_page.body.set(Rect { y: body_y, height: body_h, ..area });
     if !full {
-        app.full_page.rail_x.set(if two_zone { area.x + 1 + field_w } else { area.x });
+        app.full_page.rail_x.set(area.x + 1 + field_w);
     }
     // A short page keeps rows for what the ask is about; left with one, the
     // field scrolls sideways, as the board's.
     let rows = usize::from(body_h.saturating_sub(ASK_KEEPS)).clamp(1, super::card::ASK_LINES);
     let wrap = match ask {
         _ if rows == 1 => usize::MAX,
-        Some(_) if two_zone => ask_width(app, ticket_id, row, field_w),
+        Some(_) => ask_width(app, ticket_id, row, field_w),
         _ => super::card::prompt_budget(field_w),
     };
     let room = super::card::AskRoom { wrap, rows };
@@ -951,7 +949,7 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
             menu_at.set(Some((x, x + field_w, top_row)));
         }
     };
-    if two_zone {
+    {
         // Transcript preview: the selected rail session's latest assistant
         // reply, read through the same draw cache as the board's `p` peek
         // and the spoke scan (one entry per path since T-173). Bash sessions
@@ -1110,7 +1108,6 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
             // `X`, and the frame keeps it only once that is so (below).
             let lit = app.selected_hand(ticket_id).map(|id| (ticket_id, id.to_string()));
             app.hand_shown.set(crate::app::HandShown::Drawn(lit));
-            app.needs_you_bottom.set(None);
             0
         } else {
             draw_rail(f, rail, &keep, app, ticket_id, rail_idx, now) as u16
@@ -1124,16 +1121,19 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
         });
         let zone = Rect { x: area.x + 1, y: body_y, width: field_w, height: content_h };
         menu_clear.set(zone.right());
-        page_zone = Some(zone);
+        page_zone = zone;
         preview_area = Some(zone);
         // Full screen the ground reaches the page's own edge.
         let ground = Rect { width: zone.width + u16::from(full), ..zone };
         preview_ground(f, ground, theme);
         let mut companion = None;
         // How a crashed agent went (T-1975), on rows of its own under what
-        // the zone has to read; full screen is the conversation's.
+        // the zone has to read. Full screen is the conversation's, where the
+        // page beside its rail is there to say it (T-2180).
         let spoke = doc_view.is_some() || peek.as_deref().is_some_and(|p| p.text.is_some());
-        let exit = sel.filter(|_| !full).map_or_else(Vec::new, |s| exit_block(app, s, spoke, zone));
+        let exit = sel
+            .filter(|_| !full || app.page_forced())
+            .map_or_else(Vec::new, |s| exit_block(app, s, spoke, zone));
         let words = Rect { height: zone.height - exit.len() as u16, ..zone };
         let (used, composer) = draw_preview(
             f,
@@ -1301,185 +1301,6 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
         }
         // Over the shin too: nothing the page paints covers the list.
         draw_menu(f);
-    } else {
-        // No zone, nothing to page: the footer must not offer `{ }`.
-        app.preview.view.set(View::default());
-        app.preview_measured();
-        // With the rail as the screen there is no content to hang under, so
-        // the field takes the page's last rows over the footer — the one
-        // place a field can sit here without moving the row under the cursor.
-        rail_h -= field_rows;
-        // The selected hand's raise under the rail (phase 1): there is no
-        // zone here, so a hand row gives the rail's last rows to a preview
-        // of its asker's conversation around it. Any other row keeps the
-        // rail whole, as it was.
-        let asked = match app.rail_row() {
-            Some(RailRow::Hand(i)) => app.visit_hands(ticket_id).into_iter().nth(i),
-            _ => None,
-        };
-        // A session reached by scrolling an ask's conversation keeps that
-        // reading under the rail, where the window was left.
-        let reading = match app.rail_row() {
-            Some(RailRow::Session(s)) if app.page_reading.get() == Some(s.id) => Some(s),
-            _ => None,
-        };
-        // Off a hand row: the selected conversation's hands under the rail,
-        // as before; the rail's notes give them up.
-        let width = (area.width as usize).saturating_sub(4);
-        let hand_layout = match (&asked, app.rail_row()) {
-            _ if reading.is_some() => None,
-            (Some(_), _) => None,
-            (None, Some(RailRow::Session(rec))) => {
-                Some((hands_key(rec.id), hand_blocks_picked(app, rec, width, rail_h as usize, 0)))
-            }
-            (None, _) => Some((
-                crate::text::hash64((10u8, ticket_id)),
-                unheld_blocks_picked(app, ticket_id, width, rail_h as usize),
-            )),
-        };
-        let need = hand_layout
-            .as_ref()
-            .and_then(|(_, l)| l.span.as_ref())
-            .map_or(0, |s| s.len() as u16 + 1);
-        let open_here =
-            asked.as_ref().is_some_and(|h| app.sheet_hand().is_some_and(|(s, _)| s.id == h.id));
-        // A hand opening or folding with its detail (T-1884): SESSIONS steps
-        // aside as far as it has opened.
-        let moving = asked.as_ref().and_then(|h| app.hand_open_fraction(&h.id));
-        app.answers.hands_only.set(open_here && moving.is_none());
-        let open_here = open_here || moving.is_some();
-        // A hand open under the rail (T-1633): SESSIONS steps aside, its
-        // heading and rows with it, and NEEDS YOU keeps its own. A hand open
-        // with its detail (T-1884) keeps NEEDS YOU to its own row too, the
-        // rail scrolled to it, so its detail is in view however many ask.
-        let step_aside = {
-            let detailed = asked.as_ref().is_some_and(|h| {
-                app.sheet_hand()
-                    .is_some_and(|(s, o)| s.id == h.id && crate::app::hand_texts::has_detail(o))
-            });
-            let rows = if detailed { 1 } else { app.visit_hands(ticket_id).len() as u16 };
-            rail_h.saturating_sub(2 + rows).max(NARROW_PREVIEW_ROWS.min(rail_h))
-        };
-        // The rail keeps the rows its cursor's hand needs first (it scrolls
-        // around that row in what it has), the preview the rest.
-        let reserve = if reading.is_some() {
-            // Reading the conversation: half the page is the preview's (the
-            // rail scrolls to keep the cursor's row).
-            (rail_h / 2).max(NARROW_PREVIEW_ROWS).min(rail_h.saturating_sub(RAIL_HAND_MIN))
-        } else if open_here {
-            // Moving, the rail is drawn as it stood closed and the hand
-            // rises over SESSIONS' rows as it opens (below).
-            match moving {
-                // Cached at another size, it is clamped as every reserve is.
-                Some(_) => app.answers.open.closed_reserve.get().unwrap_or(step_aside).min(rail_h),
-                None => step_aside,
-            }
-        } else if asked.is_some() {
-            NARROW_PREVIEW_ROWS.min(rail_h / 2).min(rail_h.saturating_sub(RAIL_HAND_MIN))
-        } else {
-            rail_h.saturating_sub(rail_h.saturating_sub(need).max(rail_h.min(3)))
-        };
-        if !open_here {
-            app.answers.open.closed_reserve.set(Some(reserve));
-            app.answers.open.room_gain.set(0);
-        }
-        let rail = |reserve: u16| Rect {
-            x: area.x + 1,
-            y: rail_y,
-            width: area.width.saturating_sub(2),
-            height: rail_h.saturating_sub(reserve),
-        };
-        // A hand carrying the person's answer (T-1666) is measured against
-        // what the rail leaves it: the rail drawn as it would be first.
-        let answered =
-            asked.as_ref().filter(|h| !open_here && answered_hand(app, ticket_id, &h.id).is_some());
-        let before = answered.map(|_| (f.buffer_mut().clone(), app.hits.borrow().mark()));
-        // Opening or folding (T-1884): the hand's head stands as far between
-        // its closed and open rows as it has opened, over SESSIONS' rows,
-        // from the bottom up, as the approved motion steps them aside.
-        let open_used = moving.filter(|_| open_here && reserve < step_aside).map(|_| {
-            let buf = f.buffer_mut().clone();
-            let mark = app.hits.borrow().mark();
-            let used = draw_rail(f, rail(step_aside), &[], app, ticket_id, rail_idx, now) as u16;
-            *f.buffer_mut() = buf;
-            app.hits.borrow_mut().rewind(mark);
-            used
-        });
-        let mut rail_used = draw_rail(f, rail(reserve), &[], app, ticket_id, rail_idx, now) as u16;
-        if let (Some(open), Some(k)) = (open_used, moving) {
-            let gap = (rail_used.saturating_sub(open) as f32 * (1.0 - k)).round() as u16;
-            app.answers.open.room_gain.set(gap as usize);
-            rail_used = open + gap;
-        }
-        if let (Some(hand), Some((buf, mark))) = (answered, before) {
-            // SESSIONS gives the hand more room when its head, words and reply
-            // would overflow PREVIEW, as it does for an open hand.
-            let room = rail_h.saturating_sub(rail_used + 1) as usize;
-            let budget = room.saturating_sub(if room >= 6 { 2 } else { 1 });
-            let asker = app.hand_asker(ticket_id, hand);
-            if alone_layout(app, ticket_id, hand, asker, width).rows.len() > budget {
-                *f.buffer_mut() = buf;
-                app.hits.borrow_mut().rewind(mark);
-                rail_used =
-                    draw_rail(f, rail(step_aside), &[], app, ticket_id, rail_idx, now) as u16;
-            }
-        }
-        let top = rail_y + rail_used + 1;
-        let room = (rail_y + rail_h).saturating_sub(top) as usize;
-        if let (true, true, Some((key, layout))) = (asked.is_none(), reading.is_none(), hand_layout)
-        {
-            // The selected hand stays on screen: what `X` lowers is shown.
-            let rows = bind_hand_view(app, key, layout, room, false);
-            if !rows.is_empty() && room > 0 {
-                let rect = Rect {
-                    x: area.x + 1,
-                    y: top,
-                    width: area.width.saturating_sub(2),
-                    height: room as u16,
-                };
-                preview_ground(f, rect, theme);
-                f.render_widget(Paragraph::new(rows), rect);
-                preview_area = Some(rect);
-                app.tip_area.replace(Some(crate::ui::TipArea::of(
-                    rect,
-                    Some(ticket_id),
-                    page_keys(app),
-                )));
-            }
-        }
-        if asked.is_some() || reading.is_some() {
-            let (rows, heading_rows) = match (&asked, reading) {
-                (Some(hand), _) => narrow_hand_preview(app, ticket_id, hand, width, room),
-                (None, Some(rec)) => narrow_reading_preview(app, rec, width, room),
-                (None, None) => (Vec::new(), 0),
-            };
-            if !rows.is_empty() {
-                let rect = Rect {
-                    x: area.x + 1,
-                    y: top,
-                    width: area.width.saturating_sub(2),
-                    height: room as u16,
-                };
-                // Rising over the rail drawn closed (T-1884), the hand's rows
-                // hide what it drew there.
-                if open_used.is_some() {
-                    f.render_widget(ratatui::widgets::Clear, rect);
-                }
-                preview_ground(f, rect, theme);
-                f.render_widget(Paragraph::new(rows), rect);
-                preview_area = Some(rect);
-                // Key tips hang over the transcript, below the preview heading.
-                let first = top + heading_rows as u16;
-                let words = Rect { y: first, height: rect.bottom().saturating_sub(first), ..rect };
-                app.tip_area.replace(Some(crate::ui::TipArea::of(
-                    words,
-                    Some(ticket_id),
-                    page_keys(app),
-                )));
-            }
-        }
-        draw_field(f, area.x + 1, area.y + area.height - 1 - field_rows);
-        draw_menu(f);
     }
 
     // What this frame shows of the selected hand (phase 1) is the rail's
@@ -1497,9 +1318,7 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
         Rect { x: area.x, y: area.y + area.height - 1, width: area.width, height: footer_height },
     );
     answers::overlay(f, app, preview_area, surface.as_ref());
-    if let Some(zone) = page_zone {
-        crate::strike::draw_page(f, app, ticket_id, zone);
-    }
+    crate::strike::draw_page(f, app, ticket_id, page_zone);
 }
 
 /// The open hand on the whole screen (T-1931, `tab`): the header, the hand
@@ -1705,11 +1524,17 @@ fn draw_preview(
         // keys: a field or an open hand has its own.
         let tab = matches!(app.mode, Mode::Normal) && app.scope() == keymap::Scope::Ticket;
         let verbs = [keymap::Verb::PromptPrev, keymap::Verb::FullPage, keymap::Verb::PageDown];
-        let keys: Vec<&keymap::Binding> = verbs
+        // The arrows' hands lead where `tab` has nowhere to go (T-2180): the
+        // footer's room is the hidden rail's keys'.
+        let hands = keymap::bindings(keymap::Scope::Ticket)
+            .iter()
+            .find(|b| b.keys.contains(&keymap::Key::Up))
+            .filter(|b| tab && app.page_forced() && (b.avail)(&ctx));
+        let keys = verbs
             .iter()
             .filter(|v| tab || **v == keymap::Verb::PageDown)
-            .filter_map(|v| keymap::binding_for(keymap::Scope::Ticket, *v, &ctx))
-            .collect();
+            .filter_map(|v| keymap::binding_for(keymap::Scope::Ticket, *v, &ctx));
+        let keys: Vec<&keymap::Binding> = hands.into_iter().chain(keys).collect();
         // Full screen the rail is not there to say whose words these are.
         let mut spans = match record.filter(|_| full && word == "PREVIEW") {
             Some(rec) => full::heading(app, rec),
@@ -2204,7 +2029,7 @@ fn draw_preview(
                     bottom_aligned: true,
                     heading_gap: has_conversation && !full,
                 });
-                reveal_hand(app, rec.ticket, *key, transcript_room, false, viewport, |id| {
+                reveal_hand(app, rec.ticket, *key, transcript_room, viewport, |id| {
                     hand_run(app, rec.id, id).or(span)
                 })
             } else {
@@ -2456,8 +2281,7 @@ fn draw_preview(
             heading_gap,
         };
         let run = 0..rows.len();
-        let hand_window =
-            reveal_hand(app, rec.ticket, key, budget, false, Some(viewport), |_| Some(run));
+        let hand_window = reveal_hand(app, rec.ticket, key, budget, Some(viewport), |_| Some(run));
         let budget = hand_window.map_or(budget, |w| w.budget);
         lines.resize(lines.len() + hand_window.map_or(0, |w| w.pad), Line::default());
         let room = TranscriptRoom { budget, heading_gap, tail_row: false };
@@ -2532,10 +2356,9 @@ fn draw_preview(
                     bottom_aligned: false,
                     heading_gap: budget > 0 && !full,
                 };
-                let hand_window =
-                    reveal_hand(app, rec.ticket, key, budget, false, Some(viewport), |id| {
-                        hand_run(app, rec.id, id)
-                    });
+                let hand_window = reveal_hand(app, rec.ticket, key, budget, Some(viewport), |id| {
+                    hand_run(app, rec.id, id)
+                });
                 let heading_gap = budget > 0 && !full;
                 let tail_row = budget > 0 && !on_hand && rows.len() > budget;
                 let budget = hand_window.map_or(budget, |w| w.budget);
@@ -2621,10 +2444,9 @@ fn draw_preview(
                 bottom_aligned: false,
                 heading_gap: false,
             };
-            let hand_window =
-                reveal_hand(app, rec.ticket, key, budget, false, Some(viewport), |id| {
-                    hand_run(app, rec.id, id)
-                });
+            let hand_window = reveal_hand(app, rec.ticket, key, budget, Some(viewport), |id| {
+                hand_run(app, rec.id, id)
+            });
             let tail_row = budget > 0 && !on_hand && rows.len() > budget;
             let budget = hand_window.map_or(budget, |w| w.budget);
             lines.resize(lines.len() + hand_window.map_or(0, |w| w.pad), Line::default());
@@ -2656,7 +2478,7 @@ fn draw_preview(
         let budget = (area.height as usize).saturating_sub(lines.len());
         app.answers.room.set(budget);
         let rows = alone_rows(app, ticket, hand, None, width, key);
-        reveal_hand(app, ticket, key, budget, false, None, |_| Some(0..rows.len()));
+        reveal_hand(app, ticket, key, budget, None, |_| Some(0..rows.len()));
         let shown = window(app, Some(key), &rows, budget, width + GUTTER.len(), false);
         doc_tip_area(app, area, lines.len(), budget, page_keys(app));
         lines.extend(shown);
@@ -3740,13 +3562,9 @@ enum QueuedAskPlacement<'a> {
 fn queued_ask_placement<'a>(
     app: &'a App,
     seat: mesimon_core::seat::SeatKey,
-    two_zone: bool,
     row: Option<RailRow<'_>>,
 ) -> QueuedAskPlacement<'a> {
     use QueuedAskPlacement::*;
-    if !two_zone {
-        return Workspace;
-    }
     let Some(ask) = app.boxed_ask(seat) else { return Workspace };
     match row {
         Some(RailRow::NewAgent) => Box(ask),
@@ -3937,7 +3755,7 @@ fn wordmark_rows(
 
 /// The rows of `rail` the rail may write over a `size` shin on `floor`
 /// (T-1605): its tallest stage's (`creature::stage_rows`) and the two rows
-/// `draw_two_zone` asks between the rail's last row and its head. `None`
+/// `draw_page` asks between the rail's last row and its head. `None`
 /// where `rail_shin` would refuse even that stage.
 fn shin_cap(rail: Rect, floor: u16, size: Size) -> Option<u16> {
     let y = floor.checked_sub(creature::stage_rows(size))?;
@@ -4132,7 +3950,7 @@ impl<'a> Laying<'a> {
         let t = app.page_transcripts.get(&rec.id)?;
         // The side-by-side preview already budgets a spare cell after the text
         // and gutter. Reserve that cell before wrapping prompts under the rail.
-        let prompt_width = width - usize::from(!app.page_zone.get());
+        let prompt_width = width;
         // The lit hand (T-1607, T-1633): the cursor's open hand, whatever its
         // shape, or the one closed under the person's words.
         let picked = app.selected_hand(rec.ticket).map(str::to_string);
@@ -5160,138 +4978,12 @@ fn unheld_blocks_picked(app: &App, ticket: ulid::Ulid, width: usize, room: usize
     hand_rows(app, ticket, &open_first(named, width, room), width, 0)
 }
 
-/// The rows a narrow page keeps under its rail for the selected hand's
-/// preview (phase 1): its heading, and the raise with a line around it.
-const NARROW_PREVIEW_ROWS: u16 = 6;
-
 /// A typed hand's parts where this computer cannot show its detail
 /// (T-1884): its row says so in place of `+ detail ∙ enter more`.
 fn gone_parts(app: &App, h: &crate::transcript::PersonHand) -> Option<crate::transcript::AskParts> {
     let p = h.parts.as_ref().filter(|p| p.detail > 0)?;
     let gone = app.detail_gone(app.ticket_page()?, &h.id)?;
     Some(crate::transcript::AskParts { gone: Some(gone), ..p.clone() })
-}
-
-/// The rail rows a hand row needs to be drawn with its section: a blank,
-/// the NEEDS YOU heading, a blank and the row.
-const RAIL_HAND_MIN: u16 = 4;
-
-/// The narrow page's preview of one hand row (phase 1), in `room` rows: the
-/// `PREVIEW` heading, then its asker's conversation around the raise, or
-/// that hand alone where no conversation of its asker's survives. Through
-/// the page's pager, so `{ }` reads it to its end and `X` moves nothing.
-fn narrow_hand_preview(
-    app: &App,
-    ticket: ulid::Ulid,
-    hand: &crate::app::VisitHand,
-    width: usize,
-    room: usize,
-) -> (Vec<Line<'static>>, usize) {
-    if room < 3 {
-        return (Vec::new(), 0);
-    }
-    let mut out = narrow_heading(&app.theme, room);
-    // Let a growing answer note borrow the heading gap before it pushes
-    // the other choices off the short page. Detail and proposals own their windows.
-    if out.len() == 2
-        && app.sheet_hand().is_some_and(|(s, h)| {
-            s.note_edit.is_some()
-                && s.change.is_none()
-                && !answers::whole_open(s, h)
-                && answers::sheet_lines(app, &s.id, width) + 3 > room - out.len()
-        })
-    {
-        out.pop();
-    }
-    let heading_gap = out.len() == 2;
-    let budget = room - out.len();
-    app.answers.room.set(budget);
-    let asker = app.hand_asker(ticket, hand);
-    let shown = match asker.and_then(|rec| conversation(app, rec, width).map(|doc| (rec, doc))) {
-        Some((rec, (key, rows))) => {
-            let viewport = HandViewport {
-                total: rows.len(),
-                height: room,
-                bottom_aligned: false,
-                heading_gap,
-            };
-            let hand_window = reveal_hand(app, ticket, key, budget, true, Some(viewport), |id| {
-                hand_run(app, rec.id, id)
-            });
-            let budget = hand_window.map_or(budget, |w| w.budget);
-            out.resize(out.len() + hand_window.map_or(0, |w| w.pad), Line::default());
-            let room = TranscriptRoom { budget, heading_gap, tail_row: false };
-            transcript_window(app, rec, key, &rows, room, &mut out).0
-        }
-        // Its asker's conversation on its way (T-1837): the hand alone
-        // under the conversation's key, laid as the conversation is, so
-        // the reveal's pin carries over.
-        None => match asker.filter(|rec| app.page_conversation_due(rec)) {
-            Some(rec) => {
-                let key = conversation_key(rec.id);
-                let rows = due_hand_rows(app, ticket, hand, rec, width, key);
-                let viewport = HandViewport {
-                    total: rows.len(),
-                    height: room,
-                    bottom_aligned: false,
-                    heading_gap,
-                };
-                let hand_window =
-                    reveal_hand(app, ticket, key, budget, true, Some(viewport), |_| {
-                        Some(0..rows.len())
-                    });
-                let budget = hand_window.map_or(budget, |w| w.budget);
-                out.resize(out.len() + hand_window.map_or(0, |w| w.pad), Line::default());
-                let room = TranscriptRoom { budget, heading_gap, tail_row: false };
-                transcript_window(app, rec, key, &rows, room, &mut out).0
-            }
-            None => {
-                let key = crate::text::hash64((ticket, "hand", &hand.id));
-                let rows = alone_rows(app, ticket, hand, asker, width, key);
-                reveal_hand(app, ticket, key, budget, true, None, |_| Some(0..rows.len()));
-                window(app, Some(key), &rows, budget, width + GUTTER.len(), false)
-            }
-        },
-    };
-    let heading = out.len();
-    out.extend(shown);
-    (out, heading)
-}
-
-/// The narrow preview's `PREVIEW` heading, and the blank under it where
-/// `room` has one.
-fn narrow_heading(theme: &crate::theme::Theme, room: usize) -> Vec<Line<'static>> {
-    let mut out =
-        vec![Line::from(Span::styled(" PREVIEW", theme.dim1().add_modifier(Modifier::BOLD)))];
-    if room >= 6 {
-        out.push(Line::default());
-    }
-    out
-}
-
-/// The narrow page's reading of a session reached by scrolling an ask's
-/// conversation (phase 1): `narrow_hand_preview`'s heading and window on
-/// the same document, so the move lands where it was asked, with nothing
-/// revealed or pinned.
-fn narrow_reading_preview(
-    app: &App,
-    rec: &mesimon_core::board::SessionRecord,
-    width: usize,
-    room: usize,
-) -> (Vec<Line<'static>>, usize) {
-    if room < 3 {
-        return (Vec::new(), 0);
-    }
-    let mut out = narrow_heading(&app.theme, room);
-    let budget = room - out.len();
-    let Some((key, rows)) = conversation(app, rec, width) else {
-        return (out, room - budget);
-    };
-    let room = TranscriptRoom { budget, heading_gap: room >= 6, tail_row: false };
-    let (shown, _) = transcript_window(app, rec, key, &rows, room, &mut out);
-    let heading = out.len();
-    out.extend(shown);
-    (out, heading)
 }
 
 /// A hand with no conversation of its asker's to place it in (phase 1):
@@ -5811,24 +5503,15 @@ fn reveal_hand(
     ticket: ulid::Ulid,
     key: u64,
     budget: usize,
-    narrow: bool,
     viewport: Option<HandViewport>,
     at: impl FnOnce(&str) -> Option<std::ops::Range<usize>>,
 ) -> Option<HandWindow> {
     let id = app.reading_hand(ticket)?;
     let run = at(&id);
     let width = app.page_width.get();
-    // Where a reveal puts the head in a window of `budget` rows: two rows
-    // down on the narrow page (none on a tiny one), a third down on the wide.
-    let lead = if narrow {
-        if budget >= 4 {
-            2
-        } else {
-            0
-        }
-    } else {
-        budget.saturating_sub(1) / 3
-    };
+    // Where a reveal puts the head in a window of `budget` rows: a third
+    // down.
+    let lead = budget.saturating_sub(1) / 3;
     *app.read_at.borrow_mut() = Some((id.clone(), key, width));
     // The reader's own move lets the pinned raise go, and the place the
     // page would have returned them to (T-1633).
@@ -6956,6 +6639,10 @@ fn draw_rail(
     let helpers_at = offer_at + usize::from(seat.is_some());
     let notes_start = helpers_at + offers.len();
 
+    // Over the page (T-2180) the rows are one list with one window, put
+    // around the cursor at the end: no section keeps a window of its own.
+    let listed = matches!(app.mode, Mode::PageList { .. });
+
     let mut lines: Vec<Line<'static>> = Vec::new();
     // Each row's lines and its `rail_idx`, for the mouse (T-716).
     let mut owners: Vec<(usize, usize, usize)> = Vec::new();
@@ -6971,7 +6658,6 @@ fn draw_rail(
     // the frame shows marked. With the cursor below it, the list takes at
     // most half the rail, its latest rows, so the sessions stay drawn.
     let mut cursor_line: Option<(usize, Option<String>)> = None;
-    let mut hands_cut: Option<usize> = None;
     if !hands.is_empty() {
         let open = app.open_hand_ids(ticket_id);
         let mut head = vec![Span::styled(" NEEDS YOU", theme.dim1().add_modifier(Modifier::BOLD))];
@@ -6986,7 +6672,11 @@ fn draw_rail(
         lines.push(Line::default());
         let cursor = Some(rail_idx).filter(|c| *c < hands.len());
         let under = (area.height as usize).saturating_sub(lines.len()).max(1);
-        let room = if cursor.is_some() { under } else { (under / 2).max(1) };
+        let room = match cursor {
+            _ if listed => hands.len(),
+            Some(_) => under,
+            None => (under / 2).max(1),
+        };
         let top = match cursor {
             Some(c) if c >= room => c + 1 - room,
             Some(_) => 0,
@@ -7003,10 +6693,14 @@ fn draw_rail(
             // state at its right (T-1633).
             let state = ticket.and_then(|t| t.open_hands.iter().find(|o| o.id == h.id));
             let needs = state.is_some_and(|o| app.hand_needs_you(o));
-            let ink = if needs { theme.attn_text() } else { theme.attn_faded() };
+            let mut ink = if needs { theme.attn_text() } else { theme.attn_faded() };
             // The hand's own mark, selected or not: the row's highlight says
             // which is selected, as the sessions' and notes' rows do (the
-            // person: no `›` on the rail).
+            // person: no `›` on the rail). The list has no lit preview to
+            // say it where the profile paints no surface: weight does.
+            if listed && selected {
+                ink = ink.add_modifier(Modifier::BOLD);
+            }
             let mark = if up { "! ".to_string() } else { format!("{lowered} ") };
             // A setup proposal says what it holds, what was done with it,
             // or that it is another computer's (T-1573 S3), the hand open
@@ -7050,7 +6744,6 @@ fn draw_rail(
                 cursor_line = Some((at, up.then(|| h.id.clone())));
             }
         }
-        hands_cut = Some(lines.len());
         lines.push(Line::default());
     }
 
@@ -7070,7 +6763,12 @@ fn draw_rail(
     let ctx = app.frame_ctx();
     // Packed into as many rows as the rail's width needs — a key that does
     // not fit is wrapped, never dropped, because these ARE the hints now.
+    // Over the page (T-2180) they are not the list's to say: its own keys
+    // are on its frame.
     let trailer = |verbs: &[keymap::Verb]| -> Vec<Line<'static>> {
+        if listed {
+            return Vec::new();
+        }
         let bound: Vec<&keymap::Binding> = verbs
             .iter()
             .filter_map(|v| keymap::binding_for(keymap::Scope::Ticket, *v, &ctx))
@@ -7307,34 +7005,10 @@ fn draw_rail(
     };
     // The empty trailer's row keeps what is under it from sliding up as
     // the cursor leaves a session (T-975).
-    if keys.is_empty() && has_notes {
+    if keys.is_empty() && has_notes && !listed {
         lines.push(Line::default());
     }
     lines.extend(keys);
-    // With no zone beside it, the rail says what each start does (T-2085):
-    // only where the notes keep their rows, and as blank rows under a cursor
-    // that has gone on to them, so nothing slides.
-    let unstarted = ticket.filter(|_| {
-        matches!(seat, Some(RailRow::NewAgent))
-            && !app.page_zone.get()
-            && !app.start_here(ticket_id)
-            && app.launch(ticket_id).is_none()
-    });
-    if let Some(ticket) = unstarted {
-        let mut rows = vec![Line::default()];
-        rows.extend(press_rows(app, w, START_PRESSES));
-        rows.extend(seat_lines(app, ticket, w));
-        let listed = crown_rows.len() + notes.len() + 1;
-        let under = if has_notes { 3 + listed.min(NOTES_MIN_ROWS) } else { 0 };
-        if lines.len() + rows.len() + under <= area.height as usize {
-            if offer_at == rail_idx {
-                lines.extend(rows);
-            } else if has_notes {
-                lines.extend(rows.iter().map(|_| Line::default()));
-            }
-        }
-    }
-
     // ---- the notes, under the sessions ------------------------------------
     // Same shape as the sessions: a heading with the regular note count, any
     // user-authored `♛` CROWN.md rows on a crowned ticket at the very top
@@ -7363,8 +7037,12 @@ fn draw_rail(
             .map(|&h| window(h.min(area.height)))
             .find(|&rows| rows >= least)
             .unwrap_or_else(|| window(area.height));
-        app.rail_measure.set((rows, tail.len()));
-        let top = app.rail_window(ticket_id, rail_idx);
+        let (rows, top) = if listed {
+            (total, 0)
+        } else {
+            app.rail_measure.set((rows, tail.len()));
+            (rows, app.rail_window(ticket_id, rail_idx))
+        };
         let cut = rows >= 2 && top + rows < total;
         let end = (top + if cut { rows - 1 } else { rows }).min(total);
         let cue = |count: usize, up: bool| {
@@ -7475,10 +7153,32 @@ fn draw_rail(
     let height = area.height as usize;
     let cursor_at = owners.iter().find(|(_, _, idx)| *idx == rail_idx).map(|(from, _, _)| *from);
     let skip = match cursor_line.as_ref().map(|(at, _)| *at).or(cursor_at) {
+        Some(at) if listed => super::dialog::window(&vec![1; lines.len()], at, height).0,
         Some(at) if at >= height => at + 1 - height,
         _ => 0,
     };
+    let mut seen = skip..lines.len().min(skip + height);
     lines.drain(..skip.min(lines.len()));
+    // The list's first and last line say how many rows it hides, in place of
+    // the row they stand on. The cursor's is on neither: the window ends at
+    // it only where the list does.
+    if listed {
+        let cue = |count: usize, up: bool| {
+            let words = glyphs::overflow_cue(tier, count, up);
+            Line::from(Span::styled(format!(" {words}"), theme.dim2()))
+        };
+        if owners.iter().any(|(from, ..)| *from < seen.start) {
+            seen.start += 1;
+            let above = owners.iter().filter(|(from, ..)| *from < seen.start).count();
+            lines[0] = cue(above, true);
+        }
+        if owners.iter().any(|(from, ..)| *from >= seen.end) {
+            seen.end -= 1;
+            let below = owners.iter().filter(|(from, ..)| *from >= seen.end).count();
+            lines[seen.end - skip] = cue(below, false);
+        }
+        owners.retain(|(from, ..)| seen.contains(from));
+    }
     // What `X` acts on (phase 1): the open hand whose row this frame draws
     // marked.
     if let Some((at, Some(id))) = cursor_line {
@@ -7486,31 +7186,18 @@ fn draw_rail(
             app.hand_shown.set(crate::app::HandShown::Drawn(Some((ticket_id, id))));
         }
     }
-    // The narrow page's open hand (T-1633): the rail is NEEDS YOU alone,
-    // its last blank the preview's.
-    if app.answers.hands_only.take() {
-        if let Some(end) = hands_cut.filter(|e| *e >= skip) {
-            lines.truncate(end - skip);
-            owners.retain(|(from, _, _)| *from < end);
-        }
-    }
-    // Where NEEDS YOU's last row is on screen: the narrow page hangs the
-    // answer sheet under it (T-1607).
-    let hands_end =
-        owners.iter().filter(|(_, _, idx)| *idx < hands.len()).map(|(_, to, _)| *to).max();
-    app.needs_you_bottom.set(
-        hands_end
-            .filter(|to| *to > skip)
-            .map(|to| area.y.saturating_add((to - skip).min(height) as u16)),
-    );
     let used = lines.len().min(area.height as usize);
-    if app.page_zone.get() {
-        let selected = theme.ticket_selection();
-        for (row, line) in lines.iter().take(used).enumerate() {
-            if line.style == selected {
-                let gap = Rect::new(area.x - 2, area.y + row as u16, 2, 1);
-                f.buffer_mut().set_style(gap, selected);
+    let selected = theme.ticket_selection();
+    for (row, line) in lines.iter_mut().take(used).enumerate() {
+        if line.style == selected {
+            let mut gap = Rect::new(area.x - 2, area.y + row as u16, 2, 1);
+            // The rail lights its row with the page's ground. The list
+            // stands on that ground, so its row is a dialog's, edge to edge.
+            if listed {
+                line.style = theme.selected_row();
+                gap.width += area.width + 1;
             }
+            f.buffer_mut().set_style(gap, line.style);
         }
     }
     f.render_widget(Paragraph::new(lines), area);
@@ -7526,6 +7213,49 @@ fn draw_rail(
         hits.record(rect, crate::mouse::Target::Rail(idx));
     }
     used
+}
+
+/// The rail as a list over the full-screen page (T-2180, `s`): the rows the
+/// page beside it has, drawn by the same function, `idx` the list's cursor.
+pub(super) fn draw_list(f: &mut Frame, app: &App, ticket: ulid::Ulid, idx: usize) {
+    use super::dialog;
+    let Some(t) = app.board.ticket(ticket) else { return };
+    let theme = &app.theme;
+    let screen = f.area();
+    let now = mesimon_core::clock::now_ms();
+    let shown = app.hand_shown.take();
+    let rail = |f: &mut Frame, inner: Rect| {
+        // Two cells in, as beside the preview: the cursor's row fills them.
+        let area = Rect { x: inner.x + 2, width: inner.width.saturating_sub(3), ..inner };
+        draw_rail(f, area, &[], app, ticket, idx, now) as u16
+    };
+    // As tall as its rows, which only drawing them says: once under the
+    // frame, then in it.
+    let most = dialog::centred(screen, screen.height, dialog::MAX_W);
+    let under = f.buffer_mut().clone();
+    let mark = app.hits.borrow().mark();
+    let rows = rail(f, Rect { height: most.height.saturating_sub(2), ..most });
+    *f.buffer_mut() = under;
+    app.hits.borrow_mut().rewind(mark);
+    let area = dialog::centred(screen, rows, dialog::MAX_W);
+    let inner = dialog::frame(
+        f,
+        app,
+        area,
+        None,
+        &theme.rest,
+        dialog::Edges {
+            title: dialog::title(&theme.rest, format!("ON THIS TICKET ∙ {}", t.short_key)),
+            tail: dialog::keys(
+                app,
+                keymap::Scope::PageList,
+                &theme.rest,
+                usize::from(area.width.saturating_sub(6)),
+            ),
+        },
+    );
+    rail(f, inner);
+    app.hand_shown.set(shown);
 }
 
 /// The rail's first shown note (T-975): `top` while the `cursor` note sits

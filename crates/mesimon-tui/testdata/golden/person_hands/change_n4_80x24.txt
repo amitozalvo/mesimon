@@ -2,14 +2,13 @@
 
  IN PROGRESS for >1y ∙ created >1y ago
 
-  NEEDS YOU                                                                  1
-
-  ! Set up a QA lane before DONE                                     7 changes
-
-  PREVIEW
+  ⠋ ✻ claude
 
  ▎ ! claude raised a hand  >1y
- ▎   ↑ 17 more rows
+ ▎   ↑ 14 more rows
+ ▎   claude's rules for this board  CROWN.md ∙ 2 lines added, 1 removed
+ ▎         • **Review & merge preferences:**
+ ▎       −   merge when the worker reports green
  ▎       +   a ticket leaves REVIEW once the verifier tier read it
  ▎       + • raise a hand before any merge that touches ci/ or a release
  ▎         script
@@ -20,5 +19,6 @@
  ▎
  ▎   Approve
  ▎ ❯ Reject  Note “Why not merge from REVIEW?”
+
 
  CHANGE  ↑↓ move ∙ enter reject ∙ n note ∙ shift+enter ask agent         ? keys

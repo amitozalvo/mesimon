@@ -2,23 +2,23 @@
 
  REVIEW for >1y ∙ created >1y ago
 
-  NEEDS YOU                                                                  1
+  ✓ ᐱ agy                                                      ↑↓ raised hands
 
-  ! Build the simpler proposal sheet?
-
-  SESSIONS                                                                   1
-
- ✓ ᐱ agy                                                                   >1y
-
-  PREVIEW
-
- ▎ ! agy raised a hand  >1y ∙ 2 choices                            enter answer
+ ▎ ! agy raised a hand  >1y ∙ 2 choices                           enter answer
  ▎ Build the simpler proposal sheet?
- ▎ One plain line per change, then Approve or Reject with an optional note. The
- ▎ closed sheet is below; all six frames are behind the link.
+ ▎ One plain line per change, then Approve or Reject with an optional note.
+ ▎ The closed sheet is below; all six frames are behind the link.
  ▎ https://claude.ai/artifact/Pq7sample
  ▎ + detail ∙ enter more
 
 
 
- enter answer ∙ shift+enter ask agent ∙ jk select row        esc board ∙ ? keys
+
+
+
+
+
+
+
+
+ enter answer ∙ s notes, sessions ∙ n describe               esc board ∙ ? keys

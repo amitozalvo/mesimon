@@ -2,22 +2,22 @@
 
  REVIEW for >1y ∙ created >1y ago
 
-  NEEDS YOU                                                                  1
-
-  ! May I merge MR !42?
-
-  PREVIEW
+  ✓ ᐱ agy
 
  ▎ ! agy raised a hand  >1y
  ▎ May I merge MR !42?
  ▎ CI passed. Staging is pending.
  ▎ https://git.example/shop/-/merge_requests/42
 
- ▎ ❯ 1  Merge MR !42 at its current head once staging has finished      n note
+ ▎ ❯ 1  Merge MR !42 at its current head once staging has finished     n note
  ▎      deploying
  ▎   2  Hold MR !42
  ▎
- ▎   Clarify…  ask agy a question first                            shift+enter
+ ▎   Clarify…  ask agy a question first                           shift+enter
+
+
+
+
 
 
 

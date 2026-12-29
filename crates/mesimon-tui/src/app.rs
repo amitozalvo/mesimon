@@ -811,6 +811,12 @@ pub enum Mode {
         links: Vec<TicketLink>,
         idx: usize,
     },
+    /// The ticket page's rail as a list over its full screen (T-2180): `idx`
+    /// counts `rail_rows`, and Enter puts the page's cursor there.
+    PageList {
+        ticket: ulid::Ulid,
+        idx: usize,
+    },
     /// The summary dialog (T-696): the ticket's `Summary` rows, over the
     /// board or the ticket page. Unlike the links the list is NOT captured
     /// at open — a tick rewrites a note, and the dialog re-reads the cache
@@ -3347,8 +3353,6 @@ pub struct App {
     /// per capture, not once per frame.
     pub(crate) live_paged: std::cell::RefCell<Option<crate::live::Paged>>,
     pub(crate) trust_asked: std::cell::RefCell<Option<TrustAsked>>,
-    /// The session whose trust question a narrow page has gone to.
-    trust_led: Option<uuid::Uuid>,
     /// A window the page waits for before it has started (`live_pending`):
     /// the session and when the wait began.
     pub live_wait: std::cell::Cell<Option<(uuid::Uuid, std::time::Instant)>>,
@@ -3425,9 +3429,6 @@ pub struct App {
     /// The jump pill counts the agent's messages after it, as Claude Code
     /// counts from where its reader scrolled up; back at the foot it goes.
     pub page_unseen: std::cell::Cell<Option<(u64, (u64, usize))>>,
-    /// Whether the last ticket page drew its two zones (the terminal wide
-    /// enough): the live window has nowhere to stand otherwise.
-    pub page_zone: std::cell::Cell<bool>,
     /// The ticket page's preview full screen (T-2029).
     pub(crate) full_page: full_page::FullPage,
     /// The zone's picked link (`^n`): the session it belongs to and the
@@ -3548,10 +3549,6 @@ pub struct App {
     /// stays and reads that conversation, and the ask is not actionable:
     /// no `X`, no crest, until the cursor moves.
     pub(crate) hand_left: std::cell::RefCell<Option<String>>,
-    /// The session the reader reached by scrolling an ask's conversation
-    /// (phase 1): the narrow page keeps reading it under the rail, where a
-    /// session row otherwise has no preview, until the cursor moves.
-    pub(crate) page_reading: Cell<Option<uuid::Uuid>>,
     /// What the last frame drew of the selected hand (phase 1): whether its
     /// head and words were on screen. The draw decides it; the footer and
     /// `X` read it, so `X` never lowers a hand the page is not showing.
@@ -3566,8 +3563,6 @@ pub struct App {
     pub(crate) proposals: proposals::Proposals,
     /// Every open hand's detail as read here (T-1884).
     pub(crate) hand_texts: hand_texts::Texts,
-    /// The screen row under NEEDS YOU's last drawn row, this frame.
-    pub(crate) needs_you_bottom: std::cell::Cell<Option<u16>>,
     /// The archived tickets while something shows them (T-842): the
     /// archived list, the picker ranking them, or the page on one. The
     /// snapshot leaves every archived ticket out, so `poll_archive` asks
@@ -4119,7 +4114,6 @@ impl App {
             live_last: std::collections::HashMap::new(),
             live_paged: std::cell::RefCell::new(None),
             trust_asked: std::cell::RefCell::new(None),
-            trust_led: None,
             live_wait: std::cell::Cell::new(None),
             live_size: std::cell::Cell::new(None),
             page_ticket: None,
@@ -4142,7 +4136,6 @@ impl App {
             page_doc_stale: Default::default(),
             drawn_terminal: Default::default(),
             link_ack: None,
-            page_zone: std::cell::Cell::new(true),
             full_page: Default::default(),
             terminals: Vec::new(),
             crown_touches: Vec::new(),
@@ -4221,13 +4214,11 @@ impl App {
             return_to: std::cell::RefCell::new(None),
             return_dropped: std::cell::Cell::new(false),
             hand_left: std::cell::RefCell::new(None),
-            page_reading: Cell::new(None),
             hand_shown: std::cell::Cell::new(HandShown::Undrawn),
             hand_reveal: std::cell::Cell::new(false),
             answers: hand_answers::Answers::default(),
             proposals: proposals::Proposals::default(),
             hand_texts: hand_texts::Texts::default(),
-            needs_you_bottom: std::cell::Cell::new(None),
             archive: None,
             archived: snap.archived,
             archive_generation: snap.archive_generation,
@@ -6101,6 +6092,10 @@ impl App {
         self.note_lowered_hands(&board);
         self.follow_hands(&board);
         let held = self.rail_key();
+        let listed = match self.mode {
+            Mode::PageList { ticket, idx } => self.rail_key_at(ticket, idx),
+            _ => None,
+        };
         self.prune_collect(&board);
         // An entire turn can pass inside tmux attach. Even if another is
         // running on return, the completion witness has advanced.
@@ -6158,7 +6153,7 @@ impl App {
         }
         self.terminals = terminals;
         self.follow_rail_key(held);
-        self.lead_to_trust();
+        self.follow_page_list(listed);
         self.machine_tiers = machine_tiers;
         if settled_agy {
             self.agy_models_asked = None;
@@ -8148,6 +8143,7 @@ impl App {
             | Mode::Boards { idx, typing: None, .. }
             | Mode::Import { idx, .. }
             | Mode::Links { idx, .. }
+            | Mode::PageList { idx, .. }
             | Mode::Summary { idx, .. }
             | Mode::PullRequests { idx, .. }
             | Mode::ColumnSettings {
@@ -8374,6 +8370,10 @@ impl App {
     /// click on the row it is on is its Enter.
     fn point_rail(&mut self, to: usize) -> Result<bool> {
         let Screen::Ticket { ticket, rail_idx } = self.screen else { return Ok(false) };
+        if let Mode::PageList { idx, .. } = &mut self.mode {
+            *idx = to;
+            return self.press(&[Key::Enter]);
+        }
         if self.scope() != Scope::Ticket {
             return Ok(false);
         }
@@ -9341,8 +9341,7 @@ impl App {
 
     /// The session whose pane the page's live window reads: the rail's
     /// cursor on an agent's session row with a pane, while the page has
-    /// its zone (a terminal too narrow for it draws no window, so the pane
-    /// is not held at a size) and the board has its tmux socket. The one
+    /// its zone and the board has its tmux socket. The one
     /// rule `poll_live` starts a window by and `live_pending` waits by: a
     /// hand row shows its asker's conversation, never its pane, so the zone
     /// never waits there for a window nobody starts (T-1837). Full screen
@@ -9354,7 +9353,7 @@ impl App {
             RailRow::Hand(_) if self.page_full() => self.preview_session()?,
             _ => return None,
         };
-        (s.kind.is_agent() && s.state.has_pane() && self.page_zone.get()).then_some(s)
+        (s.kind.is_agent() && s.state.has_pane()).then_some(s)
     }
 
     /// The page's zone waits for `rec`'s pane (T-1156): an agent with a
@@ -11243,36 +11242,6 @@ impl App {
         kept.as_ref().and_then(|(_, ask)| ask.clone())
     }
 
-    /// The session under the page's cursor, while it is on a trust question.
-    fn rail_trust(&self) -> Option<uuid::Uuid> {
-        match self.rail_row() {
-            Some(RailRow::Session(s)) => s.on_trust_dialog().then_some(s.id),
-            _ => None,
-        }
-    }
-
-    /// A page with no room for a preview beside its list goes to the trust
-    /// question as it comes up under the cursor (T-2085), once: `tab` back
-    /// stays back. Never under an open field or dialog; it goes once that
-    /// closes.
-    pub(crate) fn lead_to_trust(&mut self) {
-        let Some(session) = self.rail_trust() else {
-            let stands = |id| self.board.session(id).is_some_and(|s| s.on_trust_dialog());
-            self.trust_led = self.trust_led.filter(|id| stands(*id));
-            return;
-        };
-        if self.trust_led == Some(session)
-            || !matches!(self.mode, Mode::Normal)
-            || !self.full_page.narrow.get()
-        {
-            return;
-        }
-        self.trust_led = Some(session);
-        if !self.page_full() {
-            self.toggle_full_page();
-        }
-    }
-
     /// The ticket's paned agent was launched in plan mode (T-420) and is
     /// not on the dialog yet: a queued ask there defaults to accepting the
     /// plan it ends on. Read off the argv — the one place plan mode is a
@@ -13144,6 +13113,7 @@ impl App {
             Mode::CrownOffer { .. } => Scope::CrownOffer,
             Mode::CrownPlaybook { .. } => Scope::CrownPlaybook,
             Mode::Links { .. } => Scope::Links,
+            Mode::PageList { .. } => Scope::PageList,
             Mode::Summary { .. } => Scope::Summary,
             Mode::PullRequests { .. } => Scope::PullRequests,
             Mode::Tour => Scope::Tour,
@@ -13229,6 +13199,7 @@ impl App {
                     | Scope::CrownOffer
                     | Scope::CrownPlaybook
                     | Scope::Links
+                    | Scope::PageList
                     | Scope::Theme
                     | Scope::ColumnSettings
                     | Scope::Summary
@@ -13566,7 +13537,9 @@ impl App {
             page_full: self.page_full(),
             page_full_hands: self.page_full() && !self.preview_hands().is_empty(),
             page_full_prompts: self.page_full() && self.preview_has_prompts(),
-            page_narrow: self.full_page.narrow.get(),
+            page_forced: self.page_forced(),
+            page_back: self.page_full() && !self.page_forced() || self.note_back().is_some(),
+            page_list_word: self.page_list_word(),
             change_enter: "",
             shift_enter_native: false,
             ask_accepts_plan_words: self.accepting_plan_with_words(),
@@ -14014,12 +13987,6 @@ impl App {
                     // pick, so the landed row's Enter and tips are its own.
                     if self.page_link.borrow().is_some() {
                         self.let_go_link();
-                    }
-                    // The move that read an ask's conversation landed here.
-                    let reading = matches!(self.rail_row(),
-                        Some(RailRow::Session(s)) if self.page_reading.get() == Some(s.id));
-                    if !reading {
-                        self.page_reading.set(None);
                     }
                     if let Some((id, at)) = leaving {
                         self.visit_reads.borrow_mut().insert(id, at);
@@ -16075,6 +16042,7 @@ impl App {
                     self.poll_archive();
                 }
             }
+            Verb::PageList => self.open_page_list(),
             Verb::Links => self.open_links(),
             Verb::Summary => self.open_summary(),
             // The page's walk (T-1192): `^n` walks bottom up, where the
@@ -16826,6 +16794,15 @@ impl App {
                     }
                 }
             }
+            Scope::PageList => {
+                let len = match &self.mode {
+                    Mode::PageList { ticket, .. } => self.rail_rows(*ticket).len(),
+                    _ => 0,
+                };
+                if let Mode::PageList { idx, .. } = &mut self.mode {
+                    *idx = step(*idx, len, down);
+                }
+            }
             Scope::Summary => {
                 let len = match &self.mode {
                     Mode::Summary { ticket, .. } => self.summary_rows(*ticket).count(),
@@ -17217,6 +17194,10 @@ impl App {
                 }
                 Ok(())
             }
+            Scope::PageList => {
+                self.show_listed();
+                Ok(())
+            }
             Scope::Summary => {
                 self.summary_open_line();
                 Ok(())
@@ -17246,7 +17227,12 @@ impl App {
     fn back(&mut self, scope: Scope) {
         match scope {
             // The full-screen preview goes back to its page first (T-2029).
-            Scope::Ticket if self.page_full() => self.toggle_full_page(),
+            Scope::Ticket if self.page_full() && !self.page_forced() => self.toggle_full_page(),
+            Scope::Ticket if self.note_back().is_some() => {
+                if let (Some(rail_idx), Some(ticket)) = (self.note_back(), self.ticket_page()) {
+                    self.set_screen(Screen::Ticket { ticket, rail_idx });
+                }
+            }
             Scope::Ticket => self.to_board(),
             // Back to whatever opened it: the ticket page for a branch diff,
             // the board for the checkout's, the push / pull list for a
@@ -23713,22 +23699,16 @@ impl App {
     }
 
     /// Opens `ticket`'s page on its home row (`rail_home`).
-    /// A new crown's opens on `START HERE` where there is no room for it
-    /// beside the rail (T-2079), and so does an agent's trust question
-    /// (T-2085); a page already open stays on its list.
+    /// Where the rail has no room beside the preview, on what the ticket
+    /// asks (T-2180, `forced_home`).
     pub(crate) fn open_page(&mut self, ticket: ulid::Ulid) {
-        let arrives = self.ticket_page() != Some(ticket);
         self.full_page.on = None;
         self.set_screen(Screen::Ticket { ticket, rail_idx: 0 });
-        let home = self.rail_home(ticket);
+        let forced = self.page_forced();
+        let home = if forced { self.forced_home(ticket) } else { self.rail_home(ticket) };
         self.set_screen(Screen::Ticket { ticket, rail_idx: home });
-        // Zero is no frame drawn yet.
-        let width = self.crown_card.width.get();
-        let asks = self.rail_trust();
-        let starts = matches!(self.rail_row(), Some(RailRow::NewAgent)) && self.start_here(ticket);
-        if arrives && width > 0 && crate::ui::page_is_narrow(width) && (starts || asks.is_some()) {
-            self.full_page.on = Some(ticket);
-            self.trust_led = asks.or(self.trust_led);
+        if forced && self.rail_hand().is_some() {
+            self.reveal_hand();
         }
     }
 
@@ -23807,9 +23787,15 @@ impl App {
     /// adds rows above it (a new raise on top of NEEDS YOU) keeps the cursor
     /// on the same session, hand or note.
     fn rail_key(&self) -> Option<RailKey> {
-        Some(match self.rail_row()? {
+        let Screen::Ticket { ticket, rail_idx } = self.screen else { return None };
+        self.rail_key_at(ticket, rail_idx)
+    }
+
+    fn rail_key_at(&self, ticket: ulid::Ulid, idx: usize) -> Option<RailKey> {
+        let rows = self.rail_rows(ticket);
+        Some(match *rows.get(idx.min(rows.len().saturating_sub(1)))? {
             RailRow::Session(s) => RailKey::Session(s.id),
-            RailRow::Hand(_) => RailKey::Hand(self.rail_hand()?.0.id),
+            RailRow::Hand(i) => RailKey::Hand(self.visit_hands(ticket).get(i)?.id.clone()),
             RailRow::CrownDoc(c) => RailKey::CrownDoc(c.scope),
             // One key for a scope's row, ghost or file, so the cursor stays
             // on it as the ghost turns real (T-1557).
@@ -23823,13 +23809,33 @@ impl App {
 
     fn follow_rail_key(&mut self, held: Option<RailKey>) {
         let (Some(held), Screen::Ticket { ticket, .. }) = (held, &self.screen) else { return };
-        let ticket = *ticket;
+        let at = self.rail_at(*ticket, &held);
+        if let (Some(at), Screen::Ticket { rail_idx, .. }) = (at, &mut self.screen) {
+            *rail_idx = at;
+        }
+    }
+
+    /// The rail's list over the page (T-2180) keeps its row as the ticket
+    /// changes under it, and closes with the page.
+    fn follow_page_list(&mut self, held: Option<RailKey>) {
+        let Mode::PageList { ticket, idx } = self.mode else { return };
+        if self.ticket_page() != Some(ticket) {
+            self.mode = Mode::Normal;
+            return;
+        }
+        let last = self.rail_rows(ticket).len().saturating_sub(1);
+        let at = held.and_then(|key| self.rail_at(ticket, &key)).unwrap_or(idx.min(last));
+        self.mode = Mode::PageList { ticket, idx: at };
+    }
+
+    /// Where the row `held` names is on `ticket`'s rail now.
+    fn rail_at(&self, ticket: ulid::Ulid, held: &RailKey) -> Option<usize> {
         let hands = self.visit_hands(ticket);
-        let started = match &held {
+        let started = match held {
             RailKey::HelperOffer(id) => self.board.helper_def(id).map(|h| h.name.clone()),
             _ => None,
         };
-        let at = self.rail_rows(ticket).iter().position(|row| match (row, &held) {
+        self.rail_rows(ticket).iter().position(|row| match (row, held) {
             (RailRow::HelperOffer(h), RailKey::HelperOffer(id)) => h.id == *id,
             (RailRow::Session(s), RailKey::HelperOffer(_)) => s
                 .role
@@ -23843,10 +23849,7 @@ impl App {
             (RailRow::Note(n), RailKey::Note(id)) => n.id == *id,
             (RailRow::Terminal(_), RailKey::Terminal) => true,
             _ => false,
-        });
-        if let (Some(at), Screen::Ticket { rail_idx, .. }) = (at, &mut self.screen) {
-            *rail_idx = at;
-        }
+        })
     }
 
     /// The reader's place as the cursor enters the hands (T-1633): the
@@ -23885,7 +23888,6 @@ impl App {
         if self.return_dropped.replace(false) || back.is_none() {
             return;
         }
-        self.page_reading.set(None);
         let row = back.and_then(|(key, at)| {
             let composed = self.page_composed.borrow();
             let c = composed.values().find(|c| c.doc.key == key)?;
@@ -23905,7 +23907,6 @@ impl App {
         self.hand_restore.set(None);
         self.hand_pin.borrow_mut().take();
         self.hand_left.borrow_mut().take();
-        self.page_reading.set(None);
     }
 
     /// An effective scroll over an ask starts reading its conversation.
@@ -23938,7 +23939,6 @@ impl App {
                 let before = self.rail_before();
                 self.set_screen(Screen::Ticket { ticket, rail_idx });
                 self.rail_after(before);
-                self.page_reading.set(asker);
             }
             None => *self.hand_left.borrow_mut() = Some(row.id),
         }
@@ -40489,30 +40489,25 @@ mod tests {
     /// for the shell the last frame drew, so the one that took its place
     /// stays, as does the agent the cursor falls on where none did. The
     /// next frame shows what is there, no word of the old shell's under it:
-    /// nor on a narrow page whose rail is sliding back over the full
-    /// screen it kept (T-2029), where the slide is over at once.
+    /// nor on a page whose rail is sliding off with the shell on it
+    /// (T-2029), where the slide is over at once.
     #[test]
     fn an_x_typed_before_the_frame_never_closes_the_terminal_that_landed() {
         for (replaced, sliding) in [(true, false), (false, false), (true, true), (false, true)] {
             let (mut app, t, sent) = app_with_terminal();
             let old = TailKey::terminal(&app.terminals[0]).unwrap();
             app.shell_tail = Some(ShellTail::new(old, vec!["the old shell".into()]));
-            let size = if sliding { (80, 24) } else { (120, 36) };
+            let size = if sliding { (107, 24) } else { (120, 36) };
             if sliding {
                 (app.focused, app.prefs.card_moves) = (true, true);
                 app.now = || 1_000_000;
                 draw_page_at(&app, size);
                 app.handle_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
-                draw_page_at(&app, size);
-                app.now = || 1_001_000;
-                assert!(draw_page_at(&app, size).contains("the old shell"));
-                assert!(app.full_slide().is_none(), "the full screen stands");
-                app.handle_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
             }
             assert!(draw_page_at(&app, size).contains("the old shell"));
             if sliding {
-                app.now = || 1_001_048;
-                assert!(app.full_slide().is_some(), "the rail is on its way back");
+                app.now = || 1_000_048;
+                assert!(app.full_slide().is_some(), "the rail is on its way off");
             }
 
             // The snapshot is in hand and `x` is queued behind it, as one

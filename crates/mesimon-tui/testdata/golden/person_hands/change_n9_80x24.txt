@@ -2,23 +2,23 @@
 
  IN PROGRESS for >1y ∙ created >1y ago
 
-  NEEDS YOU                                                                  0
+  ⠋ ✻ claude
 
-  ! Set up a QA lane before DONE                                     elsewhere
-
-  SESSIONS                                                                   1
-
- ⠋ ✻ claude                                                                >1y
-
-
-  NOTES                                                                      0
-
-  ♛ global CROWN.md                                                   none yet
-  ↓ 1 below
-
-  PREVIEW
  ▎ ! claude raised a hand  >1y ∙ a setup proposal on another computer
  ▎ Set up a QA lane before DONE
  ▎ Finished work reaches DONE unverified; QA holds it for a second read.
  ▎ Proposed on another computer ∙ answer it there.
- jk select row ∙ tab full screen ∙ r rename                  esc board ∙ ? keys
+
+
+
+
+
+
+
+
+
+
+
+
+
+ s notes, sessions ∙ n describe ∙ r rename                   esc board ∙ ? keys

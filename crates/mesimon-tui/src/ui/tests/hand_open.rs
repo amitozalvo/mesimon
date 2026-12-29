@@ -12,6 +12,10 @@ use serde_json::Value;
 
 pub(super) const BIG: (u16, u16) = (120, 40);
 pub(super) const SMALL: (u16, u16) = (80, 24);
+/// The smallest window whose page has its rail beside the conversation:
+/// under it, `SMALL` too, every page is full screen (T-2180).
+pub(super) const SPLIT: (u16, u16) =
+    (crate::ui::ticket::SPLIT_MIN_W, crate::ui::ticket::SPLIT_MIN_H);
 pub(super) const T0: u64 = 1_800_000_000_000;
 
 thread_local! {
@@ -663,7 +667,7 @@ fn a_fold_is_drawn_under_its_own_hand_only() {
             settle(&p, 0);
             p.press(leave);
             at(&p, 260);
-            p.press(KeyCode::Char('j'));
+            select_open_hand(&mut p.app, "b");
             assert_eq!(p.app.rail_hand().map(|(r, _)| r.id), Some("b".to_string()), "{size:?}");
             for ms in [260, 300, 340, 400] {
                 let lines = at(&p, ms);
@@ -743,13 +747,8 @@ fn a_resize_in_any_state_of_the_hand_never_panics() {
                     let mut hands = vec![hand_of("decision")];
                     hands.extend(others(3));
                     let mut p = page_of(hands, vec![("decision", SHIP_DETAIL, "", true)], cached);
-                    // The reserve is cached on the narrow page; the hand is
-                    // opened on the wide one, which keeps no reserve.
                     p.size = (120, 40);
                     p.frame();
-                    // A reserve as large as the old page leaves (a session
-                    // being read there caches half of it, Carbon's road).
-                    p.app.answers.open.closed_reserve.set(Some(cached.1 - 5));
                     p.enter();
                     match state {
                         "open" => drop(settle(&p, 0)),
@@ -1403,7 +1402,7 @@ fn spliced_docs(p: &Page) -> Vec<Vec<String>> {
 /// tall to dock draws it once.
 #[test]
 fn a_tall_answer_on_a_hand_opened_to_read_is_drawn_once() {
-    for size in [SMALL, BIG] {
+    for size in [SPLIT, BIG] {
         let mut p = page("question", size);
         let mut closed = hand_of("question");
         closed["status"] = json!("delivered");
@@ -1495,11 +1494,9 @@ fn tail_page(kind: &str, file: &str) -> Page {
     p
 }
 
-/// The narrow page's PREVIEW rows alone, the rail's naming of the ask left
-/// out.
+/// The small page's conversation: its rows under the heading.
 fn preview_rows(lines: &[String]) -> Vec<String> {
-    let at = lines.iter().position(|l| l.trim() == "PREVIEW").expect("a PREVIEW pane");
-    lines[at + 1..].to_vec()
+    lines[5..].to_vec()
 }
 
 /// Astra B1: End takes the page to the conversation's tail, the cursor
@@ -1630,7 +1627,7 @@ fn an_answer_from_the_whole_screen_lands_on_its_hand() {
         );
         let texts = vec![("decision", SHIP_DETAIL, "", true)];
         let mut p = page_of(vec![hand_of("decision"), b], texts, size);
-        p.press(KeyCode::Char('j'));
+        select_open_hand(&mut p.app, "b");
         assert_eq!(p.app.rail_hand().map(|(r, _)| r.id), Some("b".to_string()), "{size:?}");
         onto_whole_screen(&mut p);
         let lines = whole_screen(&p);
@@ -1829,7 +1826,7 @@ fn a_click_mid_rise_sends_nothing_and_one_at_rest_sends_its_choice() {
         );
         let texts = vec![("decision", SHIP_DETAIL, "", true)];
         let mut p = page_of(vec![b, hand_of("decision")], texts, size);
-        p.press(KeyCode::Char('j'));
+        select_open_hand(&mut p.app, "decision");
         assert_eq!(p.app.rail_hand().map(|(r, _)| r.id), Some("decision".to_string()), "{size:?}");
         let t = now() - T0;
         onto_whole_screen(&mut p);

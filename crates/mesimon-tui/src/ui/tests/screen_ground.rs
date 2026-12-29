@@ -89,19 +89,18 @@ fn ticket_prompt_bands_leave_matching_side_gaps() {
     let mut app = App::for_test(board, Theme::new(Flavor::Blue, Profile::TrueColor));
     app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
     assert!(app.poll_page_transcript());
-    app.page_reading.set(Some(uuid_n(31)));
     let ground = app.theme.bg.unwrap();
     let band = app.theme.selected_bg.unwrap();
     for (width, edge) in [(120, 87), (80, 78)] {
         let frame = cells(&app, width, 30);
         let lines = lines_of(&frame);
-        let (sessions_x, sessions_y) = spot_of(&lines, "SESSIONS");
         let (short_x, short_y) = spot_of(&lines, short);
         let (first_x, first_y) = spot_of(&lines, "Please compare");
         let (_, last_y) = spot_of(&lines, "intact.");
         assert_eq!((short_x, first_x), (3, 3));
         assert!(first_y < last_y);
         if width == 120 {
+            let (sessions_x, sessions_y) = spot_of(&lines, "SESSIONS");
             assert!(sessions_x > edge && sessions_y < short_y);
             assert_eq!(last_y, first_y + 1);
             assert!(lines[first_y as usize].starts_with(&format!(" ❯ {first}")));

@@ -12,7 +12,11 @@ Top
    08 Review T-108
    09 Review T-109
    10 Review T-110
-   11 Review T-111   [faded]
+   11 Review T-111
+   12 Review T-112
+   13 Review T-113
+   14 Review T-114
+   15 Review T-115   [faded]
 
 First scroll step
   PREVIEW                                            tab full screen ∙
@@ -28,7 +32,11 @@ First scroll step
    10 Review T-110
    11 Review T-111
    12 Review T-112
-   13 Review T-113   [faded]
+   13 Review T-113
+   14 Review T-114
+   15 Review T-115
+   16 Review T-116
+   17 Review T-117   [faded]
 
 Middle
   PREVIEW                                            tab full screen ∙
@@ -44,7 +52,11 @@ Middle
    15 Review T-115
    16 Review T-116
    17 Review T-117
-   18 Review T-118   [faded]
+   18 Review T-118
+   19 Review T-119
+   20 Review T-120
+   21 Review T-121
+   22 Review T-122   [faded]
 
 Bottom
   PREVIEW                                            tab full screen ∙
@@ -62,6 +74,10 @@ Bottom
    22 Review T-122
    23 Review T-123
    24 Review T-124
+   25 Review T-125
+   26 Review T-126
+   27 Review T-127
+   28 Review T-128
 
 Short transcript fits
   PREVIEW
@@ -78,6 +94,10 @@ Short transcript fits
    09 Review T-109
    10 Review T-110
    11 Review T-111
+   12 Review T-112
+   13 Review T-113
+   14 Review T-114
+   15 Review T-115
 
 One row too long · top
   PREVIEW                                            tab full screen ∙
@@ -93,7 +113,11 @@ One row too long · top
    08 Review T-108
    09 Review T-109
    10 Review T-110
-   11 Review T-111   [faded]
+   11 Review T-111
+   12 Review T-112
+   13 Review T-113
+   14 Review T-114
+   15 Review T-115   [faded]
 
 One row too long · first step
   PREVIEW                                            tab full screen ∙
@@ -109,3 +133,7 @@ One row too long · first step
    10 Review T-110
    11 Review T-111
    12 Review T-112
+   13 Review T-113
+   14 Review T-114
+   15 Review T-115
+   16 Review T-116

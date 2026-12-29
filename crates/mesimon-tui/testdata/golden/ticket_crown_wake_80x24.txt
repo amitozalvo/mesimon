@@ -2,18 +2,10 @@
 
  IN PROGRESS for >1y ∙ created >1y ago ∙ description unread
 
-  SESSIONS                                                                   2
+  ⠋ ✻ claude
 
- ⠋ ✻ claude                                                                >1y
- ◦ $ bash                                                                  >1y
-  x sleep
-
-  NOTES                                                                      1
-
-  ♛ global CROWN.md                                                   none yet
-  ♛ board CROWN.md                                                    none yet
-  ≡ description                                                        you >1y
-  N new note
+    ● working
+    nothing said yet ∙ the first words land when the turn does
 
 
 
@@ -21,4 +13,12 @@
 
 
 
- jk select session ∙ enter focus ∙ tab full screen           esc board ∙ ? keys
+
+
+
+
+
+
+
+
+ s notes, sessions ∙ n describe ∙ enter focus                esc board ∙ ? keys

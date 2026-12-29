@@ -2,15 +2,12 @@
 
  IN PROGRESS for >1y ∙ created >1y ago
 
-  SESSIONS                                                                   2
+  ⠋ ✻ claude                                                  { } page preview
 
- ⠋ ✻ claude                                                                >1y
- ◦ $ bash                                                                  >1y
-  x sleep
+ ❯ Go on; measure the pane sizes too.
 
-
-
-
+   claude
+   Research is mostly done, the write-up is at https://mesimon.dev/proposal.
  ╭─ TICKETS ∙ 1/6 ────────────────────────────────────────────────────────────╮
  │ › T-1795  Resume a prompted Codex reviewer after its worktree is ~ MERGED  │
  │   T-1787  Codex reviewer loses its thread when the worktree goes   DONE    │
@@ -19,6 +16,9 @@
  │   T-1730  Keep linked boards from publishing at cursor zero        TODO    │
  │   T-1712  Expire superseded Claude command receipts                BACKLOG │
  ╰─────────────── tab complete ∙ enter complete ∙ ↑↓ select ∙ esc close list ─╯
-   › look at T-17
-   now  shift+tab
+ ──────────────────────────────────────────────────────────────────────────────
+ ❯  look at T-17
+ ── now  shift+tab ────────────────────────────────────────────────────────────
+   ~/…/T-1143-ticket-page-rehaul | ⎇ msmn/T-1143-ticket-page-rehaul | Fable 5.1
+   ⏵⏵ auto mode on
  ASK  enter complete ∙ esc close list ∙ ^o attach file ∙ ^] keep draft

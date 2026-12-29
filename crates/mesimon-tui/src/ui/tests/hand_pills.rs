@@ -10,7 +10,7 @@ fn assert_ask_controls(lowered: bool) {
             app.lower_elsewhere(ulid_n(5), "h3");
             frame = cells(&app, w, h);
         }
-        assert_eq!(marked_rail_reason(&frame).as_deref(), Some(REASONS[2]));
+        assert_eq!(app.rail_hand().map(|(row, _)| row.id).as_deref(), Some("h3"));
         assert_eq!(app.open_hand_ids(ulid_n(5)).contains(&"h3"), !lowered);
         let seen = jump_control(&app, &frame);
 

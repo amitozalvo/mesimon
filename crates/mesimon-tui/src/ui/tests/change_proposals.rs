@@ -274,14 +274,17 @@ fn the_applied_frame() {
     hand["responses"] = json!([{"kind":"applied","revision":1,"operation":uuid_n(9),"position":0,
         "queued_ms":1730973700000u64,"text":receipt}]);
     for size in [(80, 24), (120, 30)] {
-        let page = Page::served(
+        let mut page = Page::served(
             with_hands(b.clone(), vec![hand.clone()]),
             size,
             Profile::TrueColor,
             serving(Some(&p), PLAYBOOK),
         );
         golden_of("n8", &page);
-        assert!(row_of(&page, "NEEDS YOU").trim_end().ends_with('0'), "{}", page.text());
+        if size.0 == 80 {
+            page.press(KeyCode::Char('s'));
+        }
+        assert!(row_of(&page, "NEEDS YOU").contains(" 0"), "{}", page.text());
         assert!(row_of(&page, "! Set up a QA la").contains("approved"), "{}", page.text());
     }
 }
@@ -304,8 +307,10 @@ fn another_computers_proposal_is_faded_and_opens_nothing() {
     golden_of("n9", &p);
     let text = p.text();
     assert!(!p.lines()[0].contains("!1"), "no needs-you here: {}", p.lines()[0]);
-    assert!(row_of(&p, "NEEDS YOU").trim_end().ends_with('0'), "{text}");
     assert!(text.contains("Proposed on another computer ∙ answer it there."), "{text}");
+    p.press(KeyCode::Char('s'));
+    assert!(row_of(&p, "NEEDS YOU").contains(" 0 "), "{}", p.text());
+    p.press(KeyCode::Esc);
     p.enter();
     p.key(KeyCode::Enter, KeyModifiers::SHIFT);
     assert!(p.app.answers.sheet.is_none(), "it opens nothing");
@@ -1185,6 +1190,8 @@ fn an_answered_proposal_keeps_its_words_and_reads_nothing() {
         Page::served(with_hands(b.clone(), vec![hand.clone()]), (80, 24), Profile::TrueColor, d);
     page.app.poll_proposals();
     assert_eq!(reads.get(), 0, "an answered proposal is not read");
+    // Its row is in `s`'s list on a small page (T-2180).
+    page.press(KeyCode::Char('s'));
     assert!(row_of(&page, "! Set up a QA lane").contains("applied 6 of 7"));
     hand["closed_by"] = json!(format!("agent:{}", uuid_n(51)));
     hand["closed_ms"] = json!(1730973900000u64);

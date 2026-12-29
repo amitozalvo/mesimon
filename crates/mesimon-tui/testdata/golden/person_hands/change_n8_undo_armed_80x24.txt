@@ -2,21 +2,21 @@
 
  IN PROGRESS for >1y ∙ created >1y ago
 
-  NEEDS YOU                                                                  0
+  ⠋ ✻ claude
 
-  ! Set up a QA lane before DONE                                applied 6 of 7
-
-  PREVIEW
-
- ▎ ! claude raised a hand  >1y ∙ applied 6 of 7      u again undoes ∙ X dismiss
+ ▎ ! claude raised a hand  >1y ∙ applied 6 of 7     u again undoes ∙ X dismiss
  ▎ Set up a QA lane before DONE
  ▎ Finished work reaches DONE unverified; QA holds it for a second read.
  ╰─▸ You approved it  >1y
      Applied 6 of 7.
-     applied: column QA after REVIEW; QA description work a second agent checks
-     before DONE; QA requires_merge on; REVIEW on_merged QA; tier verifier
-     (board); board crown instructions
+     applied: column QA after REVIEW; QA description work a second agent
+     checks before DONE; QA requires_merge on; REVIEW on_merged QA; tier
+     verifier (board); board crown instructions
      skipped: REVIEW free_worktree on
+
+
+
+
 
 
 

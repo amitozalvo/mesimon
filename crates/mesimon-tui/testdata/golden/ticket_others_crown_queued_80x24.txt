@@ -2,23 +2,23 @@
 
  IN PROGRESS for >1y ∙ created >1y ago
 
-  SESSIONS                                                                   2
-
- ⠋ ✻ claude                                                                >1y
- ◦ $ bash                                                                  >1y
-  x sleep
+  ⠋ ✻ claude                               hl your messages ∙ { } page preview
 
 
+   you
+ ❯ Go on; measure the pane sizes too.
+
+   claude
+   Research is mostly done, the write-up is at https://mesimon.dev/proposal.
+   Measured facts so far: every agent pane is on tmux's alternate screen, an
+   unattached pane sits at 80×24 while an attached one is 187×52.
 
 
-
-
-
-
-
-
-
-
-
-
- jk select session ∙ enter focus ∙ tab full screen           esc board ∙ ? keys
+ ⏺ Checking Codex's composer detection, Mesophon's pane screen, and the L1 law
+   tests · 7s
+   ⎿  $ ls crates/mesimon-daemon/src/agents/
+ · Vibing… (5m 55s · ↓ 22.2k tokens)
+ -- shift+enter  ask agent ----------------------------------------------------
+   ~/…/T-1143-ticket-page-rehaul | ⎇ msmn/T-1143-ticket-page-rehaul | Fable 5.1
+   ⏵⏵ auto mode on
+ s notes, sessions ∙ n describe ∙ enter focus ∙ jk scroll    esc board ∙ ? keys

@@ -2,7 +2,7 @@
 
  TODO for >1y ∙ created >1y ago
 
-  ! ✻ claude                                                          tab back
+  ! ✻ claude
 
     Claude is waiting: do you trust this folder?
     /private/var/folders/xx/000000000000000000000000000000/T/…/checkout
@@ -21,4 +21,4 @@
 
 
 
- enter focus ∙ shift+enter ask agent ∙ r rename               esc back ∙ ? keys
+ s notes, sessions ∙ n describe ∙ enter focus                esc board ∙ ? keys

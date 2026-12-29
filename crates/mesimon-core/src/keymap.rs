@@ -345,13 +345,15 @@ pub enum Scope {
     /// and changes to keep or skip, then Apply and Reject.
     Change,
     Cost,
+    /// The ticket page's rail as a list over its full screen (T-2180).
+    PageList,
 }
 
 impl Scope {
     /// Every scope, for the validators. Beside the enum so a new variant is
     /// added here in the same edit; `scope_list_is_complete` catches the one
     /// that is not.
-    pub const ALL: [Scope; 54] = [
+    pub const ALL: [Scope; 55] = [
         Scope::Global,
         Scope::Board,
         Scope::Ticket,
@@ -406,6 +408,7 @@ impl Scope {
         Scope::RemoteField,
         Scope::SharedFolder,
         Scope::SleepConfirm,
+        Scope::PageList,
     ];
 
     /// The scope a key falls through to when this one does not bind it.
@@ -427,6 +430,7 @@ impl Scope {
             | Scope::CrownPlaybook
             | Scope::Releases
             | Scope::Links
+            | Scope::PageList
             | Scope::ColumnSettings
             | Scope::Header
             | Scope::Sharing
@@ -511,6 +515,7 @@ impl Scope {
             Scope::CrownPlaybook => "CROWN PLAYBOOK",
             Scope::Releases => "RELEASES",
             Scope::Links => "LINKS",
+            Scope::PageList => "LIST",
             Scope::Summary => "SUMMARY",
             Scope::Reader => "NOTE",
             Scope::Link => "LINK",
@@ -1189,6 +1194,8 @@ pub enum Verb {
     /// `Tab` on the ticket page (T-2029): the preview full screen, the rail
     /// gone, and back.
     FullPage,
+    /// The rail as a list over the full-screen page (T-2180).
+    PageList,
     /// `h` `l` on that full screen (T-2035): the person's message before the
     /// one last walked to, and the one after it.
     PromptPrev,
@@ -1884,9 +1891,13 @@ pub struct Ctx {
     pub page_full_hands: bool,
     /// And messages of the person's for `h` `l` (T-2035).
     pub page_full_prompts: bool,
-    /// The ticket page has no preview beside its rail (a narrow terminal),
-    /// so no heading of the preview's says `tab full screen` (T-2029).
-    pub page_narrow: bool,
+    /// The window has no room for the page's rail beside its preview, so the
+    /// page is full screen and stays there (T-2180).
+    pub page_forced: bool,
+    /// Esc goes back to the page, or to its conversation, not to the board.
+    pub page_back: bool,
+    /// What `s` lists that full screen does not show (T-2180).
+    pub page_list_word: &'static str,
     /// The cursor is on a NEEDS YOU row (T-1633): Shift+Enter there is the
     /// hand's, never the agent's ask field.
     pub hand_focused: bool,
@@ -3906,17 +3917,30 @@ static TICKET: &[Binding] = &[
     },
     Binding {
         // The preview full screen, the rail gone, and back (T-2029). Said
-        // on the preview's own heading, so the footer keeps its room; it
-        // says it where a narrow page has no preview (`footer_items`).
+        // on the preview's own heading, so the footer keeps its room. In a
+        // window too small for the rail there is no going back (T-2180).
         keys: &[Key::Tab],
         verb: Verb::FullPage,
         show: "tab",
         hint: |c| if c.page_full { "back" } else { "full screen" },
-        avail: always,
+        avail: |c| !c.page_forced,
         class: Class::Plain,
         group: Group::View,
         mutates: false,
-        prio: 21,
+        prio: 0,
+    },
+    Binding {
+        // Full screen the rail is one key away (T-2180): its hands,
+        // sessions, helpers and notes in a dialog, the page behind it.
+        keys: &[Key::Char('s')],
+        verb: Verb::PageList,
+        show: "s",
+        hint: |c| or(c.page_list_word, "notes"),
+        avail: |c| c.page_full,
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: false,
+        prio: 7,
     },
     Binding {
         // The person's own messages, full screen (T-2035): said on the
@@ -4514,7 +4538,7 @@ static TICKET: &[Binding] = &[
         keys: &[Key::Char('q'), Key::Ctrl(']'), Key::Ctrl('5')],
         verb: Verb::Back,
         show: "q",
-        hint: |c| if c.page_full { "back" } else { "board" },
+        hint: |c| if c.page_back { "back" } else { "board" },
         avail: always,
         class: Class::Plain,
         group: Group::Navigate,
@@ -4525,7 +4549,7 @@ static TICKET: &[Binding] = &[
         keys: &[Key::Esc],
         verb: Verb::Back,
         show: "esc",
-        hint: |c| if c.page_full { "back" } else { "board" },
+        hint: |c| if c.page_back { "back" } else { "board" },
         avail: always,
         class: Class::Plain,
         group: Group::App,
@@ -9051,6 +9075,44 @@ static COLUMN: &[Binding] = &[
     },
 ];
 
+/// The rail as a list over the full-screen page (T-2180). Enter shows the
+/// row on the page and starts, wakes or edits nothing.
+static PAGE_LIST: &[Binding] = &[
+    Binding {
+        keys: &[Key::Char('j'), Key::Down, Key::Char('k'), Key::Up],
+        verb: Verb::CursorDown,
+        show: "jk",
+        hint: |_| "select",
+        avail: always,
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: false,
+        prio: 10,
+    },
+    Binding {
+        keys: &[Key::Enter],
+        verb: Verb::Act,
+        show: "enter",
+        hint: |_| "show",
+        avail: always,
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: false,
+        prio: 20,
+    },
+    Binding {
+        keys: &[Key::Char('q'), Key::Esc, Key::Char('s')],
+        verb: Verb::Back,
+        show: "esc",
+        hint: |_| "close",
+        avail: always,
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: false,
+        prio: 250,
+    },
+];
+
 static LINKS: &[Binding] = &[
     Binding {
         // A vertical list takes ↓ ↑ and nothing sideways.
@@ -10939,6 +11001,7 @@ pub fn bindings(scope: Scope) -> &'static [Binding] {
         Scope::CrownPlaybook => CROWN_PLAYBOOK,
         Scope::Releases => RELEASES,
         Scope::Links => LINKS,
+        Scope::PageList => PAGE_LIST,
         Scope::Summary => SUMMARY,
         Scope::Reader => READER,
         Scope::Link => LINK,
@@ -11081,7 +11144,31 @@ pub fn footer_items(scope: Scope, ctx: &Ctx) -> Vec<&'static Binding> {
                 12
             } else if board && b.prio == 0 {
                 ticket_fact(b, ctx).unwrap_or(0)
-            } else if b.verb == Verb::FullPage && (ctx.page_full || !ctx.page_narrow) {
+            } else if scope == Scope::Ticket && ctx.page_forced && b.verb == Verb::NoteEdit {
+                // Beside the list, or the edge would drop it (T-2180).
+                8
+            } else if scope == Scope::Ticket
+                && ctx.page_forced
+                && (matches!(b.verb, Verb::SendQueuedAsk | Verb::TakeBackAsk)
+                    || b.verb == Verb::Prompt && ctx.ticket_unsent)
+            {
+                // Words of the person's still owed to the agent lead, as
+                // they do beside the rail.
+                6
+            } else if scope == Scope::Ticket
+                && ctx.page_forced
+                && !ctx.sel_note
+                && b.verb == Verb::Act
+            {
+                // And the way into the agent, before the scroll keys; a
+                // starter's Enter before its `n edit first`.
+                if ctx.sel_crown_ghost {
+                    7
+                } else {
+                    9
+                }
+            } else if scope == Scope::Ticket && ctx.page_forced && b.keys.contains(&Key::Up) {
+                // On the conversation's heading, in `tab`'s place.
                 0
             } else if b.verb == Verb::HistoryPrev && ctx.crown_examples {
                 5
@@ -11520,6 +11607,7 @@ mod tests {
                 Scope::RemoteField => 51,
                 Scope::SharedFolder => 52,
                 Scope::SleepConfirm => 53,
+                Scope::PageList => 54,
             }
         }
         for (i, s) in Scope::ALL.iter().enumerate() {
@@ -12832,19 +12920,21 @@ mod tests {
             assert_eq!(resolve(scope, Key::Tab, &card), None, "{scope:?}");
         }
         // On the ticket page `tab` is the preview's full screen (T-2029),
-        // on a hand's row as on any other: said on the preview's heading,
-        // or by the footer where the page is too narrow to have one.
+        // on a hand's row as on any other, said on the preview's heading and
+        // never by the footer. A window with no room for the rail has no
+        // page to go back to (T-2180).
         let on_footer =
             |c: &Ctx| footer_items(Scope::Ticket, c).iter().any(|b| b.verb == Verb::FullPage);
         for hand_focused in [false, true] {
             let page = Ctx { hand_focused, ..card.clone() };
-            let narrow = Ctx { page_narrow: true, ..page.clone() };
-            let full = Ctx { page_full: true, ..narrow.clone() };
-            for (c, word) in [(&page, "full screen"), (&narrow, "full screen"), (&full, "back")] {
+            let full = Ctx { page_full: true, ..page.clone() };
+            let forced = Ctx { page_forced: true, ..full.clone() };
+            for (c, word) in [(&page, "full screen"), (&full, "back")] {
                 assert_eq!(resolve(Scope::Ticket, Key::Tab, c), Some(Verb::FullPage));
                 assert_eq!(hint_for(Scope::Ticket, Verb::FullPage, c), Some(("tab", word)));
             }
-            assert_eq!([&page, &narrow, &full].map(on_footer), [false, true, false]);
+            assert_eq!(resolve(Scope::Ticket, Key::Tab, &forced), None);
+            assert_eq!([&page, &full, &forced].map(on_footer), [false; 3]);
         }
         // In a hand open in place, whatever it holds, `tab` opens it on the
         // whole screen (T-1931) and, there, goes back.
@@ -12974,12 +13064,12 @@ mod tests {
     #[test]
     fn a_full_screen_preview_walks_hands_on_the_arrows_and_scrolls_on_jk() {
         let page = Ctx { ticket_rail_rows: 4, preview_scrolls: true, ..Default::default() };
-        let full = Ctx { page_full: true, page_full_hands: true, ..page.clone() };
+        let full = Ctx { page_full: true, page_full_hands: true, page_back: true, ..page.clone() };
         let bare = Ctx { page_full_hands: false, ..full.clone() };
         let says = |c: &Ctx| footer(Scope::Ticket, c, 200);
         assert!(says(&page).starts_with("jk select row"), "{}", says(&page));
-        assert!(says(&full).starts_with("↑↓ raised hands ∙ jk scroll"), "{}", says(&full));
-        assert!(says(&bare).starts_with("jk scroll"), "{}", says(&bare));
+        assert!(says(&full).starts_with("s notes ∙ ↑↓ raised hands ∙ jk scroll"));
+        assert!(says(&bare).starts_with("s notes ∙ jk scroll"), "{}", says(&bare));
         let on = |c: &Ctx| {
             [Key::Char('j'), Key::Char('k'), Key::Down, Key::Up]
                 .map(|k| resolve(Scope::Ticket, k, c).is_some())
@@ -12990,6 +13080,25 @@ mod tests {
         );
         assert_eq!(hint_for(Scope::Ticket, Verb::Back, &page).map(|h| h.1), Some("board"));
         assert_eq!(hint_for(Scope::Ticket, Verb::Back, &full).map(|h| h.1), Some("back"));
+    }
+
+    /// T-2180: `s` lists the rail's rows, full screen alone, where the rail
+    /// is not there to show them. In a window with no room for the rail the
+    /// footer leads with it and the description, and Esc is the board's.
+    #[test]
+    fn a_page_with_no_room_for_its_rail_has_it_one_key_away() {
+        let page = Ctx { page_list_word: "notes, helpers", ..Default::default() };
+        let full = Ctx { page_full: true, page_full_hands: true, ..page.clone() };
+        let forced = Ctx { page_forced: true, preview_scrolls: true, ..full.clone() };
+        let s = |c: &Ctx| resolve(Scope::Ticket, Key::Char('s'), c);
+        let list = Some(Verb::PageList);
+        assert_eq!([&page, &full, &forced].map(s), [None, list, list]);
+        let says = footer(Scope::Ticket, &forced, 200);
+        assert!(says.starts_with("s notes, helpers ∙ n describe ∙ jk scroll"), "{says}");
+        assert!(!says.contains("raised hands"), "the heading has it: {says}");
+        assert_eq!(resolve(Scope::Ticket, Key::Up, &forced), Some(Verb::CursorUp));
+        assert_eq!(hint_for(Scope::Ticket, Verb::Back, &forced).map(|h| h.1), Some("board"));
+        assert_eq!(resolve(Scope::PageList, Key::Char('s'), &forced), Some(Verb::Back));
     }
 
     /// T-2035: `h` `l` and their arrows are the person's messages, only full
@@ -14564,6 +14673,7 @@ mod tests {
             Scope::Settings,
             Scope::Releases,
             Scope::Links,
+            Scope::PageList,
             Scope::Summary,
             Scope::PullRequests,
             Scope::ColumnSettings,

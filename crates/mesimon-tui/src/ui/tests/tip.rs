@@ -621,17 +621,14 @@ fn a_tip_rises_then_holds_and_motion_off_shows_it_at_once() {
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
 
-/// The narrow page (one zone, the preview under the rail): the tip hangs
-/// inside the preview's words and the footer stays clear.
+/// The small page, full screen (T-2180): the tip hangs inside the
+/// conversation's words and the footer stays clear.
 #[test]
-fn a_tip_on_the_narrow_page_stays_in_the_preview() {
+fn a_tip_on_a_small_page_stays_in_the_conversation() {
     let (mut app, path) = app_saying(
         "tip-narrow",
         "The walk came from T-1, and the bottom-up order came later, as the notes say.",
     );
-    // Narrow, the conversation is read under the rail while the person
-    // reads an asker's words (phase 1).
-    app.page_reading.set(Some(uuid_n(31)));
     let _ = cells(&app, 80, 24);
     next_link(&mut app);
     let lines = lines_of(&risen(&mut app, 80, 24));
@@ -686,7 +683,6 @@ fn check_possessive_tip(app: &mut App, word: &str, w: u16, h: u16) {
 fn possessive_ticket_keys_on_the_page() {
     for (w, h) in [(120, 30), (80, 24)] {
         let (mut app, path) = app_saying("possessive-page", "See T-1’s branch.");
-        app.page_reading.set(Some(uuid_n(31)));
         check_possessive_tip(&mut app, "T-1’s", w, h);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
@@ -1728,7 +1724,6 @@ fn crown_wake_renders_concise_rows_inks_and_deleted_titles_at_120x30_and_80x24()
     golden("crown_wake_page_120x30", &page_120);
 
     // Narrow 80x24 ticket page reading preview wraps cleanly with no trailer leak.
-    app.page_reading.set(Some(uuid_n(31)));
     let page_80 = render(&app, 80, 24);
     assert!(!page_80.join("\n").contains("get_ticket"));
 

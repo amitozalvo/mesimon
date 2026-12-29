@@ -2,17 +2,9 @@
 
  REVIEW for >1y ∙ created >1y ago
 
-  NEEDS YOU                                                                  1
+  ✓ ᐱ agy                                                      ↑↓ raised hands
 
-  ! One test failed once in the full suite and passed alone
-
-  SESSIONS                                                                   1
-
- ✓ ᐱ agy                                                                   >1y
-
-  PREVIEW
-
- ▎ ! agy raised a hand  >1y ∙ a notice                             enter answer
+ ▎ ! agy raised a hand  >1y ∙ a notice                            enter answer
  ▎ One test failed once in the full suite and passed alone
  ▎ Nothing to do; this is for your record. The rerun is named in the delivery.
  ▎ + detail ∙ enter more
@@ -21,4 +13,12 @@
 
 
 
- enter answer ∙ shift+enter ask agent ∙ jk select row        esc board ∙ ? keys
+
+
+
+
+
+
+
+
+ enter answer ∙ s notes, sessions ∙ n describe               esc board ∙ ? keys

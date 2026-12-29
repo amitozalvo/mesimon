@@ -2,12 +2,10 @@
 
  IN PROGRESS for >1y ∙ created >1y ago
 
-  SESSIONS                                                                                       1
+  ! ✻ claude
 
- ! ✻ claude                                                                                    >1y
-     Bash(rm -rf node_modules)
-  x sleep
-
+    Bash(rm -rf node_modules)
+    it cannot go on until you answer ∙ its pane is where you do
 
 
 
@@ -21,4 +19,6 @@
 
 
 
- enter focus ∙ tab full screen ∙ alt+enter ask agent ∙ r rename ∙ n describe     esc board ∙ ? keys
+
+
+ s notes, sessions ∙ n describe ∙ enter focus ∙ alt+enter ask agent ∙ r rename   esc board ∙ ? keys

@@ -112,7 +112,7 @@ fn x_on_the_page_lowers_no_hand() {
         let mut app = opened(nine());
         app.live = Some(crate::live::Live::fixed(uuid_n(51), live_shot(false)));
         lowered += drive(app, (120, 30), script);
-        // The narrow page.
+        // The small page, full screen (T-2180).
         lowered += drive(opened(nine()), (80, 24), script);
     }
     assert!(lowered > 20, "the scripts pressed X on only {lowered} hands");

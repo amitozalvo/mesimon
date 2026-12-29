@@ -103,12 +103,6 @@ pub(crate) struct Open {
     pub folding: std::cell::RefCell<Option<Folding>>,
     /// When `c` copied the picked command: its row flashes as a pick's does.
     pub copied: Option<u64>,
-    /// The rows the narrow page's rail last left the preview with no hand
-    /// open: where SESSIONS steps aside from (T-1884).
-    pub closed_reserve: std::cell::Cell<Option<u16>>,
-    /// The rows SESSIONS has still to give the open hand this frame: its
-    /// rows are laid for the room it opens into.
-    pub room_gain: std::cell::Cell<usize>,
     /// The hand the last look found open, whether on the whole screen
     /// (T-1931) and whether one of its fields had the keys: its rise onto
     /// it, the lit head's row on the page drawn this frame, and a page drawn

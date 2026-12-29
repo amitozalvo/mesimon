@@ -1373,9 +1373,6 @@ fn splice_rows(
     // A typed ask opens whole (T-1884): its why and any detail scroll under
     // its head where the room is short, its answer rows docked under them.
     let moving = app.hand_open_fraction(&h.id).is_some();
-    // While it moves, laid for the room it opens into.
-    let room_now = room;
-    let room = if moving { room + app.answers.open.room_gain.get() } else { room };
     let full = app.hand_full();
     let wide = full || app.page_full();
     if whole(s, h, wide) && (moving || wide || docks(room, lines.len())) {
@@ -1436,7 +1433,7 @@ fn splice_rows(
                 pre.push(rule());
             }
             if full {
-                let (lines, caret) = reveal(pre, mid, lines, caret, f, room_now.saturating_sub(1));
+                let (lines, caret) = reveal(pre, mid, lines, caret, f, room.saturating_sub(1));
                 return Some(put(
                     app,
                     key,
@@ -1447,7 +1444,7 @@ fn splice_rows(
                     caret,
                 ));
             }
-            let cap = room_now.saturating_sub(1 + body);
+            let cap = room.saturating_sub(1 + body);
             let (lines, caret) = reveal(pre, mid, lines, caret, f, cap);
             return Some(put(app, key, head, rows.part(head..end), cut + tail, lines, caret));
         }
@@ -1485,7 +1482,7 @@ fn splice_rows(
             if let Some(k) = app.answers.open.folding.borrow_mut().as_mut().filter(|_| !full) {
                 k.detail = mid.iter().map(|b| b.line.clone()).collect();
             }
-            let (lines, caret) = reveal(window, mid, lines, caret, f, room_now.saturating_sub(1));
+            let (lines, caret) = reveal(window, mid, lines, caret, f, room.saturating_sub(1));
             return Some(put(
                 app,
                 key,

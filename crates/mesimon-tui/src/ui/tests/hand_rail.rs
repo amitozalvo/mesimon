@@ -4,6 +4,10 @@ use crate::app::RailRow;
 use mesimon_core::command::Command;
 
 const SIZES: [(u16, u16); 2] = [(80, 24), (120, 30)];
+/// Where the rail stands beside the conversation, from the smallest window
+/// with room for both (T-2180).
+const RAIL_SIZES: [(u16, u16); 2] =
+    [(crate::ui::ticket::SPLIT_MIN_W, crate::ui::ticket::SPLIT_MIN_H), (120, 30)];
 const REASONS: [&str; 3] = ["Keep the accent?", "Which width?", "Ship the change?"];
 
 fn proofs(n: usize) -> Board {
@@ -85,7 +89,10 @@ fn expect_rail(app: &App, size: (u16, u16), reasons: &[&str], picked: Option<&st
 fn transcript_head(lines: &[String], reason: &str) -> usize {
     lines
         .windows(2)
-        .position(|p| p[0].contains("agy raised a hand") && p[1].trim_start().starts_with(reason))
+        .position(|p| {
+            p[0].contains("agy raised a hand")
+                && p[1].trim_start_matches([' ', '▎']).starts_with(reason)
+        })
         .unwrap_or_else(|| panic!("raise and body for {reason}\n{}", lines.join("\n")))
 }
 
@@ -96,13 +103,12 @@ fn ticket_footer_keeps_the_way_back_beside_the_live_session_keys() {
     for (w, h) in SIZES {
         let lines = render(&app, w, h);
         let footer = lines.last().unwrap().split_whitespace().collect::<Vec<_>>().join(" ");
-        // The narrow page has no preview heading to offer `tab` (T-2029).
         let keys = if w == 80 {
-            "tab full screen"
+            "s notes, sessions ∙ n describe ∙ enter focus ∙ jk scroll"
         } else {
-            "alt+enter ask agent ∙ r rename ∙ n describe"
+            "jk select row ∙ enter focus ∙ alt+enter ask agent ∙ r rename ∙ n describe"
         };
-        assert_eq!(footer, format!("jk select row ∙ enter focus ∙ {keys} esc board ∙ ? keys"));
+        assert_eq!(footer, format!("{keys} esc board ∙ ? keys"));
     }
     key(&mut app, KeyCode::Esc);
     assert_eq!(app.screen, Screen::Board);
@@ -134,7 +140,7 @@ fn short_ticket_help_keeps_edit_keys_on_a_focused_hand() {
 
 #[test]
 fn up_from_the_first_session_walks_newest_to_oldest_and_down_retraces_the_rail() {
-    for (w, h) in SIZES {
+    for (w, h) in RAIL_SIZES {
         let mut app = app_graphite(proofs(3));
         open_ticket(&mut app);
         assert!(matches!(app.rail_row(), Some(RailRow::Session(s)) if s.id == uuid_n(51)));
@@ -156,9 +162,7 @@ fn up_from_the_first_session_walks_newest_to_oldest_and_down_retraces_the_rail()
                 let mark = &frame[(x - 2, y)];
                 assert_eq!(mark.symbol(), "!");
                 assert_eq!(Some(mark.fg), app.theme.attn_text().fg);
-                if app.page_zone.get() {
-                    assert_eq!(frame[(x - 5, y)].bg, frame[(x, y)].bg);
-                }
+                assert_eq!(frame[(x - 5, y)].bg, frame[(x, y)].bg);
             }
         }
         for sid in [51, 52] {
@@ -172,7 +176,7 @@ fn up_from_the_first_session_walks_newest_to_oldest_and_down_retraces_the_rail()
 
 #[test]
 fn a_new_hand_section_keeps_the_session_under_the_cursor() {
-    for (w, h) in SIZES {
+    for (w, h) in RAIL_SIZES {
         let mut app = app_graphite(proofs(3));
         app.board_mut().ticket_mut(ulid_n(5)).unwrap().open_hands.clear();
         open_ticket(&mut app);
@@ -204,7 +208,7 @@ fn a_new_hand_section_keeps_the_session_under_the_cursor() {
 
 #[test]
 fn arrows_and_clicks_resolve_visible_ids_in_a_scrolled_hand_list() {
-    for (w, h) in SIZES {
+    for (w, h) in RAIL_SIZES {
         let ticket = ulid_n(5);
         let mut app = app_graphite(proofs(3));
         open_ticket(&mut app);
@@ -263,7 +267,7 @@ fn arrows_and_clicks_resolve_visible_ids_in_a_scrolled_hand_list() {
 
 #[test]
 fn clicking_either_asker_and_the_session_uses_the_drawn_rail_rows() {
-    for (w, h) in SIZES {
+    for (w, h) in RAIL_SIZES {
         let mut app = app_graphite(proofs(3));
         open_ticket(&mut app);
         for (id, reason) in [("h2", REASONS[1]), ("h3", REASONS[2])] {
@@ -331,8 +335,11 @@ fn wide_selection_reveals_the_matching_agy_raise() {
 fn check_reveal(size: (u16, u16)) {
     let mut app = app_graphite(proofs(3));
     open_ticket(&mut app);
-    for (reason, topic) in REASONS.into_iter().zip(["accent", "width", "release"]).rev() {
-        key(&mut app, KeyCode::Up);
+    let asks = ["h1", "h2", "h3"].into_iter().zip(REASONS).zip(["accent", "width", "release"]);
+    for ((id, reason), topic) in asks.rev() {
+        // `s` lists the other session's hand on a small page (T-2180).
+        render(&app, size.0, size.1);
+        select_open_hand(&mut app, id);
         let lines = render(&app, size.0, size.1);
         let head = transcript_head(&lines, reason);
         // Either side of the native call is context. The long sample after
@@ -353,7 +360,7 @@ fn check_reveal(size: (u16, u16)) {
 /// the reading position stay; the row is faded until the person leaves.
 #[test]
 fn lower_by_id_keeps_cursor_rows_and_reading_position() {
-    for size in SIZES {
+    for size in RAIL_SIZES {
         let (mut app, sent) = App::for_test_logged(
             proofs(3),
             Theme::new(Flavor::Graphite, Profile::TrueColor),
@@ -417,7 +424,7 @@ fn lower_by_id_keeps_cursor_rows_and_reading_position() {
 
 #[test]
 fn lowered_rows_last_the_visit_and_reentry_reclaims_the_space() {
-    for size in SIZES {
+    for size in RAIL_SIZES {
         let mut app = app_graphite(proofs(2));
         open_ticket(&mut app);
         select_open_hand(&mut app, "h1");
@@ -543,7 +550,7 @@ fn agy_fixtures_pair_each_call_in_its_own_session() {
 
 #[test]
 fn no_outstanding_hands_keeps_the_original_sessions_to_notes_spacing() {
-    for (w, h) in SIZES {
+    for (w, h) in RAIL_SIZES {
         let mut app = app_graphite(proofs(0));
         open_ticket(&mut app);
         let lines = render(&app, w, h);

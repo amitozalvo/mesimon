@@ -527,44 +527,31 @@ fn enter_on_an_empty_box_under_start_here_does_nothing() {
     }
 }
 
-/// On a narrow terminal the page of a crown nobody has started opens on
-/// `START HERE` every time, not only as it is made; Esc goes to the list and
-/// then to the board. Once it has an agent its page opens as any does.
+/// The page of a crown nobody has started opens on `START HERE` at either
+/// size, every time, not only as it is made, and Esc is the board. Once it
+/// has an agent its page opens as any does.
 #[test]
-fn a_narrow_page_reopens_on_start_here_until_the_crown_has_an_agent() {
-    let (mut app, _, id) = new_crown(fixture(false), 80, 24);
-    for visit in 0..3 {
-        assert!(has(&render(&app, 80, 24), "START HERE"), "visit {visit}");
+fn a_page_reopens_on_start_here_until_the_crown_has_an_agent() {
+    for (w, h) in [(80, 24), (120, 30)] {
+        let (mut app, _, id) = new_crown(fixture(false), w, h);
+        for visit in 0..3 {
+            assert!(has(&render(&app, w, h), "START HERE"), "{w}: visit {visit}");
+            assert_eq!(app.page_full(), w == 80, "the size decides");
+            key(&mut app, KeyCode::Esc);
+            assert!(matches!(app.screen, Screen::Board), "{w}: visit {visit}");
+            render(&app, w, h);
+            assert_eq!(app.selected_ticket().map(|t| t.id), Some(id));
+            key(&mut app, KeyCode::Enter);
+        }
         key(&mut app, KeyCode::Esc);
-        // The rail slides back in.
-        render(&app, 80, 24);
-        at(1_000 * (visit + 1));
-        let list = render(&app, 80, 24);
-        assert!(has(&list, "SESSIONS") && !has(&list, "START HERE"), "{list:#?}");
-        key(&mut app, KeyCode::Esc);
-        assert!(matches!(app.screen, Screen::Board));
-        render(&app, 80, 24);
-        assert_eq!(app.selected_ticket().map(|t| t.id), Some(id));
-        key(&mut app, KeyCode::Enter);
+        let idle = SessionState::Idle { stop_reason: StopReason::EndTurn };
+        let mut rec = session(9, id, SessionKind::Claude, idle);
+        rec.transcript_path = Some("/nowhere.jsonl".into());
+        app.board_mut().sessions.push(rec);
+        app.open_page(id);
+        let page = render(&app, w, h);
+        assert!(!has(&page, "START HERE") && has(&page, "claude"), "{page:#?}");
     }
-    key(&mut app, KeyCode::Esc);
-    key(&mut app, KeyCode::Esc);
-    let mut rec = session(
-        9,
-        id,
-        SessionKind::Claude,
-        SessionState::Idle { stop_reason: StopReason::EndTurn },
-    );
-    rec.transcript_path = Some("/nowhere.jsonl".into());
-    app.board_mut().sessions.push(rec);
-    app.open_page(id);
-    assert!(!app.page_full(), "with an agent, its list");
-
-    // Beside the rail there is room: nothing opens full screen.
-    let (mut app, _, id) = new_crown(fixture(false), 120, 30);
-    key(&mut app, KeyCode::Esc);
-    app.open_page(id);
-    assert!(!app.page_full() && has(&render(&app, 120, 30), "START HERE"));
 }
 
 /// The smallest terminal has every example whole.
@@ -606,7 +593,7 @@ fn a_folded_column_gives_the_card_to_the_next_open_one() {
 }
 
 /// An agent up with its title still in the box says so, on the wide page
-/// and in the narrow list, and stops the moment a prompt reaches it.
+/// and on a small one, and stops the moment a prompt reaches it.
 /// The title is named only while it is known to be there.
 #[test]
 fn a_started_agent_says_its_title_is_typed_and_unsent() {
@@ -633,9 +620,9 @@ fn a_started_agent_says_its_title_is_typed_and_unsent() {
         )
     };
     let whole = "title typed, unsent ∙ enter opens the session";
-    // Narrow, nothing of the pane is read: the record says it.
+    // Nothing of the pane is read here: the record says it.
     let list = render(&app, 80, 24);
-    assert!(has(&list, whole), "{list:#?}");
+    assert!(has(&list, "the ticket title is in its box, unsent"), "{list:#?}");
     golden("title_unsent_80x24", &list);
     // Wide, the window shows the box.
     app.live = Some(pane("Fix login redirect"));
@@ -655,7 +642,7 @@ fn a_started_agent_says_its_title_is_typed_and_unsent() {
     app.live = None;
     app.board_mut().sessions[0].title_opened = true;
     let list = render(&app, 80, 24);
-    assert!(!has(&list, "title typed") && has(&list, "nothing sent yet"), "{list:#?}");
+    assert!(!has(&list, "title is in its box") && has(&list, "nothing sent yet"), "{list:#?}");
     app.live = Some(pane("Fix login redirect"));
     assert!(has(&render(&app, 120, 30), whole), "seen in its box, it is there");
 
