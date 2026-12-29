@@ -188,7 +188,7 @@ fn hint_row(words: &str, theme: &crate::theme::Theme) -> Line<'static> {
         match part.strip_suffix(" more") {
             Some(key) if matches!(key, "tab" | "enter") => {
                 spans.push(Span::styled(key.to_string(), theme.dim2()));
-                spans.push(Span::styled(" more", theme.dim3()));
+                spans.push(Span::styled(" more", theme.quiet_words()));
             }
             _ => spans.push(Span::styled(part.to_string(), theme.dim2())),
         }

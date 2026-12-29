@@ -9,13 +9,22 @@ use ratatui::{
 use crate::{
     live::{contrast, fixed_rgb, indexed_rgb, Background},
     prefs::{AgentScreen, Prefs},
-    theme::{Profile, Theme},
+    theme::{Ground, Profile, Theme},
 };
 
 pub(super) fn has_tide(theme: &Theme, prefs: &Prefs) -> bool {
     prefs.agent_screen == AgentScreen::Shoreline
         && matches!(theme.profile, Profile::TrueColor | Profile::Ansi256)
 }
+
+/// Black's contrast from which a ground is paper: a mid grey is neither.
+const PAPER: f32 = 12.0;
+/// T-1198 keeps intentionally faint pane ink. Any replacement ink needs to
+/// read on the sampled surface.
+const FAINT: f32 = 1.5;
+const READABLE: f32 = 4.5;
+/// The least a fading row keeps on paper.
+const FADED: f32 = 3.0;
 
 const LOWER: [char; 5] = [' ', '▁', '▂', '▃', '▄'];
 
@@ -25,6 +34,9 @@ pub(super) struct ScreenGround {
     page: Color,
     edge: Background,
     terminal_background: Option<Color>,
+    /// The terminal is light by the OS's word, its colour never asked.
+    light_terminal: bool,
+    profile: Profile,
     tide: bool,
     /// None on a painted page: the ground is the theme's, not the terminal's.
     page_ground: bool,
@@ -58,9 +70,16 @@ impl ScreenGround {
             page,
             edge,
             terminal_background,
+            light_terminal: false,
+            profile: theme.profile,
             tide: has_tide(theme, prefs),
             page_ground: plain && theme.has_colour() && page != Color::Reset,
         }
+    }
+
+    pub(super) fn on_terminal(mut self, ground: Ground) -> Self {
+        self.light_terminal = ground == Ground::Light;
+        self
     }
 
     /// Fill the body before drawing runs, including the unoccupied cells.
@@ -89,10 +108,20 @@ impl ScreenGround {
             } else if style.bg.is_some() {
                 style.remove_modifier(Modifier::REVERSED)
             } else {
+                // The page's own ink, on the pane's ground. A rule's
+                // strokes are not words and keep their faintness.
+                let words = span.content.contains(char::is_alphanumeric);
+                let ink = style.fg.map(|fg| self.on_paper(fg).filter(|_| words).unwrap_or(fg));
+                let style = Style { fg: ink, ..style };
                 self.body_style(style.remove_modifier(Modifier::REVERSED))
             };
         }
         line
+    }
+
+    /// The terminal's own ground shows through.
+    fn inherited(&self) -> bool {
+        self.edge == Background::Colour(Color::Reset)
     }
 
     pub(super) fn body_rgb(&self) -> Option<(u8, u8, u8)> {
@@ -104,18 +133,20 @@ impl ScreenGround {
     }
 
     pub(super) fn body_ink(&self, theme: &Theme, authored: Option<Color>) -> Color {
-        // T-1198 keeps intentionally faint pane ink. Any replacement ink
-        // needs to read on the sampled surface.
-        const READABLE: f32 = 4.5;
         let (ink, minimum) = match authored.unwrap_or(self.foreground) {
             // The matching ANSI black selectors collide regardless of the terminal palette.
             Color::Black if self.edge == Background::Colour(Color::Black) => return Color::White,
             Color::Reset if matches!(self.edge, Background::Colour(bg) if bg != Color::Reset) => {
                 (theme.rest.base, READABLE)
             }
-            ink => (ink, 1.5),
+            ink => (ink, FAINT),
         };
         let ground = if self.page_ground { self.measured(self.page) } else { self.body_rgb() };
+        if authored.is_some_and(|c| c != Color::Reset) {
+            if let Some(ink) = self.on_paper(ink) {
+                return ink;
+            }
+        }
         let Some((fg, bg)) = self.measured(ink).zip(ground) else { return ink };
         if contrast(fg, bg) >= minimum {
             return ink;
@@ -137,37 +168,56 @@ impl ScreenGround {
         }
     }
 
+    /// The ground's colour where it is paper.
+    fn paper(&self) -> Option<(u8, u8, u8)> {
+        let ground = if self.page_ground { self.measured(self.page) } else { self.body_rgb() };
+        let assumed = self.inherited() && self.light_terminal;
+        let bg = ground.or(assumed.then_some((255, 255, 255)))?;
+        (contrast((0, 0, 0), bg) >= PAPER).then_some(bg)
+    }
+
+    /// `ink` as a row fading out at the pane's top keeps it on paper: the
+    /// fade stops while the words still read. On a dark ground pale ink has
+    /// the contrast to spend; on paper it took code to 1.2:1 (T-2181).
+    pub(super) fn faded_on_paper(&self, ink: Color, keep: f64) -> Option<Color> {
+        let bg = self.paper()?;
+        let Some((r, g, b)) = fixed_rgb(ink).filter(|_| self.profile == Profile::TrueColor) else {
+            return Some(ink);
+        };
+        let faded = mix(Color::Rgb(r, g, b), Color::Rgb(bg.0, bg.1, bg.2), keep);
+        let rgb = fixed_rgb(faded)?;
+        if contrast(rgb, bg) >= FADED {
+            return Some(faded);
+        }
+        darkened(rgb, bg, FADED, self.profile)
+    }
+
+    /// `ink` where the ground is paper, darker if it needs it; `None` on any
+    /// other ground (T-2181). Pale ink picked for a dark screen fades out on
+    /// paper long before T-1198's floor. A board that follows the OS never
+    /// asks the terminal its colour, so a light one is taken for white.
+    fn on_paper(&self, ink: Color) -> Option<Color> {
+        let bg = self.paper()?;
+        let fg = xterm_rgb(ink)?;
+        // The real palette is unknown (T-1782), so on a scene its inks
+        // change only where xterm's would vanish.
+        let ours = self.page_ground || fixed_rgb(ink).is_some();
+        if contrast(fg, bg) >= if ours { READABLE } else { FAINT } {
+            return Some(ink);
+        }
+        // Sixteen colours: the terminal's own ink on its own ground, black
+        // on a paper the agent painted.
+        let plain = if self.inherited() { Color::Reset } else { Color::Black };
+        Some(darkened(fg, bg, READABLE, self.profile).unwrap_or(plain))
+    }
+
     /// A colour's RGB for the contrast check. The terminal's sixteen palette
     /// colours are unknown, and on its own ground (a scene) they are left as
     /// authored. On the page's ground (None, T-1782) a palette ink chosen for
     /// the terminal can vanish, so it is measured as xterm draws it, as the
     /// fades measure an index (`indexed_rgb`), and so is a palette page.
     fn measured(&self, colour: Color) -> Option<(u8, u8, u8)> {
-        let index = match colour {
-            Color::Black => 0,
-            Color::Red => 1,
-            Color::Green => 2,
-            Color::Yellow => 3,
-            Color::Blue => 4,
-            Color::Magenta => 5,
-            Color::Cyan => 6,
-            Color::Gray => 7,
-            Color::DarkGray => 8,
-            Color::LightRed => 9,
-            Color::LightGreen => 10,
-            Color::LightYellow => 11,
-            Color::LightBlue => 12,
-            Color::LightMagenta => 13,
-            Color::LightCyan => 14,
-            Color::White => 15,
-            Color::Indexed(n) if n < 16 => n,
-            other => return fixed_rgb(other),
-        };
-        if self.page_ground {
-            fixed_rgb(indexed_rgb(index))
-        } else {
-            None
-        }
+        fixed_rgb(colour).or_else(|| xterm_rgb(colour).filter(|_| self.page_ground))
     }
 
     pub(super) fn paint_edge(&self, buf: &mut Buffer, grow: u16) {
@@ -209,6 +259,58 @@ impl ScreenGround {
             paint_margin(&mut buf[(self.pane.right(), y)], edge);
         }
     }
+}
+
+/// A colour's RGB, a palette ink's as xterm draws it. `None` is the
+/// terminal's own default, which reads on the terminal's own ground.
+fn xterm_rgb(colour: Color) -> Option<(u8, u8, u8)> {
+    let index = match colour {
+        Color::Black => 0,
+        Color::Red => 1,
+        Color::Green => 2,
+        Color::Yellow => 3,
+        Color::Blue => 4,
+        Color::Magenta => 5,
+        Color::Cyan => 6,
+        Color::Gray => 7,
+        Color::DarkGray => 8,
+        Color::LightRed => 9,
+        Color::LightGreen => 10,
+        Color::LightYellow => 11,
+        Color::LightBlue => 12,
+        Color::LightMagenta => 13,
+        Color::LightCyan => 14,
+        Color::White => 15,
+        Color::Indexed(n) if n < 16 => n,
+        other => return fixed_rgb(other),
+    };
+    fixed_rgb(indexed_rgb(index))
+}
+
+/// `ink` on the paper `bg`, taken toward black in its own hue until it
+/// reads. It stops there: on white that is a mid tone, which still reads if
+/// the terminal turns out to be dark. `None` below the cube, which has no
+/// such step.
+fn darkened(ink: (u8, u8, u8), bg: (u8, u8, u8), floor: f32, profile: Profile) -> Option<Color> {
+    const STEPS: u16 = 24;
+    // The cube's level at or under a channel, so the step never lightens.
+    let cube = |v: u8| if v < 95 { 0 } else { (v - 55) / 40 };
+    for k in (0..STEPS).rev() {
+        let ch = |v: u8| (u16::from(v) * k / STEPS) as u8;
+        let (r, g, b) = (ch(ink.0), ch(ink.1), ch(ink.2));
+        let colour = match profile {
+            Profile::TrueColor => Color::Rgb(r, g, b),
+            Profile::Ansi256 if r == g && g == b => {
+                Color::Indexed(if r < 8 { 16 } else { 232 + ((r - 8) / 10).min(23) })
+            }
+            Profile::Ansi256 => Color::Indexed(16 + 36 * cube(r) + 6 * cube(g) + cube(b)),
+            _ => return None,
+        };
+        if fixed_rgb(colour).is_some_and(|rgb| contrast(rgb, bg) >= floor) {
+            return Some(colour);
+        }
+    }
+    None
 }
 
 fn recede(edge: Background, theme: &Theme) -> Background {
@@ -377,6 +479,34 @@ mod tests {
                 }
             }
             assert_eq!(ground.body_ink(&theme, None), theme.rest.base);
+        }
+    }
+
+    /// The rows fading out over the pane on a white terminal (T-2181), in
+    /// the steps `fade_keep` takes; a dark one has no floor of ours.
+    #[test]
+    fn a_fading_row_still_reads_on_paper() {
+        for (flavor, profile) in [
+            (Flavor::Chalk, Profile::TrueColor),
+            (Flavor::Graphite, Profile::TrueColor),
+            (Flavor::Chalk, Profile::Ansi256),
+        ] {
+            let theme = Theme::new(flavor, profile);
+            let at = |terminal| {
+                let (pane, edge) = (Rect::new(1, 1, 80, 8), Background::Colour(Color::Reset));
+                ScreenGround::new(&theme, &Prefs::default(), pane, Color::Reset, edge, terminal)
+            };
+            let white = at(Some(Color::Rgb(255, 255, 255)));
+            for authored in [Color::Rgb(249, 226, 175), Color::Rgb(0, 0, 0), Color::Indexed(247)] {
+                let ink = white.body_ink(&theme, Some(authored));
+                for r in 0..4 {
+                    let faded = white.faded_on_paper(ink, crate::live::fade_keep(r, 4)).unwrap();
+                    let ratio = contrast(fixed_rgb(faded).unwrap(), (255, 255, 255));
+                    assert!(ratio >= 3.0, "{flavor:?} {profile:?} {authored:?} {r}: {ratio:.2}:1");
+                }
+            }
+            assert_eq!(at(Some(Color::Rgb(0, 0, 0))).faded_on_paper(Color::White, 0.2), None);
+            assert_eq!(at(None).faded_on_paper(Color::White, 0.2), None);
         }
     }
 

@@ -84,6 +84,17 @@ impl Ground {
 
     /// The other slot: what a follow of the OS appearance flips to, and
     /// where Tab in the picker goes first (T-485).
+    /// A terminal's, by its background's side of the middle grey black and
+    /// white read on alike; `unasked` where the colour is not known.
+    pub(crate) fn of_terminal(background: Option<Color>, unasked: Ground) -> Ground {
+        use crate::live::{contrast, fixed_rgb};
+        match background.and_then(fixed_rgb) {
+            Some(bg) if contrast((0, 0, 0), bg) > contrast((255, 255, 255), bg) => Ground::Light,
+            Some(_) => Ground::Dark,
+            None => unasked,
+        }
+    }
+
     pub(crate) fn other(self) -> Ground {
         match self {
             Ground::Dark => Ground::Light,
@@ -1275,6 +1286,9 @@ pub(crate) struct Theme {
     pub underline_colors: bool,
     /// Block glyphs may stop short of cell edges in font-based renderers.
     pub block_gaps: bool,
+    /// The terminal's own background is light (T-2181). Sixteen and eight
+    /// colours paint no page under most themes, so there it is the ground.
+    light_terminal: bool,
     pub flavor: Flavor,
     /// Painted page background; None rides the terminal default.
     pub bg: Option<Color>,
@@ -1620,7 +1634,16 @@ impl Theme {
     /// rather than tabled: every ramp step is `Reset`, every register is
     /// `Reset`, and only the ink survives (for the profiles that paint it).
     pub fn new(flavor: Flavor, profile: Profile) -> Self {
+        Self::dress(flavor, profile, false)
+    }
+
+    fn dress(flavor: Flavor, profile: Profile, light_terminal: bool) -> Self {
         let p = flavor.palette();
+        // A dark theme that leaves the page to a light terminal would write
+        // its light greys on white: there it wears the light greys' table.
+        let lit = light_terminal && p.ansi16.bg.is_none();
+        let ansi16 = if lit && p.ground == Ground::Dark { &LIGHT_ANSI16 } else { &p.ansi16 };
+        let ansi8 = if light_terminal { &LIGHT_ANSI8 } else { p.ansi8 };
         let idx = Color::Indexed;
         let (bg, selected_bg, rest, sel, attn, err, calm, attn_ink, ghost, dormant, cursor) =
             match profile {
@@ -1658,7 +1681,7 @@ impl Theme {
                     )
                 }
                 Profile::Ansi16 => {
-                    let a = &p.ansi16;
+                    let a = ansi16;
                     let r = Ramp::of(a.ramp);
                     (
                         a.bg.map(idx),
@@ -1675,7 +1698,7 @@ impl Theme {
                     )
                 }
                 Profile::Ansi8 => {
-                    let a = p.ansi8;
+                    let a = ansi8;
                     let r = Ramp::of(a.ramp);
                     (
                         None,
@@ -1709,6 +1732,7 @@ impl Theme {
             profile,
             underline_colors: true,
             block_gaps: false,
+            light_terminal,
             flavor,
             bg,
             selected_bg,
@@ -1734,6 +1758,28 @@ impl Theme {
         self
     }
 
+    /// The same theme on a terminal whose own background is `ground`.
+    pub(crate) fn on_terminal(&self, ground: Ground) -> Self {
+        Self::dress(self.flavor, self.profile, ground == Ground::Light)
+            .with_underline_colors(self.underline_colors)
+            .with_block_gaps(self.block_gaps)
+    }
+
+    /// The ground this theme's inks stand on: its own, except where the page
+    /// is left to a light terminal (`dress`).
+    pub(crate) fn ground(&self) -> Ground {
+        let bare = match self.profile {
+            Profile::Ansi16 => self.bg.is_none(),
+            Profile::Ansi8 => true,
+            _ => false,
+        };
+        if self.light_terminal && bare {
+            Ground::Light
+        } else {
+            self.flavor.ground()
+        }
+    }
+
     pub fn for_terminal(self, program: Option<&str>) -> Self {
         self.with_underline_colors(crate::underline::colors_supported(program))
             .with_block_gaps(program == Some("Apple_Terminal"))
@@ -1741,7 +1787,7 @@ impl Theme {
 
     /// Theme previews and appearance changes retain the endpoint's capabilities.
     pub fn variant(&self, flavor: Flavor) -> Self {
-        Self::new(flavor, self.profile)
+        Self::dress(flavor, self.profile, self.light_terminal)
             .with_underline_colors(self.underline_colors)
             .with_block_gaps(self.block_gaps)
     }
@@ -1837,6 +1883,14 @@ impl Theme {
     }
     pub fn dim3(&self) -> Style {
         Style::default().fg(self.rest.dim3)
+    }
+    /// Words read last. On paper the ramp's last step is a mark's ink, about
+    /// 3:1 and less, too faint for a sentence (T-2181).
+    pub fn quiet_words(&self) -> Style {
+        match self.ground() {
+            Ground::Light => self.dim2(),
+            Ground::Dark => self.dim3(),
+        }
     }
     pub fn attn_text(&self) -> Style {
         if self.has_colour() {
@@ -1974,7 +2028,7 @@ impl Theme {
     /// picture at all: `None`, and the page keeps the wordmark. `faded` is
     /// the exited body, sunk toward the ground.
     pub(crate) fn creature_ink(&self, faded: bool) -> Option<CreatureInk> {
-        let light = self.flavor.ground() == Ground::Light;
+        let light = self.ground() == Ground::Light;
         let (i0, i7, i8, i15) = (I0, I7, I8, Color::Indexed(15));
         let r = &self.rest;
         // The ground where the theme paints none: the flavor's own.
@@ -1990,7 +2044,8 @@ impl Theme {
             }
             Profile::Ansi256 if light => (r.dim3, r.dim3, r.dim2, r.dim1, r.base, i15),
             Profile::Ansi256 => (r.base, r.dim1, r.dim2, r.dim3, self.bg.unwrap_or(i0), r.base),
-            Profile::Ansi16 | Profile::Ansi8 if light => (i7, i8, i8, i0, i0, i15),
+            // Not 7 for the lit edge: it is the paper, and the figure lost its top.
+            Profile::Ansi16 | Profile::Ansi8 if light => (i8, i8, i8, i0, i0, i15),
             Profile::Ansi16 => (i15, i7, i8, i8, i0, i15),
             Profile::Ansi8 => (i7, i7, i8, i8, i0, i7),
         };
@@ -2088,7 +2143,7 @@ impl Theme {
     /// board already stands on. Never `Reset`, for the half block's sake, as
     /// `creature_ink`. Mono draws no picture: `None`.
     pub(crate) fn qr_inks(&self) -> Option<(Color, Color)> {
-        let light = self.flavor.ground() == Ground::Light;
+        let light = self.ground() == Ground::Light;
         let r = &self.rest;
         match self.profile {
             Profile::Mono => None,
@@ -2423,7 +2478,7 @@ impl Theme {
     /// profiles with a ground of their own to darken. A 16-colour or mono
     /// terminal has none, and the frame says "on top" alone there.
     pub fn tip_shadow(&self) -> Option<Color> {
-        let light = self.flavor.ground() == Ground::Light;
+        let light = self.ground() == Ground::Light;
         match (self.profile, self.bg) {
             (Profile::TrueColor, Some(Color::Rgb(r, g, b))) => {
                 let k = if light { 0.9 } else { 0.5 };
@@ -2485,7 +2540,7 @@ impl Theme {
         if self.reverse_allowed() {
             return Style::default().add_modifier(Modifier::REVERSED);
         }
-        let dark = self.flavor.ground() == Ground::Dark;
+        let dark = self.ground() == Ground::Dark;
         // A ramp whose full ink is the terminal's own default (16 colours)
         // has no colour to make a ground of: the two greys stand in.
         let ink = match self.rest.base {
@@ -2513,7 +2568,7 @@ impl Theme {
         match self.selected_bg {
             // Sixteen-colour ramps can leave the body ink to the terminal
             // even when they paint a surface. Supply both neutral colours.
-            Some(bg) if self.flavor.ground() == Ground::Light => Style::default().fg(I0).bg(bg),
+            Some(bg) if self.ground() == Ground::Light => Style::default().fg(I0).bg(bg),
             Some(_) => Style::default().fg(Color::Indexed(15)).bg(I0),
             // With neither ink nor surface, the terminal owns the pair, as
             // in the footer. Keep its bold weight even for a held key since

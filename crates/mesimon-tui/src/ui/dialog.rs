@@ -889,7 +889,7 @@ pub(super) fn backdrop(buf: &mut ratatui::buffer::Buffer, app: &App) {
     let ink = if theme.profile == Profile::TrueColor {
         // A tip's narrow shadow is faint on paper. Deepen it across the
         // screen so the light dialog still reads as the brightest surface.
-        if theme.flavor.ground() == Ground::Light {
+        if theme.ground() == Ground::Light {
             ground = mix(theme.rest.base, ground, 0.14);
         }
         mix(theme.rest.base, ground, 0.28)
@@ -904,7 +904,7 @@ pub(super) fn backdrop(buf: &mut ratatui::buffer::Buffer, app: &App) {
         }
         if let Color::Rgb(r, g, b) = colour {
             let value = (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32) / 255.0;
-            let weight = if theme.flavor.ground() == Ground::Light { 1.0 - value } else { value };
+            let weight = if theme.ground() == Ground::Light { 1.0 - value } else { value };
             return mix(ink, ground, weight);
         }
         ink
@@ -954,13 +954,13 @@ pub(super) fn draw_rename(
     // On dark grounds lift the frame and inset the field. On light grounds
     // the page is already the brighter surface. Keep the terminal's own
     // selection treatment where the theme has no pair of painted grounds.
-    let (surface, rim, field_style, field_ink) =
-        match (theme.flavor.ground(), theme.bg, theme.selected_bg) {
-            (Ground::Dark, Some(bg), Some(raised)) => {
-                (Some(raised), theme.sel, Style::default().bg(bg), theme.rest)
-            }
-            _ => (theme.bg, theme.rest, theme.selected_row(), theme.sel),
-        };
+    let (surface, rim, field_style, field_ink) = match (theme.ground(), theme.bg, theme.selected_bg)
+    {
+        (Ground::Dark, Some(bg), Some(raised)) => {
+            (Some(raised), theme.sel, Style::default().bg(bg), theme.rest)
+        }
+        _ => (theme.bg, theme.rest, theme.selected_row(), theme.sel),
+    };
     let ink = Ramp { base: rim.base, dim1: rim.base, dim2: rim.dim1, dim3: rim.dim1 };
     let name = match app.board.ticket(id) {
         Some(t) => format!("RENAME TICKET ∙ {}", t.short_key),

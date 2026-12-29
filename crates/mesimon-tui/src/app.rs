@@ -9993,6 +9993,12 @@ impl App {
         changed
     }
 
+    /// The ground the terminal itself has: its own colour where it said one,
+    /// else the board's. The OS can say dark over a white one (T-2181).
+    pub(crate) fn terminal_ground(&self) -> Ground {
+        Ground::of_terminal(self.terminal_background, self.ground)
+    }
+
     /// The ground moved: the board rests on the new slot's pick. The
     /// picker keeps the slot it is on, and its preview is its own (T-717).
     /// A watch and a pin never coexist.
@@ -10000,7 +10006,14 @@ impl App {
         if self.ground == ground {
             return;
         }
+        // A terminal that was on the old ground is taken to have flipped with
+        // the OS, to a colour nobody asked; a pinned one is where it was.
+        if self.terminal_ground() == self.ground {
+            self.terminal_background = None;
+        }
         self.ground = ground;
+        self.theme = self.theme.on_terminal(self.terminal_ground());
+        self.force_redraw = true;
         self.preview(self.prefs.for_ground(ground));
         self.reconcile_worn_theme();
     }
@@ -34760,6 +34773,26 @@ mod tests {
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
         assert!(!app.board.column("todo").unwrap().settings.requires_ticked);
         assert_eq!(sent.borrow().iter().filter(|r| r.contains("SetColumnSettings")).count(), 2);
+    }
+
+    /// The OS flips over a terminal that said its own colour (T-2181): one
+    /// that was on the old ground went with it, a pinned one stayed.
+    #[test]
+    fn an_os_flip_moves_a_terminal_that_followed_and_not_a_pinned_one() {
+        use ratatui::style::Color;
+        let white = Some(Color::Rgb(255, 255, 255));
+        let black = Some(Color::Rgb(0, 0, 0));
+        for (background, after, terminal) in [
+            (white, white, Ground::Light),
+            (black, None, Ground::Light),
+            (None, None, Ground::Light),
+        ] {
+            let mut app = app_three_columns();
+            (app.ground, app.terminal_background) = (Ground::Dark, background);
+            app.take_ground(Ground::Light);
+            assert_eq!((app.ground, app.terminal_background), (Ground::Light, after));
+            assert_eq!(app.terminal_ground(), terminal);
+        }
     }
 
     /// The OS flipped (T-485): the watch's channel says so, and the board

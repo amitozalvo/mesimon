@@ -156,19 +156,24 @@ pub fn run(repo_root: &Path) -> Result<()> {
     // Capability detection runs exactly once, before raw mode and before any
     // PTY exists (06 §2.9 query hygiene; handovers reuse the cached answers).
     // A board that follows the OS appearance (T-485) — one whose two theme
-    // slots differ (T-625) — asks the OS first: a subprocess, no tty, and
-    // with an answer the terminal is not asked at all. Nothing re-asks the terminal later, ever: `appearance::Watch`
+    // slots differ (T-625) — asks the OS first, a subprocess, and wears its
+    // answer; the terminal is asked its background either way (T-2181).
+    // Nothing re-asks the terminal later, ever: `appearance::Watch`
     // is the live half, and it asks the OS on a thread of its own.
     crate::osc::set_tty_log(std::env::var_os("MESIMON_TTY_LOG").map(std::path::PathBuf::from));
     // A `U` re-exec hands its ground over, and then neither the OS nor the
     // terminal is asked (T-953).
-    let known = detect::take_reload_ground()
-        .or_else(|| resolved.follows_os().then(appearance::probe).flatten());
+    let known = detect::take_reload().unwrap_or_else(|| {
+        let os = resolved.follows_os().then(appearance::probe).flatten();
+        os.map_or(detect::Known::Nothing, detect::Known::Os)
+    });
     let detected = detect::detect(known);
     // The pin outranks the slot; the slot is the ground's.
     let flavor = detected.forced.unwrap_or(resolved.for_ground(detected.ground));
     let term_program = std::env::var("TERM_PROGRAM").ok();
-    let theme = theme::Theme::new(flavor, detected.profile).for_terminal(term_program.as_deref());
+    let theme = theme::Theme::new(flavor, detected.profile)
+        .on_terminal(theme::Ground::of_terminal(detected.background, detected.ground))
+        .for_terminal(term_program.as_deref());
 
     // A `U` hands its screen over with the board still on it (T-1102).
     let from = loader::take_reload_from();
@@ -377,7 +382,8 @@ pub fn run(repo_root: &Path) -> Result<()> {
             frame = Some(f.buffer_mut().clone());
         });
         let old = app.client.daemon_pid();
-        return reexec(repo_root, old, app.ground, terminal, loader::Inks::of(&app.theme), frame);
+        let known = (app.ground, app.terminal_background);
+        return reexec(repo_root, old, known, terminal, loader::Inks::of(&app.theme), frame);
     }
     restore_terminal()?;
     if let (Ok(()), Some(root)) = (&result, app.pending_switch.take()) {
@@ -420,7 +426,7 @@ fn switch_board(root: &Path) -> Result<()> {
 fn reexec(
     repo_root: &Path,
     old: Option<u32>,
-    ground: theme::Ground,
+    (ground, background): (theme::Ground, Option<ratatui::style::Color>),
     terminal: Term,
     inks: loader::Inks,
     board: Option<ratatui::buffer::Buffer>,
@@ -447,6 +453,7 @@ fn reexec(
         Ok(exe) => std::process::Command::new(exe)
             .args(std::env::args_os().skip(1))
             .env(detect::RELOAD_GROUND, ground.word())
+            .env(detect::RELOAD_BACKGROUND, detect::background_word(background))
             .env(loader::RELOAD_FROM, loader::VERSION)
             .exec(),
         Err(e) => e,

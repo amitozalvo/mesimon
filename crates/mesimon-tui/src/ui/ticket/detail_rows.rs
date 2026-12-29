@@ -330,7 +330,8 @@ pub(super) fn rule(
             let rest: String = w.chars().skip(skip).collect();
             skip = skip.saturating_sub(w.chars().count());
             if !rest.is_empty() {
-                spans.push(Span::styled(rest, if key { theme.dim2() } else { theme.dim3() }));
+                spans
+                    .push(Span::styled(rest, if key { theme.dim2() } else { theme.quiet_words() }));
             }
         }
     }
@@ -344,7 +345,7 @@ pub(super) fn more(theme: &crate::theme::Theme, n: usize, keys: Option<String>) 
     let arrow = crate::glyphs::behind_mark(theme.glyph_tier());
     let rows = if n == 1 { "row" } else { "rows" };
     let how = keys.map(|k| format!(" ∙ {k}")).unwrap_or_default();
-    Line::from(Span::styled(format!("{arrow} {n} more {rows}{how}"), theme.dim3()))
+    Line::from(Span::styled(format!("{arrow} {n} more {rows}{how}"), theme.quiet_words()))
 }
 
 /// Words said where the detail would be: one or more rows in `dim2`.

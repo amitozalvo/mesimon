@@ -628,6 +628,23 @@ fn render(
     theme: &Theme,
     ink: &CreatureInk,
 ) {
+    // The page's ground first, as the board's own frames begin: a dark theme
+    // on a white terminal wrote its cream words on the white (T-2181).
+    if let Some(bg) = theme.bg {
+        buf.set_style(area, Style::default().bg(bg));
+    }
+    picture(buf, area, word, beat, theme, ink);
+}
+
+/// The picture and its words, on whatever ground is there.
+fn picture(
+    buf: &mut Buffer,
+    area: Rect,
+    word: &Word,
+    beat: &Beat,
+    theme: &Theme,
+    ink: &CreatureInk,
+) {
     let rows = ROWS;
     let top = area.y + area.height.saturating_sub(rows) / 2;
     let canvas = || creature::Canvas::new(area.width as i16, rows as i16 * 2);
@@ -734,12 +751,12 @@ fn render(
         text(buf, centre(TAGLINE), LINE_A, TAGLINE, theme.base());
     }
     if beat.tail >= 3 {
-        text(buf, centre(OPENS), LINE_B, OPENS, theme.dim3());
+        text(buf, centre(OPENS), LINE_B, OPENS, theme.quiet_words());
     }
     // The hint holds the place of the words; once they are up, enter is the
     // way on.
     if beat.skip && beat.fade > 0.0 && beat.tail == 0 {
-        text(buf, centre(SKIPS), LINE_A, SKIPS, theme.dim3());
+        text(buf, centre(SKIPS), LINE_A, SKIPS, theme.quiet_words());
     }
 }
 
@@ -1082,6 +1099,60 @@ mod tests {
         }
         let want = std::fs::read_to_string(&path).unwrap_or_default();
         assert!(want == got, "{} drifted; review + MESIMON_UPDATE_GOLDEN=1\n{got}", path.display());
+    }
+
+    /// Its words and its letters read on a white terminal in every theme
+    /// and depth (T-2181), on the ground the cells really have; a dark
+    /// theme brings its own page. The dark themes' prompt keeps its ink.
+    #[test]
+    fn the_opening_reads_on_a_white_terminal() {
+        use crate::live::{contrast, fixed_rgb, indexed_rgb};
+        use crate::theme::Ground;
+        let rgb = |c: Color, unset: (u8, u8, u8)| match c {
+            Color::Reset => unset,
+            Color::Indexed(n) if n < 16 => fixed_rgb(indexed_rgb(n)).unwrap(),
+            c => fixed_rgb(c).unwrap(),
+        };
+        let area = Rect::new(0, 0, 120, 30);
+        for profile in [Profile::TrueColor, Profile::Ansi256, Profile::Ansi16, Profile::Ansi8] {
+            for flavor in Flavor::ALL {
+                let theme = Theme::new(flavor, profile).on_terminal(Ground::Light);
+                let ink = theme.creature_ink(false).unwrap();
+                let beats = storyboard(&ENGLISH);
+                let skip = beats.iter().rfind(|b| b.skip && b.fade > 0.0 && b.tail == 0).unwrap();
+                for (beat, words) in
+                    [(beats.last().unwrap(), &[TAGLINE, OPENS][..]), (skip, &[SKIPS])]
+                {
+                    let mut buf = Buffer::empty(area);
+                    render(&mut buf, area, &ENGLISH, beat, &theme, &ink);
+                    let what = format!("{flavor:?} {profile:?}");
+                    let page = theme.bg.unwrap_or(Color::Reset);
+                    assert_eq!(buf[(0, 0)].bg, page, "{what}: the page is painted");
+                    for &said in words {
+                        let row =
+                            |y| -> String { (0..120).map(|x| buf[(x, y)].symbol()).collect() };
+                        let (y, x) = (0..30)
+                            .find_map(|y| row(y).find(said).map(|x| (y, x as u16)))
+                            .unwrap_or_else(|| panic!("{what}: no {said}"));
+                        let cell = &buf[(x, y)];
+                        let ratio =
+                            contrast(rgb(cell.fg, (0, 0, 0)), rgb(cell.bg, (255, 255, 255)));
+                        let floor = match (said == TAGLINE, theme.ground()) {
+                            (true, _) => 7.0,
+                            (_, Ground::Light) => 3.9,
+                            // The dark themes' own quiet ink, on their page.
+                            (_, Ground::Dark) => 2.0,
+                        };
+                        assert!(ratio >= floor, "{what} {said:?}: {ratio:.2}:1");
+                    }
+                    // No pixel of a letter is the paper's own colour.
+                    for c in [ink.hi, ink.body, ink.shade, ink.deep] {
+                        let ratio = contrast(rgb(c, (0, 0, 0)), rgb(page, (255, 255, 255)));
+                        assert!(ratio >= 1.4, "{what} {c:?}: {ratio:.2}:1");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -1894,7 +1965,8 @@ mod tests {
             .map(|mut b| {
                 (b.tail, b.skip) = (0, false);
                 let mut buf = Buffer::empty(area);
-                render(&mut buf, area, &ENGLISH, &b, &theme, &ink);
+                // It stands on GitHub's own page.
+                picture(&mut buf, area, &ENGLISH, &b, &theme, &ink);
                 (buf, u64::from(b.ms))
             })
             .collect();
@@ -2031,8 +2103,11 @@ mod tests {
         assert!(svg.contains("geometricPrecision"), "the sparkles are drawn");
         let (screens, story) = header_screens(Flavor::Graphite);
         let still = decode(&screens[story - 1].0);
-        let wide =
-            draw(&ENGLISH, storyboard(&ENGLISH).last().expect("beats"), ENGLISH.min_cols, ROWS + 2);
+        let theme = Theme::new(Flavor::Graphite, Profile::TrueColor);
+        let mut wide = Buffer::empty(screens[0].0.area);
+        let last = *storyboard(&ENGLISH).last().expect("beats");
+        let ink = theme.creature_ink(false).expect("truecolor draws the shin");
+        picture(&mut wide, screens[0].0.area, &ENGLISH, &last, &theme, &ink);
         assert_eq!(still.px, decode(&wide).px, "the still is the intro's last frame");
     }
 

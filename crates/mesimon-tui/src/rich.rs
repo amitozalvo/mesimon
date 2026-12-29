@@ -40,7 +40,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::glyphs::Tier;
-use crate::theme::{Ramp, Theme};
+use crate::theme::{Ground, Ramp, Theme};
 
 /// Which surface the text is drawn on. Markdown's whole vocabulary here is
 /// value and paint, and both are relative to the ground under them: on the
@@ -83,14 +83,24 @@ impl Newline {
 struct Paint {
     ink: Ramp,
     code_bg: Option<ratatui::style::Color>,
+    /// On paper, the ramp's quiet ink and the one that takes its place on a
+    /// code slab, where it is under 4:1 (T-2181).
+    code_ink: Option<(ratatui::style::Color, ratatui::style::Color)>,
 }
 
 impl Paint {
     fn of(theme: &Theme, surface: Surface) -> Self {
-        match (surface, theme.selected_bg) {
-            (Surface::Elevated, Some(_)) => Paint { ink: theme.sel, code_bg: theme.bg },
-            _ => Paint { ink: theme.rest, code_bg: theme.code_bg() },
+        let (mut ink, code_bg) = match (surface, theme.selected_bg) {
+            (Surface::Elevated, Some(_)) => (theme.sel, theme.bg),
+            _ => (theme.rest, theme.code_bg()),
+        };
+        let light = theme.ground() == Ground::Light;
+        if light {
+            // `Theme::quiet_words`, on either surface.
+            ink.dim3 = ink.dim2;
         }
+        let code_ink = (light && code_bg.is_some()).then_some((ink.dim2, ink.dim1));
+        Paint { ink, code_bg, code_ink }
     }
     /// Inside a quote: the whole ramp one step down, so quoted text is a
     /// value step under its surroundings and a quote in a quote another —
@@ -98,6 +108,9 @@ impl Paint {
     fn quoted(&self) -> Self {
         let r = self.ink;
         Paint { ink: Ramp { base: r.dim1, dim1: r.dim2, dim2: r.dim3, dim3: r.dim3 }, ..*self }
+    }
+    fn on_code(&self, fg: ratatui::style::Color) -> ratatui::style::Color {
+        self.code_ink.filter(|(quiet, _)| *quiet == fg).map_or(fg, |(_, ink)| ink)
     }
     fn dim2(&self) -> Style {
         Style::default().fg(self.ink.dim2)
@@ -1019,7 +1032,7 @@ pub(crate) fn letters(text: &str, ink: Style, theme: &Theme) -> Vec<(char, Style
     for r in inline(text, None) {
         let e = r.emph;
         let style = if e.dead || e.url {
-            ink.patch(theme.dim3())
+            ink.patch(theme.quiet_words())
         } else if e.strong || e.code {
             ink.patch(theme.base()).add_modifier(Modifier::BOLD)
         } else if e.em {
@@ -1566,7 +1579,7 @@ fn style_of(e: Emph, role: Role, paint: &Paint) -> Style {
     }
     if e.code {
         if let Some(bg) = paint.code_bg {
-            s = s.bg(bg);
+            s = s.bg(bg).fg(paint.on_code(fg));
         }
     }
     marked(s, e)
@@ -2154,7 +2167,7 @@ impl Out<'_> {
     /// a command's rows (in a shell fence, in any row).
     fn slab(&mut self, info: &str, rows: &[String]) {
         use mesimon_core::links::{commands, holds_commands, is_shell, Found};
-        let ink = Style::default().fg(self.paint.ink.dim1);
+        let ink = Style::default().fg(self.paint.on_code(self.paint.ink.dim1));
         let dim2 = self.paint.dim2();
         let display: Vec<_> = rows.iter().map(|row| cell_text(row)).collect();
         let inner =
@@ -2383,7 +2396,8 @@ pub(crate) fn clip(spans: &mut Vec<Span<'static>>, cells: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::{Profile, Theme};
+    use crate::theme::Profile;
+    use ratatui::style::Color;
 
     fn dark() -> Theme {
         Theme::new(crate::theme::Flavor::Graphite, Profile::TrueColor)
@@ -2592,6 +2606,43 @@ mod tests {
                             && style.add_modifier.contains(Modifier::UNDERLINED)),
                         "the target is still marked"
                     );
+                }
+            }
+        }
+    }
+
+    /// Every word of a note on paper reads where it is drawn, code and the
+    /// quietest text first (T-2181): Chalk and the other light themes, and
+    /// any theme that leaves a light sixteen-colour terminal its page.
+    #[test]
+    fn note_words_and_code_read_on_a_light_ground() {
+        use crate::live::{contrast, fixed_rgb, indexed_rgb};
+        use crate::theme::Flavor;
+        let src = "# Head\n\nplain **strong** `inline code` ~~struck~~ [label](https://x.dev/a)\n\n\
+                   ~~`dead code`~~\n\n> quoted `quoted code` ~~old~~\n>\n> ```sh\n> cargo ut\n> ```\n\n\
+                   ```rust\nlet x = 1;\n```\n\n- [x] done\n- [ ] open";
+        let rgb = |c: Color, unset: (u8, u8, u8)| match c {
+            Color::Reset => unset,
+            Color::Indexed(n) if n < 16 => fixed_rgb(indexed_rgb(n)).unwrap(),
+            c => fixed_rgb(c).unwrap(),
+        };
+        for flavor in Flavor::ALL {
+            for profile in [Profile::TrueColor, Profile::Ansi256, Profile::Ansi16] {
+                let theme = Theme::new(flavor, profile).on_terminal(Ground::Light);
+                if theme.ground() == Ground::Dark {
+                    assert!(theme.bg.is_some(), "{flavor:?} {profile:?} paints no page");
+                    continue;
+                }
+                // xterm's grey 8 on white is 4.0:1, and there is no other grey.
+                let floor = if profile == Profile::Ansi16 { 3.9 } else { 4.0 };
+                let page = rgb(theme.bg.unwrap_or(Color::Reset), (255, 255, 255));
+                for (text, style) in styled(&render(src, 60, 60, &theme)) {
+                    if !text.chars().any(char::is_alphanumeric) {
+                        continue;
+                    }
+                    let bg = style.bg.map_or(page, |c| rgb(c, page));
+                    let ratio = contrast(rgb(style.fg.unwrap_or(Color::Reset), (0, 0, 0)), bg);
+                    assert!(ratio >= floor, "{flavor:?} {profile:?} {text:?}: {ratio:.2}:1");
                 }
             }
         }

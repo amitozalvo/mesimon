@@ -2,10 +2,11 @@
 //! ladders run once, at startup, before the daemon connect and before raw
 //! mode — never while a session is focused, and never in the daemon.
 //!
-//! The light/dark answer is asked of the terminal EXACTLY ONCE, and only
-//! when nothing else has answered it. A board that follows the OS
-//! appearance (`appearance.rs`, T-485) arrives with the OS's answer and the
-//! terminal is not asked at all; the live re-ask that once lived here
+//! The terminal is asked its colours EXACTLY ONCE, at a fresh start. A board
+//! that follows the OS appearance (`appearance.rs`, T-485) arrives with the
+//! OS's answer, and that picks its theme; the terminal's own background is
+//! still wanted, since the OS says dark over a terminal pinned to white
+//! (T-2181). A `U` asks nothing (T-953). The live re-ask that once lived here
 //! (`GroundWatch`, `MESIMON_GROUND_WATCH=1`) is gone for good — every query
 //! was a write to the tty and a timed read back, and a reply that came in
 //! late landed on stdin as keystrokes. `osc::ReplySwallow` still stands in
@@ -33,19 +34,28 @@ pub(crate) struct Detected {
     pub profile: Profile,
     /// What the OS said, else what the terminal said, else `Dark`.
     pub ground: Ground,
-    /// The default background RGB from the existing startup query, when it ran.
+    /// The terminal's default background, as the startup query read it or
+    /// the process a `U` replaced knew it.
     pub background: Option<Color>,
     /// `MESIMON_THEME`: the user's word, pinned for the process.
     pub forced: Option<Flavor>,
 }
 
-/// `known` is a ground somebody else already answered (the OS, for a board
-/// that follows it); with one, the terminal is not asked.
-pub(crate) fn detect(known: Option<Ground>) -> Detected {
+/// Who already said light or dark, before the terminal is asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Known {
+    Nothing,
+    /// The OS, for a board that follows it: its word picks the theme.
+    Os(Ground),
+    /// The process a `U` replaced: the terminal is not asked.
+    Reload(Ground, Option<Color>),
+}
+
+pub(crate) fn detect(known: Known) -> Detected {
     detect_with(known, query_palette)
 }
 
-fn detect_with(known: Option<Ground>, query: impl FnOnce() -> Option<(Ground, Color)>) -> Detected {
+fn detect_with(known: Known, query: impl FnOnce() -> Option<(Ground, Color)>) -> Detected {
     let profile = profile_from_env();
     // Mono never queries the tty — there is nothing to colour, so there is
     // no flavor to pin either.
@@ -55,23 +65,46 @@ fn detect_with(known: Option<Ground>, query: impl FnOnce() -> Option<(Ground, Co
     let forced = forced_flavor();
     // Asked even under a pin: the picker sets the slot the terminal is on,
     // and a one-shot query corrects nothing.
-    let palette = known.is_none().then(query).flatten();
-    let ground = known.or_else(|| palette.map(|(ground, _)| ground)).unwrap_or(Ground::Dark);
-    Detected { profile, ground, background: palette.map(|(_, bg)| bg), forced }
+    let (ground, background) = match known {
+        Known::Reload(ground, background) => (ground, background),
+        Known::Os(ground) => (ground, query().map(|(_, bg)| bg)),
+        Known::Nothing => query().map_or((Ground::Dark, None), |(g, bg)| (g, Some(bg))),
+    };
+    Detected { profile, ground, background, forced }
 }
 
 /// The variable a `U` re-exec hands the new image the ground in (T-953).
 pub(crate) const RELOAD_GROUND: &str = "MESIMON_RELOAD_GROUND";
 
-/// The ground the process this one replaced already knew: the terminal is
+/// The background that goes with it, `rrggbb` (T-2181).
+pub(crate) const RELOAD_BACKGROUND: &str = "MESIMON_RELOAD_BACKGROUND";
+
+pub(crate) fn background_word(background: Option<Color>) -> String {
+    match background {
+        Some(Color::Rgb(r, g, b)) => format!("{r:02x}{g:02x}{b:02x}"),
+        _ => String::new(),
+    }
+}
+
+fn background_from_word(word: &str) -> Option<Color> {
+    let hex = Some(word).filter(|w| w.len() == 6 && w.bytes().all(|b| b.is_ascii_hexdigit()))?;
+    let [_, r, g, b] = u32::from_str_radix(hex, 16).ok()?.to_be_bytes();
+    Some(Color::Rgb(r, g, b))
+}
+
+/// What the process this one replaced already knew: the terminal is
 /// the same across an `exec`, so a reload asks it nothing, and no reply can
 /// come in late (all three sightings of T-953 were on that road). Taken
 /// once and unset, so nothing this board starts — a `mesimon open` from
 /// its shell, a pane — inherits it.
-pub(crate) fn take_reload_ground() -> Option<Ground> {
-    let word = std::env::var_os(RELOAD_GROUND)?;
-    std::env::remove_var(RELOAD_GROUND);
-    ground_from_word(&word.to_string_lossy())
+pub(crate) fn take_reload() -> Option<Known> {
+    let take = |key: &str| {
+        let word = std::env::var_os(key)?;
+        std::env::remove_var(key);
+        Some(word.to_string_lossy().into_owned())
+    };
+    let background = take(RELOAD_BACKGROUND).and_then(|w| background_from_word(&w));
+    Some(Known::Reload(ground_from_word(&take(RELOAD_GROUND)?)?, background))
 }
 
 fn ground_from_word(word: &str) -> Option<Ground> {
@@ -387,7 +420,7 @@ mod tests {
     /// T-953: a ground handed over by a reload sends no query; without one
     /// the query is asked. The handed word is a ground's own and nothing else.
     #[test]
-    fn a_known_ground_asks_the_terminal_nothing() {
+    fn only_a_reload_asks_the_terminal_nothing() {
         let asked = std::cell::Cell::new(0);
         let query = || {
             asked.set(asked.get() + 1);
@@ -397,14 +430,24 @@ mod tests {
         if profile_from_env() == Profile::Mono {
             return;
         }
-        let known = detect_with(Some(Ground::Light), query);
+        let white = Some(Color::Rgb(255, 255, 255));
+        let known = detect_with(Known::Reload(Ground::Light, white), query);
         assert_eq!(known.ground, Ground::Light);
-        assert_eq!(known.background, None);
+        assert_eq!(known.background, white);
         assert_eq!(asked.get(), 0, "a reload asked the terminal");
-        let fresh = detect_with(None, query);
+        let fresh = detect_with(Known::Nothing, query);
         assert_eq!(fresh.ground, Ground::Dark);
         assert_eq!(fresh.background, Some(Color::Rgb(12, 24, 36)));
         assert_eq!(asked.get(), 1, "a fresh start did not ask");
+        // The OS picks the theme; the ground under it is still the terminal's.
+        let os = detect_with(Known::Os(Ground::Light), query);
+        assert_eq!(os.ground, Ground::Light);
+        assert_eq!(os.background, Some(Color::Rgb(12, 24, 36)));
+        assert_eq!(asked.get(), 2);
+        for bg in [white, Some(Color::Rgb(1, 2, 3)), None] {
+            assert_eq!(background_from_word(&background_word(bg)), bg);
+        }
+        assert_eq!(background_from_word("+12345"), None);
         for g in [Ground::Dark, Ground::Light] {
             assert_eq!(ground_from_word(g.word()), Some(g));
         }

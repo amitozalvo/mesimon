@@ -525,11 +525,11 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
         // `all time` while waiting for the period's answer or against an
         // older daemon).
         if !all || app.prefs.cost_period != crate::prefs::CostPeriod::All {
-            ident_spans.push(Span::styled(format!("{} ", counted.name()), app.theme.dim3()));
+            ident_spans.push(Span::styled(format!("{} ", counted.name()), app.theme.quiet_words()));
         }
         ident_spans.push(Span::styled(amount, d2));
         if let Some(t) = tail {
-            ident_spans.push(Span::styled(t, app.theme.dim3()));
+            ident_spans.push(Span::styled(t, app.theme.quiet_words()));
         }
         cost_clause = Some(start..ident_spans.len());
     }
@@ -1615,7 +1615,7 @@ fn draw_preview(
         lines.push(Line::default());
         lines.push(Line::default());
         let Some(tail) = tail else {
-            lines.push(Line::from(Span::styled("   reading its pane", theme.dim3())));
+            lines.push(Line::from(Span::styled("   reading its pane", theme.quiet_words())));
             let used = lines.len();
             if let Some(w) = word {
                 lines[0] = heading(w, sub);
@@ -1624,7 +1624,7 @@ fn draw_preview(
             return (used, None);
         };
         if tail.is_empty() {
-            lines.push(Line::from(Span::styled("   nothing on screen yet", theme.dim3())));
+            lines.push(Line::from(Span::styled("   nothing on screen yet", theme.quiet_words())));
         }
         let budget = (area.height as usize).saturating_sub(lines.len());
         let width = (area.width as usize).saturating_sub(4);
@@ -1659,7 +1659,7 @@ fn draw_preview(
         lines.push(Line::default());
         lines.push(Line::default());
         match text {
-            None => lines.push(Line::from(Span::styled("   fetching", theme.dim3()))),
+            None => lines.push(Line::from(Span::styled("   fetching", theme.quiet_words()))),
             Some(text) => {
                 let budget = (area.height as usize).saturating_sub(lines.len());
                 // Two columns in from the zone's edge (`margin`), as the
@@ -1702,7 +1702,7 @@ fn draw_preview(
         lines.push(Line::default());
         lines.push(Line::default());
         match text {
-            None => lines.push(Line::from(Span::styled("   fetching", theme.dim3()))),
+            None => lines.push(Line::from(Span::styled("   fetching", theme.quiet_words()))),
             Some(text) => {
                 let budget = (area.height as usize).saturating_sub(lines.len());
                 let width = (area.width as usize).saturating_sub(3);
@@ -2151,7 +2151,8 @@ fn draw_preview(
                 height: window_rows as u16,
             };
             let ground =
-                ScreenGround::new(theme, &app.prefs, pane, shot.fg, edge, app.terminal_background);
+                ScreenGround::new(theme, &app.prefs, pane, shot.fg, edge, app.terminal_background)
+                    .on_terminal(app.terminal_ground());
             ground.fill(f.buffer_mut());
 
             let mut raw = Vec::with_capacity(window_rows);
@@ -2624,7 +2625,7 @@ fn composer_row(
                 spans.push(Span::raw(" ".repeat(lead)));
             }
             let words = if view.as_str().is_empty() {
-                Span::styled(truncate(placeholder, budget), theme.dim3())
+                Span::styled(truncate(placeholder, budget), theme.quiet_words())
             } else {
                 Span::styled(shown, draft_style(i as u16))
             };
@@ -3392,7 +3393,7 @@ fn launch_rows(
             Span::styled(format!("{label:<LAUNCH_LABEL$} "), ink),
         ];
         if what_w > 0 {
-            spans.push(Span::styled(format!("{what:<what_w$}"), theme.dim3()));
+            spans.push(Span::styled(format!("{what:<what_w$}"), theme.quiet_words()));
             spans.push(Span::styled(format!("{secs:>LAUNCH_SECS$}"), theme.dim2()));
         }
         Line::from(spans)
@@ -5931,7 +5932,7 @@ pub(super) fn message_head(
     let steps = truncate(&steps, width.saturating_sub(left + 2));
     let gap = width.saturating_sub(left + steps.width());
     head.push(Span::raw(" ".repeat(gap)));
-    head.push(Span::styled(steps, theme.dim3()));
+    head.push(Span::styled(steps, theme.quiet_words()));
     Line::from(head)
 }
 
@@ -5978,6 +5979,9 @@ fn pane_line(
                 style = style.fg(ink);
                 if keep < 1.0 {
                     style = style.remove_modifier(Modifier::BOLD);
+                    if let Some(ink) = ground.faded_on_paper(ink, keep) {
+                        return Span::styled(text.clone(), ground.body_style(style.fg(ink)));
+                    }
                     if theme.profile == crate::theme::Profile::TrueColor {
                         if let Some(((r, g, b), (br, bg, bb))) =
                             live::fixed_rgb(ink).zip(background)

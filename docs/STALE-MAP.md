@@ -73965,3 +73965,30 @@ saturated colour for needs-you.
 
 The relay's half (the `kind` argument, and refusing a notice for a Mac that does not take one)
 is the relay repository's own change under this ticket's key.
+## The opening and the preview's code read on a white terminal (T-2181, 2026-12-29)
+
+On a white Terminal the opening's subtitle and the agent's code in the ticket preview were nearly
+invisible. Four causes, each found by drawing the real board on a white terminal:
+
+- **The opening painted no page.** `intro::render` drew a dark theme's cream words on whatever the
+  terminal had. It now lays `theme.bg` first, as every board frame does. The README's pictures draw
+  through `picture`, without the page, and did not change.
+- **A board that follows the OS did not know its terminal.** T-485 left the terminal unasked once the
+  OS had answered, and two different themes, the default, have followed the OS since T-625. On a dark
+  Mac with a white Terminal the preview then had no ground to measure against. A fresh start now asks
+  the terminal its background once either way (`detect::Known`). The OS's word still picks the theme.
+  This takes back part of T-485: its reason was a late reply typed as keys, which T-953's filter
+  drops and tests on a pty. A `U` still asks nothing and hands the colour over
+  (`MESIMON_RELOAD_BACKGROUND`), where before it forgot it.
+- **Pale ink passed at 1.5:1.** On paper (`ScreenGround::on_paper`) the agent's own RGB and cube inks
+  under 4.5:1 are taken darker in their hue, and rows fading out at the pane's top stop at 3:1. The
+  sixteen palette inks stay as authored on a scene (T-1782) unless xterm's would be under 1.5:1.
+- **Sixteen colours under a dark theme** wrote grey 7 on white. A theme that leaves the page to a light
+  terminal wears the light table (`Theme::on_terminal`), and the mascot's lit edge there is grey 8.
+
+On light grounds the quietest words take the third ink, not the last (`Theme::quiet_words`), and
+quiet words on a code slab take the second. Dark themes on dark terminals keep every ink.
+
+**Refuted: assume white or black from the OS alone** (wrong exactly where the bug was seen), and
+**paint Horizon's pane in the page's colour when the terminal is unknown** (it would turn the default
+screen into None). **Not covered:** a terminal that answers no colour query, under an OS that says dark.

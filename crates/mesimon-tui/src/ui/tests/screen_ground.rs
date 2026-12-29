@@ -1013,8 +1013,18 @@ fn none_keeps_authored_pane_ink_readable_on_every_page() {
                         let palette = matches!(authored, Color::Indexed(n) if n < 16)
                             || NAMED.contains(&authored);
                         if let Some(horizon) = horizon.as_ref().filter(|_| palette) {
-                            // A scene keeps the terminal's palette as authored.
-                            assert_eq!(find(horizon, &label).fg, authored, "{flavor:?} {sgr}");
+                            // A scene keeps the terminal's palette as authored,
+                            // but for an ink that vanishes on paper (T-2181).
+                            let drawn = find(horizon, &label).fg;
+                            let paper = fixed_rgb(bg);
+                            let lost = paper
+                                .is_some_and(|bg| contrast(xterm(authored).unwrap(), bg) < 1.5);
+                            if lost {
+                                let ratio = contrast(xterm(drawn).unwrap(), paper.unwrap());
+                                assert!(ratio >= 4.5, "{flavor:?} {sgr} {drawn:?}: {ratio:.2}:1");
+                            } else {
+                                assert_eq!(drawn, authored, "{flavor:?} {sgr}");
+                            }
                         }
                         let cell = find(&none, &label);
                         assert_eq!(cell.bg, app.theme.bg.unwrap(), "{flavor:?} {profile:?} {sgr}");
@@ -1031,6 +1041,87 @@ fn none_keeps_authored_pane_ink_readable_on_every_page() {
                             cell.fg
                         );
                     }
+                }
+            }
+        }
+    }
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+/// Pale code from an agent on a white terminal (T-2181), whatever the board
+/// wears and whether the terminal said its colour or the OS said light. A
+/// dark terminal's inks stay as authored.
+#[test]
+fn pale_pane_code_reads_on_a_white_terminal_and_is_untouched_on_a_dark_one() {
+    use crate::live::{contrast, fixed_rgb, Live, Shot};
+    use crate::theme::Ground;
+
+    let (mut app, path) = app_live("paper-code", false);
+    // A dark theme's syntax colours: string, name, comment, number, plain.
+    let inks =
+        [(166, 227, 161), (249, 226, 175), (150, 150, 150), (250, 179, 135), (238, 238, 238)];
+    let mut raw = String::from("pane top\n");
+    for (i, (r, g, b)) in inks.iter().enumerate() {
+        raw.push_str(&format!("\x1b[38;2;{r};{g};{b}mCode{i} let x = 1;\x1b[0m\n"));
+    }
+    raw.push_str("\x1b[97mCode5 bright white\x1b[0m\n\x1b[38;5;229mCode6 cube\x1b[0m");
+    let rule = "─".repeat(78);
+    // The page draws its key row where the pane has a box.
+    let boxed = format!("pane top\n{rule}\n❯ \n{rule}");
+    let shot = |raw: &str, cursor| Shot {
+        rows: crate::live::parse(raw),
+        cursor,
+        cols: 78,
+        fg: Color::Reset,
+        bg: Color::Reset,
+        claude: false,
+    };
+    app.rich_keys = true;
+    let white = Color::Rgb(255, 255, 255);
+    for profile in [Profile::TrueColor, Profile::Ansi256] {
+        for flavor in [Flavor::Chalk, Flavor::Graphite, Flavor::Green] {
+            for (ground, asked) in [
+                (Ground::Light, Some(white)),
+                (Ground::Light, None),
+                (Ground::Dark, Some(Color::Rgb(0, 0, 0))),
+                (Ground::Dark, None),
+            ] {
+                app.theme = Theme::new(flavor, profile).on_terminal(ground);
+                app.ground = ground;
+                app.terminal_background = asked;
+                app.live = Some(Live::fixed(uuid_n(31), shot(&raw, None)));
+                let frame = cells(&app, 120, 40);
+                let lines = lines_of(&frame);
+                for i in 0..7 {
+                    let label = format!("Code{i} ");
+                    let (y, x) = lines
+                        .iter()
+                        .enumerate()
+                        .find_map(|(y, r)| r.find(&label).map(|at| (y, r[..at].width())))
+                        .unwrap_or_else(|| panic!("missing {label}: {lines:#?}"));
+                    let fg = frame[(x as u16, y as u16)].fg;
+                    let what = format!("{flavor:?} {profile:?} {ground:?} {asked:?} {label}{fg:?}");
+                    if ground == Ground::Light {
+                        let ratio = contrast(fixed_rgb(fg).expect(&what), (255, 255, 255));
+                        assert!(ratio >= 4.5, "{what}: {ratio:.2}:1");
+                        // Taken for white and wrong: still a mid tone on black.
+                        let dark = contrast(fixed_rgb(fg).unwrap(), (0, 0, 0));
+                        assert!(dark >= 2.5, "{what}: {dark:.2}:1 on black");
+                    } else if let Some((r, g, b)) = inks.get(i) {
+                        assert_eq!(fg, Color::Rgb(*r, *g, *b), "{what}");
+                    }
+                }
+                app.live = Some(Live::fixed(uuid_n(31), shot(&boxed, Some((2, 2)))));
+                let frame = cells(&app, 120, 40);
+                let lines = lines_of(&frame);
+                // The page's own words on the pane's ground, beside its key.
+                let y = lines.iter().position(|r| r.contains("ask agent --")).expect("key row");
+                let x = lines[y][..lines[y].find("ask agent --").unwrap()].width();
+                let cell = &frame[(x as u16, y as u16)];
+                assert_eq!(cell.bg, Color::Reset, "the terminal's own ground");
+                if ground == Ground::Light {
+                    let ratio = contrast(fixed_rgb(cell.fg).unwrap(), (255, 255, 255));
+                    assert!(ratio >= 4.5, "{flavor:?} {profile:?} key row: {ratio:.2}:1");
                 }
             }
         }
