@@ -3392,8 +3392,7 @@ fn helper_seat(
     let w = area.width as usize;
     let scrub = |s: &str| mesimon_core::text::scrub_cells(s, false);
     let tier = app.offer_tier(ticket.id, helper);
-    let missing = if app.missing_agent(&tier) { super::card::MISSING_SUFFIX } else { "" };
-    let head = format!("{} ∙ on {}{missing}", scrub(&helper.name), scrub(&tier.name));
+    let head = format!("{} ∙ on {}", scrub(&helper.name), scrub(&tier.name));
     let row = |words: &str, ink: Style| {
         Line::from(vec![Span::raw("   "), Span::styled(truncate(words, w.saturating_sub(4)), ink)])
     };

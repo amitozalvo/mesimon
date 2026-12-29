@@ -73727,3 +73727,25 @@ The published pipeline is back to `curl -fsSL https://mesimon.dev/install.sh | s
 Terminal stdout and an openable `/dev/tty` enable the prompt. CI,
 `MESIMON_NONINTERACTIVE` and `--no-interactive` skip it. The automated new-user rig
 sets `MESIMON_NONINTERACTIVE=1` for its setup. `--no-modify-path` skips startup-file writes.
+## Skip uninstalled agents in the tier switcher (T-2176, 2026-12-29)
+
+Both directions step past unavailable providers in the existing tier order.
+A ring with no installed choices explains why in the shared failure dialog.
+The fresh-start gate checks the executable again before the daemon reserves
+a workspace or creates a pane. Removing it after shell capture reproduced
+the stale installed list, so the launch check also refreshes that list on
+refusal. Before the first shell capture, an executable already reachable
+can start. An executable reachable only through the pending capture waits
+for a fresh press, since the inherited environment would leave a dead pane.
+
+The keyboard start's own reply opens T-2158's dialog. Esc preserves the
+ticket's saved tier. Switch and start prefers the installed default, then
+the first installed tier in the switcher, then an installed built-in. The
+start uses the original keyboard action. A crown gets the same refusal in
+its tool reply and no dialog opens on the person's board.
+
+The Shift+Enter ask now uses the same refusal dialog when it would start an
+empty seat. Its ordinary status line left the person's words only in
+history. Esc gives back the draft. Switching sends its words and launch
+options through the usual prompt path on the newly saved tier. A refusal
+after the person moves away marks the old card and keeps its draft there.

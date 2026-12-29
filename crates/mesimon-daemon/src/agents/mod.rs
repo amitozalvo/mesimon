@@ -161,10 +161,18 @@ pub fn cli_bin(provider: mesimon_core::board::AgentProvider) -> String {
 /// Directory and metadata reads belong on the shell capture worker.
 pub fn installed_agents(path: &str) -> Vec<mesimon_core::board::AgentProvider> {
     use mesimon_core::board::AgentProvider::{Agy, ClaudeCode, Codex};
-    [ClaudeCode, Codex, Agy]
-        .into_iter()
-        .filter(|&provider| executable_on_path(&cli_bin(provider), path).is_some())
-        .collect()
+    [ClaudeCode, Codex, Agy].into_iter().filter(|&provider| installed(provider, path)).collect()
+}
+
+pub(crate) fn installed(provider: mesimon_core::board::AgentProvider, path: &str) -> bool {
+    // A stand-in runtime replaces the entire Codex launch in fixtures.
+    let bin = match provider {
+        mesimon_core::board::AgentProvider::Codex => {
+            std::env::var("MESIMON_CODEX_RUNTIME_BIN").unwrap_or_else(|_| cli_bin(provider))
+        }
+        _ => cli_bin(provider),
+    };
+    executable_on_path(&bin, path).is_some()
 }
 
 pub fn executable_on_path(bin: &str, path: &str) -> Option<String> {

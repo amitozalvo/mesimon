@@ -1310,9 +1310,7 @@ fn an_agy_worktree_launch_reads_git_metadata_without_widening_its_write_gate() {
 }
 
 #[test]
-fn a_missing_agy_starts_and_exits_like_a_missing_codex() {
-    use mesimon_core::board::ExitReason;
-
+fn missing_agy_and_codex_are_refused_without_a_session() {
     let Some(h) = Harness::boot_staged("agy-missing", None, &[], |owner, repo| {
         init_repo(repo, "README.md", "missing agents fixture.\n");
         owner.set_env("MESIMON_CODEX_BIN", owner.dir.join("no-such-codex"));
@@ -1320,6 +1318,10 @@ fn a_missing_agy_starts_and_exits_like_a_missing_codex() {
         return;
     };
     let mut c = TestClient::connect(&h.paths.orch_sock());
+    wait_until(Duration::from_secs(10), "the installation scan", || {
+        matches!(c.request(Command::Snapshot),
+            Response::Board { shell_env, .. } if shell_env.installed_agents.is_some())
+    });
     for provider in [AgentProvider::Codex, AgentProvider::Agy] {
         let t = ticket(&mut c, "Missing CLI");
         let tier = mesimon_core::tier::builtin_id(provider);
@@ -1337,12 +1339,10 @@ fn a_missing_agy_starts_and_exits_like_a_missing_codex() {
             submit_prompt: false,
             plan: false,
         });
-        let Response::Spawned { id, .. } = response else { panic!("{response:?}") };
-        c.await_state(id, "missing CLI exited", |s| {
-            matches!(s, SessionState::Exited { reason: ExitReason::Crashed })
-        });
-        assert_eq!(c.record(id).kind, provider.session_kind());
+        err_containing(response, provider.not_installed());
+        assert!(!c.board().sessions.iter().any(|s| s.ticket == t));
     }
+    assert!(list_panes(&h.paths.tmux_sock()).is_empty());
 }
 
 struct TestPhone {

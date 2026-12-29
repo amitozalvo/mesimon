@@ -469,11 +469,6 @@ pub(super) fn render_ask_field(
     (rows, x_off, y_off)
 }
 
-/// What a tier whose agent this machine lacks says after its name, and the
-/// same words where they stand alone.
-pub(super) const MISSING_SUFFIX: &str = " ∙ not installed here";
-pub(super) const MISSING: &str = "not installed here";
-
 /// The composer's workspace and tier selector rows (M4, T-1535): git glyph +
 /// workspace (`shift+tab`), plus plan mode and the selected tier (`^r`) when
 /// tiers can cycle — side by side on wide columns, or wrapped onto dim
@@ -505,15 +500,7 @@ pub(super) fn render_workspace_selector(
         row1.push(Span::styled(hint, dim2));
     }
 
-    // A missing provider can add more cells than the whole selector.
-    // Preserve both the tier key and the complete mark on narrow cards.
-    let mut mark_under = false;
     let tier_spans = tier_word.map(|tier| {
-        let tier = if tier.width() + tier_key.map_or(0, |k| k.width() + 2) > budget {
-            tier.strip_suffix(MISSING_SUFFIX).inspect(|_| mark_under = true).unwrap_or(tier)
-        } else {
-            tier
-        };
         let shown = crate::text::truncate(tier, budget.max(1));
         let mut s = vec![Span::styled(shown, dim1)];
         if let Some(key) = tier_key {
@@ -525,7 +512,7 @@ pub(super) fn render_workspace_selector(
         s
     });
 
-    let mut rows = match (plan, tier_spans) {
+    match (plan, tier_spans) {
         (false, None) => vec![Line::from(row1).style(theme.selected_row())],
         (true, None) => {
             let clause = " ∙ plan mode";
@@ -583,14 +570,7 @@ pub(super) fn render_workspace_selector(
                 ]
             }
         }
-    };
-    if mark_under {
-        rows.push(
-            Line::from(vec![Span::raw(" ".repeat(lead)), Span::styled(MISSING, dim2)])
-                .style(theme.selected_row()),
-        );
     }
-    rows
 }
 
 /// The ask field's delivery row (2026-09-04): `now` or `queued`, Shift+Tab
@@ -617,31 +597,10 @@ pub(super) fn render_ask_mode(
     let lead = crate::tags::BAR + 1;
     let said = ask_said(word, shell, interrupts, Some((ctx.width as usize).saturating_sub(lead)));
     let mut spans = vec![Span::raw(" ".repeat(lead)), Span::styled(said, ink)];
-    // Keep selector words whole, including the delivery toggle. With
-    // a long tier or plan mode the mark may need a third row.
     let hint = "  shift+tab";
     let width = ctx.width as usize;
     let dim = Style::default().fg(theme.sel.dim2);
     let row_style = if lit { theme.delete_row() } else { theme.selected_row() };
-    if let Some(name) = tier_word.and_then(|t| t.strip_suffix(MISSING_SUFFIX)) {
-        let mut rows = Vec::new();
-        let mut add = |separator: &str, word: &str, style| {
-            if super::spans_width(&spans) + separator.width() + word.width() <= width {
-                spans.push(Span::styled(format!("{separator}{word}"), style));
-            } else {
-                rows.push(Line::from(std::mem::take(&mut spans)).style(row_style));
-                spans.push(Span::raw(" ".repeat(lead)));
-                spans.push(Span::styled(word.to_owned(), style));
-            }
-        };
-        add(" ∙ ", name, Style::default().fg(theme.sel.dim1));
-        if cycles {
-            add("  ", "shift+tab", dim);
-        }
-        add(" ∙ ", MISSING, dim);
-        rows.push(Line::from(spans).style(row_style));
-        return rows;
-    }
     // `^r` (T-443): the tier the words switch the agent to.
     if let Some(tier) = tier_word {
         spans.push(Span::styled(format!(" ∙ {tier}"), Style::default().fg(theme.sel.dim1)));

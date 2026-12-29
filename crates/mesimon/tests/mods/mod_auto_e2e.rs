@@ -677,6 +677,14 @@ fn with_no_last_capture_a_launch_before_the_capture_takes_the_hook_set_and_says_
     h.restart_after(|| std::fs::remove_file(&env_file).unwrap());
     let mut c = h.client("env-none");
     let ticket = c.create_ticket("started");
+    err_containing(spawn(&mut c, ticket), "still checking which agents are installed");
+    assert!(agents_of(&mut c, ticket).is_empty());
+    drop(c);
+    // The hook-set fallback is still usable before the capture when the
+    // executable can run in the environment that actually reaches the pane.
+    h.set_env("PATH", format!("{}:{}", h.dir.display(), std::env::var("PATH").unwrap_or_default()));
+    h.restart();
+    let mut c = h.client("env-none-executable");
     assert!(matches!(spawn(&mut c, ticket), Response::Spawned { .. }));
     let recs = agents_of(&mut c, ticket);
     assert_eq!(recs.len(), 1, "{recs:?}");

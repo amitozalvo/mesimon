@@ -141,26 +141,33 @@ impl App {
     pub(crate) fn tier_cycle_ctx(&self) -> bool {
         let book = self.tiers();
         match &self.mode {
-            Mode::Input { purpose: InputPurpose::Create { .. }, .. }
-            | Mode::Editor(Editor { purpose: EditorPurpose::Compose { .. }, .. }) => {
-                book.cycle(None).len() > 1
+            Mode::Input { purpose: InputPurpose::Create { tier, .. }, .. }
+            | Mode::Editor(Editor { purpose: EditorPurpose::Compose { tier, .. }, .. }) => {
+                let (ring, base) = self.compose_ring();
+                self.can_cycle_tier(&ring, tier.as_deref().unwrap_or(&base))
             }
-            Mode::Input { purpose: InputPurpose::Prompt { target, .. }, .. }
-            | Mode::Editor(Editor { purpose: EditorPurpose::Ask { target, .. }, .. })
+            Mode::Input { purpose: InputPurpose::Prompt { target, tier, .. }, .. }
+            | Mode::Editor(Editor { purpose: EditorPurpose::Ask { target, tier, .. }, .. })
                 if target.ticket().is_some() =>
             {
-                self.target_ring(target).0.len() > 1
+                let (ring, base) = self.target_ring(target);
+                self.can_cycle_tier(&ring, tier.as_deref().unwrap_or(&base))
             }
             Mode::Editor(Editor {
                 purpose: EditorPurpose::Note { ticket, .. },
                 reading: false,
                 ..
-            }) => self.unstarted(*ticket) && book.cycle(None).len() > 1,
+            }) => {
+                self.unstarted(*ticket)
+                    && self.can_cycle_tier(&book.cycle(None), &book.of_ticket(*ticket).id)
+            }
             Mode::Input { .. } | Mode::Editor(_) => false,
             _ => match self.rail_row() {
-                Some(RailRow::HelperOffer(_)) => book.cycle(None).len() > 1,
+                Some(RailRow::HelperOffer(helper)) => self.ticket_page().is_some_and(|ticket| {
+                    self.can_cycle_tier(&book.cycle(None), &self.offer_tier(ticket, helper).id)
+                }),
                 Some(RailRow::Session(s)) if s.role.is_some() => {
-                    book.cycle(s.kind.provider()).len() > 1
+                    self.can_cycle_tier(&book.cycle(s.kind.provider()), &book.launch_record(s).id)
                 }
                 // A helper's hand is no row of the ticket's own agent's.
                 Some(RailRow::Hand(_))
@@ -168,10 +175,45 @@ impl App {
                 {
                     false
                 }
-                _ => {
-                    self.subject().is_some_and(|t| self.unstarted(t) && book.cycle(None).len() > 1)
-                }
+                _ => self.subject().is_some_and(|t| {
+                    self.unstarted(t)
+                        && self.can_cycle_tier(&book.cycle(None), &book.of_ticket(t).id)
+                }),
             },
+        }
+    }
+
+    fn can_cycle_tier(&self, ring: &[Tier], current: &str) -> bool {
+        let current_missing = || self.tiers().get(current).is_some_and(|t| self.missing_agent(&t));
+        !ring.is_empty()
+            && (ring.iter().all(|t| self.missing_agent(t))
+                || ((ring.len() > 1 || current_missing())
+                    && ring.iter().any(|t| t.id != current && !self.missing_agent(t))))
+    }
+
+    fn next_installed_tier(
+        &mut self,
+        mut ring: Vec<Tier>,
+        current: &str,
+        back: bool,
+    ) -> Option<Tier> {
+        if back {
+            ring.reverse();
+        }
+        if let Some(at) = ring.iter().position(|t| t.id == current) {
+            ring.rotate_left(at + 1);
+        }
+        match ring.into_iter().find(|t| !self.missing_agent(t)) {
+            Some(tier) => (tier.id != current).then_some(tier),
+            None => {
+                self.show_failure(
+                    FailureState::Failed,
+                    "No agents for these tiers are installed here.",
+                    vec![],
+                    vec![],
+                );
+                None
+            }
         }
     }
 
@@ -187,10 +229,10 @@ impl App {
         if !self.unstarted(id) {
             return Ok(());
         }
-        let book = self.tiers();
-        let current = book.of_ticket(id).id;
-        let Some(next) = book.step_from(id, &current, back) else { return Ok(()) };
-        let stored = book.stored_pick(&next.id);
+        let current = self.tiers().of_ticket(id).id;
+        let ring = self.tiers().cycle(None);
+        let Some(next) = self.next_installed_tier(ring, &current, back) else { return Ok(()) };
+        let stored = self.tiers().stored_pick(&next.id);
         let words = self.tier_press_words(id, &next);
         match self.req(Command::SetTicketTier {
             id,
@@ -348,9 +390,6 @@ impl App {
     ) -> String {
         let head = scrub_cells(&format!("{head} ∙ {}", to.name), false);
         let summary = scrub_cells(&to.summary(), false);
-        if self.missing_agent(to) {
-            return format!("{head} ∙ not installed here ∙ ^r again for the next");
-        }
         match seat {
             None => format!("{head} ∙ its {word} starts on {summary}"),
             Some(rec) if rec.state == SessionState::Sleeping => {
@@ -381,13 +420,125 @@ impl App {
         self.shell_env.installed_agents.as_ref().is_some_and(|a| !a.contains(&tier.provider))
     }
 
-    fn field_agent_name(&self, tier: Tier) -> String {
-        let name = scrub_cells(&tier.name, false);
-        if self.missing_agent(&tier) {
-            format!("{name} ∙ not installed here")
+    pub(super) fn uninstalled_provider(message: &str) -> Option<AgentProvider> {
+        [AgentProvider::ClaudeCode, AgentProvider::Codex, AgentProvider::Agy]
+            .into_iter()
+            .find(|p| p.not_installed() == message)
+    }
+
+    /// Only callers answering a keyboard start reach this dialog. A late
+    /// refusal still marks its card, even after the person has moved on.
+    pub(super) fn start_refused(
+        &mut self,
+        ticket: ulid::Ulid,
+        message: String,
+        retry: impl FnOnce(&mut App) -> Result<()> + 'static,
+    ) -> Result<()> {
+        let missing = Self::uninstalled_provider(&message);
+        let Some(missing) = missing.filter(|_| self.subject() == Some(ticket)) else {
+            self.refuse(ticket, message);
+            return Ok(());
+        };
+        self.refresh()?;
+        let book = self.tiers();
+        let replacement = std::iter::once(book.default_tier())
+            .chain(book.cycle(None))
+            .chain(book.all())
+            .find(|t| t.provider != missing && !self.missing_agent(t));
+        let mut actions: Vec<FailureAction> = Vec::new();
+        let detail = if let Some(tier) = replacement {
+            let detail = format!("Start this ticket on {}.", scrub_cells(&tier.name, false));
+            actions.push((
+                "Switch and start",
+                Box::new(move |app| {
+                    let cmd = Command::SetTicketTier {
+                        id: ticket,
+                        tier: Some(tier.id),
+                        only_if_empty: true,
+                    };
+                    if let Response::Err { message } = app.req(cmd) {
+                        app.refuse(ticket, message);
+                        return Ok(());
+                    }
+                    app.refresh()?;
+                    retry(app)
+                }),
+            ));
+            detail
         } else {
-            name
+            "There’s no other installed agent to switch to.".into()
+        };
+        self.show_failure(FailureState::Failed, missing.not_installed(), vec![detail], actions);
+        Ok(())
+    }
+
+    pub(super) fn start_prompt_refused(
+        &mut self,
+        ticket: ulid::Ulid,
+        view: Screen,
+        message: String,
+        draft: Option<Mode>,
+    ) -> Result<()> {
+        if let Some(draft) = draft {
+            if self.screen == view
+                && self.subject() == Some(ticket)
+                && matches!(self.mode, Mode::Normal)
+                && self.failure.is_none()
+                && !self.help
+            {
+                self.status = message.clone();
+                self.mode = draft.clone();
+                return self.start_refused(ticket, message, move |app| {
+                    app.mode = Mode::Normal;
+                    match draft {
+                        Mode::Input { mut purpose, buffer } => {
+                            if let InputPurpose::Prompt { tier, .. } = &mut purpose {
+                                *tier = None;
+                            }
+                            app.send_field(purpose, buffer.into_text())
+                        }
+                        Mode::Editor(mut ed) => {
+                            if let EditorPurpose::Ask { tier, .. } = &mut ed.purpose {
+                                *tier = None;
+                            }
+                            app.editor_send(ed)
+                        }
+                        _ => Ok(()),
+                    }
+                });
+            }
+            // Keep the draft on its ticket when the reply arrives in another view.
+            let kept = match draft {
+                Mode::Input { purpose: InputPurpose::Prompt { images, .. }, buffer } => {
+                    Some((buffer.into_text(), images))
+                }
+                Mode::Editor(ed) => Some((ed.body.as_str().to_owned(), ed.images)),
+                _ => None,
+            };
+            if let Some((text, images)) =
+                kept.filter(|(text, images)| !text.is_empty() || !images.is_empty())
+            {
+                if !text.is_empty() {
+                    self.remember_prompt(&text);
+                }
+                self.page_drafts.entry(DraftFor::Unstarted(ticket)).or_insert(PageDraft {
+                    review: None,
+                    text,
+                    images,
+                });
+            }
         }
+        self.refuse(ticket, message);
+        self.refresh_soon()
+    }
+
+    fn compose_ring(&self) -> (Vec<Tier>, String) {
+        let base = self.new_ticket_tier();
+        let mut ring = self.tiers().cycle(None);
+        if !ring.iter().any(|t| t.id == base.id) {
+            ring.insert(0, base.clone());
+        }
+        (ring, base.id)
     }
 
     /// `^r` in a text field: the pick steps along the field's ring (`^R`
@@ -400,35 +551,15 @@ impl App {
         pick: &mut Option<String>,
         back: bool,
     ) {
-        let (ring, base) = match target {
-            Some(t) => self.target_ring(t),
-            None => {
-                let book = self.tiers();
-                let base = self.new_ticket_tier();
-                let mut ring = book.cycle(None);
-                if !ring.iter().any(|t| t.id == base.id) {
-                    ring.insert(0, base.clone());
-                }
-                (ring, base.id)
-            }
-        };
-        if ring.len() < 2 {
+        let (ring, base) = target.map_or_else(|| self.compose_ring(), |t| self.target_ring(t));
+        if ring.is_empty() {
             return;
         }
-        let at = pick.clone().unwrap_or_else(|| base.clone());
-        let n = ring.len();
-        let i = match (ring.iter().position(|t| t.id == at), back) {
-            (Some(i), false) => (i + 1) % n,
-            (Some(i), true) => (i + n - 1) % n,
-            (None, false) => 0,
-            (None, true) => n - 1,
-        };
-        let next = ring[i].clone();
+        let at = pick.as_deref().unwrap_or(&base);
+        let Some(next) = self.next_installed_tier(ring, at, back) else { return };
         *pick = (next.id != base).then(|| next.id.clone());
         self.status = if let Some(taken) = target.and_then(|t| self.tier_taken(t, &next.id)) {
             taken
-        } else if self.missing_agent(&next) {
-            format!("{} ∙ ^r again for the next", self.field_agent_name(next))
         } else {
             scrub_cells(&format!("{} ∙ {}", next.name, next.summary()), false)
         };
@@ -517,14 +648,11 @@ impl App {
         pick: Option<&str>,
     ) -> Option<String> {
         let pick = pick?;
-        let book = self.tiers();
         let base = match target {
             Some(t) => self.target_ring(t).1,
             None => self.new_ticket_tier().id,
         };
-        (pick != base).then(|| {
-            book.get(pick).map(|t| self.field_agent_name(t)).unwrap_or_else(|| self.tier_name(pick))
-        })
+        (pick != base).then(|| self.tier_name(pick))
     }
 
     /// Pending creation (`o` card and `Tab` compose modal, T-1535): whenever
@@ -532,9 +660,13 @@ impl App {
     /// active tier (including the default) so the person can see and step it
     /// before creating the ticket.
     pub(crate) fn compose_tier_word(&self, pick: Option<&str>) -> Option<String> {
-        let book = self.tiers();
-        let active = pick.and_then(|id| book.get(id)).unwrap_or_else(|| self.new_ticket_tier());
-        (book.cycle(None).len() > 1).then(|| self.field_agent_name(active))
+        let (ring, base) = self.compose_ring();
+        let current = pick.unwrap_or(&base);
+        self.can_cycle_tier(&ring, current)
+            .then(|| self.tiers().get(current))
+            .flatten()
+            .filter(|tier| !self.missing_agent(tier))
+            .map(|tier| scrub_cells(&tier.name, false))
     }
 
     /// Whether a person made any tier: until they do, the board does not

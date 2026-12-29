@@ -23239,18 +23239,14 @@ impl App {
         uploads: Vec<ulid::Ulid>,
         kept: Kept,
     ) -> Result<()> {
-        let (retry, drafted) = match kept {
-            Kept::Words => (None, None),
-            Kept::Draft(mode) => (None, Some(mode)),
-            Kept::Files(mode) => (Some(mode), None),
-        };
-        let with_pictures = drafted.is_some();
+        let with_pictures = matches!(kept, Kept::Draft(_));
+        let with_files = matches!(kept, Kept::Files(_));
         let agy = matches!(&purpose, InputPurpose::Prompt { target, .. }
             if target.seat().and_then(|k| self.board.pane_of(k))
                 .is_some_and(|s| s.kind == SessionKind::Agy));
-        let recovery = match &purpose {
-            InputPurpose::Prompt { .. } if drafted.is_some() => drafted,
-            InputPurpose::Prompt { target, .. } if retry.is_none() && target.ticket().is_some() => {
+        let recovery = match (kept, &purpose) {
+            (Kept::Draft(mode) | Kept::Files(mode), InputPurpose::Prompt { .. }) => Some(mode),
+            (Kept::Words, InputPurpose::Prompt { target, .. }) if target.ticket().is_some() => {
                 Some(Mode::Input {
                     purpose: purpose.clone(),
                     buffer: EditBuffer::from_text(
@@ -23277,7 +23273,7 @@ impl App {
         // With pictures, once they are the ticket's: a refusal's links are to
         // nothing.
         let sent_words = with_pictures.then(|| text.clone());
-        if !text.is_empty() && retry.is_none() && !with_pictures {
+        if !text.is_empty() && !with_files && !with_pictures {
             self.remember_prompt(&text);
         }
         let target = match target {
@@ -23287,6 +23283,13 @@ impl App {
             one => one,
         };
         let Some(ticket) = target.ticket() else { return Ok(()) };
+        if with_files && self.wt_item(ticket).and_then(WorktreeItem::setup_failure).is_some() {
+            self.status = "Start the agent first, then attach your files.".into();
+            if let Some(mode) = recovery {
+                self.recover_submission(mode);
+            }
+            return Ok(());
+        }
         let helper = self.target_helper(&target);
         // The seat the words are for; none while the helper is only offered.
         let key = target.seat();
@@ -23390,7 +23393,14 @@ impl App {
         // A send that reached nobody comes back whole: these words were for
         // one session, and nobody else is offered them.
         let bound = helper.is_some();
+        let start_view =
+            (starting && matches!(target, AskTarget::Ticket(_))).then(|| self.screen.clone());
         let finish = move |app: &mut App, answer: Response| -> Result<()> {
+            if let (Some(view), Response::Err { message }) = (start_view, &answer) {
+                if Self::uninstalled_provider(message).is_some() {
+                    return app.start_prompt_refused(ticket, view, message.clone(), recovery);
+                }
+            }
             let refused = matches!(answer, Response::Err { .. });
             let mut fresh = None;
             app.status = match answer {
@@ -23465,6 +23475,7 @@ impl App {
                 let keeps = agy
                     || bound
                     || with_pictures
+                    || with_files
                     || app.status == mesimon_core::command::PROMPT_WAITING
                     || app.status == mesimon_core::command::BOUND_SESSION_GONE
                     || app.status == mesimon_core::command::BOUND_SESSION_ENDED;
@@ -23481,20 +23492,12 @@ impl App {
             }
             app.refresh_soon()
         };
-        if let Some(mode) = retry {
+        if with_files {
             let (tx, history) = std::sync::mpsc::channel();
-            if self.wt_item(ticket).and_then(WorktreeItem::setup_failure).is_some() {
-                self.status = "Start the agent first, then attach your files.".into();
-                self.recover_submission(mode);
-                return Ok(());
-            }
             let mut start = self.setup_start(&command);
             let rx = self.client.prompt_with_files(command, images, tx);
             self.status = "sending attachments".into();
             return self.submit_reply(rx, move |app, answer| {
-                if matches!(answer, Response::Err { .. }) {
-                    app.recover_submission(mode);
-                }
                 if let Ok(linked) = history.try_recv() {
                     app.remember_prompt(&linked);
                     if let Some(launch) = &mut start {
@@ -23596,7 +23599,10 @@ impl App {
                 Response::Provisioning => {
                     app.status = format!("provisioning worktree ∙ {word} starts when ready")
                 }
-                Response::Err { message } => app.refuse(ticket, message),
+                Response::Err { message } => app.start_refused(ticket, message, move |app| {
+                    app.start_composed(ticket, plan);
+                    Ok(())
+                })?,
                 _ => app.status = String::new(),
             };
             app.refresh_soon()
@@ -24186,7 +24192,9 @@ impl App {
                 });
                 self.refresh_soon()?;
             }
-            Response::Err { message } => self.refuse(ticket, message),
+            Response::Err { message } => self.start_refused(ticket, message, move |app| {
+                app.spawn_and_focus(ticket, app.agent_kind_for(ticket))
+            })?,
             _ => self.refresh_soon()?,
         }
         Ok(())
@@ -38247,6 +38255,126 @@ mod tests {
         app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
         assert_eq!(app.mode, Mode::Normal);
         assert!(sent.borrow().iter().all(|r| !r.contains("Session")), "{:?}", sent.borrow());
+    }
+
+    #[test]
+    fn missing_agent_prompt_keeps_the_draft_and_retries_the_same_start() {
+        #[derive(Default)]
+        struct Replies {
+            commands: Vec<Command>,
+            refused: Option<std::sync::mpsc::Sender<Result<Response>>>,
+        }
+        struct MissingAgent {
+            inner: Box<dyn Transport>,
+            replies: std::rc::Rc<std::cell::RefCell<Replies>>,
+        }
+        impl Transport for MissingAgent {
+            fn request(&mut self, command: Command) -> Result<Response> {
+                if matches!(command, Command::PromptSession { .. } | Command::SetTicketTier { .. })
+                {
+                    self.replies.borrow_mut().commands.push(command.clone());
+                }
+                self.inner.request(command)
+            }
+
+            fn request_detached(&mut self, command: Command) -> Receiver<Result<Response>> {
+                let (tx, rx) = std::sync::mpsc::channel();
+                if matches!(command, Command::PromptSession { .. })
+                    && self.replies.borrow().commands.is_empty()
+                {
+                    let mut replies = self.replies.borrow_mut();
+                    replies.commands.push(command);
+                    replies.refused = Some(tx);
+                } else {
+                    tx.send(self.request(command)).unwrap();
+                }
+                rx
+            }
+
+            fn poll_event(&mut self) -> bool {
+                false
+            }
+        }
+
+        let ticket = ulid::Ulid(1);
+        let words = "Check the proof before printing.";
+        let message = mesimon_core::board::AgentProvider::Codex.not_installed();
+        for action in [Some(KeyCode::Esc), Some(KeyCode::Enter), None] {
+            let mut board = board_three_columns();
+            board.tickets[0].tier = Some("codex".into());
+            let (mut app, _) = App::for_test_with(board, theme(), |fake| {
+                fake.shell_env.installed_agents =
+                    Some(vec![mesimon_core::board::AgentProvider::ClaudeCode]);
+            });
+            app.rich_keys = true;
+            let replies = std::rc::Rc::new(std::cell::RefCell::new(Replies::default()));
+            app.client = Box::new(MissingAgent { inner: app.client, replies: replies.clone() });
+            app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
+            app.on_paste(words).unwrap();
+            let Mode::Input { purpose: InputPurpose::Prompt { tier, plan, .. }, .. } =
+                &mut app.mode
+            else {
+                panic!("the start opens an ask field");
+            };
+            // A draft may have picked this tier before the installation changed.
+            *tier = Some("codex".into());
+            *plan = true;
+            app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+            if action.is_none() {
+                app.open_page(ulid::Ulid(2));
+            }
+            replies
+                .borrow_mut()
+                .refused
+                .take()
+                .unwrap()
+                .send(Ok(Response::Err { message: message.into() }))
+                .unwrap();
+            assert!(app.poll_submission().unwrap());
+            assert_eq!(app.board.ticket(ticket).unwrap().tier.as_deref(), Some("codex"));
+
+            if let Some(key) = action {
+                assert_eq!(app.failure.as_ref().unwrap().message, message);
+                app.handle_key(key, KeyModifiers::NONE).unwrap();
+                assert!(app.failure.is_none());
+            }
+            let replies = replies.borrow();
+            let mut first = serde_json::to_value(&replies.commands[0]).unwrap();
+            assert_eq!(first["text"], words);
+            assert_eq!(first["plan"], true);
+            match action {
+                Some(KeyCode::Esc) => {
+                    assert!(
+                        matches!(&app.mode, Mode::Input { buffer, .. } if buffer.as_str() == words)
+                    );
+                    assert_eq!(app.board.ticket(ticket).unwrap().tier.as_deref(), Some("codex"));
+                    assert_eq!(replies.commands.len(), 1);
+                }
+                Some(KeyCode::Enter) => {
+                    let [_, switch, repeat] = replies.commands.as_slice() else {
+                        panic!("expected one switch and one retry");
+                    };
+                    assert!(matches!(switch, Command::SetTicketTier {
+                        id, tier: Some(tier), only_if_empty: true,
+                    } if *id == ticket && tier == "claude"));
+                    first.as_object_mut().unwrap().remove("tier");
+                    let mut repeated = serde_json::to_value(repeat).unwrap();
+                    assert!(repeated["tier"].is_null());
+                    repeated.as_object_mut().unwrap().remove("tier");
+                    assert_eq!(first, repeated);
+                    assert!(app.board.live_agent(ticket).is_some());
+                }
+                None => {
+                    assert!(app.failure.is_none());
+                    assert_eq!(app.subject(), Some(ulid::Ulid(2)));
+                    assert_eq!(app.status, message);
+                    assert_eq!(app.refused.unwrap().0, ticket);
+                    assert_eq!(app.page_draft(ticket), Some(words));
+                    assert_eq!(replies.commands.len(), 1);
+                }
+                _ => unreachable!(),
+            }
+        }
     }
 
     /// T-294. The same press, with another claude working in the same

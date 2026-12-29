@@ -15396,131 +15396,52 @@ fn golden_the_ticket_and_the_card_wear_the_tier() {
 }
 
 #[test]
-fn codex_first_draft_cycles_missing_agents_and_keeps_their_names() {
-    use mesimon_core::board::AgentProvider;
+fn tier_switcher_skips_missing_agents_and_returns_to_the_installed_default() {
+    use mesimon_core::board::AgentProvider::{Agy, ClaudeCode};
     let mut app = app_graphite(fixture(false));
-    app.shell_env.installed_agents = Some(vec![AgentProvider::Codex]);
+    app.rich_keys = true;
+    app.shell_env.installed_agents = Some(vec![ClaudeCode, Agy]);
     press(&mut app, 'o');
-    let text = render(&app, 120, 30).join("\n");
-    assert!(text.contains("codex  ^r") && text.contains("^r agent/tier"), "{text}");
-    for name in ["agy", "claude", "codex"] {
-        app.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL).unwrap();
-        assert_eq!(app.status.contains("not installed here"), name != "codex", "{}", app.status);
-        assert!(app.status.starts_with(name), "{}", app.status);
-        if name != "codex" {
-            let narrow = render(&app, 120, 30).join("\n");
-            assert!(
-                narrow.contains(&format!("{name}  ^r")) && narrow.contains("not installed here"),
-                "{narrow}"
-            );
-            let display = render(&app, 160, 30).join("\n");
-            assert!(display.contains(&format!("{name} ∙ not installed here")), "{display}");
-        }
+    for (modifiers, expected) in [
+        (KeyModifiers::CONTROL, "agy"),
+        (KeyModifiers::CONTROL | KeyModifiers::SHIFT, "claude"),
+        (KeyModifiers::CONTROL | KeyModifiers::SHIFT, "agy"),
+        (KeyModifiers::CONTROL, "claude"),
+    ] {
+        app.handle_key(KeyCode::Char('r'), modifiers).unwrap();
+        assert!(app.status.starts_with(expected), "{}", app.status);
+        let text = render(&app, 120, 30).join("\n");
+        assert!(text.contains(&format!("{expected}  ^r")), "{text}");
+        assert!(!text.contains("codex") && !text.contains("not installed here"), "{text}");
     }
     assert!(matches!(
         app.mode,
-        Mode::Input { purpose: crate::app::InputPurpose::Create { tier: None, .. }, .. }
+        Mode::Input { purpose: InputPurpose::Create { tier: None, .. }, .. }
     ));
 }
 
 #[test]
-fn missing_agent_in_inline_ask_keeps_the_whole_mark_and_delivery() {
-    use mesimon_core::board::{AgentProvider, WorkspaceStrategy};
-    for worktree in [false, true] {
-        let mut board = fixture(false);
-        board.tickets[0].tier = Some("agy".into());
-        if worktree {
-            board.tickets[0].workspace = Some(WorkspaceStrategy::Worktree);
-        }
-        let mut app = app_graphite(board);
-        app.cursor_row = Some(0);
-        app.shell_env.installed_agents = Some(vec![AgentProvider::Codex]);
-        ask_field_on(&mut app, ulid_n(1), "", !worktree, false);
-        app.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL).unwrap();
-        assert!(matches!(app.mode, Mode::Input { purpose: InputPurpose::Prompt { .. }, .. }));
-        app.status.clear(); // The field itself must carry the mark.
-        let delivery = if worktree { "now ∙ claude" } else { "queued ∙ claude  shift+tab" };
-        for (w, h) in [(120, 30), (80, 24)] {
-            let rows = render(&app, w, h);
-            // At 80 the two expanded columns leave just enough room for
-            // the worktree line. The narrower four-column layout wraps it.
-            if worktree && w == 80 {
-                assert!(
-                    rows.iter().any(|r| r.contains("now ∙ claude ∙ not installed here")),
-                    "{rows:#?}"
-                );
-            } else {
-                assert!(
-                    rows.windows(2)
-                        .any(|pair| pair[0].contains(delivery)
-                            && pair[1].contains("not installed here")),
-                    "{rows:#?}"
-                );
-            }
-        }
-        app.shell_env.installed_agents = Some(vec![AgentProvider::ClaudeCode]);
-        let installed = render(&app, 120, 30).join("\n");
-        assert!(
-            installed.contains(delivery) && !installed.contains("not installed"),
-            "{installed}"
-        );
-    }
-}
-
-#[test]
-fn missing_agent_in_expanded_compose_and_ask_keeps_the_mark_and_tail() {
-    use mesimon_core::board::{AgentProvider, TagRef, WorkspaceStrategy};
-    for compose in [true, false] {
-        let mut app = app_graphite(fixture(false));
-        app.shell_env.installed_agents = Some(vec![AgentProvider::Codex]);
-        app.machine_tiers.tiers.push(tier(
-            "01SIXTEEN",
-            "sixteen-chr-tier",
-            AgentProvider::ClaudeCode,
-            "opus",
-            mesimon_core::tier::Effort::High,
-        ));
-        app.cursor_row = Some(0);
-        if compose {
-            app.cursor_col = 1;
-            app.mode = Mode::Input {
-                purpose: InputPurpose::Create {
-                    workspace: Some(WorkspaceStrategy::Worktree),
-                    tags: vec![TagRef { name: "BUG".into(), group: 1 }],
-                    description: None,
-                    images: Vec::new(),
-                    plan: true,
-                    tier: Some("01SIXTEEN".into()),
-                },
-                buffer: crate::text::EditBuffer::from_text("Ship it".into(), 80),
-            };
-        } else {
-            ask_field_on(&mut app, ulid_n(1), "", true, false);
-            let Mode::Input { purpose: InputPurpose::Prompt { tier, plan, .. }, .. } =
-                &mut app.mode
-            else {
-                unreachable!()
-            };
-            *plan = true;
-            *tier = Some("01SIXTEEN".into());
-        }
-        app.handle_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
-        let Mode::Editor(ed) = &mut app.mode else { panic!("Tab expands the field") };
-        ed.grow = None;
-        press(&mut app, 'x');
-        for (w, h) in [(120, 30), (80, 24)] {
-            let rows = render(&app, w, h);
-            let at = rows
-                .iter()
-                .position(|r| r.contains("plan mode"))
-                .unwrap_or_else(|| panic!("{rows:#?}"));
-            let context = rows[at..=at + 1].join("\n");
-            let tail = if compose { "BUG" } else { "shift+tab" };
-            for word in ["sixteen-chr-tier", "not installed here", tail, "unsaved"] {
-                assert!(context.contains(word), "{word} missing: {rows:#?}");
-            }
-        }
-    }
+fn an_ask_can_step_off_a_missing_saved_tier_and_reports_an_empty_ring() {
+    use mesimon_core::board::AgentProvider::Codex;
+    let mut board = fixture(false);
+    board.tickets[0].tier = Some("agy".into());
+    let mut app = app_graphite(board);
+    app.shell_env.installed_agents = Some(vec![Codex]);
+    ask_field_on(&mut app, ulid_n(1), "keep these words", true, false);
+    app.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL).unwrap();
+    assert!(matches!(&app.mode, Mode::Input {
+        purpose: InputPurpose::Prompt { tier: Some(tier), .. }, ..
+    } if tier == "codex"));
+    let text = render(&app, 120, 30).join("\n");
+    assert!(text.contains("queued ∙ codex") && !text.contains("not installed here"), "{text}");
+    app.shell_env.installed_agents = Some(vec![]);
+    app.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL).unwrap();
+    let text = render(&app, 80, 24).join("\n");
+    assert!(text.contains("No agents for these tiers are installed here."), "{text}");
+    app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+    assert!(
+        matches!(&app.mode, Mode::Input { buffer, .. } if buffer.as_str() == "keep these words")
+    );
 }
 
 /// T-1535: pending creation (`o` phantom card and `Tab` compose modal) always

@@ -373,7 +373,9 @@ impl App {
                 self.status = "provisioning worktree ∙ session starts when ready".into();
                 self.refresh_soon()?;
             }
-            Response::Err { message } => self.refuse(ticket, message),
+            Response::Err { message } => {
+                self.start_refused(ticket, message, move |app| app.spawn_on_page(ticket))?
+            }
             _ => self.refresh_soon()?,
         }
         Ok(())

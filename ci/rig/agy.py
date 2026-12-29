@@ -123,7 +123,7 @@ COMMAND_CASES = {
     "crown-clear-review": ("/clear", ("review",)),
 }
 CASES = ("brief", "worktree-trust", "worktree-git", "worktree-link", "session-git", "sign-in", "file", *PLAN_CASES, *HAND_CASES, "ask-receipt",
-         "background-ask", "helper-words", "crown-wake", "crown-wake-clarify", "crown-quota", "crown-unconfirmed", "crown-deny", "crown-unsent", "crown-tools", "crown-proposal", *COMMAND_CASES, "october", "november")
+         "background-ask", "helper-words", "crown-wake", "crown-wake-clarify", "crown-quota", "crown-unconfirmed", "crown-deny", "crown-unsent", "crown-tools", "crown-proposal", "missing-start-agent", *COMMAND_CASES, "october", "november")
 # The guard's deadline, in seconds, for cases of many live turns.
 LONG_CASES = {"worktree-link": 900, "session-git": 900, "crown-deny": 600, "crown-unsent": 600}
 CROWN_MODEL = "claude-opus-5-6"
@@ -540,6 +540,8 @@ os.execv({binary!r}, [{binary!r}, "--sandbox", *args])
             env.update(MESIMON_CLAUDE_ROAD="hooks")
         if result["case"] == "crown-unsent":
             env["MESIMON_REGISTRY_WAIT_MS"] = "1"  # No real agy lists a server in this.
+        if result["case"] == "missing-start-agent":
+            env["MESIMON_CODEX_BIN"] = str(guard.root / "uninstalled-codex")
         if result["case"] in ("background-ask", *COMMAND_CASES):
             env["MESIMON_RECORD_TRACE"] = str(out / "hooks.jsonl")
         self.daemon_env = env
@@ -625,6 +627,9 @@ os.execv({binary!r}, [{binary!r}, "--sandbox", *args])
             return
         if self.result["case"] == "crown-unsent":
             self.check_crown_unsent()
+            return
+        if self.result["case"] == "missing-start-agent":
+            self.check_missing_start_agent()
             return
         if self.result["case"] in ("crown-wake", "crown-wake-clarify", "crown-quota", "crown-unconfirmed"):
             self.check_crown_wake()
@@ -1061,6 +1066,40 @@ os.execv({binary!r}, [{binary!r}, "--sandbox", *args])
             else:
                 self.mark("agy compacted the same conversation",
                           conversation() == before and checkpoints() > before_checkpoints)
+
+    def check_missing_start_agent(self):
+        worker = self.request("create_ticket", column="TODO", title="Sort the proofs",
+                              tier="codex")["id"]
+        key = next(t["short_key"] for t in self.client.board()["tickets"] if t["id"] == worker)
+        tier = dict(id="rig-agy", name="rig-agy", provider="agy", model=self.args.model)
+        self.request("save_tier", scope="board", tier=tier)
+        title = f"Try to start {key} on its saved tier and tell me what happened."
+        crown = self.request("create_ticket", column="TODO", title=title,
+                             workspace="shared_checkout", tier=tier["id"])["id"]
+        self.request("crown_ticket", id=crown)
+        self.sid = self.request("spawn_session", ticket=crown, kind="agy", submit_prompt=False)["id"]
+        self.pane = None
+        self.pane = self.wait("the crown's pane", lambda: self.panes()[:1], 30)[0]
+        self.wait("the crown's title in the composer",
+                  lambda: self.session().get("typed_title") == title, 60)
+        self.tm("send-keys", "-t", self.pane, "C-u")
+        _, calls, output, _ = self.typed_turn("missing worker", title)
+        self.mark("the crown gets the refusal in its start_agent result",
+                  any(name.endswith("start_agent") for name, _ in calls)
+                  and "Codex isn’t installed on this computer." in output, output[-450:])
+        reply = next((row.get("content", "") for row in reversed(self.last_rows)
+                      if row.get("type") == "PLANNER_RESPONSE" and not row.get("tool_calls")), "")
+        self.mark("the crown reports the missing installation", "codex" in reply.lower()
+                  and re.search(r"(?:not installed|isn.t installed|unavailable)", reply, re.I) is not None, reply)
+        board = self.client.board()
+        self.mark("the saved tier stands and no worker seat or hand appeared",
+                  not any(s["ticket"] == worker for s in board["sessions"])
+                  and not any(t.get("open_hands") for t in board["tickets"])
+                  and next(t["tier"] for t in board["tickets"] if t["id"] == worker) == "codex")
+        models = {row["model"] for row in self.last_rows if row.get("model")}
+        self.result["model"] = ", ".join(sorted(models))
+        self.mark("the crown ran on the selected tier",
+                  models == {self.args.model}, self.result["model"])
 
     def check_crown_wake(self):
         self.pane = None
@@ -2188,7 +2227,7 @@ def run(repo, args, parser):
     print(f"agy rig: {', '.join(cases)}; {'live' if args.live else 'no model call'}", flush=True)
     if args.lay:
         return 0
-    if {"crown-tools", "crown-proposal", "crown-wake-clarify"}.intersection(cases) and (not args.live or not args.model):
+    if {"crown-tools", "crown-proposal", "crown-wake-clarify", "missing-start-agent"}.intersection(cases) and (not args.live or not args.model):
         parser.error("the crown case requires --live and --model to verify the first turn")
     live_cases = {"file", *PLAN_CASES, *HAND_CASES, *COMMAND_CASES, "ask-receipt", "background-ask", "helper-words",
                   "crown-wake", "crown-wake-clarify", "crown-quota", "crown-unconfirmed", "crown-deny", "crown-unsent",

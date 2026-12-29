@@ -13387,6 +13387,15 @@ impl Daemon {
                     Some(Ok(t)) => Some(t),
                     Some(Err(message)) => return Response::Err { message },
                 };
+                if matches!(start, crown::Start::Spawn { .. }) {
+                    let provider = pick.as_ref().map_or_else(
+                        || self.tier_book().start_provider(target),
+                        |tier| tier.provider,
+                    );
+                    if let Some(message) = self.start_agent_unavailable(provider) {
+                        return Response::Err { message: message.into() };
+                    }
+                }
                 if let Some(t) = pick {
                     if let Err(message) = self.apply_ticket_tier(target, Some(t.id)) {
                         return Response::Err { message };
@@ -25917,6 +25926,33 @@ impl Daemon {
         }
     }
 
+    /// A login-shell capture gives the switcher its list. Check again at a
+    /// start: the executable can have disappeared since that capture.
+    fn start_agent_unavailable(&mut self, provider: AgentProvider) -> Option<&'static str> {
+        let inherited;
+        let path = match self.shell_env.path.as_deref() {
+            Some(path) => path,
+            None => {
+                inherited = std::env::var("PATH").unwrap_or_default();
+                &inherited
+            }
+        };
+        if crate::agents::installed(provider, path) {
+            return None;
+        }
+        if self.shell_env.path.is_none() && self.shell_env_capturing {
+            return Some(
+                "Mesimon is still checking which agents are installed. Try again shortly.",
+            );
+        }
+        let installed = Some(crate::agents::installed_agents(path));
+        if self.installed_agents != installed {
+            self.installed_agents = installed;
+            self.broadcast();
+        }
+        Some(provider.not_installed())
+    }
+
     fn spawn_session(
         &mut self,
         ticket: ulid::Ulid,
@@ -26022,6 +26058,9 @@ impl Daemon {
             if let Err(message) = self.helper_start_gate(ticket, slot, kind) {
                 return Response::Err { message };
             }
+        }
+        if let Some(message) = kind.provider().and_then(|p| self.start_agent_unavailable(p)) {
+            return Response::Err { message: message.into() };
         }
         // A provisional key names no pane, branch or worktree (T-1619).
         if let Some(response) =

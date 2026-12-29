@@ -140,6 +140,57 @@ fn codex_only_launch_env_persists_a_new_pick_across_restart() {
 }
 
 #[test]
+fn starting_with_an_uninstalled_agent_refuses_the_initiator_before_creating_a_pane() {
+    let Some(h) = Harness::boot_bare("missing-agent", Some(STUB), &[]) else { return };
+    init_repo(&h.repo, "a.txt", "hello");
+    let bin = h.dir.join("default-agent.sh");
+    h.set_env("MESIMON_CODEX_BIN", &bin);
+    h.restart();
+    let mut person = h.client("person");
+    let crown_ticket = create(&mut person, "coordinator", None);
+    let crown = h.crown_idle(&mut person, crown_ticket);
+    let ticket = create(&mut person, "saved while Codex was here", Some("codex"));
+    let key = person.key_of(ticket);
+    wait_until(Duration::from_secs(10), "Codex in the captured launch environment", || {
+        matches!(person.request(Command::Snapshot),
+            Response::Board { shell_env, .. }
+                if shell_env.installed_agents.as_ref().is_some_and(|a| a.contains(&AgentProvider::Codex)))
+    });
+    // Remove the executable with the daemon still running and its old list
+    // still in memory. An availability check at daemon boot would miss this.
+    std::fs::remove_file(bin).unwrap();
+    let mut agent = h.client("agent");
+    let before = list_panes(&h.paths.tmux_sock());
+    let reason = AgentProvider::Codex.not_installed();
+    err_containing(agent.crown_start(crown, &key, "worktree"), reason);
+    let start = Command::SpawnSession {
+        ticket,
+        kind: SessionKind::Codex,
+        submit_prompt: false,
+        plan: false,
+    };
+    err_containing(person.request(start.clone()), reason);
+    assert_eq!(list_panes(&h.paths.tmux_sock()), before);
+    let board = person.board();
+    let saved = board.ticket(ticket).unwrap();
+    assert_eq!(saved.workspace, None);
+    assert_eq!(saved.tier.as_deref(), Some("codex"));
+    assert!(!board.sessions.iter().any(|s| s.ticket == ticket));
+    assert!(matches!(
+        person.request(Command::SetTicketTier {
+            id: ticket,
+            tier: Some("claude".into()),
+            only_if_empty: true,
+        }),
+        Response::Ok
+    ));
+    let Response::Spawned { id, .. } = person.request(start) else {
+        panic!("the installed replacement should start");
+    };
+    assert_eq!(person.record(id).kind, SessionKind::Claude);
+}
+
+#[test]
 fn a_tier_rides_the_launch_and_a_pick_switches_a_running_seat_at_its_idle() {
     let Some(h) = Harness::boot_with_env(
         "tiers",

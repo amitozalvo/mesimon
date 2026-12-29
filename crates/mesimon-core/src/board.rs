@@ -29,6 +29,15 @@ impl AgentProvider {
         }
     }
 
+    /// A fresh start's refusal, shared by the daemon and its clients.
+    pub fn not_installed(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "Claude Code isn’t installed on this computer.",
+            Self::Codex => "Codex isn’t installed on this computer.",
+            Self::Agy => "Antigravity isn’t installed on this computer.",
+        }
+    }
+
     /// Step around the tier editor's provider ring in either direction.
     pub fn step(self, forward: bool) -> Self {
         match (self, forward) {
