@@ -89,7 +89,15 @@ impl NoticeJob {
                 Ok(clients) => PaneClients::of(&clients, now_ms(), crownwake::person_idle_ms()),
                 Err(_) => PaneClients::Here,
             };
-            PaneRead { clients, screen: self.backend.capture_input_screen(&pane).ok() }
+            PaneRead {
+                clients,
+                screen: crate::panes::composer_screen(
+                    &self.backend,
+                    &pane,
+                    self.target.kind == SessionKind::Claude,
+                )
+                .ok(),
+            }
         };
         let words = format!("{}{}", self.codex.unwrap_or_default(), self.text);
         let mut held = false;

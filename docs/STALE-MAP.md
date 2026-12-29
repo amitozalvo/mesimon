@@ -74120,3 +74120,19 @@ Try again. Never reconstruct either from a pane after restart. The
 initiating view uses the shared failure dialog. Paired answers still
 require the original grant and session. Handover services outstanding
 permits and receipts until hand and tracked submission workers finish.
+
+## Distinguish a hint from a draft at Home (T-2174, 2026-12-29)
+
+Claude Code 2.1.358 positions a hidden cursor. Preserve it on Claude
+composer probes and samples, including the hand probe before paste.
+Read the located prompt itself. A historical ❯ cannot authorize input
+into an empty ! shell box.
+
+A caret in column two also occurs when someone presses Home. Matching
+one hint by name missed queued and truncated Claude hints, suggestions,
+and Codex’s rotating and Plan prompts. Compare the plain and SGR rows
+from the same tmux queue. Only faint hint text on a single prompt row
+counts as empty, before paste and after Enter. Ordinary ink stays a
+draft even when it spells a hint. During the initial redraw, two
+successive matching paints may follow a partial one. Once bound, the
+snapshot never follows changes.

@@ -408,15 +408,17 @@ impl Daemon {
                 if self.person_at_pane(&sid) {
                     return settled("denied", A_PERSON_ATTACHED);
                 }
-                let empty = self.backend.capture_input_screen(&sid).is_ok_and(|s| {
-                    use crate::agents::{claude::composer::Composer, codex, read_box};
-                    match kind {
-                        SessionKind::Codex => {
-                            codex::input_ready(&s) && !codex::composer_holds_text(&s)
-                        }
-                        _ => read_box(kind, &s) == Composer::Empty,
-                    }
-                });
+                let empty =
+                    crate::panes::composer_screen(&self.backend, &sid, kind == SessionKind::Claude)
+                        .is_ok_and(|s| {
+                            use crate::agents::{claude::composer::Composer, codex, read_box};
+                            match kind {
+                                SessionKind::Codex => {
+                                    codex::input_ready(&s) && !codex::composer_holds_text(&s)
+                                }
+                                _ => read_box(kind, &s) == Composer::Empty,
+                            }
+                        });
                 if !empty {
                     return late.then_some(("denied", Some("box_not_empty".into())));
                 }

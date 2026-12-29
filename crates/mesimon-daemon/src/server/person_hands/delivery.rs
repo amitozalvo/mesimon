@@ -860,7 +860,7 @@ impl Daemon {
                 let pane = steer::target(&backend, &sid, key.as_deref()).ok();
                 match pane {
                     Some(pane) if backend.has_clients(&format!("={sid}")).ok() == Some(false) => {
-                        match backend.capture_input_screen(&pane) {
+                        match submission::capture(&backend, &pane, kind) {
                             Ok(s)
                                 if crown.is_some()
                                     && crate::plan_dialog::survey_on_screen(
@@ -1708,9 +1708,7 @@ pub(in crate::server) fn answer_box_empty(
             crate::agents::codex::input_ready(screen)
                 && screen.cursor.is_some_and(|(x, y)| {
                     x == 2
-                        && screen.lines.get(y).is_some_and(|row| {
-                            matches!(row.trim_end(), "›" | "› Ask Codex to do anything")
-                        })
+                        && screen.lines.get(y).is_some_and(|row| row.trim_end() == "›")
                         && !screen.lines.get(y + 1).is_some_and(|r| r.starts_with("  "))
                 })
         }
@@ -1721,16 +1719,8 @@ pub(in crate::server) fn answer_box_empty(
                 && composer::agy_composer_bounds(screen)
                     .is_some_and(|(top, bottom)| bottom == top + 2)
         }
-        _ => {
-            crate::agents::read_box(kind, screen)
-                == crate::agents::claude::composer::Composer::Empty
-                && screen.lines.iter().rev().find(|r| r.trim_start().starts_with('❯')).is_some_and(
-                    |row| {
-                        let row = row.trim();
-                        row == "❯" || (row.starts_with("❯ Try \"") && row.ends_with('"'))
-                    },
-                )
-        }
+        SessionKind::Claude => crate::agents::claude::composer::empty_claude_input(screen),
+        _ => false,
     }
 }
 
@@ -1744,7 +1734,7 @@ mod review {
             lines: vec![words.into()],
             cursor: Some((x, 0)),
         };
-        let idle = screen("› Ask Codex to do anything", 2);
+        let idle = screen("› ", 2);
         assert_ne!(
             crate::agents::read_box(SessionKind::Codex, &idle),
             crate::agents::claude::composer::Composer::Empty

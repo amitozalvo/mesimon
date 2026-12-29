@@ -401,6 +401,15 @@ pub fn agy_input_active(screen: &InputScreen) -> bool {
         && screen.cursor.is_some_and(|(_, row)| (b.row..bottom).contains(&row))
 }
 
+/// A normal prompt only. An empty bash box can have an older ❯ above
+/// it. A draft at Home still has ink after the prompt.
+pub(crate) fn empty_claude_input(screen: &InputScreen) -> bool {
+    let Some(b) = locate(&screen.lines, CLAUDE) else { return false };
+    screen.cursor == Some((2, b.row))
+        && b.wrapped.is_empty()
+        && screen.lines[b.row].trim_end() == "❯"
+}
+
 pub fn empty_agy_input(screen: &InputScreen) -> bool {
     let Some(b) = locate(&screen.lines, AGY) else { return false };
     let bottom = b.row + b.wrapped.len() + 1;

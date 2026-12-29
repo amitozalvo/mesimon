@@ -64,6 +64,20 @@ impl AgyPaneTarget {
     }
 }
 
+/// Only Claude's hidden terminal cursor tracks its insertion point.
+/// Preserve the ordinary screen capture for other agents.
+pub(crate) fn composer_screen(
+    backend: &TmuxBackend,
+    pane: &str,
+    claude: bool,
+) -> anyhow::Result<InputScreen> {
+    if claude {
+        backend.capture_editor(pane, true)
+    } else {
+        backend.capture_input_screen(pane)
+    }
+}
+
 /// What the tick wants read, gathered until a worker is free to take it. A
 /// bucket that comes round while a sample is still out adds to the query
 /// rather than skipping: the read is late, never lost.
@@ -82,6 +96,8 @@ pub struct Query {
     /// Panes whose input screen is wanted: the Claude and Codex startup
     /// probes' candidates and the panes with launch words parked.
     pub screens: Vec<String>,
+    /// Only Claude positions a hidden insertion cursor.
+    pub claude: HashSet<String>,
     /// Running and unknown agy panes to inspect for a native file-access dialog.
     pub agy_panes: Vec<AgyPaneTarget>,
     /// The RSS figure is due: `ps` over the pane process groups of these
@@ -223,7 +239,10 @@ pub fn take(backend: &TmuxBackend, repo: &Path, q: Query, gen: u64, at: u64) -> 
     let screens: HashMap<_, _> = q
         .screens
         .iter()
-        .filter_map(|sid| backend.capture_input_screen(sid).ok().map(|s| (sid.clone(), s)))
+        .filter_map(|sid| {
+            let screen = composer_screen(backend, sid, q.claude.contains(sid));
+            screen.ok().map(|s| (sid.clone(), s))
+        })
         .collect();
     let mut agy_thoughts = Vec::new();
     let mut agy_permissions = Vec::new();

@@ -1549,7 +1549,16 @@ impl TmuxBackend {
     /// Preserve physical cells, including trailing spaces. Claude draws
     /// its own caret but still positions the hidden terminal cursor.
     pub fn capture_editor(&self, pane: &str, hidden_caret: bool) -> Result<InputScreen> {
-        self.capture_input_screen_state(pane, Some(hidden_caret)).map(|(s, _, _)| s)
+        self.capture_input_screen_state(pane, Some(hidden_caret), None).map(|(s, _, _)| s)
+    }
+
+    /// The plain editor and the styled cursor row from the same tmux
+    /// queue. A hint and a draft after Home can occupy identical cells.
+    pub fn capture_prompt(&self, pane: &str, hidden_caret: bool) -> Result<(InputScreen, String)> {
+        let mut row = String::new();
+        let (screen, _, _) =
+            self.capture_input_screen_state(pane, Some(hidden_caret), Some(&mut row))?;
+        Ok((screen, row))
     }
 
     pub fn capture_input_screen(&self, sid16: &str) -> Result<InputScreen> {
@@ -1557,37 +1566,42 @@ impl TmuxBackend {
     }
 
     pub(crate) fn capture_live_input_screen(&self, sid16: &str) -> Result<InputScreen> {
-        let (screen, _, dead) = self.capture_input_screen_state(sid16, None)?;
+        let (screen, _, dead) = self.capture_input_screen_state(sid16, None, None)?;
         anyhow::ensure!(!dead, "pane exited");
         Ok(screen)
     }
 
     pub fn capture_input_screen_with_mode(&self, sid16: &str) -> Result<(InputScreen, bool)> {
-        self.capture_input_screen_state(sid16, None).map(|(screen, in_mode, _)| (screen, in_mode))
+        self.capture_input_screen_state(sid16, None, None)
+            .map(|(screen, in_mode, _)| (screen, in_mode))
     }
 
     fn capture_input_screen_state(
         &self,
         sid16: &str,
         editor: Option<bool>,
+        styled: Option<&mut String>,
     ) -> Result<(InputScreen, bool, bool)> {
         // Keep physical rows (no -J and no blank-line filtering): cursor_y
         // indexes this screen. Read screen and cursor in one tmux command queue.
         let format = fields(&["cursor_flag", "cursor_x", "cursor_y", "pane_in_mode", "pane_dead"]);
-        let out = self.run(&[
-            "capture-pane",
-            if editor.is_some() { "-pN" } else { "-p" },
-            "-t",
-            sid16,
-            ";",
-            "display-message",
-            "-p",
-            "-t",
-            sid16,
-            &format,
-        ])?;
-        let mut lines: Vec<String> = out.lines().map(str::to_owned).collect();
-        let metadata = lines.pop().context("missing input cursor metadata")?;
+        let mut args =
+            vec!["capture-pane", if editor.is_some() { "-pN" } else { "-p" }, "-t", sid16, ";"];
+        if styled.is_some() {
+            args.extend(["capture-pane", "-epN", "-t", sid16, ";"]);
+        }
+        args.extend(["display-message", "-p", "-t", sid16, &format]);
+        let out = self.run(&args)?;
+        let mut rows = out.lines();
+        let metadata = rows.next_back().context("missing input cursor metadata")?;
+        let height = if styled.is_some() {
+            let n = rows.clone().count();
+            anyhow::ensure!(n % 2 == 0, "incomplete editor capture");
+            n / 2
+        } else {
+            usize::MAX
+        };
+        let lines: Vec<_> = rows.by_ref().take(height).map(str::to_owned).collect();
         let parts: Vec<_> = metadata.split(SEP).collect();
         let cursor = match parts.as_slice() {
             [visible, x, y, "0", "0"]
@@ -1600,6 +1614,9 @@ impl TmuxBackend {
             [_, _, _, _, _] => None,
             _ => bail!("invalid input cursor metadata"),
         };
+        if let (Some(row), Some((2, y))) = (styled, cursor) {
+            *row = rows.nth(y).context("missing styled prompt row")?.to_owned();
+        }
         Ok((InputScreen { lines, cursor }, parts[3] != "0", parts[4] != "0"))
     }
 
@@ -2346,10 +2363,15 @@ mod tests {
         assert_eq!(&screen.lines[..4], &["heading", "> prompt", "", "custom footer"]);
         be.send_text("cursor", "h").unwrap();
         wait(None);
+        let (claude, row) = be.capture_prompt("cursor", true).unwrap();
+        assert_eq!(claude.cursor, Some((2, 1)));
+        assert_eq!(row.trim_end(), "> prompt");
+        assert_eq!(be.capture_prompt("cursor", false).unwrap().0.cursor, None);
         be.send_text("cursor", "s").unwrap();
         wait(Some((2, 1)));
         be.run(&["copy-mode", "-t", "cursor"]).unwrap();
         assert!(be.capture_input_screen("cursor").unwrap().cursor.is_none());
+        assert!(be.capture_prompt("cursor", true).unwrap().0.cursor.is_none());
         be.run(&["send-keys", "-t", "cursor", "-X", "cancel"]).unwrap();
         wait(Some((2, 1)));
         be.kill_server().unwrap();

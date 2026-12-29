@@ -9798,7 +9798,7 @@ impl Daemon {
                     if let Some(sid) = self.board.session(id).map(|s| s.sid16()) {
                         let holding = self
                             .backend
-                            .capture_input_screen(&sid)
+                            .capture_editor(&sid, true)
                             .is_ok_and(|screen| composer::read(&screen) == Composer::Holding);
                         if holding {
                             let _ = self.backend.clear_input(&sid);
@@ -10577,7 +10577,6 @@ impl Daemon {
                 self.control_unconfirmed(id);
             }
         } else if after_stop {
-            use crate::agents::claude::composer::{self, Composer};
             let pane = self
                 .board
                 .sessions
@@ -10586,10 +10585,9 @@ impl Daemon {
                 .map(|s| s.sid16());
             let free = pane.as_deref().is_some_and(|sid| {
                 !self.person_at_pane(sid)
-                    && self
-                        .backend
-                        .capture_input_screen(sid)
-                        .is_ok_and(|screen| composer::read(&screen) == Composer::Empty)
+                    && submission::capture(&self.backend, sid, SessionKind::Claude).is_ok_and(
+                        |screen| crate::agents::claude::composer::empty_claude_input(&screen),
+                    )
             });
             if let (Some(_), Some(words), true) = (pane, owed.sent.clone(), free) {
                 let text = self.launch_words(ticket, &words);
@@ -20322,7 +20320,9 @@ impl Daemon {
         // that draws may hold the start's title, and the line would be text.
         let command = road::is_command(text);
         if command && !ack.landed {
-            let screen = self.backend.capture_input_screen(&sid).ok();
+            let screen =
+                crate::panes::composer_screen(&self.backend, &sid, kind == SessionKind::Claude)
+                    .ok();
             self.command_box(id, ticket, kind, text, screen.as_ref())?;
         }
         // Immediately on the mod road (T-601): the words into the empty
@@ -20383,7 +20383,8 @@ impl Daemon {
         if ack.word != Ack::CROWN_WAKE.word {
             let clients = self.clients_at_pane(&sid);
             let backend = self.backend.clone();
-            let capture = || backend.capture_input_screen(&sid).ok();
+            let capture =
+                || crate::panes::composer_screen(&backend, &sid, kind == SessionKind::Claude).ok();
             if !self.words_box(id, ticket, kind, command, clients, capture)? {
                 return self.park_until_composer(id, ticket, text, ack);
             }
@@ -28709,7 +28710,16 @@ impl Daemon {
         if self.pane_inflight || self.pane_due.is_empty() {
             return;
         }
-        let query = std::mem::take(&mut self.pane_due);
+        let mut query = std::mem::take(&mut self.pane_due);
+        if !query.screens.is_empty() {
+            query.claude = self
+                .board
+                .sessions
+                .iter()
+                .filter(|s| s.kind == SessionKind::Claude && s.state.has_pane())
+                .map(|s| s.sid16())
+                .collect();
+        }
         self.pane_inflight = true;
         self.pane_gen = self.pane_gen.wrapping_add(1);
         let gen = self.pane_gen;

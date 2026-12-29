@@ -11,6 +11,76 @@ use uuid::Uuid;
 const CHANGED: &str = "The message in the agent’s box could not be verified.";
 const STILL: &str = "The message is still in the agent’s box.";
 
+/// The caret alone cannot distinguish a suggestion from a draft after
+/// Home. Only omit a faint hint at the insertion point. The editor and
+/// its cursor remain byte-for-byte intact for every pasted snapshot.
+pub(super) fn capture(tm: &TmuxBackend, pane: &str, kind: SessionKind) -> Result<InputScreen> {
+    if !matches!(kind, SessionKind::Claude | SessionKind::Codex) {
+        return tm.capture_editor(pane, false);
+    }
+    let (mut screen, styled) = tm.capture_prompt(pane, kind == SessionKind::Claude)?;
+    omit_hint(kind, &mut screen, &styled);
+    Ok(screen)
+}
+
+fn omit_hint(kind: SessionKind, screen: &mut InputScreen, styled: &str) {
+    if let Some((2, y)) = screen.cursor {
+        if !Editor::read(kind, screen).is_some_and(|e| e.cursor == (2, 0) && e.rows.len() == 1) {
+            return;
+        }
+        let row = &mut screen.lines[y];
+        let prompt = if kind == SessionKind::Claude { '❯' } else { '›' };
+        if row.starts_with(prompt) && faint_hint(row, styled) {
+            row.truncate(prompt.len_utf8());
+        }
+    }
+}
+
+/// tmux -e emits SGR. Colour components (notably 38;2;r;g;b) are
+/// arguments, never attributes. Claude may invert the first hint cell.
+fn faint_hint(plain: &str, mut styled: &str) -> bool {
+    let (mut faint, mut inverse, mut seen) = (false, false, false);
+    let mut chars = plain.chars().enumerate();
+    while !styled.is_empty() {
+        if let Some(rest) = styled.strip_prefix("\x1b[") {
+            let Some((codes, tail)) = rest.split_once('m') else { return false };
+            styled = tail;
+            let mut args = codes.split(';');
+            while let Some(code) = args.next() {
+                match code {
+                    "" | "0" => (faint, inverse) = (false, false),
+                    "2" => faint = true,
+                    "22" => faint = false,
+                    "7" => inverse = true,
+                    "27" => inverse = false,
+                    "38" | "48" | "58" => match args.next() {
+                        Some("2") => {
+                            args.nth(2);
+                        }
+                        Some("5") => {
+                            args.next();
+                        }
+                        _ => return false,
+                    },
+                    _ => {}
+                }
+            }
+        } else {
+            let Some((i, c)) = chars.next() else { return false };
+            let Some(rest) = styled.strip_prefix(c) else { return false };
+            styled = rest;
+            if i >= 2 && !c.is_whitespace() {
+                if faint {
+                    seen = true;
+                } else if !(i == 2 && inverse) {
+                    return false;
+                }
+            }
+        }
+    }
+    seen && chars.next().is_none()
+}
+
 /// Only editor cells and the caret relative to them. The whole box can
 /// move while output scrolls or a footer appears. A scrolled editor can
 /// lose the prompt glyph but still has both horizontal borders.
@@ -122,7 +192,9 @@ impl Proof {
                 wait(Duration::from_millis(40));
                 screen = read()?;
                 if let Some(post) = candidate {
-                    anyhow::ensure!(Editor::read(kind, &screen).as_ref() == Some(&post), CHANGED);
+                    if Editor::read(kind, &screen).as_ref() != Some(&post) {
+                        continue;
+                    }
                     self.post.set(post).map_err(|_| anyhow::anyhow!(CHANGED))?;
                     break;
                 }
@@ -163,7 +235,7 @@ pub(super) struct Target {
     id: Uuid,
     sid: String,
     pane: Option<String>,
-    kind: SessionKind,
+    pub(super) kind: SessionKind,
     conversation: Option<String>,
     side: bool,
     idle: bool,
@@ -202,7 +274,7 @@ impl Target {
     }
 
     fn read(&self, tm: &TmuxBackend, pane: &str) -> Result<InputScreen> {
-        let screen = tm.capture_editor(pane, self.kind == SessionKind::Claude)?;
+        let screen = capture(tm, pane, self.kind)?;
         if self.kind == SessionKind::Codex {
             return codex::selected_view(&screen, self.side)
                 .map(|s| s.into_owned())
@@ -563,6 +635,90 @@ pub(super) mod tests {
         let cursor = Some((lines.last().unwrap().width(), lines.len() - 1));
         lines.push(if kind == SessionKind::Codex { String::new() } else { rule });
         InputScreen { lines, cursor }
+    }
+
+    #[test]
+    fn a_hidden_claude_caret_reaches_the_hand_probe_and_the_paste_guard() {
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let tm = TmuxBackend::new(dir.path().join("t.sock"), dir.path(), None).unwrap();
+        let script = r#"printf '\033[?25l\033[H────────────────────\r\n❯ \033[2mTry "tests"\033[0m\r\n────────────────────\033[2;3H'; exec sleep 15"#;
+        let pane =
+            tm.spawn("hidden", dir.path(), &["sh".into(), "-c".into(), script.into()]).unwrap();
+        let kind = SessionKind::Claude;
+        let until = Instant::now() + Duration::from_secs(5);
+        let screen = loop {
+            let screen = capture(&tm, &pane, kind).unwrap();
+            if screen.cursor == Some((2, 1)) {
+                break screen;
+            }
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let raw = tm.capture_input_screen(&pane).unwrap();
+        let sampled = tm.capture_editor(&pane, true).unwrap();
+        tm.kill_server().unwrap();
+        assert!(raw.cursor.is_none());
+        assert_eq!(composer::read(&sampled), composer::Composer::Empty);
+        assert!(person_hands::delivery::answer_box_empty(kind, &screen));
+        assert!(Proof::begin(kind, InputClients::DetachedSince(1), &screen, None).is_ok());
+    }
+
+    #[test]
+    fn placeholders_before_paste_and_after_enter_are_empty_but_home_is_not() {
+        use SessionKind::{Claude, Codex};
+        for (kind, hint) in [
+            (Claude, "Press up to edit queued messages"),
+            (Claude, "Try \"write a test for…"),
+            (Claude, "Now check the change"),
+            (Codex, "Write tests for @filename"),
+            (Codex, "Continue planning"),
+            (Codex, "Ask Codex to do anything"),
+        ] {
+            let mut screen = painted(kind, hint);
+            screen.cursor = Some((2, 1));
+            let start =
+                |s: &InputScreen| Proof::begin(kind, InputClients::DetachedSince(1), s, None);
+            let row = &screen.lines[1];
+            let marker = row.chars().next().unwrap();
+            // Even the exact same words in the user's ink are a draft.
+            assert!(start(&screen).is_err());
+            assert!(!faint_hint(row, &format!("{marker} \x1b[38;2;2;2;2m{hint}")));
+            assert!(!faint_hint(
+                row,
+                &format!("{marker} \x1b[2m{}\x1b[22m{}", &hint[..2], &hint[2..])
+            ));
+            let styled = format!("\x1b[1m{marker}\x1b[0m \x1b[2m{hint}\x1b[0m");
+            omit_hint(kind, &mut screen, &styled);
+            let proof = start(&screen).unwrap();
+            let mut keys = vec![];
+            let mut paints = ["partial", "folded", "folded", "folded"].into_iter();
+            proof
+                .submit(
+                    kind,
+                    || Ok(paints.next().map_or_else(|| screen.clone(), |s| painted(kind, s))),
+                    |_, _| Ok(()),
+                    |retry| {
+                        keys.push(retry);
+                        Ok(())
+                    },
+                    |_| {},
+                )
+                .unwrap();
+            assert_eq!(keys, [false]);
+            assert_eq!(proof.post.get().unwrap().rows, [format!("{marker} folded")]);
+        }
+    }
+
+    #[test]
+    fn an_old_prompt_cannot_authorize_an_empty_bash_box() {
+        let kind = SessionKind::Claude;
+        let mut s = painted(kind, "");
+        s.lines[1] = "! ".into();
+        s.lines.insert(0, "❯ ".into());
+        s.cursor = Some((2, 2));
+        assert_eq!(composer::read(&s), composer::Composer::Empty);
+        assert!(!person_hands::delivery::answer_box_empty(kind, &s));
+        assert!(Proof::begin(kind, InputClients::DetachedSince(1), &s, None).is_err());
     }
 
     #[test]
