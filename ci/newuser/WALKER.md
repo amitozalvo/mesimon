@@ -37,7 +37,7 @@ ci/newuser/rig stop                         # always, at the end, whatever happe
 ```
 
 - `start` installs mesimon with the public line from mesimon.dev
-  (`curl -fsSL https://mesimon.dev/install.sh | sh`), as you would, and creates `~/code/pantry`.
+  (`curl -fsSL https://mesimon.dev/install.sh | sh`) in unattended mode and creates `~/code/pantry`.
   The install's output is your first screen.
 - Anything that is not a key name is typed as text. Send text and `Enter` as separate arguments.
 - After every `keys`, look with `screen` before you decide the next step. `screen --until

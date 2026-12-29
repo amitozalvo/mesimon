@@ -9,6 +9,8 @@ import os
 from pathlib import Path
 import pty
 import select
+import shutil
+import signal
 import subprocess
 import tarfile
 import tempfile
@@ -22,9 +24,13 @@ ROOT = Path(__file__).resolve().parents[1]
 class InstallerWelcome(unittest.TestCase):
     def install(self, *, tty=True, locale="en_US.UTF-8", term="xterm-256color", broken=False,
                 listing=None, version="v0.0.0-test", channel=None, installed=None,
-                marker=None, fail_channel=False, wrong_channel=False, expect_ok=None):
+                marker=None, fail_channel=False, wrong_channel=False, expect_ok=None,
+                shell="/bin/zsh", default_prefix=False, setup=None, repeats=1,
+                pipe=False, interactive=False, open_board=False, overrides=None):
         with tempfile.TemporaryDirectory(prefix="msmn-installer-") as tmp:
             root = Path(tmp)
+            home = root / "home"
+            home.mkdir()
             commands = root / "commands"
             commands.mkdir()
 
@@ -40,6 +46,7 @@ class InstallerWelcome(unittest.TestCase):
             command("curl", '''while [ "$#" -gt 0 ]; do
   case "$1" in -o) out="$2"; shift 2 ;; *) url="$1"; shift ;; esac
 done
+case "$url" in */install.sh) cat "$FIXTURE_INSTALLER"; exit 0 ;; esac
 case "$url" in *api.github.com*) cat "$FIXTURE_LISTING"; exit 0 ;; esac
 case "$url" in */LATEST) [ -f "$FIXTURE_MARKER" ] || exit 22; cat "$FIXTURE_MARKER"; exit 0 ;; esac
 case "$url" in *.sha256) cp "$FIXTURE_ASSET.sha256" "$out" ;; *) cp "$FIXTURE_ASSET" "$out" ;; esac''')
@@ -54,6 +61,10 @@ case "$url" in *.sha256) cp "$FIXTURE_ASSET.sha256" "$out" ;; *) cp "$FIXTURE_AS
             binary = (b"#!/bin/sh\n"
                       b"case \"$1\" in --help) echo '  mesimon welcome   the intro' ;;\n"
                       b"  welcome) echo ran >> \"$WELCOME_LOG\" ;;\n" + channel_arm + b"esac\n"
+                      b"if [ \"$#\" = 0 ]; then\n"
+                      b"  [ -t 0 ] && [ -t 1 ] || exit 1\n"
+                      b"  printf 'Mesimon launched on %s\\n' \"$(tty)\"\n"
+                      b"fi\n"
                       b"echo mesimon-test\n" + (b"exit 1\n" if broken else b""))
             with tarfile.open(archive, "w:gz") as tar:
                 entry = tarfile.TarInfo(name + "/mesimon")
@@ -62,14 +73,21 @@ case "$url" in *.sha256) cp "$FIXTURE_ASSET.sha256" "$out" ;; *) cp "$FIXTURE_AS
             Path(str(archive) + ".sha256").write_text(
                 hashlib.sha256(archive.read_bytes()).hexdigest() + "  " + archive.name + "\n"
             )
-            prefix = root / "install with spaces"
+            prefix = home / ".local/bin" if default_prefix else root / "install with spaces"
             channel_log = root / "channel.log"
             env = dict(os.environ, PATH=str(commands) + ":/usr/bin:/bin", LC_ALL=locale,
-                       TERM=term, PREFIX=str(prefix), FIXTURE_ASSET=str(archive),
+                       TERM=term, HOME=str(home), SHELL=shell, FIXTURE_ASSET=str(archive),
                        WELCOME_LOG=str(root / "welcome.log"), CHANNEL_LOG=str(channel_log),
-                       FIXTURE_MARKER=str(root / "LATEST"))
-            env.pop("FAIL_CHANNEL", None)
-            env.pop("WRONG_CHANNEL", None)
+                       FIXTURE_MARKER=str(root / "LATEST"), FIXTURE_INSTALLER=str(ROOT / "install.sh"))
+            for name in ("CI", "MESIMON_NONINTERACTIVE", "PREFIX", "ZDOTDIR", "XDG_CONFIG_HOME",
+                         "BASH_ENV", "ENV", "FAIL_CHANNEL", "WRONG_CHANNEL"):
+                env.pop(name, None)
+            if not default_prefix:
+                env["PREFIX"] = str(prefix)
+            if overrides:
+                env.update(overrides)
+            if setup:
+                setup(home, prefix, env)
             if fail_channel:
                 env["FAIL_CHANNEL"] = "1"
             if wrong_channel:
@@ -79,7 +97,7 @@ case "$url" in *.sha256) cp "$FIXTURE_ASSET.sha256" "$out" ;; *) cp "$FIXTURE_AS
             if installed is not None:
                 # What `--version` prints: `mesimon <version> (<sha>, <date>)`;
                 # `installed=""` is a binary whose version cannot be read.
-                prefix.mkdir()
+                prefix.mkdir(parents=True, exist_ok=True)
                 said = f"mesimon {installed} (abc1234, 2026-10-24)" if installed else "garbage"
                 (prefix / "mesimon").write_text(
                     "#!/bin/sh\n"
@@ -93,6 +111,15 @@ case "$url" in *.sha256) cp "$FIXTURE_ASSET.sha256" "$out" ;; *) cp "$FIXTURE_AS
                 args = args[:2]
             if channel is not None:
                 args += ["--channel", channel]
+            if interactive:
+                args += ["--interactive"]
+            if pipe:
+                args = ["sh", "-c", 'curl -fsSL https://mesimon.dev/install.sh | sh -s -- "$@"',
+                        "fixture"] + args[2:]
+            if open_board:
+                args = ["sh", "-c", '"$@" && echo "Original shell resumed"', "fixture"] + args
+            for _ in range(repeats - 1):
+                subprocess.run(args, env=env, check=True, capture_output=True, timeout=5)
             if tty:
                 master, slave = pty.openpty()
                 try:
@@ -101,15 +128,18 @@ case "$url" in *.sha256) cp "$FIXTURE_ASSET.sha256" "$out" ;; *) cp "$FIXTURE_AS
                         os.setsid()
                         fcntl.ioctl(1, termios.TIOCSCTTY, 0)
 
-                    process = subprocess.Popen(args, env=env, stdin=subprocess.DEVNULL,
+                    process = subprocess.Popen(args, env=env, cwd=home, stdin=slave,
                                                stdout=slave, stderr=slave,
                                                preexec_fn=own_terminal)
-                    deadline = time.monotonic() + 15
+                    os.close(slave)
+                    slave = None
+                    deadline = time.monotonic() + 5
                     os.set_blocking(master, False)
                     data = bytearray()
+                    sent_enter = sent_commands = False
                     while True:
                         if time.monotonic() > deadline:
-                            process.kill()
+                            os.killpg(process.pid, signal.SIGKILL)
                             process.wait()
                             self.fail("installer timed out: " + data.decode(errors="replace"))
                         select.select([master], [], [], .05)
@@ -126,6 +156,14 @@ case "$url" in *.sha256) cp "$FIXTURE_ASSET.sha256" "$out" ;; *) cp "$FIXTURE_AS
                         if not part:
                             break
                         data.extend(part)
+                        if not sent_enter and b"Press Enter to open Mesimon\r\n" in data:
+                            self.prompt_screen = data.decode()
+                            os.write(master, b"\n" if open_board else b"\x04")
+                            sent_enter = True
+                        if open_board and not sent_commands and b"Mesimon launched on " in data:
+                            os.write(master, b'printf "PATH resolves to %s\\n" "$(command -v mesimon)"\n'
+                                             b'mesimon --version && echo "Mesimon command ran"\nexit\n')
+                            sent_commands = True
                     result = subprocess.CompletedProcess(args, process.wait(timeout=1))
                     output = data.decode()
                 finally:
@@ -142,6 +180,9 @@ case "$url" in *.sha256) cp "$FIXTURE_ASSET.sha256" "$out" ;; *) cp "$FIXTURE_AS
             self.recorded = channel_log.read_text().split("\n")[:-1] if channel_log.exists() else []
             self.replaced = (prefix / "mesimon").exists() and \
                 b"mesimon-test" in (prefix / "mesimon").read_bytes()
+            self.startup = {str(path.relative_to(home)): path.read_text()
+                            for path in home.rglob("*") if path.is_file() and ".local" not in path.parts}
+            self.prefix = prefix
             return output
 
     def test_utf8_terminal_gets_the_resting_mascot_after_success(self):
@@ -149,26 +190,115 @@ case "$url" in *.sha256) cp "$FIXTURE_ASSET.sha256" "$out" ;; *) cp "$FIXTURE_AS
         self.assertIn("mesimon is ready", output)
         self.assertIn("███████████▄▄███████████", output)
         self.assertLess(output.index("installed mesimon-test"), output.index("mesimon is ready"))
-        self.assertIn("mesimon doctor", output)
+        self.assertTrue(self.prompt_screen.rstrip().endswith("Press Enter to open Mesimon"))
         self.assertNotIn("\x1b", output)
 
     def test_pipe_keeps_plain_install_instructions(self):
-        output = self.install(tty=False)
+        output = self.install(tty=False, pipe=True)
         self.assertNotIn("█", output)
         self.assertIn("mesimon doctor", output)
+        self.assertNotIn("Press Enter", output)
 
     def test_dumb_and_non_utf8_terminals_keep_plain_text(self):
         for options in [dict(term="dumb"), dict(locale="C")]:
             with self.subTest(options=options):
                 output = self.install(**options)
                 self.assertNotIn("█", output)
-                self.assertIn("mesimon doctor", output)
+                self.assertIn("Press Enter to open Mesimon", output)
 
     def test_failed_binary_never_gets_a_welcome(self):
         output = self.install(broken=True)
         self.assertNotIn("█", output)
         self.assertNotIn("mesimon is ready", output)
         self.assertIn("would not run", output)
+
+
+class InstallerPath(unittest.TestCase):
+    install = InstallerWelcome.install
+
+    def test_a_fresh_zsh_home_gets_one_path_line_after_two_piped_installs(self):
+        output = self.install(tty=False, pipe=True, repeats=2, default_prefix=True)
+        self.assertIn("To use Mesimon in your current shell", output)
+        self.assertEqual(list(self.startup), [".zshrc"])
+        self.assertEqual(self.startup[".zshrc"].count("export PATH="), 1)
+
+    def test_already_on_path_leaves_startup_files_alone(self):
+        def setup(_home, prefix, env):
+            env["PATH"] = f"{prefix}:{env['PATH']}"
+
+        output = self.install(tty=False, default_prefix=True, setup=setup)
+        self.assertEqual(self.startup, {})
+        self.assertNotIn("Added Mesimon to PATH", output)
+
+    def test_an_existing_path_line_is_kept(self):
+        line = 'export PATH="$HOME/.local/bin:$PATH"\n'
+
+        def setup(home, _prefix, _env):
+            (home / ".zshrc").write_text(line)
+
+        self.install(tty=False, default_prefix=True, setup=setup)
+        self.assertEqual(self.startup[".zshrc"], line)
+
+    def test_read_only_rc_prints_the_exact_line_without_changing_it(self):
+        def setup(home, _prefix, _env):
+            rc = home / ".zshrc"
+            rc.write_text("# existing settings\n")
+            rc.chmod(0o444)
+
+        self.install(tty=False, default_prefix=True)
+        saved_line = self.startup[".zshrc"].strip()
+        output = self.install(tty=False, default_prefix=True, setup=setup)
+        self.assertIn("Could not write to", output)
+        self.assertIn(saved_line, output)
+        self.assertEqual(self.startup[".zshrc"], "# existing settings\n")
+
+    def test_a_missing_home_with_a_custom_prefix_prints_the_manual_line(self):
+        output = self.install(tty=False, overrides={"HOME": ""})
+        self.assertIn("Could not find your home directory to save PATH", output)
+        self.assertIn(f"export PATH='{self.prefix}'", output)
+        self.assertEqual(self.startup, {})
+
+    def test_login_bash_updates_its_existing_profile_and_the_interactive_rc(self):
+        def setup(home, _prefix, _env):
+            (home / ".bash_profile").write_text("# existing profile\n")
+
+        self.install(tty=False, shell="/bin/bash", default_prefix=True, setup=setup, repeats=2)
+        self.assertEqual(set(self.startup), {".bash_profile", ".bashrc"})
+        for rc in self.startup.values():
+            self.assertEqual(rc.count("export PATH="), 1)
+        self.assertTrue(self.startup[".bash_profile"].startswith("# existing profile\n"))
+
+    def test_fish_uses_the_config_home(self):
+        def setup(home, _prefix, env):
+            env["XDG_CONFIG_HOME"] = str(home / "xdg")
+
+        self.install(tty=False, shell="/usr/bin/fish", default_prefix=True, setup=setup, repeats=2)
+        self.assertEqual(self.startup, {"xdg/fish/config.fish":
+                                        '\nfish_add_path --path "$HOME/.local/bin"\n'})
+
+    def test_headless_and_ordinary_pipes_do_not_wait_for_enter(self):
+        for options in [dict(tty=False, pipe=True, interactive=True), dict(pipe=True),
+                        dict(pipe=True, interactive=True, overrides={"CI": "true"}),
+                        dict(overrides={"MESIMON_NONINTERACTIVE": "1"})]:
+            with self.subTest(options=options):
+                self.assertNotIn("Press Enter", self.install(**options))
+
+    def test_direct_and_opted_in_pipe_open_mesimon_and_leave_path_in_this_window(self):
+        # bash is on both CI platforms. Exercise the macOS default too when available.
+        shells = filter(None, (shutil.which("bash"), shutil.which("zsh")))
+        for shell in shells:
+            for piped in (False, True):
+                with self.subTest(shell=shell, piped=piped):
+                    self.check_handoff(shell, piped)
+
+    def check_handoff(self, shell, piped):
+        output = self.install(shell=shell, default_prefix=True, pipe=piped,
+                              interactive=piped, open_board=True)
+        self.assertIn("Mesimon launched on /dev/", output)
+        self.assertNotIn("Mesimon launched on /dev/tty\r", output)
+        self.assertIn(f"PATH resolves to {self.prefix}/mesimon\r", output)
+        self.assertIn("Mesimon command ran\r", output)
+        self.assertIn("Original shell resumed", output)
 
 
 class InstallerVersion(unittest.TestCase):

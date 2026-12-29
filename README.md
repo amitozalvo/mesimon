@@ -15,8 +15,10 @@ Antigravity CLI (agy).
 ![The mesimon board, four columns. An agent is started on a ticket from its card. The card lights with a question, and its ticket page opens: the question waits under NEEDS YOU and a choice is picked there. The agent finishes, and its card moves to REVIEW with a tick](assets/demo.gif)
 
 ```sh
-curl -fsSL https://mesimon.dev/install.sh | sh
+curl -fsSL https://mesimon.dev/install.sh | sh -s -- --interactive
 ```
+
+Press Enter to open Mesimon. The installer adds Mesimon to your shell’s PATH when needed.
 
 <p align="center"><sub>macOS on Apple Silicon · Linux (x86_64 or aarch64) · Windows through WSL2 · needs Git and one of the three agents, signed in · free, Apache-2.0 · beta</sub></p>
 
@@ -152,7 +154,7 @@ notifications and the mouse.
 
 ## Three promises
 
-1. **A strict write allowlist.** mesimon writes to a short list of paths, every one named, and
+1. **A strict write allowlist.** The Mesimon app writes to a short list of paths, every one named, and
    nowhere else: never your shell rc, your git config, your `~/.claude/`, `~/.codex/` or
    `~/.gemini/` configuration, or your tmux config. An agy session gets a per-session folder in
    mesimon's state dir. The one branch of yours it touches is the one it merges into, fast-forward

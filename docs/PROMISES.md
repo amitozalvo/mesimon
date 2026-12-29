@@ -5,7 +5,7 @@ These are commitments, and a way to make mesimon break one is a security bug. Th
 
 ## 1. A strict write allowlist
 
-On its own, mesimon writes only to `.mesimon/`, `$GIT_DIR/info/exclude`, the git worktrees and
+On its own, the Mesimon app writes only to `.mesimon/`, `$GIT_DIR/info/exclude`, the git worktrees and
 `msmn/*` branches it created (and their git bookkeeping), the local branch it merges those
 branches into — your default branch, or the integration branch you name in *Settings ›
 Behaviour › Merge into* — advanced by fast-forward only, in the checkout where that branch is
@@ -31,6 +31,9 @@ Never your shell rc, your git config, your `~/.claude/`, `~/.codex/` or `~/.gemi
 configuration, or your tmux config. An agy session gets a per-session folder in mesimon's state
 dir, passed with `--add-dir`, and a session settings file beside it, passed with `--settings`.
 Native agents still own their conversations and native trust decisions.
+
+When you run `install.sh`, the installer saves the binaries in the install directory and adds
+that directory to your shell startup files when it is missing from `PATH`.
 
 Every path, and what mesimon keeps there, is in [What mesimon writes](#what-mesimon-writes).
 

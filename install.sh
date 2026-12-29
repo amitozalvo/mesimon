@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 # mesimon installer.
 #
-#   curl -fsSL https://mesimon.dev/install.sh | sh
+#   curl -fsSL https://mesimon.dev/install.sh | sh -s -- --interactive
 #
 # Re-running this IS the update: it replaces the binary at the same path, and a
 # running board notices the new mtime and offers `update ready (U reloads)`.
@@ -25,22 +25,31 @@
 set -eu
 
 REPO="amitozalvo/mesimon-releases"
-PREFIX="${PREFIX:-$HOME/.local/bin}"
+PREFIX="${PREFIX:-}"
 VERSION=""
 CHANNEL="stable"
 CHANNEL_SET=0
+INTERACTIVE=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --version) VERSION="${2:-}"; shift 2 ;;
     --channel) CHANNEL="${2:-}"; CHANNEL_SET=1; shift 2 ;;
     --prefix)  PREFIX="${2:-}"; shift 2 ;;
+    --interactive) INTERACTIVE=1; shift ;;
     -h|--help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
 
 die() { echo "error: $1" >&2; [ $# -gt 1 ] && echo "  fix: $2" >&2; exit 1; }
+
+if [ -z "$PREFIX" ]; then
+  [ -n "${HOME:-}" ] || die "your home directory is not set" \
+    "set HOME or use --prefix with a directory you can write to"
+  PREFIX="$HOME/.local/bin"
+fi
+case "$PREFIX" in /*) ;; *) PREFIX="$(pwd)/$PREFIX" ;; esac
 
 case "$CHANNEL" in
   stable|unstable) ;;
@@ -158,6 +167,100 @@ record_channel() {
     "nothing was replaced; fix that and run this again"
 }
 
+# Shell startup files are user code. Write a guarded line without running
+# them, and use the same line on every install so it can be recognized.
+add_path_to() {
+  if [ -f "$1" ] && grep -Fqx -e "$path_line" -e "$path_command" -- "$1" 2>/dev/null; then
+    return
+  fi
+  if { { [ ! -e "$1" ] && [ ! -L "$1" ]; } || { [ -f "$1" ] && [ -r "$1" ] && [ -w "$1" ]; }; } &&
+    ( mkdir -p "$(dirname "$1")" && printf '\n%s\n' "$path_line" >> "$1" ) 2>/dev/null; then
+    printf 'Added Mesimon to PATH in %s.\n' "$1"
+  else
+    printf 'Could not write to %s. Add this line there to put Mesimon on PATH:\n  %s\n' "$1" "$path_line"
+  fi
+}
+
+set_up_path() {
+  shell_path=${SHELL:-/bin/sh}
+  shell_name=${shell_path##*/}
+  shell_mode=-i
+  # A literal prefix needs quoting for the user's shell. Keep the default
+  # relative to HOME so the same line works if the home directory moves.
+  if [ -n "${HOME:-}" ] && [ "$PREFIX" = "$HOME/.local/bin" ]; then
+    path_dir='"$HOME/.local/bin"'
+    path_command='export PATH="$HOME/.local/bin:$PATH"'
+  else
+    escaped_prefix=$PREFIX
+    if [ "$shell_name" = fish ]; then
+      escaped_prefix=$(printf '%s\n' "$escaped_prefix" | sed 's/\\/\\\\/g')
+    fi
+    path_dir="'$(printf '%s\n' "$escaped_prefix" | sed "s/'/'\\\\''/g")'"
+    path_command="export PATH=$path_dir:\"\$PATH\""
+  fi
+  needs_path=0
+  case ":$PATH:" in *":$PREFIX:"*) return ;; esac
+  needs_path=1
+  if [ "$shell_name" = fish ]; then
+    path_command="fish_add_path --path $path_dir"
+    path_line=$path_command
+  else
+    path_line="case \":\$PATH:\" in *:$path_dir:*) ;; *) $path_command ;; esac"
+  fi
+  echo
+  if [ ! -d "${HOME:-}" ]; then
+    printf 'Could not find your home directory to save PATH. Add this line to your shell startup file:\n  %s\n' "$path_line"
+    return
+  fi
+  case "$shell_name" in
+    zsh) add_path_to "${ZDOTDIR:-$HOME}/.zshrc" ;;
+    bash)
+      add_path_to "$HOME/.bashrc"
+      # A login bash reads only the first one of these and need not source .bashrc.
+      login_rc=$HOME/.profile
+      for rc in "$HOME/.bash_profile" "$HOME/.bash_login"; do
+        if [ -f "$rc" ]; then login_rc=$rc; break; fi
+      done
+      add_path_to "$login_rc"
+      ;;
+    fish) add_path_to "${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish" ;;
+    *) add_path_to "$HOME/.profile"; shell_mode=-il ;;
+  esac
+}
+
+finish_install() {
+  set_up_path
+  echo
+  # A plain pipe stays unattended. An opted-in pipe uses the terminal device
+  # behind stdout, so macOS event polling gets the pty itself (T-903).
+  if [ -z "${CI:-}${MESIMON_NONINTERACTIVE:-}" ] && [ -t 1 ] &&
+    { [ -t 0 ] || [ "$INTERACTIVE" = 1 ]; } &&
+    ( : </dev/tty ) 2>/dev/null && { terminal=$(tty <&3); } 3<&1; then
+    if [ "$needs_path" = 1 ] && [ -x "$shell_path" ]; then
+      printf 'After you quit, a new %s prompt here will have Mesimon on PATH.\n' "$shell_name"
+      echo 'Type exit to return to your original shell.'
+    fi
+    echo 'Press Enter to open Mesimon'
+    if IFS= read -r reply <"$terminal" && [ -z "$reply" ]; then
+      if [ "$needs_path" = 1 ]; then export PATH="$PREFIX:$PATH"; fi
+      "$PREFIX/mesimon" <"$terminal"
+      if [ "$needs_path" = 1 ] && [ -x "$shell_path" ]; then
+        # exec skips EXIT traps. Replace the installer, leaving its parent intact.
+        rm -rf "$tmp"
+        exec "$shell_path" "$shell_mode" <"$terminal"
+      fi
+    elif [ "$needs_path" = 1 ]; then
+      printf 'To use Mesimon in your current shell, run:\n  %s\n' "$path_command"
+    fi
+  else
+    if [ "$needs_path" = 1 ]; then
+      printf 'To use Mesimon in your current shell, run:\n  %s\n\n' "$path_command"
+    fi
+    echo 'next:  mesimon doctor      check your environment'
+    echo '       mesimon             open Mesimon'
+  fi
+}
+
 if [ -z "$VERSION" ]; then
   # NOT /releases/latest — that endpoint skips prereleases, and every alpha is
   # one, so it would 404 until the first stable build. The list endpoint
@@ -195,6 +298,7 @@ if [ -z "$VERSION" ]; then
       record_channel "$PREFIX/mesimon"
       echo "mesimon $have is newer than the newest $CHANNEL release ($VERSION); keeping it"
       echo "  it updates once a newer $CHANNEL release is published"
+      finish_install
       exit 0
     fi
   fi
@@ -266,8 +370,7 @@ echo "installed $("$PREFIX/mesimon" --version) -> $PREFIX/mesimon"
 
 # The picture only after a successful install, on a UTF-8 terminal. Piped
 # output and limited terminals keep the ordinary text; no ANSI escapes.
-# The intro (T-869) is the first board's, never this script's (T-903): the
-# installer runs no part of mesimon's terminal UI.
+# The intro belongs to the first board (T-903).
 case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
   *[Uu][Tt][Ff]-8*|*[Uu][Tt][Ff]8*) mascot_utf8=yes ;;
   *) mascot_utf8=no ;;
@@ -293,21 +396,4 @@ MESIMON_SHIN
   echo "  mesimon is ready"
 fi
 
-case ":$PATH:" in
-  *":$PREFIX:"*) ;;
-  *)
-    # The line for the shell you are actually in: zsh on a Mac, bash on most
-    # Linux and every fresh WSL distro.
-    case "${SHELL:-}" in
-      */zsh) rc="~/.zshrc"; sh="zsh" ;;
-      *)     rc="~/.bashrc"; sh="bash" ;;
-    esac
-    echo
-    echo "$PREFIX is not on your PATH. Add it:"
-    echo "  echo 'export PATH=\"$PREFIX:\$PATH\"' >> $rc && exec $sh"
-    ;;
-esac
-
-echo
-echo "next:  mesimon doctor      check your environment"
-echo "       cd <a git repo> && mesimon"
+finish_install

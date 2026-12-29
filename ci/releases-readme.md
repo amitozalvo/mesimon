@@ -15,8 +15,10 @@ into it and you have the same prompt, the same slash commands and the same permi
 ## Install
 
 ```sh
-curl -fsSL https://mesimon.dev/install.sh | sh
+curl -fsSL https://mesimon.dev/install.sh | sh -s -- --interactive
 ```
+
+Press Enter to open Mesimon. The installer adds Mesimon to your shell’s PATH when needed.
 
 Or with Homebrew:
 
@@ -46,7 +48,7 @@ board, so a permission, a question or a plan can be answered from wherever you a
 
 ## Three promises
 
-1. **A strict write allowlist.** mesimon writes to a short list of paths, every one named, and
+1. **A strict write allowlist.** The Mesimon app writes to a short list of paths, every one named, and
    nowhere else: never your shell rc, your git config, your agent configuration or your tmux
    config.
 2. **No config mutation.** `mesimon doctor` prints fixes for you to apply; it never applies one

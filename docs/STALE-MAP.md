@@ -73688,3 +73688,24 @@ Checking only the displayed queue missed a message accepted between the
 snapshot and the park. Skipping the park's drop alone also left two loss
 paths. Codex's wake could replace a waiting entry, and the launch prompt's
 receipt could clear older local words.
+## The installer saves PATH and offers to open Mesimon (T-2178, 2026-12-29)
+
+When its install directory is missing from PATH, `install.sh` adds a guarded entry to zsh,
+Bash, fish or a login shell's profile. Bash gets one entry per startup file because an
+interactive login need only read the first login profile and an interactive non-login shell
+reads `.bashrc`. A second run recognizes its own line, and the guard keeps the directory
+unique even when both Bash startup files run. If the file cannot be written, the installer
+prints the exact line to add.
+
+The published pipe uses `--interactive` to opt in. Piped stdin alone cannot tell a person
+pasting the install command from a script driving it. Direct execution on a terminal can
+prompt without the flag. A plain pipe, CI and `MESIMON_NONINTERACTIVE` skip the read.
+
+T-903 measured the macOS `/dev/tty` event-poll failure. The installer checks for a
+controlling terminal and passes Mesimon the actual terminal device. Enter launches the
+normal app by absolute path. When PATH was missing, the installer then replaces itself with
+an interactive shell carrying the new PATH in the same window. A child cannot update the
+original shell's environment. `exit` returns to that original shell.
+
+The offline PTY tests exercise both launch roads and run `mesimon --version` from the
+resulting prompt before returning to the original shell.

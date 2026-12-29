@@ -60,7 +60,7 @@
   <p class="lede">Kanban for coding agents, in your terminal.</p>
   <p>By default, each ticket gets its own agent and git worktree. Works with Claude Code, Codex
   and Antigravity CLI (agy).</p>
-  <div class="cmd" id="install"><code>curl -fsSL https://mesimon.dev/install.sh | sh</code><button type="button" class="copy" hidden>Copy</button></div>
+  <div class="cmd" id="install"><code>curl -fsSL https://mesimon.dev/install.sh | sh -s -- --interactive</code><button type="button" class="copy" hidden>Copy</button></div>
   <p class="fine">macOS on Apple Silicon · Linux (x86_64 or aarch64) · Windows through WSL2 ·
   needs Git and one of the three agents, signed in · free, Apache-2.0 · beta</p>
   <p class="fine"><a href="https://github.com/amitozalvo/mesimon#quick-start">Quick start</a> ·
@@ -184,7 +184,7 @@
 <section aria-labelledby="promises">
   <h2 id="promises">Three promises</h2>
   <ol>
-    <li><strong>A strict write allowlist.</strong> mesimon writes to a short list of paths, every
+    <li><strong>A strict write allowlist.</strong> The Mesimon app writes to a short list of paths, every
     one named, and nowhere else: never your shell rc, your git config, your agent configuration
     or your tmux config. The one branch of yours it touches is the one it merges into,
     fast-forward only.</li>

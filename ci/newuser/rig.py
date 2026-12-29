@@ -2,7 +2,7 @@
 """The fresh-user rig: a stranger's terminal for new-user walks (T-1968).
 
 A walker drives mesimon through this as a brand-new user would: an empty
-HOME, the public install line, a small project repo, and one terminal of a
+HOME, the unattended install line, a small project repo, and one terminal of a
 fixed size. Every step lands in the run directory's run.jsonl with the screen
 as text and as a PNG, so a judge can replay the walk. ci/newuser/WALKER.md is
 the walker's brief; this file is the machinery and the walker never reads it.
