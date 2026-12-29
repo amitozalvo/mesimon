@@ -15,7 +15,7 @@ Antigravity CLI (agy).
 ![The mesimon board, four columns. An agent is started on a ticket from its card. The card lights with a question, and its ticket page opens: the question waits under NEEDS YOU and a choice is picked there. The agent finishes, and its card moves to REVIEW with a tick](assets/demo.gif)
 
 ```sh
-curl -fsSL https://mesimon.dev/install.sh | sh -s -- --interactive
+curl -fsSL https://mesimon.dev/install.sh | sh
 ```
 
 Press Enter to open Mesimon. The installer adds Mesimon to your shell’s PATH when needed.

@@ -523,6 +523,6 @@ if [ "$channel" = unstable ]; then
   exit 0
 fi
 echo "share this line:"
-echo "  curl -fsSL https://mesimon.dev/install.sh | sh -s -- --interactive"
+echo "  curl -fsSL https://mesimon.dev/install.sh | sh"
 echo "or, with Homebrew:"
 echo "  brew install ${TAP_REPO%%/*}/tap/mesimon"

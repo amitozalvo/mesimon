@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 # mesimon installer.
 #
-#   curl -fsSL https://mesimon.dev/install.sh | sh -s -- --interactive
+#   curl -fsSL https://mesimon.dev/install.sh | sh
 #
 # Re-running this IS the update: it replaces the binary at the same path, and a
 # running board notices the new mtime and offers `update ready (U reloads)`.
@@ -29,15 +29,33 @@ PREFIX="${PREFIX:-}"
 VERSION=""
 CHANNEL="stable"
 CHANNEL_SET=0
-INTERACTIVE=0
+INTERACTIVE=1
+MODIFY_PATH=1
+
+usage() {
+  cat <<'USAGE'
+Usage: sh install.sh [options]
+
+  --channel stable|unstable  Set the release channel (default: stable).
+  --version TAG              Install a specific release.
+  --prefix DIR               Install in DIR (default: $HOME/.local/bin).
+  --no-interactive            Skip the prompt to open Mesimon.
+  --no-modify-path            Skip changes to shell startup files.
+  -h, --help                  Show this help.
+
+Set CI or MESIMON_NONINTERACTIVE to a nonempty value to skip the prompt.
+Use sh -s -- [options] when piping the installer to sh.
+USAGE
+}
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --version) VERSION="${2:-}"; shift 2 ;;
     --channel) CHANNEL="${2:-}"; CHANNEL_SET=1; shift 2 ;;
     --prefix)  PREFIX="${2:-}"; shift 2 ;;
-    --interactive) INTERACTIVE=1; shift ;;
-    -h|--help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --no-interactive) INTERACTIVE=0; shift ;;
+    --no-modify-path) MODIFY_PATH=0; shift ;;
+    -h|--help) usage; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -101,7 +119,14 @@ esac
 # --- resolve the version ------------------------------------------------------
 
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT INT TERM
+cleanup_download() {
+  if [ -n "$tmp" ]; then
+    rm -rf "$tmp"
+    tmp=
+  fi
+}
+trap cleanup_download EXIT
+trap 'cleanup_download; exit 130' INT TERM
 
 # Semver precedence of two versions: the numbers, then a prerelease below its
 # release, its dot-separated fields compared as numbers when both are digits
@@ -207,6 +232,7 @@ set_up_path() {
   else
     path_line="case \":\$PATH:\" in *:$path_dir:*) ;; *) $path_command ;; esac"
   fi
+  [ "$MODIFY_PATH" = 1 ] || return 0
   echo
   if [ ! -d "${HOME:-}" ]; then
     printf 'Could not find your home directory to save PATH. Add this line to your shell startup file:\n  %s\n' "$path_line"
@@ -229,12 +255,12 @@ set_up_path() {
 }
 
 finish_install() {
+  cleanup_download
   set_up_path
   echo
-  # A plain pipe stays unattended. An opted-in pipe uses the terminal device
-  # behind stdout, so macOS event polling gets the pty itself (T-903).
-  if [ -z "${CI:-}${MESIMON_NONINTERACTIVE:-}" ] && [ -t 1 ] &&
-    { [ -t 0 ] || [ "$INTERACTIVE" = 1 ]; } &&
+  # Read from the terminal even when stdin carries the installer script.
+  # Use the actual pty for macOS event polling (T-903).
+  if [ "$INTERACTIVE" = 1 ] && [ -z "${CI:-}${MESIMON_NONINTERACTIVE:-}" ] && [ -t 1 ] &&
     ( : </dev/tty ) 2>/dev/null && { terminal=$(tty <&3); } 3<&1; then
     if [ "$needs_path" = 1 ] && [ -x "$shell_path" ]; then
       printf 'After you quit, a new %s prompt here will have Mesimon on PATH.\n' "$shell_name"
@@ -243,13 +269,14 @@ finish_install() {
     echo 'Press Enter to open Mesimon'
     if IFS= read -r reply <"$terminal" && [ -z "$reply" ]; then
       if [ "$needs_path" = 1 ]; then export PATH="$PREFIX:$PATH"; fi
-      "$PREFIX/mesimon" <"$terminal"
+      # tmux needs to write to fd 0 as well. A board error still leaves the
+      # installed command available in the shell below.
+      "$PREFIX/mesimon" <>"$terminal" || :
       if [ "$needs_path" = 1 ] && [ -x "$shell_path" ]; then
-        # exec skips EXIT traps. Replace the installer, leaving its parent intact.
-        rm -rf "$tmp"
-        exec "$shell_path" "$shell_mode" <"$terminal"
+        exec "$shell_path" "$shell_mode" <>"$terminal"
       fi
-    elif [ "$needs_path" = 1 ]; then
+    fi
+    if [ "$needs_path" = 1 ]; then
       printf 'To use Mesimon in your current shell, run:\n  %s\n' "$path_command"
     fi
   else
@@ -393,7 +420,7 @@ if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && [ "$mascot_utf8" = yes ]; then
    ▀▀██████████████████▀▀
 MESIMON_SHIN
 # mascot:end
-  echo "  mesimon is ready"
+  echo "  Mesimon is ready"
 fi
 
 finish_install

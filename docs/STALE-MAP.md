@@ -73688,6 +73688,7 @@ Checking only the displayed queue missed a message accepted between the
 snapshot and the park. Skipping the park's drop alone also left two loss
 paths. Codex's wake could replace a waiting entry, and the launch prompt's
 receipt could clear older local words.
+
 ## The installer saves PATH and offers to open Mesimon (T-2178, 2026-12-29)
 
 When its install directory is missing from PATH, `install.sh` adds a guarded entry to zsh,
@@ -73709,3 +73710,20 @@ original shell's environment. `exit` returns to that original shell.
 
 The offline PTY tests exercise both launch roads and run `mesimon --version` from the
 resulting prompt before returning to the original shell.
+
+## The installer passes a writable terminal through launch and handoff (T-2178 review, 2026-12-29)
+
+Fable reproduced blank tmux clients both inside the launched board and after quitting.
+`<` made fd 0 read-only, and tmux writes through that descriptor. Both paths use `<>`
+on the actual terminal device. The fixture writes directly to fd 0 and two real tmux
+clients must draw in the PTY before the test can detach them.
+
+Fable also measured macOS `sh` resuming the prompt after Ctrl+C and `dash` exiting that
+path successfully. The signal trap now exits 130 after cleanup. Download cleanup happens
+before the prompt, and a failed board launch still hands over a PATH-enabled shell or
+prints the command to run. The tests exercise both interpreters and a board exit of 2.
+
+The published pipeline is back to `curl -fsSL https://mesimon.dev/install.sh | sh`.
+Terminal stdout and an openable `/dev/tty` enable the prompt. CI,
+`MESIMON_NONINTERACTIVE` and `--no-interactive` skip it. The automated new-user rig
+sets `MESIMON_NONINTERACTIVE=1` for its setup. `--no-modify-path` skips startup-file writes.

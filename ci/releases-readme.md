@@ -15,7 +15,7 @@ into it and you have the same prompt, the same slash commands and the same permi
 ## Install
 
 ```sh
-curl -fsSL https://mesimon.dev/install.sh | sh -s -- --interactive
+curl -fsSL https://mesimon.dev/install.sh | sh
 ```
 
 Press Enter to open Mesimon. The installer adds Mesimon to your shell’s PATH when needed.

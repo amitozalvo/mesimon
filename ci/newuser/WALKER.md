@@ -36,9 +36,9 @@ ci/newuser/rig signin                       # only at Claude's or Codex's sign-i
 ci/newuser/rig stop                         # always, at the end, whatever happened
 ```
 
-- `start` installs mesimon with the public line from mesimon.dev
-  (`curl -fsSL https://mesimon.dev/install.sh | sh`) in unattended mode and creates `~/code/pantry`.
-  The install's output is your first screen.
+- `start` runs the installer from mesimon.dev with `MESIMON_NONINTERACTIVE=1` and creates
+  `~/code/pantry`. The install's output is your first screen. The public install command on a
+  terminal offers **Press Enter to open Mesimon**.
 - Anything that is not a key name is typed as text. Send text and `Enter` as separate arguments.
 - After every `keys`, look with `screen` before you decide the next step. `screen --until
   'some text'` waits for text you expect; `screen --quiet 3` waits for a screen that holds still

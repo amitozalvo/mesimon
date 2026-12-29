@@ -23,7 +23,7 @@ cd "$(dirname "$0")/.."
 # The same public repo as DIST_REPO in ci/release.sh.
 DIST_REPO="amitozalvo/mesimon-releases"
 # Every page that tells a person how to install says exactly this.
-ONE_LINER="curl -fsSL https://mesimon.dev/install.sh | sh -s -- --interactive"
+ONE_LINER="curl -fsSL https://mesimon.dev/install.sh | sh"
 
 die() { echo "error: $1" >&2; [ $# -gt 1 ] && echo "  fix: $2" >&2; exit 1; }
 

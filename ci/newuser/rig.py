@@ -62,7 +62,7 @@ import time
 VARIANTS = ("mac", "mac-nocommit", "mac-codex-only", "linux")
 DEFAULT_TOOLS = {"mac": ("claude",), "mac-nocommit": ("claude",),
                  "mac-codex-only": ("codex",), "linux": ()}
-INSTALL_LINE = "curl -fsSL https://mesimon.dev/install.sh | sh"
+INSTALL_LINE = "curl -fsSL https://mesimon.dev/install.sh | MESIMON_NONINTERACTIVE=1 sh"
 SITE_URL = "https://mesimon.dev/"
 README_URL = "https://raw.githubusercontent.com/amitozalvo/mesimon/main/README.md"
 LINUX_IMAGE = "mesimon-sandbox-host"

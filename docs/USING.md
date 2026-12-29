@@ -43,20 +43,27 @@ The [README](../README.md) gets you to a first agent. This page is the rest.
 ## Installing
 
 ```sh
-curl -fsSL https://mesimon.dev/install.sh | sh -s -- --interactive
+curl -fsSL https://mesimon.dev/install.sh | sh
 ```
 
 Press Enter to open Mesimon in the current folder. The installer adds its directory to PATH
 in the startup files for `$SHELL` (zsh, Bash, fish, or a login shell that uses `~/.profile`).
-If your current shell was missing that directory, quitting
-Mesimon opens a fresh prompt in the same window with the updated PATH. Run `mesimon doctor`
+If your current shell was missing that directory, quitting Mesimon opens a fresh prompt in
+the same window with the updated PATH. Run `mesimon doctor`
 there to check your setup. Type `exit` to return to the original shell. If you return to that
 shell, run the PATH command shown when you skip the launch, or open a new terminal. The original
 shell keeps the environment it had when it started the installer.
 
-For scripts, use `curl -fsSL https://mesimon.dev/install.sh | sh`. A plain pipe installs and
-prints the next steps. `CI` or `MESIMON_NONINTERACTIVE` also suppresses the prompt when set to
-a nonempty value. If the installer cannot update a startup file, it prints the line to add.
+To skip the prompt in a terminal, press Ctrl+D at the prompt or pass `--no-interactive`.
+For unattended scripts, set `MESIMON_NONINTERACTIVE=1` on the installer process.
+
+```sh
+curl -fsSL https://mesimon.dev/install.sh | MESIMON_NONINTERACTIVE=1 sh
+```
+
+The prompt also stays off without a terminal or when `CI` is nonempty. To manage your shell
+startup files yourself, pass `--no-modify-path` via `sh -s -- --no-modify-path`.
+If the installer cannot update a startup file, it prints the line to add.
 
 Or with Homebrew, on macOS (Apple Silicon) or Linux:
 
