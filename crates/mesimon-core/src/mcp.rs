@@ -361,7 +361,10 @@ pub const CROWN_WAKES: &str = concat!(
      Where a person turned on Words to the crown for an assistant they connected, that \
      assistant's ask arrives as this session's next prompt naming it, and answer_assistant \
      with the prompt's reply handle answers it once; the answer leaves this computer for \
-     the assistant and its maker. ",
+     the assistant and its maker. The prompt begins with the ask's kind: a question's \
+     assistant waits for the answer and reads it as delivered until answer_assistant, and \
+     one still unanswered when the turn that took it ends is named once more in this \
+     session's next wake; a notice owes no answer and takes one all the same. ",
     crown_tiers!(),
     persons_permissions!(),
     " ",
@@ -1403,8 +1406,9 @@ pub fn tools() -> Vec<Value> {
         json!({
             "name": "answer_assistant",
             "description": "Answers an ask a connected assistant made of this crown (crown \
-                            only), once. reply is the handle that ask's prompt carried, also \
-                            listed on this session's own get_ticket under assistant_asks. \
+                            only), once. reply is the handle that ask's prompt carried; an \
+                            unanswered question's is also listed on this session's own \
+                            get_ticket under assistant_asks, a notice's is not. \
                             The text leaves this computer through Remote Control's service \
                             for the assistant and its maker, whatever the person lets that \
                             assistant read of notes: text alone, up to 8 KiB, refused whole \

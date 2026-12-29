@@ -41,6 +41,8 @@ use uuid::Uuid;
 
 mod hands;
 mod tocrown;
+#[cfg(test)]
+pub(in crate::server) use tocrown::REMIND_SETTLE_MS;
 
 const FILE: &str = "assistant-ops.json";
 const SCHEMA: u32 = 1;
@@ -133,6 +135,10 @@ struct Op {
     reason: Option<Refusal>,
     #[serde(default)]
     message: String,
+    /// An `ask_crown` sent as a notice (T-2172): what its status says it
+    /// was taken as, a refused one's included.
+    #[serde(default)]
+    notice: bool,
 }
 
 /// One of the board's assistant-started seats: reserved before the launch,
@@ -445,6 +451,7 @@ impl Daemon {
             existing: false,
             reason: None,
             message: String::new(),
+            notice: false,
         });
         if self.assistant_ops_save() {
             return Recorded::Yes;
@@ -507,6 +514,13 @@ impl Daemon {
             reason: op.reason.filter(|_| status == OpStatus::Refused),
             message: if status == OpStatus::Refused { op.message.clone() } else { message.into() },
             answer: None,
+            message_kind: (op.asked == Asked::AskCrown).then(|| {
+                if op.notice {
+                    mesimon_core::assistant::MessageKind::Notice
+                } else {
+                    mesimon_core::assistant::MessageKind::Question
+                }
+            }),
         }
     }
 
@@ -523,6 +537,7 @@ impl Daemon {
                 reason: None,
                 message: NO_RECORD.into(),
                 answer: None,
+                message_kind: None,
             }),
         }
     }
@@ -567,6 +582,7 @@ impl Daemon {
                           request stands as it was, and a new request takes a new id"
                     .into(),
                 answer: None,
+                message_kind: None,
             }));
         }
         if op.stand == Stand::Pending && asked == Asked::File {
@@ -618,6 +634,7 @@ impl Daemon {
                     reason: None,
                     message: "the ticket is on the board".into(),
                     answer: None,
+                    message_kind: None,
                 });
             }
         }

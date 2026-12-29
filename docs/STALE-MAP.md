@@ -73879,3 +73879,89 @@ agent that starts a turn while the confirmation is open.
 The post-quit captures cover the empty board and an awake agent at 120×30
 and 80×24. The agent run visits its real tmux pane, returns with F12, quits the
 board, and checks that the agent pane is still alive.
+## An assistant's message is a notice or a question (T-2172, 2026-12-29)
+
+A connected assistant's words to the crown had one kind. A crown that read one and judged it
+informational never called `answer_assistant`, so its assistant read `delivered` for a day and
+then "closed unanswered", for a message that asked nothing. The person had no line saying
+what became of a message.
+
+`ask_crown` now takes a kind (`assistant::MessageKind`). A **question** is what every ask was:
+it waits for `answer_assistant` and is listed on the crown's `get_ticket`. A **notice** owes no
+answer: it is not listed, never reads "closed unanswered", and its record is closed on the same
+day clock without a word. It still takes an answer while it stands, and the switch, the crown's
+seat and the session are checked on it as on a question (`shut`, `assistant_notice_shut`).
+The crown reads the kind as a fixed head before the person's own *Assistant ask* template
+(`QUESTION_HEAD`, `NOTICE_HEAD`), so a customized template keeps working and promise 3 is not
+touched. On the wire a question is left off (`skip_serializing_if`), so an older Mac never sees
+a field it would refuse; a Mac that takes notices says so at hello (`Reply::Ready::notices`),
+and the fingerprint of a question is the one it always was. Status answers `message_kind`,
+since `kind` is `Reply`'s own tag.
+
+**One reminder, bound to the turn that took the question.** When the crown's primary turn ends
+(a real `EndTurn`; never an error, a limit, an interrupt or a helper) with a question it took
+still unanswered, the board says so once in the crown's next wake: `T-n "title" has not answered
+Claude's question a… from 12 min ago (…, said once)`, by handle, never by the words. A question
+delivered into a running turn waits for the turn after (`mid_turn`); one still queued keeps its
+reminder; several are one sentence. The handle list is read again when the wake is sent (an
+answer, a closed ask or a switched-off assistant leaves it), `reminded` is persisted, and a
+reminder alone never wakes a sleeping crown (`only_reminders_owed`). A notice is never said
+back. Rig case CA3, run live on Opus: the crown started nothing over the notice and answered
+the question after the reminder.
+
+**The crown's page says what became of each message.** `crown-acts.jsonl` gains
+`assistant_told`, `assistant_received`, `assistant_closed` and `assistant_refused`, with the
+message's local handle (`msg`) and a short reason (`why`). `crownact::lines_of_at` folds them
+by handle into one line: `Claude told the crown`, `Claude asked the crown ∙ answered in 54 s`,
+`∙ waiting 12 min`, `∙ closed unanswered after a day`, `∙ ended: …`, and `Claude's message was
+refused ∙ …`. The lines wear the tint every crown act's head wears; no card badge and no new
+colour. The waiting age moves with the page's clock, so the acts cache now keys on the minute.
+
+**Four holes the review found, closed before the merge.**
+
+- *A rollback lost the crown's ledger.* A queued reminder wrote `cause: "unanswered"` under
+  schema 2. The build before this one cannot parse that, so it quarantined `crown.json` and
+  with it the watches, hands and wakes beside the reminder. `crownledger::CROWN_SCHEMA` is now
+  7, stamped only while a wake that reminds (the cause, or `asks` beside other news) is queued
+  or in delivery, as `PERMISSION_SCHEMA` (6) is for a permission's wake. An older reader leaves
+  such a file byte for byte with its writes barred.
+- *A revoked reminder still went down the mod.* `drop_answered_reminders` read only the wakes
+  still owed. A wake staged as a `submit` frame had moved to `crown_wake_entering`, and a
+  switch turned off before the bridge's poll still handed over the assistant's name and
+  handle. `reminder_owed_allowed` now reads the reminder again wherever an owed delivery is
+  about to leave (`owed_allowed`, `mod_frames`): a frame no bridge has printed, handed once
+  and unacked included, or words parked on a launch, is taken back whole, its wakes are owed
+  again without the stale handle, and the next drain says what is left.
+- *Turn A could spend queued question B's reminder on agy.* agy queues an Enter behind its
+  running turn, and its box read empty confirms the words before any turn reads them. The ask
+  was marked `mid_turn`, so A's end and twenty idle seconds set `reminded` with B never begun.
+  `settle_prompt` now passes `Owed::agy_queued` to the confirmation and the ask is kept
+  `queued`: no turn's end and no idle is its own until the crown's session reports its words
+  as its prompt, and that turn's end is the one. A steer read inside the running turn keeps
+  the settle wait.
+
+- *A crown removed or moved left its staged wake in the outbox.* `drop_crown_wakes` dropped
+  the entering wake and its owed entry and left the `submit` frame queued, so the former
+  crown, an ordinary agent by then, was handed the crown's news at its bridge's next poll. It
+  now cancels the frame's prompt receipt and unqueues the exact frame first, before the first
+  poll or the retry of one handed and not acked. This holds for every wake staged down the
+  mod, not a reminder's alone.
+
+**Limits.** A message refused before it is recorded (the switch off, a malformed request, a
+full ledger) and a board with no crown leave no page line. A question taken mid-turn is said
+back at the end of the next turn, whatever that turn was about. A promotion and a reminder for
+the crown's own ticket in one wake are two events for one key. Words a bridge printed, a pane
+was pasted or a Codex box already holds are out of the daemon: a switch turned off after that
+gates the answer, not the sentence. A question agy queued whose invocation the board never
+hears is never said back; it closes after its day.
+
+**Refuted: a ninth prompt template for notices.** It would bypass a person's edited *Assistant
+ask* text and change promise 3's list. **Refuted: reminding on a timer.** A crown mid-turn has
+not ignored anything yet; the turn's end is the first moment silence means something.
+**Refuted: "closed unanswered" for every flying ask a day old.** One the crown's session never
+confirmed reads `the crown's session never confirmed it`: nobody declined to answer it.
+**Refuted: a badge on the crown's card.** The page line is enough and the board keeps its one
+saturated colour for needs-you.
+
+The relay's half (the `kind` argument, and refusing a notice for a Mac that does not take one)
+is the relay repository's own change under this ticket's key.

@@ -164,9 +164,21 @@ when its reply names the option and the assistant, and it raised no second
 hand. The hand stays open on the rig's board, since no assistant is connected;
 reading, answering and the delivery itself are `assistant_e2e`'s.
 
+CA3 is the two kinds and the one reminder (T-2172). The rig hands the crown a
+notice under the board's word for it, and it passes that half when the crown
+starts nothing, writes nothing and raises no hand over it; answering a notice
+is the crown's choice. The person then tells the crown to leave the next
+question unanswered in the turn that takes it, the rig hands it that question,
+and then the crown's own wake sentence for a question it has not answered: the
+handle, whose it is and for how long, never its words. It passes when the
+first `answer_assistant` to that handle comes after the reminder and carries
+the question's reference. That the board says it once, at the end of the turn
+that took the question, is `assistant_e2e`'s and the daemon's unit tests'.
+
 ```sh
 python3 -B ci/rig.py --only CA1 --crown-model claude-opus-5-6
 python3 -B ci/rig.py --only CA2 --crown-model claude-opus-5-6
+python3 -B ci/rig.py --only CA3 --crown-model claude-opus-5-6
 python3 -B ci/test-run.py -- cargo test -p mesimon --test board assistant_e2e::
 ```
 

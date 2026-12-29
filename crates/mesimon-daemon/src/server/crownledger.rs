@@ -49,7 +49,12 @@ const UNCONFIRMED_SCHEMA: u32 = 4;
 pub const HELPER_SCHEMA: u32 = 5;
 /// A build reading schema 5 cannot decode a permission's wake (T-2083).
 /// Stamp 6 only while one is queued or in delivery.
-pub const CROWN_SCHEMA: u32 = 6;
+pub const PERMISSION_SCHEMA: u32 = 6;
+/// The newest this build reads (T-2172). A build reading schema 6 cannot
+/// decode a wake that says an assistant's question back (`unanswered`), and
+/// would deliver one that carries a reminder beside other news without it.
+/// Stamp 7 only while such a wake is queued or in delivery.
+pub const CROWN_SCHEMA: u32 = 7;
 
 /// How long after a start the restart's look waits for a worker's agent to
 /// settle (`hear_restored`) before letting it go to its turn's end.
@@ -275,9 +280,14 @@ impl Ledger {
             .pasted()
             .flat_map(|e| &e.wakes)
             .chain(self.agy_wakes.iter().flat_map(|e| &e.wakes));
-        let causes: Vec<_> = self.wakes.iter().chain(in_delivery).map(|w| w.cause).collect();
-        if causes.contains(&crownwake::WakeCause::Permission) {
+        let going: Vec<_> = self.wakes.iter().chain(in_delivery).collect();
+        let reminds =
+            |w: &&CrownWake| w.cause == crownwake::WakeCause::Unanswered || !w.asks.is_empty();
+        let causes: Vec<_> = going.iter().map(|w| w.cause).collect();
+        if going.iter().any(reminds) {
             CROWN_SCHEMA
+        } else if causes.contains(&crownwake::WakeCause::Permission) {
+            PERMISSION_SCHEMA
         } else if self.names_a_helper() {
             HELPER_SCHEMA
         } else if causes.contains(&crownwake::WakeCause::Unconfirmed) {

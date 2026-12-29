@@ -51,11 +51,37 @@
 //! `answered` with the text; `expired` with why; `unknown` where this Mac
 //! stopped as the words went in. Every read is judged against the grant
 //! and the switch as they stand when it is made.
+//!
+//! **Two kinds (T-2172).** The assistant says which a message is, in the
+//! raised hand's words. A `question` waits for the crown's answer; a
+//! `notice` owes none. The crown reads the kind in fixed words ahead of the
+//! board's `Assistant ask` text, which stays the person's to rewrite. Owing
+//! an answer and taking one are two things: a delivered notice rests at
+//! `delivered`, is not listed to the crown as unanswered and is never
+//! closed as such, and still takes one answer within its day. What a
+//! notice was taken under is read like a question's all the same: a switch
+//! turned off, a disconnect, a crown that moved or another session in the
+//! seat shut it to an answer for good, and it goes on reading `delivered`.
+//!
+//! **One reminder.** A question the crown's session has and has not
+//! answered is said back to it once, in the crown's own wake sentence
+//! (`WakeCause::Unanswered`), at the end of the turn that took it: a fresh
+//! `EndTurn` of the crown's own agent, never an error, a limit, an
+//! interrupt or a helper's turn. A question that arrived while a turn was
+//! open is not that turn's: its reminder waits for the next turn's end, or
+//! for the crown to have sat idle `REMIND_SETTLE_MS` after it, which says
+//! the words were taken in the turn that ended. The reminder is the
+//! question's own (`Ask::reminded`), kept with it across a restart, read
+//! against the answer and the binding again as the sentence is built, and
+//! it never brings up a crown that is asleep.
 use super::*;
 use crate::server::peer::{AssistantBind, AssistantRide, FromBoard};
-use mesimon_core::assistant::{CROWN_ANSWER_KEPT_MS, CROWN_ANSWER_MAX_BYTES};
+use mesimon_core::assistant::{MessageKind, CROWN_ANSWER_KEPT_MS, CROWN_ANSWER_MAX_BYTES};
 use mesimon_core::command::AgentAssistantAsk;
-use mesimon_core::crownact::{ANSWERED_ASSISTANT, ASSISTANT_ASKED};
+use mesimon_core::crownact::{
+    ANSWERED_ASSISTANT, ASSISTANT_ASKED, ASSISTANT_CLOSED, ASSISTANT_RECEIVED, ASSISTANT_REFUSED,
+    ASSISTANT_TOLD,
+};
 use mesimon_core::prompts::AgentPrompt;
 
 const SWITCH_OFF: &str = "the person has not let this assistant send words to the board's crown";
@@ -86,6 +112,22 @@ const DISCONNECTED: &str = "the assistant was disconnected";
 const CROWN_MOVED: &str = "the crown moved or was taken off before the ask was answered";
 const SEAT_CHANGED: &str = "another session took the crown's seat before the ask was answered";
 const NO_ANSWER: &str = "the crown did not answer within a day";
+/// A day on with no report of the words from the crown's session: never
+/// said of words it is known to have had.
+const UNCONFIRMED: &str = "the crown's session did not confirm within a day that it took the \
+                           words; they are not sent again";
+const NOTICE_HAD: &str = "the crown's session has the notice; no answer is owed";
+const QUESTION_HAD: &str = "the crown's session has the question and has not answered it";
+const NOTICE_SHUT: &str = "the crown's session has the notice; it takes no answer now";
+
+/// What the crown reads ahead of the board's `Assistant ask` text: which
+/// kind the message is. Fixed words, so a rewritten template still says it.
+const QUESTION_HEAD: &str = "[question ∙ its assistant waits for an answer] ";
+const NOTICE_HEAD: &str = "[notice ∙ no answer is owed] ";
+
+/// How long the crown sits idle, after the end of a turn a question arrived
+/// in, before that turn is read as the one that took it.
+pub(in crate::server) const REMIND_SETTLE_MS: u64 = 20_000;
 const ANSWER_AGED: &str = "the crown answered; the answer was kept for a day and is no longer \
                            held";
 const ANSWER_DROPPED: &str = "the crown answered; the answer was dropped when the switch was \
@@ -168,6 +210,55 @@ pub(super) struct Ask {
     /// Why it expired, or what became of its answer.
     #[serde(default)]
     message: String,
+    /// A notice (T-2172): no answer is owed for it.
+    #[serde(default)]
+    notice: bool,
+    /// A delivered notice that takes no answer any more: what it was taken
+    /// under ended, or its day did. It goes on reading `delivered`.
+    #[serde(default)]
+    shut: bool,
+    /// When the crown's session confirmed the words.
+    #[serde(default)]
+    delivered_ms: u64,
+    /// Confirmed while a turn of the crown's was open: that turn's end is
+    /// not this question's.
+    #[serde(default)]
+    mid_turn: bool,
+    /// When the turn it arrived in ended, while the crown has begun none
+    /// since: idle past `REMIND_SETTLE_MS` from here, that turn took it.
+    #[serde(default)]
+    settle_ms: u64,
+    /// The board said this question back to the crown, once.
+    #[serde(default)]
+    reminded: bool,
+    /// Confirmed by a receipt that says its words wait in the agent's own
+    /// queue behind a running turn (agy's Enter, its box read empty): no
+    /// turn has taken them. Neither that turn's end nor the idle after it
+    /// is this question's. It is a turn's own once the crown's session
+    /// reports the words as its prompt, and that turn's end is the one.
+    #[serde(default)]
+    queued: bool,
+}
+
+impl Ask {
+    fn kind(&self) -> MessageKind {
+        if self.notice {
+            MessageKind::Notice
+        } else {
+            MessageKind::Question
+        }
+    }
+
+    /// A question the crown's session has and has not answered.
+    fn unanswered(&self) -> bool {
+        !self.notice && self.stand == AskStand::Delivered
+    }
+
+    /// The crown's session has it: the words are past holding back, and
+    /// what ends from here is whether an answer is taken.
+    fn rests(&self) -> bool {
+        self.notice && self.stand == AskStand::Delivered
+    }
 }
 
 impl Daemon {
@@ -199,6 +290,7 @@ impl Daemon {
         by: &Principal,
         id: Uuid,
         text: &str,
+        kind: MessageKind,
     ) -> wire::Reply {
         if self.control.assistants.ops.barred {
             return unavailable(BARRED);
@@ -220,7 +312,15 @@ impl Daemon {
         if mesimon_core::road::is_shell(&text) {
             return wire::Reply::refused(Refusal::Invalid, SHELL_LINE);
         }
-        let print = print_of(&("ask_crown", &text));
+        // A question's fingerprint is what it was before kinds, so an id
+        // from then replays; a notice's is its own, so the same id sent as
+        // the other kind is a different request and is refused as one.
+        let notice = kind == MessageKind::Notice;
+        let print = if notice {
+            print_of(&("ask_crown", "notice", &text))
+        } else {
+            print_of(&("ask_crown", &text))
+        };
         // Before the replay is read: an ask or an answer a day old reads so.
         self.assistant_asks_settle();
         if let Some(reply) = self.assistant_op_replay(g.id, id, Asked::AskCrown, &print) {
@@ -231,9 +331,17 @@ impl Daemon {
         {
             return reply;
         }
+        if let Some(op) = self.assistant_op_mut(g.id, id) {
+            op.notice = notice;
+        }
+        let name = Some(outbound_line(&g.name))
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| "an assistant".into());
         let (crown, seat, session) = match self.assistant_crown_seat(by) {
             Ok(found) => found,
-            Err((reason, message)) => return self.assistant_op_refuse(g.id, id, reason, message),
+            Err((reason, message)) => {
+                return self.assistant_ask_turned_away(crown, g.id, id, &name, reason, message)
+            }
         };
         // Asks still unanswered are never counted here: none holds the next
         // one out (T-2171).
@@ -243,13 +351,11 @@ impl Daemon {
                 break made;
             }
         };
-        let name = Some(outbound_line(&g.name))
-            .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| "an assistant".into());
-        let words = self.board.prompts.render(
+        let said = self.board.prompts.render(
             AgentPrompt::AssistantAsk,
             &[("assistant", &name), ("reply", &handle), ("text", &text)],
         );
+        let words = format!("{}{said}", if notice { NOTICE_HEAD } else { QUESTION_HEAD });
         self.asks_mut().push(Ask {
             grant: g.id,
             op: id,
@@ -264,14 +370,22 @@ impl Daemon {
             handed_ms: 0,
             answered_ms: 0,
             message: String::new(),
+            notice,
+            shut: false,
+            delivered_ms: 0,
+            mid_turn: false,
+            queued: false,
+            settle_ms: 0,
+            reminded: false,
         });
         if !self.assistant_ops_save() {
             self.asks_mut().retain(|a| !(a.grant == g.id && a.op == id));
-            return self.assistant_op_refuse(g.id, id, Refusal::Failed, UNSAVED);
+            let (reason, why) = (Refusal::Failed, UNSAVED);
+            return self.assistant_ask_turned_away(Some(crown), g.id, id, &name, reason, why);
         }
         let bind = AssistantBind { grant: g.id, device: g.device, op: id, session, handle };
         let from = FromBoard {
-            name,
+            name: name.clone(),
             path: String::new(),
             words: text,
             reply: false,
@@ -283,7 +397,8 @@ impl Daemon {
             .is_err()
         {
             self.asks_mut().retain(|a| !(a.grant == g.id && a.op == id));
-            return self.assistant_op_refuse(g.id, id, Refusal::Failed, NOT_TAKEN);
+            let (reason, why) = (Refusal::Failed, NOT_TAKEN);
+            return self.assistant_ask_turned_away(Some(crown), g.id, id, &name, reason, why);
         }
         self.feed.board_outcome("assistant", "assistant_ask_received", Some(crown), "queued");
         // As a linked board's words go (`peer_ask`): by the queue at the
@@ -300,6 +415,175 @@ impl Daemon {
         self.assistant_asks_settle();
         self.broadcast();
         self.assistant_op_reply(g.id, id)
+    }
+
+    /// A recorded ask is refused: the operation says so from then on, and
+    /// where the board has a crown its page says a message was turned away
+    /// and why. With no crown there is no page to say it on. A request
+    /// refused before it was recorded (the switch off, words that do not
+    /// read, a full ledger) is the assistant's alone to hear.
+    fn assistant_ask_turned_away(
+        &mut self,
+        crown: Option<ulid::Ulid>,
+        grant: BoardId,
+        id: Uuid,
+        name: &str,
+        reason: Refusal,
+        message: &str,
+    ) -> wire::Reply {
+        if let Some(crown) = crown.filter(|c| self.board.is_crowned(*c)) {
+            let outcome = format!("{reason:?}").to_lowercase();
+            self.feed.board_outcome("assistant", "assistant_ask_refused", Some(crown), &outcome);
+            let extra = ActExtra {
+                detail: name.into(),
+                why: refused_why(message).into(),
+                ..ActExtra::default()
+            };
+            let now = mesimon_core::clock::now_ms();
+            self.record_crown_act(crown, crown, ASSISTANT_REFUSED, now, extra);
+            self.broadcast();
+        }
+        self.assistant_op_refuse(grant, id, reason, message)
+    }
+
+    // ---- the one reminder -----------------------------------------------
+
+    /// A turn of the crown's own agent on `crown` ended, fresh and whole
+    /// (`Idle{EndTurn}` the board saw, never an error, a limit, an
+    /// interrupt or a helper's). Each question this session has, has not
+    /// answered and was not reminded of is that turn's, and its reminder is
+    /// owed now, all of them in one sentence; one that arrived while the
+    /// turn was open is not, and waits (`REMIND_SETTLE_MS`). Before the
+    /// queue is drained: a question still on the card is no turn's yet.
+    pub(in crate::server) fn assistant_turn_ended(&mut self, crown: ulid::Ulid) {
+        if !self.board.is_crowned(crown) {
+            return;
+        }
+        let Some(session) = self.board.seat(SeatKey::primary(crown)).map(|s| s.id) else {
+            return;
+        };
+        // One still in the agent's own queue is no turn's yet (`queued`).
+        let mine = |a: &Ask| {
+            a.crown == crown && a.session == session && a.unanswered() && !a.reminded && !a.queued
+        };
+        // Asked before it is written: the ledger is saved only on a change.
+        if !self.asks().iter().any(mine) {
+            return;
+        }
+        let now = mesimon_core::clock::now_ms();
+        let mut due = Vec::new();
+        for ask in self.asks_mut().iter_mut().filter(|a| mine(a)) {
+            if ask.mid_turn {
+                (ask.mid_turn, ask.settle_ms) = (false, now);
+            } else {
+                (ask.reminded, ask.settle_ms) = (true, 0);
+                due.push(ask.handle.clone());
+            }
+        }
+        self.assistant_ops_save();
+        self.assistant_remind(crown, due);
+    }
+
+    /// The questions that arrived in a turn since ended, whose crown has
+    /// sat idle `REMIND_SETTLE_MS` since: that turn took them, and their
+    /// reminder is owed. A turn begun meanwhile is theirs instead, and its
+    /// own end says so. Each tick, at `now`.
+    pub(in crate::server) fn assistant_reminders_settle(&mut self, now: u64) {
+        if !self.asks().iter().any(|a| a.settle_ms != 0 || a.mid_turn) {
+            return;
+        }
+        let mut changed = false;
+        let mut due: Vec<(ulid::Ulid, String)> = Vec::new();
+        for at in 0..self.asks().len() {
+            let a = &self.asks()[at];
+            if a.settle_ms == 0 && !a.mid_turn {
+                continue;
+            }
+            let seat = SeatKey::primary(a.crown);
+            let open = self.turns_open.contains(seat);
+            let idle = self.board.seat(seat).is_some_and(|s| {
+                s.id == a.session
+                    && matches!(s.state, SessionState::Idle { stop_reason: StopReason::EndTurn })
+            });
+            let waited = now.saturating_sub(a.settle_ms) >= REMIND_SETTLE_MS;
+            let (unanswered, mid_turn, settling) = (a.unanswered(), a.mid_turn, a.settle_ms != 0);
+            let ask = &mut self.asks_mut()[at];
+            if !unanswered || ask.reminded {
+                (ask.mid_turn, ask.settle_ms) = (false, 0);
+                changed = true;
+            } else if mid_turn && !open {
+                // Its turn closed with no fresh end (an error, an
+                // interrupt): nothing says the words were taken, and the
+                // next turn's end is the question's own.
+                ask.mid_turn = false;
+                changed = true;
+            } else if settling && open {
+                ask.settle_ms = 0;
+                changed = true;
+            } else if settling && idle && waited {
+                (ask.reminded, ask.settle_ms) = (true, 0);
+                due.push((ask.crown, ask.handle.clone()));
+                changed = true;
+            }
+        }
+        if !changed {
+            return;
+        }
+        self.assistant_ops_save();
+        if let Some(crown) = due.first().map(|d| d.0) {
+            let handles = due.into_iter().filter(|d| d.0 == crown).map(|d| d.1).collect();
+            self.assistant_remind(crown, handles);
+            self.drain_crown_wakes(None);
+            self.broadcast();
+        }
+    }
+
+    /// Owe the crown its one sentence about `handles`, each already marked
+    /// reminded and saved: a reminder lost to a stop is never said twice.
+    fn assistant_remind(&mut self, crown: ulid::Ulid, handles: Vec<String>) {
+        if handles.is_empty() || !self.board.is_crowned(crown) {
+            return;
+        }
+        self.feed.board("automation", "assistant_ask_reminder", Some(crown));
+        self.owe_unanswered(crown, handles);
+    }
+
+    /// The question under `handle` is still one to remind the crown of, as
+    /// everything stands now: marked for it, delivered to the session in
+    /// the crown's seat, unanswered, and under a grant whose switch is on.
+    pub(in crate::server) fn assistant_reminder_stands(&self, handle: &str) -> bool {
+        let now = mesimon_core::clock::now_ms();
+        self.asks().iter().any(|a| {
+            a.handle == handle
+                && a.reminded
+                && a.unanswered()
+                && !asked_out(a, now)
+                && self.board.is_crowned(a.crown)
+                && self.board.seat_or_corpse(SeatKey::primary(a.crown)).map(|s| s.id)
+                    == Some(a.session)
+                && self.assistant_crown_allowed(a.grant, a.crown)
+        })
+    }
+
+    /// The reminder's own words for `handles`, those that still stand:
+    /// whose question, its handle and how long the crown has had it.
+    /// `None` where none stands.
+    pub(in crate::server) fn assistant_reminder_words(&self, handles: &[String]) -> Option<String> {
+        if handles.is_empty() {
+            return None;
+        }
+        let now = mesimon_core::clock::now_ms();
+        let said: Vec<String> = handles
+            .iter()
+            .filter(|h| self.assistant_reminder_stands(h))
+            .filter_map(|h| self.asks().iter().find(|a| &a.handle == h))
+            .map(|a| {
+                let since = if a.delivered_ms != 0 { a.delivered_ms } else { a.handed_ms };
+                let age = mesimon_core::crownact::span(now.saturating_sub(since));
+                format!("{}'s question {} from {age} ago", a.name, a.handle)
+            })
+            .collect();
+        (!said.is_empty()).then(|| said.join(", "))
     }
 
     /// The crown's ticket, the seat its agent is in and that agent's
@@ -425,11 +709,59 @@ impl Daemon {
     fn assistant_ask_expire(&mut self, at: usize, why: &str) {
         let ask = &mut self.asks_mut()[at];
         let flying = ask.stand.flying();
+        // Past the card its page has a line, which now says how it ended.
+        let paged = ask.stand != AskStand::Queued;
         (ask.stand, ask.message) = (AskStand::Expired, why.into());
+        let ask = ask.clone();
         if flying {
-            let ask = ask.clone();
             self.assistant_flight_retract(&ask);
         }
+        if paged {
+            self.assistant_ask_act(&ask, ASSISTANT_CLOSED, closed_why(why));
+        }
+    }
+
+    /// A delivered notice takes no answer from here, for `why`: it goes on
+    /// reading `delivered`, since the crown's session has it. The caller
+    /// saves.
+    fn assistant_notice_shut(&mut self, at: usize, why: &str) {
+        let ask = &mut self.asks_mut()[at];
+        (ask.shut, ask.message) = (true, why.into());
+    }
+
+    /// One step of a message's life on the crown's page, under the
+    /// message's own id. A crown that has moved on keeps no line of it.
+    fn assistant_ask_act(&mut self, ask: &Ask, word: &'static str, why: &str) {
+        if !self.board.is_crowned(ask.crown) {
+            return;
+        }
+        let extra = ActExtra {
+            detail: ask.name.clone(),
+            msg: Some(ask.handle.clone()),
+            why: why.into(),
+            ..ActExtra::default()
+        };
+        let now = mesimon_core::clock::now_ms();
+        self.record_crown_act(ask.crown, ask.crown, word, now, extra);
+    }
+
+    /// The crown's session has ask `at`'s words. `mid_turn` where a turn of
+    /// the crown's was open as they were confirmed: that turn's end is then
+    /// not a question's own. `queued` where the receipt says they wait in
+    /// the agent's own queue behind that turn, read by none: then no
+    /// turn's end is, until the session reports them as its prompt
+    /// (`assistant_ask_heard`). The caller saves.
+    fn assistant_ask_delivered(&mut self, at: usize, queued: bool) {
+        let crown = self.asks()[at].crown;
+        let mid_turn = self.turns_open.contains(SeatKey::primary(crown));
+        let now = mesimon_core::clock::now_ms();
+        let ask = &mut self.asks_mut()[at];
+        let queued = queued && !ask.notice;
+        (ask.stand, ask.message) = (AskStand::Delivered, String::new());
+        (ask.delivered_ms, ask.settle_ms, ask.queued) = (now, 0, queued);
+        ask.mid_turn = mid_turn && !ask.notice && !queued;
+        let ask = ask.clone();
+        self.assistant_ask_act(&ask, ASSISTANT_RECEIVED, "");
     }
 
     // ---- past the card ---------------------------------------------------
@@ -560,6 +892,9 @@ impl Daemon {
     /// it is refused the entry is gone, and with it a frame no bridge was
     /// handed: nothing of it is sent, pressed or sent again.
     pub(in crate::server) fn assistant_owed_allowed(&mut self, session: Uuid) -> bool {
+        if !self.reminder_owed_allowed(session) {
+            return false;
+        }
         let Some(key) = self.owed.get(&session).and_then(|o| o.assistant) else { return true };
         if self.assistant_flight_allowed(Some(key)) {
             return true;
@@ -572,6 +907,49 @@ impl Daemon {
             self.drop_owed(session);
             self.persist_and_notify();
         }
+        false
+    }
+
+    /// The crown's wake owed on `session` names an assistant's question in
+    /// its reminder, and its words are still the daemon's to hold back: a
+    /// frame no bridge has printed (handed once and unacked included, as
+    /// an assistant's own ask is, `assistant_owed_allowed`), or words
+    /// parked on a launch. The reminder is read again here, where they
+    /// would leave. One that no longer stands (the question answered or
+    /// closed, the switch off, the grant or the crown's session gone) takes
+    /// the whole wake back: nothing of it is sent, its wakes are owed again
+    /// without that handle, and the next drain says what is left. Words a
+    /// bridge printed or a pane was pasted are the crown's, and nothing
+    /// here takes them back; `answer_assistant` reads the question again
+    /// for itself.
+    fn reminder_owed_allowed(&mut self, session: Uuid) -> bool {
+        let stale = self.crown_wake_entering.as_ref().is_some_and(|e| {
+            e.session == session
+                && e.wakes.iter().flat_map(|w| &w.asks).any(|h| !self.assistant_reminder_stands(h))
+        });
+        if !stale {
+            return true;
+        }
+        let Some(o) = self.owed.get(&session).filter(|o| o.ack.is_crown_wake()) else {
+            return true;
+        };
+        let frame = o.frame.clone();
+        let unsent = if frame.is_some() { !o.taken } else { o.parked.is_some() };
+        if !unsent {
+            return true;
+        }
+        if let Some(frame) = &frame {
+            self.cancel_board_prompt(session, frame);
+            self.mod_unqueue(session, frame);
+        }
+        self.drop_owed(session);
+        self.wake_not_entered(session);
+        self.drop_answered_reminders();
+        self.journal.line(&format!(
+            "crown wake in session {session}: taken back, its reminder no longer stands"
+        ));
+        self.feed.board("automation", "crown_wake_reminder_revoked", self.board.crown);
+        self.persist_and_notify();
         false
     }
 
@@ -706,10 +1084,13 @@ impl Daemon {
                         let wake = self.assistant_owns_wake((a.grant, a.op));
                         match self.assistant_flight_refusal(a, wake) {
                             Some(why) => why,
-                            None if asked_out(a, now) => NO_ANSWER,
+                            // Never "did not answer": nothing says the
+                            // crown's session had the words.
+                            None if asked_out(a, now) => UNCONFIRMED,
                             None => return None,
                         }
                     }
+                    AskStand::Delivered if a.shut => return None,
                     AskStand::Delivered => {
                         let primary =
                             self.board.seat_or_corpse(SeatKey::primary(a.crown)).map(|s| s.id);
@@ -729,9 +1110,16 @@ impl Daemon {
             })
             .collect();
         for (at, why) in ended {
-            self.assistant_ask_expire(at, why);
+            // A notice the crown's session has is not closed as unanswered:
+            // it only stops taking an answer.
+            if self.asks()[at].rests() {
+                self.assistant_notice_shut(at, why);
+            } else {
+                self.assistant_ask_expire(at, why);
+            }
             changed = true;
         }
+
         for ask in self.asks_mut().iter_mut().filter(|a| answer_aged(a, now)) {
             (ask.answer, ask.message) = (None, ANSWER_AGED.into());
             changed = true;
@@ -765,7 +1153,12 @@ impl Daemon {
             if !of(self.asks()[at].grant) {
                 continue;
             }
-            if self.asks()[at].stand.open() {
+            if self.asks()[at].rests() {
+                if !self.asks()[at].shut {
+                    self.assistant_notice_shut(at, why);
+                    changed = true;
+                }
+            } else if self.asks()[at].stand.open() {
                 self.assistant_ask_expire(at, why);
                 changed = true;
             }
@@ -789,7 +1182,12 @@ impl Daemon {
         self.queued.retain(|q| q.from_board.as_ref().is_none_or(|fb| fb.assistant.is_none()));
         let mut changed = self.queued.len() != before;
         for at in 0..self.asks().len() {
-            if self.asks()[at].stand.open() {
+            if self.asks()[at].rests() {
+                if !self.asks()[at].shut {
+                    self.assistant_notice_shut(at, CROWN_MOVED);
+                    changed = true;
+                }
+            } else if self.asks()[at].stand.open() {
                 self.assistant_ask_expire(at, CROWN_MOVED);
                 changed = true;
             }
@@ -832,7 +1230,10 @@ impl Daemon {
     ) {
         self.feed.board("assistant", "assistant_ask_sent", Some(crown));
         self.crown_said(crown, &format!("{}: {}", fb.name, fb.words));
-        self.crown_heard_road(crown, ASSISTANT_ASKED, &fb.name, words);
+        let notice =
+            self.asks().iter().any(|a| a.grant == bind.grant && a.op == bind.op && a.notice);
+        let word = if notice { ASSISTANT_TOLD } else { ASSISTANT_ASKED };
+        self.crown_heard_message(crown, word, &fb.name, words, Some(bind.handle.clone()));
         let now = mesimon_core::clock::now_ms();
         if let Some(ask) = self
             .asks_mut()
@@ -876,30 +1277,44 @@ impl Daemon {
 
     /// The delivery stamped `key` was acked by the crown's session on a
     /// road whose report carries no text: the handover is confirmed.
-    pub(in crate::server) fn assistant_ask_confirmed(&mut self, key: AskKey) {
-        let handed = |a: &&mut Ask| (a.grant, a.op) == key && a.stand == AskStand::Handed;
-        if let Some(ask) = self.asks_mut().iter_mut().find(handed) {
-            (ask.stand, ask.message) = (AskStand::Delivered, String::new());
+    /// `queued` where that ack is of words entered behind a running turn,
+    /// into the agent's own queue (agy's Enter): the session has them and
+    /// no turn has read them.
+    pub(in crate::server) fn assistant_ask_confirmed(&mut self, key: AskKey, queued: bool) {
+        let handed = |a: &Ask| (a.grant, a.op) == key && a.stand == AskStand::Handed;
+        if let Some(at) = self.asks().iter().position(handed) {
+            self.assistant_ask_delivered(at, queued);
             self.assistant_ops_save();
         }
     }
 
     /// The crown's session `session` reported `words` as its prompt: where
     /// they are an ask handed to that session, the handover is confirmed.
+    /// Where they are a question that waited in the agent's own queue
+    /// (`queued`), this is the turn that takes it beginning: its end is the
+    /// question's own from here.
     pub(in crate::server) fn assistant_ask_heard(&mut self, session: Uuid, words: Option<&str>) {
         let Some(words) = words else { return };
         let key = mesimon_core::crownact::words_key(words);
-        let mut changed = false;
-        for ask in self
-            .asks_mut()
-            .iter_mut()
-            .filter(|a| a.session == session && a.stand.flying())
-            .filter(|a| a.words == key || words.contains(&format!("reply={}", a.handle)))
-        {
-            (ask.stand, ask.message) = (AskStand::Delivered, String::new());
-            changed = true;
+        let these = |a: &Ask| a.words == key || words.contains(&format!("reply={}", a.handle));
+        let heard: Vec<usize> = self
+            .asks()
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| a.session == session && a.stand.flying() && these(a))
+            .map(|(at, _)| at)
+            .collect();
+        for at in &heard {
+            self.assistant_ask_delivered(*at, false);
         }
-        if changed {
+        let mut begun = false;
+        for ask in self.asks_mut().iter_mut() {
+            if ask.session == session && ask.queued && these(ask) {
+                (ask.queued, ask.mid_turn, ask.settle_ms) = (false, false, 0);
+                begun = true;
+            }
+        }
+        if !heard.is_empty() || begun {
             self.assistant_ops_save();
         }
     }
@@ -950,6 +1365,12 @@ impl Daemon {
             AskStand::Queued | AskStand::Handed | AskStand::Unsure => {
                 return err(NOT_YET_HAD.into())
             }
+            AskStand::Delivered if ask.shut => {
+                return err(format!(
+                    "{}'s notice {reply} takes no answer now ({}); nothing was kept",
+                    ask.name, ask.message
+                ))
+            }
             AskStand::Delivered => {}
         }
         if !self.assistant_crown_allowed(ask.grant, ticket) {
@@ -987,7 +1408,11 @@ impl Daemon {
             return err("this computer could not save the answer; nothing was kept".into());
         }
         self.feed.board("agent", "answer_assistant", Some(ticket));
-        let extra = ActExtra { detail: ask.name.clone(), ..ActExtra::default() };
+        let extra = ActExtra {
+            detail: ask.name.clone(),
+            msg: Some(ask.handle.clone()),
+            ..ActExtra::default()
+        };
         self.record_crown_act(ticket, ticket, ANSWERED_ASSISTANT, now, extra);
         self.broadcast();
         Response::AgentAnsweredAssistant {
@@ -996,9 +1421,10 @@ impl Daemon {
         }
     }
 
-    /// The asks the crown's session `session` on `ticket` reported as its
-    /// prompt and has not answered: handle, whose, and how long ago. Never
-    /// the words, and never an ask still on its way.
+    /// The questions the crown's session `session` on `ticket` reported as
+    /// its prompt and has not answered: handle, whose, and how long ago.
+    /// Never the words, never an ask still on its way, and never a notice,
+    /// which owes no answer.
     pub(in crate::server) fn assistant_asks_view(
         &self,
         ticket: ulid::Ulid,
@@ -1007,7 +1433,7 @@ impl Daemon {
         let now = mesimon_core::clock::now_ms();
         self.asks()
             .iter()
-            .filter(|a| a.crown == ticket && a.session == session && a.stand == AskStand::Delivered)
+            .filter(|a| a.crown == ticket && a.session == session && a.unanswered())
             .map(|a| AgentAssistantAsk {
                 reply: a.handle.clone(),
                 assistant: a.name.clone(),
@@ -1039,7 +1465,15 @@ impl Daemon {
         let (status, message, answer) = match ask {
             // Recorded and never queued: this Mac stopped in between.
             None => (OpStatus::Expired, INTERRUPTED.to_string(), None),
-            Some(a) if a.stand != AskStand::Queued && a.stand.open() && asked_out(a, now) => {
+            // A notice the crown's session has rests there, its day over
+            // or not.
+            Some(a) if a.rests() && (a.shut || asked_out(a, now)) => {
+                (OpStatus::Delivered, NOTICE_SHUT.to_string(), None)
+            }
+            Some(a) if a.stand.flying() && asked_out(a, now) => {
+                (OpStatus::Expired, UNCONFIRMED.to_string(), None)
+            }
+            Some(a) if a.stand == AskStand::Delivered && asked_out(a, now) => {
                 (OpStatus::Expired, NO_ANSWER.to_string(), None)
             }
             Some(a) if a.stand == AskStand::Answered && answer_aged(a, now) => {
@@ -1056,9 +1490,8 @@ impl Daemon {
                         .into(),
                     None,
                 ),
-                AskStand::Delivered => {
-                    (OpStatus::Delivered, "the crown's session has the words".into(), None)
-                }
+                AskStand::Delivered if a.notice => (OpStatus::Delivered, NOTICE_HAD.into(), None),
+                AskStand::Delivered => (OpStatus::Delivered, QUESTION_HAD.into(), None),
                 AskStand::Answered => match a.answer.as_ref().filter(|_| allowed) {
                     Some(text) => {
                         (OpStatus::Answered, "the crown answered".into(), Some(text.clone()))
@@ -1085,6 +1518,10 @@ impl Daemon {
             reason: None,
             message,
             answer,
+            message_kind: Some(ask.map_or(
+                if op.notice { MessageKind::Notice } else { MessageKind::Question },
+                Ask::kind,
+            )),
         }
     }
 
@@ -1114,8 +1551,15 @@ impl Daemon {
         for ask in self.asks_mut() {
             ask.at_ms = ask.at_ms.saturating_sub(ms);
             ask.handed_ms = ask.handed_ms.saturating_sub(ms);
+            ask.delivered_ms = ask.delivered_ms.saturating_sub(ms);
             ask.answered_ms = ask.answered_ms.saturating_sub(ms);
         }
+    }
+
+    /// Whether the question under `handle` was said back to the crown.
+    #[cfg(test)]
+    pub(in crate::server) fn assistant_ask_reminded(&self, handle: &str) -> bool {
+        self.asks().iter().any(|a| a.handle == handle && a.reminded)
     }
 }
 
@@ -1127,4 +1571,36 @@ fn asked_out(a: &Ask, now: u64) -> bool {
 /// An answer kept its day.
 fn answer_aged(a: &Ask, now: u64) -> bool {
     a.answer.is_some() && now.saturating_sub(a.answered_ms) >= CROWN_ANSWER_KEPT_MS
+}
+
+/// A refusal in the few words the crown's page has room for at 80
+/// columns: why the board turned an assistant's message away.
+fn refused_why(message: &str) -> &'static str {
+    match message {
+        NO_AGENT => "the crown has no agent",
+        EXTERNAL => "the crown's agent runs outside mesimon",
+        AT_DIALOG => "the crown waits on your answer",
+        PERSON_FIRST => "your own words go to the crown first",
+        ASLEEP_NO_STARTS | ASLEEP_KEYBOARD => "the crown is asleep",
+        SHELL_LINE => "the crown's box holds a shell line",
+        _ => "this Mac could not take it",
+    }
+}
+
+/// How a message ended with no answer, in the few words its line on the
+/// crown's page says after `ended:`; a question the crown had for a day is
+/// `closed unanswered after a day`.
+fn closed_why(message: &str) -> &'static str {
+    match message {
+        NO_ANSWER => mesimon_core::crownact::UNANSWERED_A_DAY,
+        UNCONFIRMED | HANDED_UNSEEN | HANDED_UNTAKEN => "the crown never confirmed it",
+        SWITCHED_OFF => "you turned Words to the crown off",
+        DISCONNECTED => "its assistant was disconnected",
+        CROWN_MOVED => "the crown moved to another ticket",
+        SEAT_CHANGED => "the crown's session changed",
+        AT_DIALOG => "the crown waits on your answer",
+        PERSON_FIRST => "your own words went first",
+        INTERRUPTED => "this Mac stopped before it went",
+        _ => "it could not be delivered",
+    }
 }

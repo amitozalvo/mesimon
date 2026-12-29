@@ -66,6 +66,8 @@ fn act(i: usize, at_ms: u64, act: &str, ticket: ulid::Ulid, words: Option<u64>) 
         previous_title: None,
         words,
         cause: None,
+        msg: None,
+        why: String::new(),
     }
 }
 

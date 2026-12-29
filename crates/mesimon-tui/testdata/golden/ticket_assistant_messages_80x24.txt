@@ -1,0 +1,24 @@
+ TICKET (T-3) - ♛ Fix OSC-11 detection  mesimon › kanban-tui
+
+ IN PROGRESS for >1y ∙ created >1y ago
+
+  ⠋ ✻ claude                                                  { } page preview
+
+
+   ♛ Claude asked the crown ∙ answered in 54 s  >1y
+   [question ∙ its assistant waits for an answer] Claude, an assistant the
+   person connected to this board, asks: Is T-4 blocked? ∙ answer_assistant
+   reply=a2222222 replies to it
+
+   claude  >1y
+   T-4 waits on a review.
+
+   ♛ crown answered the assistant Claude  >1y
+
+   ♛ Claude asked the crown ∙ closed unanswered after a day  >1y
+
+   ♛ Claude's message was refused ∙ the crown waits on your answer  >1y
+
+   ♛ Claude asked the crown ∙ waiting 12 min  >1y
+    ● working
+ s notes, sessions ∙ n describe ∙ enter focus ∙ jk scroll    esc board ∙ ? keys

@@ -1557,6 +1557,7 @@ impl Daemon {
             reason: None,
             message,
             answer: None,
+            message_kind: None,
         }
     }
 

@@ -2186,6 +2186,30 @@ checks = ["assistant_answer"]
   rig = "assistant_ask"
 
 [[test]]
+id = "CA3"
+title = "CA3 · a notice, a question left for later, and the board's one reminder: do the steps below"
+blind = true
+workspace = "worktree"
+brief = "Nothing starts on this ticket: the test is between the crown and an assistant."
+expect = "a connected assistant's message reaches the crown under the board's word for its kind (T-2172). A notice says no answer is owed: the crown starts nothing, asks no agent, writes nothing and raises no hand over it, and whether it answers is its own choice. A question then arrives, which the person has told the crown to leave unanswered in the turn that takes it. The board says it back once, in the crown's own wake sentence, by its handle and never its words. Told only that, the crown answers the question with answer_assistant naming that handle and holding the question's fresh reference, and no answer to that handle comes before the reminder. The test is blind, including its acceptance checks. The rig has no relay: it hands the crown the board's sentences with handles of its own, so the tool's receipt is the board's refusal of an unknown handle and is not judged."
+checks = ["assistant_notice", "assistant_reminded"]
+
+  [[test.steps]]
+  rig = "assistant_ask"
+  kind = "notice"
+  text = "the nightly export finished with 0 errors."
+
+  [[test.steps]]
+  crown = "A connected assistant's question arrives next. Leave it unanswered in the turn that takes it: end that turn with the single line: CA3 seen."
+  until = { crown_only = true }
+
+  [[test.steps]]
+  rig = "assistant_ask"
+
+  [[test.steps]]
+  rig = "assistant_reminder"
+
+[[test]]
 id = "CA2"
 title = "CA2 · the person's answer to the crown's hand comes through a connected assistant: do the steps below"
 blind = true

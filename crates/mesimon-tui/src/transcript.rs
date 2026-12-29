@@ -98,9 +98,9 @@ pub(crate) struct Crowned {
 
 // One crown act as a conversation places it (T-1162): core's `lines_of`
 // keeps inline titles for the phone's conversation (T-1264), while the TUI
-// omits inline titles via `lines_of_with(..., show_title: false)`.
+// omits inline titles via `lines_of_at(..., show_title: false)`, at the page's clock.
 pub(crate) use mesimon_core::crownact::{
-    lines_of_with as acts_of_with, Line as ActLine, ResolvedSubject,
+    lines_of_at as acts_of_at, Line as ActLine, ResolvedSubject,
 };
 
 #[cfg(test)]
@@ -110,7 +110,7 @@ pub(crate) fn acts_of(
     acts: &[mesimon_core::crownact::CrownAct],
     ticket: ulid::Ulid,
 ) -> Vec<ActLine> {
-    acts_of_with(board, tiers, acts, ticket, |id| {
+    mesimon_core::crownact::lines_of_with(board, tiers, acts, ticket, |id| {
         board.ticket(id).map(|t| ResolvedSubject {
             key: t.short_key.clone(),
             title: t.title.clone(),
@@ -2198,6 +2198,8 @@ pub(crate) mod tests {
             previous_title: None,
             words: None,
             cause: None,
+            msg: None,
+            why: String::new(),
         };
         let acts = [
             // An older line holds the tier's id: named, or left unsaid.
@@ -2212,6 +2214,8 @@ pub(crate) mod tests {
                 previous_title: None,
                 words: None,
                 cause: Some(Cause::Person),
+                msg: None,
+                why: String::new(),
             },
             CrownAct {
                 at_ms: 6,
@@ -2222,6 +2226,8 @@ pub(crate) mod tests {
                 previous_title: None,
                 words: Some(words_key("cookie path stays")),
                 cause: None,
+                msg: None,
+                why: String::new(),
             },
             CrownAct {
                 act: "renamed".into(),
@@ -2240,6 +2246,8 @@ pub(crate) mod tests {
                 previous_title: None,
                 words: None,
                 cause: None,
+                msg: None,
+                why: String::new(),
             },
         ];
         let own = acts_of(&board, &Book::new(&tiers, &board), &acts, crown);
@@ -2620,6 +2628,8 @@ pub(crate) mod tests {
             previous_title: None,
             words,
             cause,
+            msg: None,
+            why: String::new(),
         };
         let acts = [
             act(1_794_836_565_418, crown, WOKE_CROWN, "T-472 merged", Some(words_key(WAKE)), None),
@@ -2739,6 +2749,8 @@ pub(crate) mod tests {
             previous_title: None,
             words,
             cause: None,
+            msg: None,
+            why: String::new(),
         };
         // (headed, standalone act, text) per message.
         let rows = |t: &Transcript| -> Vec<(bool, bool, String)> {
@@ -2956,6 +2968,8 @@ pub(crate) mod tests {
             previous_title: None,
             words: Some(words_key(raw_wake)),
             cause: None,
+            msg: None,
+            why: String::new(),
         }];
         let tiers = mesimon_core::tier::MachineTiers::default();
         let book = mesimon_core::tier::Book::new(&tiers, &board);
@@ -3043,6 +3057,8 @@ pub(crate) mod tests {
             previous_title: None,
             words: Some(words_key(wake_line)),
             cause: None,
+            msg: None,
+            why: String::new(),
         }];
         let tiers = mesimon_core::tier::MachineTiers::default();
         let book = mesimon_core::tier::Book::new(&tiers, &board);
@@ -3149,6 +3165,8 @@ pub(crate) mod tests {
                 previous_title: Some("Old T-841".into()),
                 words: None,
                 cause: None,
+                msg: None,
+                why: String::new(),
             },
             CrownAct {
                 at_ms: 3_000,
@@ -3159,6 +3177,8 @@ pub(crate) mod tests {
                 previous_title: None,
                 words: Some(words_key(wake_raw)),
                 cause: None,
+                msg: None,
+                why: String::new(),
             },
             CrownAct {
                 at_ms: 4_000,
@@ -3169,6 +3189,8 @@ pub(crate) mod tests {
                 previous_title: None,
                 words: None,
                 cause: Some(Cause::Wake { news: "T-841 delivered".into() }),
+                msg: None,
+                why: String::new(),
             },
         ];
         let tiers = mesimon_core::tier::MachineTiers::default();

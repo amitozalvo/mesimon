@@ -143,6 +143,8 @@ mod tests {
             previous_title: None,
             words: None,
             cause: None,
+            msg: None,
+            why: String::new(),
         }
     }
 

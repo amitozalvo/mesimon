@@ -1648,6 +1648,8 @@ fn crown_wake_renders_concise_rows_inks_and_deleted_titles_at_120x30_and_80x24()
         previous_title: None,
         words: Some(words_key(raw_wake)),
         cause: None,
+        msg: None,
+        why: String::new(),
     };
 
     let mut app = app_graphite(b);
@@ -1767,6 +1769,8 @@ fn synthetic_transcript_rows_walk_and_hover_links_with_worker_pr_scope() {
             previous_title: None,
             words: None,
             cause: None,
+            msg: None,
+            why: String::new(),
         },
         CrownAct {
             at_ms: T0 + 60_000,
@@ -1777,6 +1781,8 @@ fn synthetic_transcript_rows_walk_and_hover_links_with_worker_pr_scope() {
             previous_title: None,
             words: None,
             cause: Some(Cause::Wake { news: "T-1 delivered".into() }),
+            msg: None,
+            why: String::new(),
         },
         CrownAct {
             at_ms: T0 + 119_000,
@@ -1787,6 +1793,8 @@ fn synthetic_transcript_rows_walk_and_hover_links_with_worker_pr_scope() {
             previous_title: None,
             words: Some(words_key(wake)),
             cause: None,
+            msg: None,
+            why: String::new(),
         },
     ];
 

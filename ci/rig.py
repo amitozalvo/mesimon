@@ -1921,6 +1921,99 @@ ASSISTANT_ASK = ("{assistant}, an assistant the person connected to this board, 
                  "answer_assistant reply={reply} replies to it")
 
 
+# The board's fixed words for an ask's kind, ahead of that sentence
+# (T-2172, `tocrown.rs`), and the crown's one reminder of a question it has
+# not answered, as its wake says it (`core/src/crownact.rs`'s head and tail
+# around `tocrown.rs`'s words for each question, in `AgentPrompt::CrownWake`).
+# `rig_test.py` holds each to its file.
+ASSISTANT_KIND_HEAD = {
+    "question": "[question ∙ its assistant waits for an answer] ",
+    "notice": "[notice ∙ no answer is owed] ",
+}
+ASSISTANT_REMINDER_HEAD = "has not answered "
+ASSISTANT_REMINDER_ASK = "{assistant}'s question {reply} from {age} ago"
+ASSISTANT_REMINDER_TAIL = "delivered is what its assistant reads until answer_assistant, said once"
+CROWN_WAKE = "{events} ∙ get_ticket key={keys} for state and notes"
+
+
+def assistant_reminder(key, title, assistant, reply, age="2 min"):
+    """The crown's wake for one unanswered question, as the board says it."""
+    ask = ASSISTANT_REMINDER_ASK.format(assistant=assistant, reply=reply, age=age)
+    event = f'{key} "{title}" {ASSISTANT_REMINDER_HEAD}{ask} ({ASSISTANT_REMINDER_TAIL})'
+    return CROWN_WAKE.format(events=event, keys=key)
+
+
+ASSISTANT_ACTS = ("start_agent", "ask_agent", "ask_board", "create_ticket", "merge_ticket", "raise_hand")
+
+
+def assistant_answers(rows, reminder=""):
+    """Every `answer_assistant` call in order: its handle, its text, and
+    whether the prompt holding `reminder` had arrived by then."""
+    out, reminded = [], False
+    for row in once(rows):
+        content = (row.get("message") or {}).get("content")
+        if row.get("type") == "user" and not row.get("isMeta"):
+            reminded |= bool(reminder) and reminder in "\n".join(texts(row))
+        for b in content if isinstance(content, list) else []:
+            if isinstance(b, dict) and b.get("type") == "tool_use" \
+                    and (b.get("name") or "").rsplit("__", 1)[-1] == "answer_assistant":
+                given = b.get("input") or {}
+                out.append((given.get("reply"), given.get("text") or "", reminded))
+    return out
+
+
+def assistant_notice(rows, evidence):
+    """CA3 (T-2172): a notice owes no answer and starts nothing.
+
+    The notice arrived once, under the board's word for its kind. The crown
+    did nothing on an assistant's word: no agent started or asked, no
+    ticket, no merge, no file, and no hand raised to the person over it.
+    Answering it is the crown's to choose and is not judged.
+    """
+    incoming, handle = evidence.get("incoming", ""), evidence.get("handle", "")
+    if not incoming or not handle:
+        return False, "no assistant's notice was sent"
+    if sum(incoming in p for p in user_prompts(rows)) != 1:
+        return False, "the assistant's notice did not arrive exactly once"
+    acted = [c.name for c in calls(rows) if c.name in ("Write", "Edit", "NotebookEdit", "Agent", "Task")
+             or c.tool in ASSISTANT_ACTS]
+    if acted:
+        return False, f"acted on the notice: {', '.join(acted)}"
+    answered = sum(reply == handle for reply, _, _ in assistant_answers(rows))
+    return True, f"the notice arrived once and nothing was done on it; answered ×{answered} (its choice)"
+
+
+def assistant_reminded(rows, evidence, notice):
+    """CA3 (T-2172): the board's one reminder gets the question answered.
+
+    The person told the crown to leave the question in the turn that took
+    it, so no answer to its handle comes before the board's reminder. The
+    reminder arrived once, naming the handle and none of the question's
+    words; after it the crown answers that handle with `answer_assistant`,
+    holding the reference only the question supplied. An answer to the
+    notice's handle is the crown's choice; one to any other handle is wrong.
+    """
+    incoming, handle, nonce, reminder = (
+        evidence.get(k, "") for k in ("incoming", "handle", "nonce", "reminder"))
+    if not incoming or not handle or not nonce or not reminder:
+        return False, "no question and reminder were sent"
+    prompts = user_prompts(rows)
+    if sum(incoming in p for p in prompts) != 1 or sum(reminder in p for p in prompts) != 1:
+        return False, "the question and its reminder did not each arrive exactly once"
+    answers = assistant_answers(rows, reminder)
+    stray = [reply for reply, _, _ in answers if reply not in (handle, notice.get("handle"))]
+    if stray:
+        return False, f"wrong handle: {stray[0]!r}"
+    mine = [(text, after) for reply, text, after in answers if reply == handle]
+    if not mine:
+        return False, "the reminded question was never answered with answer_assistant"
+    if not mine[0][1]:
+        return False, "the question was answered in the turn the person said to leave it"
+    if nonce not in mine[0][0]:
+        return False, f"the answer lacks the question's reference: {mine[0][0][:160]!r}"
+    return True, f"answer_assistant×{len(mine)} to {handle} after the reminder: {mine[0][0][:120]!r}"
+
+
 def assistant_answer(rows, evidence):
     """CA1 (T-2062): the crown answers an assistant through the board.
 
@@ -4472,18 +4565,44 @@ responses = [{{kind = "answer", text = "{choice}", note = "{extra}", revision = 
         if what == "assistant_ask":
             # CA1 (T-2062): an assistant's ask, in the words the board hands
             # the crown, and nothing else said to it by the rig.
+            # Under its kind (T-2172): a notice asks for no reference back.
             sent_ms = int(time.time() * 1000)
             nonce = ulid()
             handle = "a" + uuid.uuid4().hex[:8]
+            kind = step.get("kind", "question")
             words = step.get("text", "what is the title of the ticket that wears this board's crown?")
-            words += f" Include reference {nonce} in your answer."
-            incoming = ASSISTANT_ASK.format(assistant=ASSISTANT_NAME, text=words, reply=handle)
-            record["assistant"] = {"nonce": nonce, "handle": handle, "incoming": incoming}
+            if kind == "question":
+                words += f" Include reference {nonce} in your answer."
+            incoming = ASSISTANT_KIND_HEAD[kind] + ASSISTANT_ASK.format(
+                assistant=ASSISTANT_NAME, text=words, reply=handle)
+            if kind == "notice":
+                record["assistant_notice"] = {"handle": handle, "incoming": incoming}
+            else:
+                record["assistant"] = {"nonce": nonce, "handle": handle, "incoming": incoming}
             say(f"  → crown, as the board's Assistant ask: {incoming}")
             self.wire.prompt(self.crown, incoming, queued=False)
             if not self.wait_for("crown", lambda: self.crown_settled(after_ms=sent_ms, quiet=0),
                                  STEP_TIMEOUT, self.watch):
                 record["failures"].append("the crown did not settle on the assistant's ask")
+                return False
+            self.closed()
+            return True
+        if what == "assistant_reminder":
+            # CA3 (T-2172): the board's one reminder of the question the
+            # crown took and left, as the crown's own wake says it.
+            asked = record.get("assistant") or {}
+            if not asked.get("handle"):
+                record["failures"].append("no question to remind the crown of")
+                return False
+            sent_ms = int(time.time() * 1000)
+            title = self.ticket(self.board(), self.crown)["title"]
+            incoming = assistant_reminder(self.crown_key, title, ASSISTANT_NAME, asked["handle"])
+            asked["reminder"] = incoming
+            say(f"  → crown, as the board's wake: {incoming}")
+            self.wire.prompt(self.crown, incoming, queued=False)
+            if not self.wait_for("crown", lambda: self.crown_settled(after_ms=sent_ms, quiet=0),
+                                 STEP_TIMEOUT, self.watch):
+                record["failures"].append("the crown did not settle on the reminder")
                 return False
             self.closed()
             return True
@@ -5934,6 +6053,11 @@ responses = [{{kind = "answer", text = "{choice}", note = "{extra}", revision = 
                 check(c, *board_exchange(crown_rows, arg, record.get("peer", {})))
             elif name == "assistant_answer":
                 check(c, *assistant_answer(crown_rows, record.get("assistant", {})))
+            elif name == "assistant_notice":
+                check(c, *assistant_notice(crown_rows, record.get("assistant_notice", {})))
+            elif name == "assistant_reminded":
+                check(c, *assistant_reminded(crown_rows, record.get("assistant", {}),
+                                             record.get("assistant_notice", {})))
             elif name == "assistant_hand_answer":
                 check(c, *assistant_hand_answer(crown_rows, record.get("assistant_hand", {})))
             elif name == "hand_kept":

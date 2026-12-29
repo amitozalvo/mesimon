@@ -371,7 +371,14 @@ impl BranchLook {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum WakeCause {
-    /// Idle with background tasks for `LINGER_MS` (T-599): the weakest.
+    /// A connected assistant's question the crown's own session has and
+    /// has not answered (T-2172), said once at the end of the turn that
+    /// took it. The crown's own, keyed on its ticket as a promotion is, and
+    /// under every other cause: a promotion owed beside it says its clause,
+    /// and the questions ride the wake (`CrownWake::asks`) into their own.
+    Unanswered,
+    /// Idle with background tasks for `LINGER_MS` (T-599): the weakest of
+    /// a worker's.
     Lingering,
     /// A turn the crown armed with `expect_secs` has run past it, the agent
     /// still working (T-973): above lingering, which it never meets (one is
@@ -427,6 +434,7 @@ impl WakeCause {
     /// The clause after the ticket in the sentence.
     fn clause(self) -> &'static str {
         match self {
+            WakeCause::Unanswered => UNANSWERED_CLAUSE,
             WakeCause::Lingering => "has been idle with background tasks",
             WakeCause::Overrun => "has run its turn past what it expected",
             WakeCause::Unconfirmed => "did not confirm your ask",
@@ -457,6 +465,7 @@ impl WakeCause {
     /// The feed's word.
     fn word(self) -> &'static str {
         match self {
+            WakeCause::Unanswered => "unanswered",
             WakeCause::Lingering => "lingering",
             WakeCause::Overrun => "overrun",
             WakeCause::Unconfirmed => "unconfirmed",
@@ -546,6 +555,11 @@ pub(super) struct CrownWake {
     /// Board-level promotion detail; the worker key is the crown ticket.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     promotion: Option<String>,
+    /// The assistants' questions this wake reminds the crown of (T-2172),
+    /// by the handle each was delivered under. Read against the ledger as
+    /// the sentence is built: one answered or ended meanwhile is not said.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) asks: Vec<String>,
     /// A raised hand's reason (T-1266), as the worker gave it when the hand
     /// went up (`board::sanitize_reason`'s line): said in quotes after the
     /// clause, and kept here, so a hand somebody lowered before the
@@ -1333,6 +1347,7 @@ impl CrownWake {
             && self.exited.is_none()
             && self.promotion.is_none()
             && self.unconfirmed.is_none()
+            && self.asks.is_empty()
     }
 
     fn says_merge(&self) -> bool {
@@ -1406,6 +1421,7 @@ impl CrownWake {
             overrun,
             merge,
             promotion: None,
+            asks: Vec::new(),
             hand: None,
             hand_id: None,
             hand_turn: None,
@@ -4046,6 +4062,50 @@ impl Daemon {
         });
     }
 
+    /// The crown is owed its one reminder of the questions under
+    /// `handles` (T-2172, `assistant_turn_ended`): entered on the crown's
+    /// own ticket and folded into whatever is owed there. The caller drains.
+    pub(super) fn owe_unanswered(&mut self, crown: ulid::Ulid, handles: Vec<String>) {
+        let worker = SeatKey::primary(crown);
+        self.enter_said(crown, worker, WakeCause::Unanswered, Owed::default(), |w| {
+            for handle in handles {
+                if !w.asks.contains(&handle) {
+                    w.asks.push(handle);
+                }
+            }
+        });
+    }
+
+    /// The owed reminders without the questions answered, ended or no
+    /// longer this crown session's since they were owed (T-2172), and
+    /// without a wake that was a reminder alone and has none left.
+    pub(super) fn drop_answered_reminders(&mut self) -> bool {
+        // Asked before it is written: a `&mut` marks the ledger (T-839).
+        let stale =
+            |d: &Self, w: &CrownWake| w.asks.iter().any(|h| !d.assistant_reminder_stands(h));
+        let lone = |w: &CrownWake| w.cause == WakeCause::Unanswered && w.asks.is_empty();
+        if !self.crown_wakes.iter().any(|w| stale(self, w) || lone(w)) {
+            return false;
+        }
+        let mut wakes = std::mem::take(&mut *self.crown_wakes);
+        for w in &mut wakes {
+            w.asks.retain(|h| self.assistant_reminder_stands(h));
+        }
+        wakes.retain(|w| !lone(w));
+        *self.crown_wakes = wakes;
+        if self.crown_wakes.is_empty() {
+            self.crown_wake_unheld();
+        }
+        true
+    }
+
+    /// Nothing is owed the crown but a reminder: a sentence that brings up
+    /// no seat that is down.
+    pub(super) fn only_reminders_owed(&self) -> bool {
+        !self.crown_wakes.is_empty()
+            && self.crown_wakes.iter().all(|w| w.cause == WakeCause::Unanswered)
+    }
+
     /// `note_crown_wake`'s guards: never the crown itself, and, an
     /// answer aside, a worker a crown started, or a watched or held
     /// ticket's news.
@@ -5353,7 +5413,20 @@ impl Daemon {
         // A Codex box holding the wake for its Enter (T-918): the seat is
         // no crown's now, so nothing presses it. The words stay in the box
         // as they are, for whoever is at it.
-        let entering = self.crown_wake_entering.take().map(|e| e.session);
+        let entering = self.crown_wake_entering.take();
+        // A wake staged down the mod as a `submit` (T-936) that no bridge
+        // has printed, handed once and unacked or not: its frame leaves the
+        // outbox with its crown, and so does the prompt receipt kept for
+        // it. The seat is an ordinary agent's now, and its bridge's next
+        // poll is handed none of the crown's news (T-2172: an assistant's
+        // name and a question's handle among it).
+        if let Some((id, frame)) =
+            entering.as_ref().and_then(|e| Some((e.session, e.frame.clone()?)))
+        {
+            self.cancel_board_prompt(id, &frame);
+            self.mod_unqueue(id, &frame);
+        }
+        let entering = entering.map(|e| e.session);
         if let Some(id) =
             entering.filter(|id| self.owed.get(id).is_some_and(|o| o.ack.is_crown_wake()))
         {
@@ -5461,6 +5534,26 @@ impl Daemon {
         let mut groups = std::collections::BTreeMap::<_, (Vec<_>, Vec<_>)>::new();
         for w in &self.crown_wakes {
             let Some(t) = self.board.ticket(w.worker.ticket) else { continue };
+            // The crown's own unanswered questions (T-2172), as the ledger
+            // has them now. A wake that is that alone says nothing else.
+            let reminder = self.assistant_reminder_words(&w.asks).map(|said| {
+                let who = if titled {
+                    let title = mesimon_core::text::scrub_text(&t.title);
+                    format!("{} \"{title}\"", t.short_key)
+                } else {
+                    t.short_key.clone()
+                };
+                format!("{who} {UNANSWERED_HEAD}{said} ({UNANSWERED_TAIL})")
+            });
+            if w.cause == WakeCause::Unanswered {
+                if let Some(said) = reminder {
+                    events.push(said);
+                    if !keys.contains(&t.short_key) {
+                        keys.push(t.short_key.clone());
+                    }
+                }
+                continue;
+            }
             let w = &w.sent_at(&t.column);
             // A helper's news names the helper: the key alone is its
             // ticket's primary agent.
@@ -5529,6 +5622,7 @@ impl Daemon {
                 event.push_str(&format!(" ({})", changed.join(", ")));
             }
             events.push(event);
+            events.extend(reminder);
             if !keys.contains(&t.short_key) {
                 keys.push(t.short_key.clone());
             }
@@ -5548,6 +5642,13 @@ impl Daemon {
         (events, keys)
     }
 }
+
+/// The reminder's words around the questions it names (T-2172), which
+/// `core::crownact::parse_wake` reads back for the crown's page:
+/// `<crown> has not answered <whose> question <handle> from <span> ago, …
+/// (delivered is what its assistant reads until answer_assistant, said once)`.
+use mesimon_core::crownact::{UNANSWERED_HEAD, UNANSWERED_TAIL};
+const UNANSWERED_CLAUSE: &str = "has not answered an assistant's question";
 
 /// A hand's reason as the crown's sentence says it (T-1266): scrubbed for
 /// another process and in quotes, its own quotes and backslashes escaped, so
@@ -5580,6 +5681,11 @@ pub(super) fn restore_wakes(owed: &mut Vec<CrownWake>, wakes: Vec<CrownWake>) {
             }
             first.failed = w.failed.or(first.failed.take());
             first.promotion = w.promotion.or(first.promotion.take());
+            for handle in w.asks {
+                if !first.asks.contains(&handle) {
+                    first.asks.push(handle);
+                }
+            }
             first.unconfirmed = w.unconfirmed.or(first.unconfirmed.take());
             for note in w.notes {
                 if !first.notes.contains(&note) {
@@ -11519,7 +11625,9 @@ pub(in crate::server) mod tests {
                 "integration branch promoted to main",
             ),
         ];
-        assert_eq!(all_causes.len(), 16, "all 16 WakeCause variants covered");
+        // `Unanswered` is the one cause not here: its words come off the
+        // assistants' ledger, and `tests/tocrown.rs` reads them back there.
+        assert_eq!(all_causes.len(), 16, "every WakeCause variant but Unanswered");
 
         let second = CrownWake::new(
             SeatKey::primary(ulid::Ulid(900)),

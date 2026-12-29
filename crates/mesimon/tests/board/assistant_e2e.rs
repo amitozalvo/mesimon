@@ -566,7 +566,11 @@ fn an_assistants_words_reach_the_crown_and_its_answer_comes_back_e2e() {
     assert_eq!(claude.heard()["reply"]["kind"], "connected");
     let probe = "mesimon-probe-2062 what is blocked";
     let asking = uuid::Uuid::new_v4();
-    let ask = |operation| wire::Request::AskCrown { operation, text: probe.into() };
+    let ask = |operation| wire::Request::AskCrown {
+        operation,
+        text: probe.into(),
+        kind: wire::MessageKind::Question,
+    };
     let refused = claude.ask(ask(asking));
     assert!(
         matches!(refused, wire::Reply::Refused { reason: Refusal::SwitchOff, .. }),
@@ -705,6 +709,139 @@ fn an_assistants_words_reach_the_crown_and_its_answer_comes_back_e2e() {
     )
     .unwrap_or_default();
     assert!(!ledger.contains("waits on a review"), "the answer left the file: {ledger}");
+}
+
+/// A recording agent whose box reads as Claude Code's empty composer (the
+/// crown e2e's stub): the crown's wake is pasted into a box read empty and
+/// into no other.
+const PAINTED_BOX: &str =
+    "#!/bin/sh\nstty -icanon 2>/dev/null\npaint() { printf '\\033[2J\\033[999;1H\\033[3A\
+     ────────────────────\\n❯ \\n────────────────────\\n  ? for shortcuts\
+     \\033[999;1H\\033[2A\\033[3G'; }\npaint\ncat | while IFS= read -r line; do \
+     printf '%s\\n' \"$line\" >> \"$(dirname \"$0\")/got.txt\"; paint; done\n";
+
+/// T-2172, on the hooks the board really hears. A message goes into the
+/// crown's pane under its kind. A notice rests at `delivered` and is never
+/// said back. A question the crown's turn took and left is said back once,
+/// in the crown's own wake, by its handle and never its words, when that
+/// turn ends; a later turn's end says nothing more.
+#[test]
+fn an_unanswered_question_is_said_back_once_and_a_notice_never_e2e() {
+    if !require_tmux() {
+        return;
+    }
+    let rig = Rig::new("assistant-remind");
+    let http_port = rig.relay.http_port;
+    let stub = rig.dir().join("crown-agent.sh");
+    std::fs::write(&stub, PAINTED_BOX).unwrap();
+    std::fs::set_permissions(&stub, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    rig.fixture.set_env("MESIMON_CLAUDE_BIN", &stub);
+    rig.fixture.set_env("MESIMON_CLAUDE_ROAD", "hooks");
+    let got = stub.with_file_name("got.txt");
+    let repo = repository(&rig.dir().join("studio"), "first");
+    let mut mac = rig.mac("Studio", repo);
+    enable(&mut mac);
+    let hooks = rig.paths(&mac.home, &mac.repo).hook_sock();
+
+    let crown = mac.client.create_ticket("Coordinate");
+    let agent = mac.client.spawn_claude(crown);
+    assert!(matches!(mac.client.request(Command::CrownTicket { id: crown }), Response::Ok));
+    let turn_ends = |mac: &mut Mac| {
+        mac.client.await_state(agent, "running", |s| *s == SessionState::Running);
+        hook_send(&hooks, &agent.to_string(), "Stop", r#"{"stop_hook_active":false}"#);
+        mac.client.await_state(agent, "idle", |s| matches!(s, SessionState::Idle { .. }));
+    };
+    hook_send(&hooks, &agent.to_string(), "UserPromptSubmit", r#"{"prompt":"go"}"#);
+    turn_ends(&mut mac);
+
+    let switches = Switches { crown: true, ..Switches::default() };
+    let code = local(&mut mac, LocalAction::AssistantPair { switches }).assistant_code.unwrap();
+    let mut claude = Assistant::pair(&code, http_port);
+    let wire::Reply::Confirm { words, .. } = claude.ask(wire::Request::Confirm {}) else {
+        panic!("its words")
+    };
+    local(
+        &mut mac,
+        LocalAction::AssistantConfirm { grant: claude.grant.clone(), words: words.join(" ") },
+    );
+    assert_eq!(claude.heard()["reply"]["kind"], "connected");
+
+    let typed = || std::fs::read_to_string(&got).unwrap_or_default();
+    // One message: sent, typed into the crown's pane, and reported by the
+    // crown as its prompt. The line it was typed as.
+    let send = |claude: &mut Assistant, kind: wire::MessageKind, text: &str| {
+        let operation = uuid::Uuid::new_v4();
+        let taken = claude.op(wire::Request::AskCrown { operation, text: text.into(), kind });
+        assert_eq!(taken.status, wire::OpStatus::Queued, "{taken:?}");
+        wait_until(LONG, "the words to land in the crown's pane", || typed().contains(text));
+        let line = typed().lines().find(|l| l.contains(text)).unwrap().to_string();
+        let body = serde_json::json!({ "prompt": line }).to_string();
+        hook_send(&hooks, &agent.to_string(), "UserPromptSubmit", &body);
+        wait_until(LONG, "the crown's report of the words", || {
+            claude.op(wire::Request::Status { operation }).status == wire::OpStatus::Delivered
+        });
+        (operation, line)
+    };
+
+    // A notice: finished once the crown's session has it.
+    let (notice, line) =
+        send(&mut claude, wire::MessageKind::Notice, "mesimon-probe-2172 the release is out");
+    assert!(line.contains("[notice ∙ no answer is owed] Claude, an assistant"), "{line}");
+    let read = claude.op(wire::Request::Status { operation: notice });
+    assert_eq!(read.message_kind, Some(wire::MessageKind::Notice), "{read:?}");
+    assert!(read.message.contains("no answer is owed"), "{read:?}");
+    turn_ends(&mut mac);
+
+    // A question: the turn that took it ends with no answer.
+    let probe = "mesimon-probe-2172 is T-4 blocked";
+    let (question, line) = send(&mut claude, wire::MessageKind::Question, probe);
+    assert!(line.contains("[question ∙ its assistant waits for an answer] Claude, an"), "{line}");
+    let handle = line
+        .split("answer_assistant reply=")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .unwrap_or_else(|| panic!("the handle: {line}"))
+        .to_string();
+    turn_ends(&mut mac);
+    let reminder = format!("has not answered Claude's question {handle} from");
+    wait_until(LONG, "the reminder to land in the crown's pane", || typed().contains(&reminder));
+    let wake = typed().lines().find(|l| l.contains(&reminder)).unwrap().to_string();
+    assert!(wake.contains("said once") && wake.contains("get_ticket key="), "{wake}");
+    assert!(!wake.contains("T-4 blocked") && !wake.contains("the release"), "no words: {wake}");
+    assert_eq!(wake.matches("question a").count(), 1, "the question, and not the notice: {wake}");
+
+    // The crown takes the wake, and that turn ends too: nothing more is
+    // said. Then it answers, and the assistant reads the answer.
+    let body = serde_json::json!({ "prompt": wake }).to_string();
+    hook_send(&hooks, &agent.to_string(), "UserPromptSubmit", &body);
+    turn_ends(&mut mac);
+    let said = as_agent(
+        &mut mac,
+        agent,
+        Command::AgentAnswerAssistant { reply: handle.clone(), text: "No: it merged.".into() },
+    );
+    assert!(matches!(said, Response::AgentAnsweredAssistant { .. }), "{said:?}");
+    let read = claude.op(wire::Request::Status { operation: question });
+    assert_eq!(
+        (read.status, read.answer.as_deref(), read.message_kind),
+        (wire::OpStatus::Answered, Some("No: it merged."), Some(wire::MessageKind::Question)),
+        "{read:?}"
+    );
+    hook_send(&hooks, &agent.to_string(), "UserPromptSubmit", r#"{"prompt":"carry on"}"#);
+    turn_ends(&mut mac);
+    assert_eq!(typed().matches("has not answered").count(), 1, "said once: {}", typed());
+    let read = claude.op(wire::Request::Status { operation: notice });
+    assert_eq!(read.status, wire::OpStatus::Delivered, "a notice rests there: {read:?}");
+
+    // The crown's page keeps each step under the message's own id.
+    let acts =
+        std::fs::read_to_string(rig.paths(&mac.home, &mac.repo).state_dir.join("crown-acts.jsonl"))
+            .unwrap_or_default();
+    for word in ["assistant_told", "assistant_asked", "assistant_received", "answered_assistant"] {
+        assert!(acts.contains(&format!("\"act\":\"{word}\"")), "{word}: {acts}");
+    }
+    assert!(acts.contains(&format!("\"msg\":\"{handle}\"")), "{acts}");
+    assert!(!acts.contains("mesimon-probe-2172"), "never the words: {acts}");
 }
 
 /// What an agent's own call answers, out of the crown's rules where they

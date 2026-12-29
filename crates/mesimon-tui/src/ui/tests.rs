@@ -18456,6 +18456,8 @@ fn app_crowned_worker(name: &str) -> (App, std::path::PathBuf) {
         previous_title: None,
         words,
         cause,
+        msg: None,
+        why: String::new(),
     };
     app.crown_acts.set(vec![
         act(120, "moved", "REVIEW", None, Some(Cause::Person)),
@@ -18515,6 +18517,113 @@ fn golden_ticket_crown_acts_120() {
     assert_eq!(row("After   Fix login redirect"), renamed + 2);
     assert!(lines[renamed + 3].contains("after you asked the crown"));
     golden("ticket_crown_acts_120x30", &lines);
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
+
+/// T-2172: a connected assistant's messages on the crown's own page. Each
+/// is one line that says how it ended, in the page's own ink: a notice
+/// told, a question answered and in how long, one still waiting and for
+/// how long, one closed unanswered after a day, and one the board refused
+/// with why. The steps between (received, closed) are no rows of their own.
+fn app_assistant_messages(name: &str) -> (App, std::path::PathBuf) {
+    const T0: u64 = 1_730_973_600_000; // 2024-11-07T10:00:00Z
+    let stamp = |s: u64| format!("2024-11-07T10:{:02}:{:02}.000Z", s / 60, s % 60);
+    let user = |text: &str, s: u64| {
+        serde_json::json!({ "uuid": text, "type": "user", "timestamp": stamp(s),
+            "message": { "role": "user", "content": text } })
+        .to_string()
+    };
+    let said = |text: &str, s: u64| {
+        serde_json::json!({ "uuid": text, "type": "assistant", "timestamp": stamp(s),
+            "message": { "role": "assistant", "content": [{ "type": "text", "text": text }] } })
+        .to_string()
+    };
+    let words = |head: &str, text: &str, reply: &str| {
+        format!(
+            "[{head}] Claude, an assistant the person connected to this board, asks: {text} ∙ \
+             answer_assistant reply={reply} replies to it"
+        )
+    };
+    let notice = words("notice ∙ no answer is owed", "The nightly export finished.", "a1111111");
+    let question =
+        words("question ∙ its assistant waits for an answer", "Is T-4 blocked?", "a2222222");
+    let lines = [
+        user(&notice, 60),
+        said("Noted.", 70),
+        user(&question, 120),
+        said("T-4 waits on a review.", 170),
+    ];
+    let body: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    let path = write_transcript(name, &body);
+    let mut b = fixture(false);
+    attach_transcript(&mut b, &path);
+    b.crown = Some(ulid_n(3));
+    let mut app = app_graphite(b);
+    app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
+    // Twelve minutes and a little after the question still waiting.
+    app.now = || 1_730_973_600_000 + 300_000 + 12 * 60_000 + 30_000;
+    use mesimon_core::crownact::{words_key, CrownAct};
+    let act = |at: u64, word: &str, msg: &str, words: Option<u64>, why: &str| CrownAct {
+        at_ms: T0 + at * 1000,
+        crown: ulid_n(3),
+        ticket: ulid_n(3),
+        act: word.into(),
+        detail: "Claude".into(),
+        previous_title: None,
+        words,
+        cause: None,
+        msg: (!msg.is_empty()).then(|| msg.to_string()),
+        why: why.into(),
+    };
+    app.crown_acts.set(vec![
+        act(59, "assistant_told", "a1111111", Some(words_key(&notice)), ""),
+        act(60, "assistant_received", "a1111111", None, ""),
+        act(119, "assistant_asked", "a2222222", Some(words_key(&question)), ""),
+        act(120, "assistant_received", "a2222222", None, ""),
+        act(173, "answered_assistant", "a2222222", None, ""),
+        act(200, "assistant_asked", "a3333333", None, ""),
+        act(201, "assistant_received", "a3333333", None, ""),
+        act(202, "assistant_closed", "a3333333", None, "unanswered after a day"),
+        act(240, "assistant_refused", "", None, "the crown waits on your answer"),
+        act(300, "assistant_asked", "a4444444", None, ""),
+        act(301, "assistant_received", "a4444444", None, ""),
+    ]);
+    assert!(app.poll_page_transcript(), "the page opens the conversation");
+    (app, path)
+}
+
+#[test]
+fn golden_ticket_assistant_messages_120_and_80() {
+    let (mut app, path) = app_assistant_messages("tassistant-messages");
+    for (w, h) in [(120, 30), (80, 24)] {
+        // A window with no room for a rail beside the page is the
+        // conversation alone (T-2180): the same lines at both sizes.
+        let lines = render(&app, w, h);
+        let row = |needle: &str| {
+            lines
+                .iter()
+                .position(|l| l.contains(needle))
+                .unwrap_or_else(|| panic!("{w}x{h} {needle}: {lines:#?}"))
+        };
+        let answered = row("Claude asked the crown ∙ answered in 54 s");
+        let closed = row("Claude asked the crown ∙ closed unanswered after a day");
+        let refused = row("Claude's message was refused ∙ the crown waits on your answer");
+        let waiting = row("Claude asked the crown ∙ waiting 12 min");
+        assert!(answered < closed && closed < refused && refused < waiting, "{lines:#?}");
+        assert!(!lines.iter().any(|l| l.contains("assistant_")), "no step shows: {lines:#?}");
+        // The page's own ink: no row of these wears the needs-you colour.
+        let buf = cells(&app, w, h);
+        let hot = app.theme.attn_text().fg;
+        for y in [answered, closed, refused, waiting] {
+            let x = spot_of(&lines[y..], "Claude").0;
+            assert_ne!(Some(buf[(x, y as u16)].fg), hot, "{}", lines[y]);
+        }
+        golden(&format!("ticket_assistant_messages_{w}x{h}"), &lines);
+    }
+    // The whole page at the wider size holds the notice's line too.
+    app.full_page.on = None;
+    let lines = render(&app, 120, 60);
+    assert!(lines.iter().any(|l| l.contains("Claude told the crown")), "{lines:#?}");
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
 
@@ -18898,6 +19007,8 @@ fn a_long_title_shortens_inside_the_crown_s_row() {
         previous_title: None,
         words: None,
         cause: None,
+        msg: None,
+        why: String::new(),
     });
     app.crown_acts.set(acts);
     let _ = app.poll_page_transcript();

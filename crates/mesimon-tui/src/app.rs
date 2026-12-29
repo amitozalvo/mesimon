@@ -4787,20 +4787,24 @@ impl App {
     /// ticket page has no board under it: `None` there.
     fn acts_version(&self) -> u64 {
         let resolved_keys = self.key_cache.values().filter(|k| k.hit.is_some()).count();
+        // The minute too (T-2172): an assistant's question still waiting
+        // says for how long, and that moves with no act written.
         crate::text::hash64((
             self.crown_acts.version,
             self.live_keys,
             self.key_cache.len(),
             resolved_keys,
+            (self.now)() / 60_000,
         ))
     }
 
     fn acts_for(&self, ticket: ulid::Ulid) -> Vec<crate::transcript::ActLine> {
-        crate::transcript::acts_of_with(
+        crate::transcript::acts_of_at(
             &self.board,
             &self.tiers(),
             &self.crown_acts.all(),
             ticket,
+            (self.now)(),
             |id| {
                 // The board's ticket, else an archived one the key cache found.
                 let (key, title) = match self.board.ticket(id) {

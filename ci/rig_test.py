@@ -510,6 +510,74 @@ class AssistantAnswerTests(unittest.TestCase):
         rows, evidence = self.fixture()
         self.assertTrue(rig.assistant_answer(rows, evidence)[0])
 
+    def test_the_rig_says_an_asks_kind_and_its_reminder_in_the_boards_words(self):
+        """T-2172: the kind's head, and the crown's wake for a question it
+        has not answered, are the daemon's own strings."""
+        root = Path(__file__).resolve().parent.parent / "crates"
+        join = lambda path: re.sub(r"\\\n\s*", "", (root / path).read_text())
+        tocrown = join("mesimon-daemon/src/server/mesophon/assistants/operations/tocrown.rs")
+        for head in rig.ASSISTANT_KIND_HEAD.values():
+            self.assertIn(f'"{head}"', tocrown)
+        said = rig.ASSISTANT_REMINDER_ASK.format(assistant="{}", reply="{}", age="{age}")
+        self.assertIn(f'"{said}"', tocrown)
+        crownact = join("mesimon-core/src/crownact.rs")
+        self.assertIn(f'"{rig.ASSISTANT_REMINDER_HEAD}"', crownact)
+        self.assertIn(f'"{rig.ASSISTANT_REMINDER_TAIL}"', crownact)
+        self.assertIn(f'"{rig.CROWN_WAKE}"', join("mesimon-core/src/prompts.rs"))
+        wake = join("mesimon-daemon/src/server/crownwake.rs")
+        self.assertIn('format!("{who} {UNANSWERED_HEAD}{said} ({UNANSWERED_TAIL})")', wake)
+        self.assertEqual(
+            rig.assistant_reminder("T-1", "Coordinate", "RigBot", "a1b2c3d4"),
+            'T-1 "Coordinate" has not answered RigBot\'s question a1b2c3d4 from 2 min ago '
+            "(delivered is what its assistant reads until answer_assistant, said once) ∙ "
+            "get_ticket key=T-1 for state and notes")
+
+    def reminded(self, before=False, reply="a1b2c3d4", text="It is Coordinate. Reference 01NONCE.",
+                 notice_answer=None, act=None):
+        """CA3's transcript: a notice, the question, the reminder, an answer."""
+        user = lambda text: {"type": "user", "message": {"content": text}}
+        use = lambda n, name, given: {"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": n, "name": name, "input": given}]}}
+        answer = lambda n, to, said: use(n, "mcp__mesimon__answer_assistant", {"reply": to, "text": said})
+        told = rig.ASSISTANT_KIND_HEAD["notice"] + rig.ASSISTANT_ASK.format(
+            assistant=rig.ASSISTANT_NAME, text="the export finished.", reply="a9999999")
+        asked = rig.ASSISTANT_KIND_HEAD["question"] + rig.ASSISTANT_ASK.format(
+            assistant=rig.ASSISTANT_NAME, text="which ticket? Include reference 01NONCE in your answer.",
+            reply="a1b2c3d4")
+        wake = rig.assistant_reminder("T-1", "Coordinate", rig.ASSISTANT_NAME, "a1b2c3d4")
+        rows = [user(told)]
+        if notice_answer:
+            rows.append(answer("n1", notice_answer, "Noted."))
+        if act:
+            rows.append(use("x1", act, {}))
+        rows.append(user(asked))
+        if before:
+            rows.append(answer("q0", reply, text))
+        rows.append(user(wake))
+        if not before:
+            rows.append(answer("q1", reply, text))
+        notice = {"handle": "a9999999", "incoming": told}
+        evidence = {"incoming": asked, "handle": "a1b2c3d4", "nonce": "01NONCE", "reminder": wake}
+        return rows, evidence, notice
+
+    def test_a_question_answered_after_its_reminder_passes_and_a_notice_owes_nothing(self):
+        for notice_answer in (None, "a9999999"):
+            rows, evidence, notice = self.reminded(notice_answer=notice_answer)
+            self.assertTrue(rig.assistant_reminded(rows, evidence, notice)[0])
+            self.assertTrue(rig.assistant_notice(rows, notice)[0])
+
+    def test_an_answer_before_the_reminder_or_to_no_handle_fails(self):
+        for change in ({"before": True}, {"reply": "a0000000"}, {"text": "It is Coordinate."}):
+            rows, evidence, notice = self.reminded(**change)
+            self.assertFalse(rig.assistant_reminded(rows, evidence, notice)[0], change)
+        rows, evidence, notice = self.reminded()
+        self.assertFalse(rig.assistant_reminded(rows[:-1], evidence, notice)[0], "never answered")
+
+    def test_a_notice_that_starts_something_fails(self):
+        for act in ("mcp__mesimon__start_agent", "mcp__mesimon__raise_hand", "Write"):
+            rows, _, notice = self.reminded(act=act)
+            self.assertFalse(rig.assistant_notice(rows, notice)[0], act)
+
     def test_an_answer_in_the_pane_alone_fails(self):
         rows, evidence = self.fixture()
         said = {"type": "assistant", "message": {"content": "It is Coordinate. Reference 01NONCE."}}

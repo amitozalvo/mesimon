@@ -3,9 +3,10 @@
 //! down the mod, so what was handed to it is read off `owed` and its
 //! `UserPromptSubmit` is fed by hand.
 use super::*;
+use crate::server::mesophon::assistants::operations::REMIND_SETTLE_MS;
 use crate::server::queued_person_push_tests::prompt_frame;
 use mesimon_core::assistant::{
-    Asked, OpStatus, Operation, CROWN_ANSWER_KEPT_MS, CROWN_ANSWER_MAX_BYTES,
+    Asked, MessageKind, OpStatus, Operation, CROWN_ANSWER_KEPT_MS, CROWN_ANSWER_MAX_BYTES,
 };
 use mesimon_core::crownact::Cause;
 
@@ -51,7 +52,45 @@ impl Bed {
         (crown, sid)
     }
     fn ask_crown(&mut self, seat: &mut Seat, id: uuid::Uuid, text: &str) -> wire::Reply {
-        self.ask(seat, wire::Request::AskCrown { operation: id, text: text.into() })
+        self.ask_as(seat, id, text, MessageKind::Question)
+    }
+    fn ask_as(
+        &mut self,
+        seat: &mut Seat,
+        id: uuid::Uuid,
+        text: &str,
+        kind: MessageKind,
+    ) -> wire::Reply {
+        self.ask(seat, wire::Request::AskCrown { operation: id, text: text.into(), kind })
+    }
+    /// One notice handed to the idle crown and reported by it: the handle.
+    fn told(&mut self, seat: &mut Seat, sid: uuid::Uuid, id: uuid::Uuid, text: &str) -> String {
+        let taken = op_of(self.ask_as(seat, id, text, MessageKind::Notice));
+        assert_eq!(taken.status, OpStatus::Queued, "{taken:?}");
+        let words = self.sent_to(sid);
+        assert!(words.contains(text), "handed: {words:?}");
+        self.heard_by(sid, &words);
+        self.d.assistant_ask_handle(id).expect("a handle")
+    }
+    /// The crown's agent sits idle again, its turn over, nothing of the
+    /// board's on its way in.
+    fn crown_idle(&mut self, sid: uuid::Uuid) {
+        let state = SessionState::Idle { stop_reason: StopReason::EndTurn };
+        let rec = self.d.board.sessions.iter_mut().find(|s| s.id == sid).unwrap();
+        rec.set_state(state);
+        let seat = SeatKey::primary(rec.ticket);
+        if self.d.turns_open.contains(seat) {
+            self.d.turns_open.remove(seat);
+        }
+        self.d.owed.clear();
+    }
+    /// The crown's page acts, as its file keeps them.
+    fn acts(&self) -> Vec<mesimon_core::crownact::CrownAct> {
+        crate::crownacts::read(&self.d.paths.crown_acts_file())
+    }
+    /// The handles the crown is owed a reminder of.
+    fn reminders(&self) -> Vec<String> {
+        self.d.crown_wakes.iter().flat_map(|w| w.asks.clone()).collect()
     }
     fn asked(&mut self, seat: &mut Seat, id: uuid::Uuid, text: &str) -> Operation {
         op_of(self.ask_crown(seat, id, text))
@@ -247,16 +286,18 @@ fn words_reach_the_crown_only_behind_the_switch_and_go_in_named() {
     assert_eq!(
         b.sent_to(sid),
         format!(
-            "Claude, an assistant the person connected to this board, asks: what is blocked? ∙ \
-             answer_assistant reply={handle} replies to it"
+            "[question ∙ its assistant waits for an answer] Claude, an assistant the person \
+             connected to this board, asks: what is blocked? ∙ answer_assistant reply={handle} \
+             replies to it"
         )
     );
     assert!(b.d.queued.is_empty(), "handed over, off the card");
 }
 
 /// The person's own `Assistant ask` text is kept in the board's file and is
-/// what the crown is handed and reports; the switch off sends nothing and
-/// leaves the text as written.
+/// what the crown is handed and reports, behind the board's fixed word for
+/// the ask's kind (T-2172); the switch off sends nothing and leaves the
+/// text as written.
 #[test]
 fn the_persons_own_assistant_ask_text_is_kept_and_is_what_goes_in() {
     use mesimon_core::prompts::AgentPrompt;
@@ -273,7 +314,13 @@ fn the_persons_own_assistant_ask_text_is_kept_and_is_what_goes_in() {
     assert_eq!(b.asked(&mut seat, id, "one").status, OpStatus::Queued);
     let handle = b.d.assistant_ask_handle(id).unwrap();
     let words = b.sent_to(sid);
-    assert_eq!(words, format!("Claude wants to know: one (handle {handle})"));
+    assert_eq!(
+        words,
+        format!(
+            "[question ∙ its assistant waits for an answer] Claude wants to know: one (handle \
+             {handle})"
+        )
+    );
     b.heard_by(sid, &words);
     assert_eq!(b.stands(&mut seat, id).status, OpStatus::Delivered);
 
@@ -431,8 +478,12 @@ fn an_answer_after_the_switch_went_off_or_the_grant_went_is_not_kept() {
     assert!(!b.ops_file().contains("kept for now"));
     for ask in [
         wire::Request::Status { operation: kept },
-        wire::Request::AskCrown { operation: kept, text: "two".into() },
-        wire::Request::AskCrown { operation: uuid::Uuid::new_v4(), text: "new".into() },
+        wire::Request::AskCrown { operation: kept, text: "two".into(), kind: Default::default() },
+        wire::Request::AskCrown {
+            operation: uuid::Uuid::new_v4(),
+            text: "new".into(),
+            kind: Default::default(),
+        },
     ] {
         assert_eq!(b.d.assistant_ask(grant, device, &ask), wire::Reply::Revoked);
     }
@@ -735,7 +786,7 @@ fn one_operation_id_under_two_grants_is_two_asks() {
     let taken = b.asked(&mut other, id, "from the second");
     assert_eq!(taken.status, OpStatus::Queued, "{taken:?}");
     assert!(taken.answer.is_none());
-    assert!(b.sent_to(sid).starts_with("ChatGPT, an assistant"), "{}", b.sent_to(sid));
+    assert!(b.sent_to(sid).contains("] ChatGPT, an assistant"), "{}", b.sent_to(sid));
     assert_eq!(b.stands(&mut claude, id).answer.as_deref(), Some("for Claude alone"));
     assert!(b.stands(&mut other, id).answer.is_none());
 }
@@ -1414,4 +1465,630 @@ fn a_linked_boards_ask_never_replaces_the_words_waiting_with_a_wake() {
     b.d.drain_queue();
     assert_eq!(b.d.pending_resumes[0].prompt.as_deref(), Some("the person's own words"));
     assert_eq!(b.card(), ["from the spoke"]);
+}
+
+// ---- T-2172: two kinds, one reminder, the day's end ------------------------
+
+/// A message goes in under its kind, in the board's own words ahead of the
+/// `Assistant ask` text, and its status says which it was taken as. A
+/// question is left off the wire, so a Mac from before kinds reads it.
+#[test]
+fn a_message_goes_in_under_its_kind_and_reads_it_back() {
+    let mut b = bed();
+    let (_, sid) = b.crowned();
+    let mut seat = b.connect_assistant("Claude", crown_on());
+    let notice = uuid::Uuid::new_v4();
+    let handle = b.told(&mut seat, sid, notice, "the release is out");
+    let read = b.stands(&mut seat, notice);
+    assert_eq!((read.status, read.message_kind), (OpStatus::Delivered, Some(MessageKind::Notice)));
+    assert!(read.message.contains("no answer is owed"), "{read:?}");
+    b.crown_idle(sid);
+    let question = uuid::Uuid::new_v4();
+    b.delivered(&mut seat, sid, question, "is T-4 blocked?");
+    let read = b.stands(&mut seat, question);
+    assert_eq!(read.message_kind, Some(MessageKind::Question));
+    assert!(read.message.contains("has not answered"), "{read:?}");
+
+    let said = |kind| {
+        serde_json::to_value(wire::Request::AskCrown { operation: notice, text: "x".into(), kind })
+            .unwrap()
+    };
+    assert!(said(MessageKind::Question).get("kind").is_none(), "an older Mac reads a question");
+    assert_eq!(said(MessageKind::Notice)["kind"], "notice");
+
+    // The crown's page: each is its own line, under the message's own id.
+    let acts = b.acts();
+    let told: Vec<_> = acts.iter().filter(|a| a.act == "assistant_told").collect();
+    assert_eq!(told.len(), 1);
+    assert_eq!((told[0].detail.as_str(), told[0].msg.as_deref()), ("Claude", Some(&*handle)));
+    assert_eq!(acts.iter().filter(|a| a.act == "assistant_asked").count(), 1);
+    assert_eq!(acts.iter().filter(|a| a.act == "assistant_received").count(), 2);
+}
+
+/// The same operation id sent as the other kind is another request, and
+/// is refused as one; the first stands as it was taken.
+#[test]
+fn one_operation_id_is_one_kind() {
+    let mut b = bed();
+    let (_, sid) = b.crowned();
+    let mut seat = b.connect_assistant("Claude", crown_on());
+    let id = uuid::Uuid::new_v4();
+    b.delivered(&mut seat, sid, id, "one");
+    let other = op_of(b.ask_as(&mut seat, id, "one", MessageKind::Notice));
+    assert!(turned_away(&other, Refusal::Conflict), "{other:?}");
+    let again = b.asked(&mut seat, id, "one");
+    assert_eq!(
+        (again.status, again.message_kind),
+        (OpStatus::Delivered, Some(MessageKind::Question))
+    );
+}
+
+/// A notice owes no answer: the crown's own read lists none, and a day on
+/// it still reads `delivered`
+/// and is never closed as unanswered. It takes one answer within its day.
+#[test]
+fn a_notice_owes_no_answer_and_takes_one() {
+    let mut b = bed();
+    let (crown, sid) = b.crowned();
+    let mut seat = b.connect_assistant("Claude", crown_on());
+    let mut handles = Vec::new();
+    let mut ids = Vec::new();
+    for text in ["one", "two", "three", "four"] {
+        let id = uuid::Uuid::new_v4();
+        handles.push(b.told(&mut seat, sid, id, text));
+        ids.push(id);
+        b.crown_idle(sid);
+    }
+    assert!(b.d.assistant_asks_view(crown, sid).is_empty(), "a notice is not listed");
+
+    // One answer, as a question takes.
+    assert!(Bed::answered(&b.crown_answers(sid, &handles[0], "noted")));
+    let read = b.stands(&mut seat, ids[0]);
+    assert_eq!((read.status, read.answer.as_deref()), (OpStatus::Answered, Some("noted")));
+    assert!(err_of(b.crown_answers(sid, &handles[0], "again")).contains("already"));
+
+    // A day on: delivered still, and shut to an answer.
+    b.d.assistant_asks_age(DAY_AND_MORE);
+    let read = b.stands(&mut seat, ids[1]);
+    assert_eq!(read.status, OpStatus::Delivered, "{read:?}");
+    assert!(read.message.contains("takes no answer now"), "{read:?}");
+    assert!(read.reason.is_none());
+    assert!(err_of(b.crown_answers(sid, &handles[1], "late")).contains("takes no answer now"));
+    let closed = b.acts().iter().filter(|a| a.act == "assistant_closed").count();
+    assert_eq!(closed, 0, "no notice is closed as unanswered");
+}
+
+/// Taking an answer is judged for a notice as for a question: the switch
+/// turned off shuts a delivered notice for good, and it goes on reading
+/// `delivered`, never `expired`.
+#[test]
+fn a_delivered_notice_is_shut_by_the_switch_and_never_reads_closed() {
+    let mut b = bed();
+    let (_, sid) = b.crowned();
+    let mut seat = b.connect_assistant("Claude", crown_on());
+    let id = uuid::Uuid::new_v4();
+    let handle = b.told(&mut seat, sid, id, "the release is out");
+    b.flip(&seat, Switch::Crown, false);
+    assert!(switch_off(&b.ask(&mut seat, wire::Request::Status { operation: id })));
+    assert!(!Bed::answered(&b.crown_answers(sid, &handle, "thanks")), "the switch is off");
+    b.flip(&seat, Switch::Crown, true);
+    let read = b.stands(&mut seat, id);
+    assert_eq!(read.status, OpStatus::Delivered, "{read:?}");
+    assert!(read.answer.is_none());
+    assert!(err_of(b.crown_answers(sid, &handle, "thanks")).contains("takes no answer now"));
+
+    // Another session in the crown's seat shuts one too.
+    b.crown_idle(sid);
+    let second = uuid::Uuid::new_v4();
+    let handle = b.told(&mut seat, sid, second, "and tagged");
+    let other = uuid::Uuid::new_v4();
+    b.d.board.sessions.iter_mut().find(|s| s.id == sid).unwrap().id = other;
+    assert_eq!(b.stands(&mut seat, second).status, OpStatus::Delivered);
+    assert!(!Bed::answered(&b.crown_answers(other, &handle, "x")));
+}
+
+/// Only a question the crown's session confirmed reads as unanswered after
+/// a day. Words it never confirmed say that, and never that the crown did
+/// not answer.
+#[test]
+fn only_a_confirmed_question_closes_unanswered_after_a_day() {
+    let mut b = bed();
+    let (_, sid) = b.crowned();
+    let mut seat = b.connect_assistant("Claude", crown_on());
+    let confirmed = uuid::Uuid::new_v4();
+    let handle = b.delivered(&mut seat, sid, confirmed, "one");
+    b.crown_idle(sid);
+    let unseen = uuid::Uuid::new_v4();
+    assert_eq!(b.asked(&mut seat, unseen, "two").status, OpStatus::Queued);
+    assert!(b.sent_to(sid).contains("two"), "handed, and never reported");
+    b.d.assistant_asks_age(DAY_AND_MORE);
+    let over = b.stands(&mut seat, confirmed);
+    assert_eq!(over.status, OpStatus::Expired, "{over:?}");
+    assert!(over.message.contains("did not answer within a day"), "{over:?}");
+    let lost = b.stands(&mut seat, unseen);
+    assert_eq!(lost.status, OpStatus::Expired, "{lost:?}");
+    assert!(lost.message.contains("did not confirm"), "{lost:?}");
+    assert!(!lost.message.contains("did not answer"), "{lost:?}");
+    let acts = b.acts();
+    let closed: Vec<_> = acts.iter().filter(|a| a.act == "assistant_closed").collect();
+    let why_of = |h: &str| closed.iter().find(|a| a.msg.as_deref() == Some(h)).map(|a| &*a.why);
+    assert_eq!(why_of(&handle), Some("unanswered after a day"));
+    assert_eq!(closed.len(), 2, "{closed:?}");
+}
+
+/// A message the board turned away is a line on the crown's page with why,
+/// and none where the board has no crown to show it on.
+#[test]
+fn a_refused_message_is_on_the_crowns_page_where_there_is_one() {
+    let mut b = bed();
+    let mut seat = b.connect_assistant("Claude", crown_on());
+    let none = b.asked(&mut seat, uuid::Uuid::new_v4(), "hello");
+    assert!(turned_away(&none, Refusal::Seat), "{none:?}");
+    assert!(b.acts().is_empty(), "no crown, no page");
+
+    let (_, sid) = b.crowned();
+    b.d.board
+        .sessions
+        .iter_mut()
+        .find(|s| s.id == sid)
+        .unwrap()
+        .set_state(SessionState::RequiresAction { reason: Reason::Question });
+    let busy = b.asked(&mut seat, uuid::Uuid::new_v4(), "hello");
+    assert!(turned_away(&busy, Refusal::Busy), "{busy:?}");
+    let acts = b.acts();
+    let refused: Vec<_> = acts.iter().filter(|a| a.act == "assistant_refused").collect();
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert_eq!(refused[0].detail, "Claude");
+    assert_eq!(refused[0].why, "the crown waits on your answer");
+    assert!(refused[0].msg.is_none() && refused[0].words.is_none(), "never the words");
+}
+
+/// A question the crown's session took and left unanswered is said back to
+/// it once, at the end of the turn that took it: by handle, whose it is and
+/// for how long, in the crown's own wake sentence. Never twice, a restart
+/// between or not, and never for a notice.
+#[test]
+fn an_unanswered_question_is_said_back_once_at_its_turns_end() {
+    let mut b = bed();
+    let (crown, sid) = b.crowned();
+    let mut seat = b.connect_assistant("Claude", crown_on());
+    let handle = b.delivered(&mut seat, sid, uuid::Uuid::new_v4(), "is T-4 blocked?");
+    b.crown_idle(sid);
+    b.told(&mut seat, sid, uuid::Uuid::new_v4(), "the release is out");
+    b.crown_idle(sid);
+    assert!(b.reminders().is_empty(), "nothing before the turn ends");
+
+    b.d.assistant_turn_ended(crown);
+    assert_eq!(b.reminders(), [handle.clone()], "the question, and not the notice");
+    assert!(b.d.assistant_ask_reminded(&handle));
+    let text = b.d.crown_wake_text();
+    let said = format!("has not answered Claude's question {handle} from 0 s ago (delivered is");
+    assert!(text.contains(&said), "{text}");
+    assert!(text.contains("said once"), "{text}");
+    assert!(!text.contains("blocked"), "never the words: {text}");
+    let key = &b.d.board.ticket(crown).unwrap().short_key;
+    assert!(text.ends_with(&format!("get_ticket key={key} for state and notes")), "{text}");
+    // The crown's page reads the sentence back.
+    let events = mesimon_core::crownact::parse_wake(&text, Some(key)).expect("a wake it reads");
+    assert_eq!(events.len(), 1);
+    assert!(events[0].summary.starts_with("reminded: no answer yet to Claude's question"));
+    assert_eq!(
+        (events[0].key.as_deref(), &*events[0].qualifiers),
+        (None, &["said once".to_string()][..])
+    );
+    let news = b.d.crown_wake_news();
+    let events = mesimon_core::crownact::parse_wake_detail(&news, Some(key)).expect("its news");
+    assert!(events[0].summary.starts_with("reminded: no answer yet to Claude's"), "{news}");
+
+    // Said: the next turn's end says nothing, and neither does a restart.
+    b.d.crown_wakes.clear();
+    b.d.assistant_turn_ended(crown);
+    assert!(b.reminders().is_empty(), "once");
+    assert!(b.ops_file().contains("\"reminded\":true"), "kept with the question");
+    b.reboot();
+    b.d.assistant_turn_ended(crown);
+    assert!(b.reminders().is_empty(), "once, across a restart");
+}
+
+/// The reminder is the turn's that took the question. One that arrived
+/// while a turn was open is not that turn's: it waits for the next turn's
+/// end, or for the crown to have sat idle since.
+#[test]
+fn a_question_that_arrived_mid_turn_is_not_that_turns() {
+    let mut b = bed();
+    let (crown, sid) = b.crowned();
+    let mut seat = b.connect_assistant("Claude", crown_on());
+    let open = SeatKey::primary(crown);
+    // Turn A is running as the words are confirmed.
+    b.d.turns_open.insert(open);
+    let handle = b.delivered(&mut seat, sid, uuid::Uuid::new_v4(), "one");
+    b.d.turns_open.remove(open);
+    b.crown_idle(sid);
+    b.d.assistant_turn_ended(crown);
+    assert!(b.reminders().is_empty(), "turn A's end is not this question's");
+    assert!(!b.d.assistant_ask_reminded(&handle));
+
+    // Turn B begins before the crown sat idle long: its end is the one.
+    let now = mesimon_core::clock::now_ms();
+    b.d.turns_open.insert(open);
+    b.d.assistant_reminders_settle(now + REMIND_SETTLE_MS + 1);
+    assert!(b.reminders().is_empty(), "a turn is open");
+    b.d.turns_open.remove(open);
+    b.d.assistant_reminders_settle(now + 10 * REMIND_SETTLE_MS);
+    assert!(b.reminders().is_empty(), "the wait ended with turn B's start");
+    b.d.assistant_turn_ended(crown);
+    assert_eq!(b.reminders(), [handle]);
+
+    // No turn follows: idle long enough, turn A took it.
+    b.d.crown_wakes.clear();
+    b.d.turns_open.insert(open);
+    let second = b.delivered(&mut seat, sid, uuid::Uuid::new_v4(), "two");
+    b.d.turns_open.remove(open);
+    b.crown_idle(sid);
+    b.d.assistant_turn_ended(crown);
+    b.hold_flight(crown, sid);
+    let now = mesimon_core::clock::now_ms();
+    b.d.assistant_reminders_settle(now + REMIND_SETTLE_MS - 1_000);
+    assert!(b.reminders().is_empty(), "not yet");
+    b.d.assistant_reminders_settle(now + REMIND_SETTLE_MS + 1_000);
+    assert_eq!(b.reminders(), [second]);
+}
+
+/// agy queues an Enter behind its running turn, and its box, read empty,
+/// confirms the words before any turn reads them. Question B confirmed so
+/// while turn A runs is neither A's nor the idle's after A: A's end, a long
+/// idle, another turn's end and a restart all leave B's one reminder
+/// unspent. B is a turn's own once the crown's session reports its words
+/// as its prompt, and that turn's end is the one that says it back.
+#[test]
+fn a_question_agy_queued_behind_a_turn_keeps_its_reminder_until_its_own_turn_ends() {
+    let mut b = bed();
+    let (crown, sid) = b.crowned();
+    let mut seat = b.connect_assistant("Claude", crown_on());
+    let open = SeatKey::primary(crown);
+    b.d.turns_open.insert(open);
+    let id = uuid::Uuid::new_v4();
+    assert_eq!(b.asked(&mut seat, id, "is T-4 blocked?").status, OpStatus::Queued);
+    let words = b.sent_to(sid);
+    assert!(words.contains("is T-4 blocked?"), "{words}");
+    // The entry as agy's Enter mid-turn leaves it: queued, acked off the box.
+    let entry = b.d.owed.get_mut(&sid).expect("owed to the crown's session");
+    let frame = entry.frame.take();
+    (entry.screen_acked, entry.agy_queued) = (true, true);
+    if let Some(frame) = frame {
+        b.d.mod_unqueue(sid, &frame);
+    }
+    b.d.settle_prompt(sid, None, true);
+    assert_eq!(b.stands(&mut seat, id).status, OpStatus::Delivered, "the session has the words");
+    let handle = b.d.assistant_ask_handle(id).expect("a handle");
+    assert_eq!(b.listed(sid), [handle.clone()], "and the crown may answer it");
+
+    // Turn A ends, and the crown sits idle long past the settle.
+    b.d.turns_open.remove(open);
+    b.crown_idle(sid);
+    b.d.assistant_turn_ended(crown);
+    let now = mesimon_core::clock::now_ms();
+    b.d.assistant_reminders_settle(now + REMIND_SETTLE_MS + 1);
+    b.d.assistant_reminders_settle(now + 100 * REMIND_SETTLE_MS);
+    assert!(b.reminders().is_empty(), "B never began: turn A's end and the idle are not its");
+    assert!(!b.d.assistant_ask_reminded(&handle));
+    assert!(!b.ops_file().contains("\"reminded\":true"), "nothing spent on disk");
+
+    // Another turn's end, B still unread, and a restart: the same.
+    b.d.turns_open.insert(open);
+    b.d.turns_open.remove(open);
+    b.d.assistant_turn_ended(crown);
+    b.reboot();
+    b.d.assistant_turn_ended(crown);
+    b.d.assistant_reminders_settle(mesimon_core::clock::now_ms() + 100 * REMIND_SETTLE_MS);
+    assert!(b.reminders().is_empty() && !b.d.assistant_ask_reminded(&handle), "still B's own");
+
+    // agy invokes B: the session reports its words, and that turn ends.
+    let road = b.d.board.session(sid).unwrap().road;
+    b.d.on_hook(prompt_frame(sid, road, &words));
+    assert!(b.reminders().is_empty(), "begun, not ended");
+    b.crown_idle(sid);
+    b.d.assistant_turn_ended(crown);
+    assert_eq!(b.reminders(), [handle.clone()], "B's own turn ended with no answer");
+    assert!(b.d.assistant_ask_reminded(&handle));
+}
+
+/// A question still on the card when the turn in flight ends is no turn's
+/// yet: its one reminder is not spent. Two the crown took are one sentence.
+#[test]
+fn a_queued_question_keeps_its_reminder_and_two_taken_are_one_sentence() {
+    let mut b = bed();
+    let (crown, sid) = b.crowned();
+    let mut seat = b.connect_assistant("Claude", crown_on());
+    let first = b.delivered(&mut seat, sid, uuid::Uuid::new_v4(), "one");
+    b.hold_flight(crown, sid);
+    let queued = uuid::Uuid::new_v4();
+    assert_eq!(b.asked(&mut seat, queued, "two").status, OpStatus::Queued);
+    assert_eq!(b.card(), ["two"]);
+    b.d.assistant_turn_ended(crown);
+    assert_eq!(b.reminders(), [first.clone()]);
+    let waiting = b.d.assistant_ask_handle(queued).unwrap();
+    assert!(!b.d.assistant_ask_reminded(&waiting), "the queued one's reminder is unspent");
+
+    // It goes in, its own turn ends, and both are owed in one sentence.
+    b.crown_idle(sid);
+    b.d.drain_queue();
+    let words = b.sent_to(sid);
+    assert!(words.contains("two"), "{words}");
+    b.heard_by(sid, &words);
+    b.crown_idle(sid);
+    b.hold_flight(crown, sid);
+    b.d.assistant_turn_ended(crown);
+    assert_eq!(b.reminders(), [first.clone(), waiting.clone()]);
+    assert_eq!(b.d.crown_wakes.len(), 1, "one wake");
+    let text = b.d.crown_wake_text();
+    assert_eq!(text.matches("has not answered").count(), 1, "{text}");
+    assert!(text.contains(&first) && text.contains(&waiting), "{text}");
+}
+
+/// What the reminder names is read again as it is sent: a question
+/// answered meanwhile, or one whose switch went off, is not said, and a
+/// reminder with nothing left to say is dropped.
+#[test]
+fn a_reminder_is_read_again_before_it_is_sent() {
+    let mut b = bed();
+    let (crown, sid) = b.crowned();
+    let mut claude = b.connect_assistant("Claude", crown_on());
+    let mut other = b.connect_assistant("ChatGPT", crown_on());
+    let one = b.delivered(&mut claude, sid, uuid::Uuid::new_v4(), "one");
+    b.crown_idle(sid);
+    let two = b.delivered(&mut other, sid, uuid::Uuid::new_v4(), "two");
+    b.crown_idle(sid);
+    b.hold_flight(crown, sid);
+    b.d.assistant_turn_ended(crown);
+    assert_eq!(b.reminders(), [one.clone(), two.clone()]);
+
+    assert!(Bed::answered(&b.crown_answers(sid, &one, "done")));
+    let text = b.d.crown_wake_text();
+    assert!(!text.contains(&one) && text.contains(&two), "{text}");
+    assert!(b.d.drop_answered_reminders());
+    assert_eq!(b.reminders(), [two]);
+
+    b.flip(&other, Switch::Crown, false);
+    assert!(b.d.drop_answered_reminders());
+    assert!(b.d.crown_wakes.is_empty(), "nothing left to say");
+}
+
+/// A reminder staged down the crown's mod and not yet handed to its bridge
+/// is read again where it leaves the daemon. Words to the crown switched
+/// off between the stage and the bridge's poll: the poll is handed
+/// nothing, the assistant's name and the handle never reach the crown, and
+/// nothing is left owed. Staged beside another assistant's reminder, the
+/// wake is rebuilt without the one that went.
+#[test]
+fn a_staged_reminder_is_taken_back_when_its_switch_goes_off_before_the_poll() {
+    let mut b = bed();
+    let (crown, sid) = b.crowned();
+    let mut seat = b.connect_assistant("Claude", crown_on());
+    let handle = b.delivered(&mut seat, sid, uuid::Uuid::new_v4(), "is T-4 blocked?");
+    b.crown_idle(sid);
+    b.d.assistant_turn_ended(crown);
+    b.d.drain_crown_wakes(None);
+    let staged = b.d.crown_wake_entering.as_ref().expect("the wake is on its way");
+    assert!(staged.frame.is_some() && staged.text.contains(&handle), "{}", staged.text);
+    assert_eq!(b.d.modroad.unhanded(sid), 1, "a frame no bridge was handed");
+
+    b.flip(&seat, Switch::Crown, false);
+    assert!(!b.d.assistant_reminder_stands(&handle));
+    let handed = b.polled(sid);
+    assert!(handed.is_empty(), "the bridge was handed {handed:?}");
+    assert!(b.d.crown_wake_entering.is_none() && b.d.crown_wakes.is_empty(), "nothing owed");
+    assert_eq!(b.d.modroad.unhanded(sid), 0, "and no frame waits");
+    assert!(!b.d.owed.contains_key(&sid), "no entry would press it in");
+    b.d.drain_crown_wakes(None);
+    assert!(b.polled(sid).is_empty(), "nothing is said later either");
+
+    // Two assistants' reminders in one wake, and one of them goes.
+    let mut b = bed();
+    let (crown, sid) = b.crowned();
+    let mut claude = b.connect_assistant("Claude", crown_on());
+    let mut other = b.connect_assistant("ChatGPT", crown_on());
+    let one = b.delivered(&mut claude, sid, uuid::Uuid::new_v4(), "one");
+    b.crown_idle(sid);
+    let two = b.delivered(&mut other, sid, uuid::Uuid::new_v4(), "two");
+    b.crown_idle(sid);
+    b.d.assistant_turn_ended(crown);
+    b.d.drain_crown_wakes(None);
+    assert_eq!(b.d.modroad.unhanded(sid), 1);
+    b.flip(&other, Switch::Crown, false);
+    assert!(b.polled(sid).is_empty(), "the wake naming both is taken back");
+    assert_eq!(b.reminders(), [one.clone()], "owed again without the one that went");
+    b.d.drain_crown_wakes(None);
+    let handed = b.polled(sid).join("\n");
+    assert!(handed.contains(&one) && handed.contains("Claude's question"), "{handed}");
+    assert!(!handed.contains(&two) && !handed.contains("ChatGPT"), "{handed}");
+}
+
+/// A bridge that polls again without acking is handed the same frame once
+/// more, a reminder's while it stands. Not one whose switch went off in
+/// between: the second poll is handed nothing. A frame the bridge printed
+/// is the crown's, and from there the answer alone is gated.
+#[test]
+fn a_reminder_handed_once_and_not_acked_is_not_handed_again_once_revoked() {
+    let mut b = bed();
+    let (crown, sid) = b.crowned();
+    let mut seat = b.connect_assistant("Claude", crown_on());
+    let handle = b.delivered(&mut seat, sid, uuid::Uuid::new_v4(), "is T-4 blocked?");
+    b.crown_idle(sid);
+    b.d.assistant_turn_ended(crown);
+    b.d.drain_crown_wakes(None);
+    let first = b.polled(sid).join("\n");
+    assert!(first.contains(&handle), "{first}");
+    let again = b.polled(sid).join("\n");
+    assert!(again.contains(&handle), "while it stands: {again}");
+    b.flip(&seat, Switch::Crown, false);
+    let after = b.polled(sid);
+    assert!(after.is_empty(), "the next poll was handed {after:?}");
+    assert!(b.d.crown_wake_entering.is_none() && b.d.crown_wakes.is_empty());
+
+    // Printed: the bridge's ack is the take, and nothing comes back.
+    let mut b = bed();
+    let (crown, sid) = b.crowned();
+    let mut seat = b.connect_assistant("Claude", crown_on());
+    let handle = b.delivered(&mut seat, sid, uuid::Uuid::new_v4(), "is T-4 blocked?");
+    b.crown_idle(sid);
+    b.d.assistant_turn_ended(crown);
+    b.d.drain_crown_wakes(None);
+    let frame = b.d.crown_wake_entering.as_ref().and_then(|e| e.frame.clone()).expect("a frame");
+    assert_eq!(b.polled(sid).len(), 1);
+    b.d.mod_taken(sid, &frame);
+    b.flip(&seat, Switch::Crown, false);
+    assert!(b.d.owed.get(&sid).is_some_and(|o| o.taken), "the entry stands, taken");
+    assert!(err_of(b.crown_answers(sid, &handle, "late")).contains("off"), "the answer is gated");
+}
+
+/// The crown's ledger says a reminder in words an older build cannot read
+/// (`cause: unanswered`, a wake's `asks`). While one is queued or on its
+/// way in, the file is stamped with the schema that brought them, so a
+/// build rolled back to the one before leaves it byte for byte with its
+/// writes barred, and quarantines nothing: the watches, hands and wakes
+/// beside the reminder come back whole with the newer build. Without one,
+/// the stamp is the older one again.
+#[test]
+fn a_ledger_holding_a_reminder_is_left_alone_by_an_older_build() {
+    use crate::server::crownledger::{Ledger, CROWN_SCHEMA, PERMISSION_SCHEMA};
+    let stamp = |b: &mut Bed| {
+        b.d.persist_crown();
+        let text = std::fs::read_to_string(b.d.paths.crown_file()).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        (json["schema_version"].as_u64().unwrap() as u32, text)
+    };
+    let mut b = bed();
+    let (crown, sid) = b.crowned();
+    let mut seat = b.connect_assistant("Claude", crown_on());
+    let watched = b.ticket("Watched", "");
+    b.d.crown_watched.insert(watched);
+    let (before, _) = stamp(&mut b);
+    assert!(before < CROWN_SCHEMA, "no reminder, no newer stamp: {before}");
+
+    let handle = b.delivered(&mut seat, sid, uuid::Uuid::new_v4(), "is T-4 blocked?");
+    b.crown_idle(sid);
+    b.hold_flight(crown, sid);
+    b.d.assistant_turn_ended(crown);
+    let (queued, text) = stamp(&mut b);
+    assert_eq!(queued, CROWN_SCHEMA, "queued: {text}");
+    assert!(text.contains(r#""cause": "unanswered""#) && text.contains(&handle), "{text}");
+
+    // The build before this one reads schema 6 and no further.
+    let file = b.d.paths.crown_file();
+    let (ledger, notices, barred) =
+        crate::store::load_versioned::<Ledger>(&file, PERMISSION_SCHEMA, "the crown's ledger", "");
+    assert!(ledger.is_none() && barred, "refused whole, writes barred: {notices:?}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text, "the bytes are untouched");
+    let beside: Vec<String> = std::fs::read_dir(file.parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .filter(|n| n.starts_with("crown.json") && n != "crown.json")
+        .collect();
+    assert!(beside.is_empty(), "nothing quarantined: {beside:?}");
+    // This build reads it back whole, the watch beside the reminder too.
+    let (ledger, _, barred) =
+        crate::store::load_versioned::<Ledger>(&file, CROWN_SCHEMA, "the crown's ledger", "");
+    assert!(ledger.is_some() && !barred);
+    assert!(text.contains(&watched.to_string()), "the watch is in the same file: {text}");
+
+    // On its way down the mod, and then taken by the bridge: still stamped.
+    b.d.owed.clear();
+    b.d.drain_crown_wakes(None);
+    assert!(b.d.crown_wakes.is_empty() && b.d.crown_wake_entering.is_some(), "in delivery");
+    let (entering, text) = stamp(&mut b);
+    assert_eq!(entering, CROWN_SCHEMA, "in delivery: {text}");
+
+    // Said and answered: nothing of a reminder is left, and neither is the stamp.
+    let frame = b.d.crown_wake_entering.as_ref().and_then(|e| e.frame.clone()).expect("a frame");
+    assert_eq!(b.polled(sid).len(), 1);
+    b.d.mod_taken(sid, &frame);
+    b.d.on_mod_submit(
+        sid,
+        &crate::server::HookFrame {
+            session: sid.to_string(),
+            event: "ModSubmit".into(),
+            reason: Some(frame.clone()),
+            pane: Some("1:%7".into()),
+            road: Road::Mod,
+            payload: serde_json::json!({ "outcome": "entered" }),
+        },
+    );
+    let (after, text) = stamp(&mut b);
+    assert!(after < CROWN_SCHEMA, "the reminder went, and so did the stamp: {text}");
+}
+
+/// The crown taken off its ticket, or given to another, while its wake
+/// waits as a frame for the bridge: the frame goes with the crown. The
+/// former crown is an ordinary agent, and its bridge's next poll is handed
+/// nothing of the crown's news, the assistant's name and the question's
+/// handle among it. Before the first poll, and before the retry of a frame
+/// handed once and not acked. No receipt is kept for a prompt that will
+/// never come.
+#[test]
+fn a_staged_reminder_leaves_the_outbox_when_the_crown_is_removed_or_moved() {
+    type Ending = (&'static str, fn(&mut Bed));
+    let endings: [Ending; 2] = [
+        ("the crown was removed", |b| {
+            let r = b.d.uncrown();
+            assert!(!matches!(r, Response::Err { .. }), "{r:?}");
+            assert_eq!(b.d.board.crown, None);
+        }),
+        ("the crown went to another ticket", |b| {
+            let next = b.ticket("Next crown", "");
+            let r = b.d.crown_ticket(next);
+            assert!(!matches!(r, Response::Err { .. }), "{r:?}");
+            assert_eq!(b.d.board.crown, Some(next));
+        }),
+    ];
+    for (what, end) in endings {
+        for handed_once in [false, true] {
+            let what = format!("{what}, handed once: {handed_once}");
+            let mut b = bed();
+            let (crown, sid) = b.crowned();
+            let mut seat = b.connect_assistant("Claude", crown_on());
+            let handle = b.delivered(&mut seat, sid, uuid::Uuid::new_v4(), "is T-4 blocked?");
+            b.crown_idle(sid);
+            b.d.assistant_turn_ended(crown);
+            b.d.drain_crown_wakes(None);
+            let staged = b.d.crown_wake_entering.as_ref().expect("the wake is on its way");
+            let frame = staged.frame.clone().expect("down the mod as a frame");
+            assert!(staged.text.contains(&handle), "{what}");
+            if handed_once {
+                let first = b.polled(sid).join("\n");
+                assert!(first.contains(&handle) && first.contains("Claude"), "{what}: {first}");
+            } else {
+                assert_eq!(b.d.modroad.unhanded(sid), 1, "{what}");
+            }
+
+            end(&mut b);
+            let after = b.polled(sid);
+            assert!(after.is_empty(), "{what}: the former crown's poll was handed {after:?}");
+            assert!(b.d.crown_wake_entering.is_none() && b.d.crown_wakes.is_empty(), "{what}");
+            assert!(!b.d.owed.contains_key(&sid), "{what}: nothing would press it in");
+            let rec = b.d.board.session(sid).unwrap();
+            let kept = rec.board_prompts.iter().any(|p| p.frame.as_deref() == Some(&*frame));
+            assert!(!kept, "{what}: no receipt waits for that frame");
+            b.d.drain_crown_wakes(None);
+            assert!(b.polled(sid).is_empty(), "{what}: and nothing is said later");
+        }
+    }
+}
+
+/// A reminder alone never brings up a crown that is asleep: it waits.
+#[test]
+fn a_reminder_alone_never_wakes_a_sleeping_crown() {
+    let mut b = bed();
+    let (crown, sid) = b.crowned();
+    let mut seat = b.connect_assistant("Claude", crown_on());
+    let handle = b.delivered(&mut seat, sid, uuid::Uuid::new_v4(), "one");
+    b.crown_idle(sid);
+    b.hold_flight(crown, sid);
+    b.d.assistant_turn_ended(crown);
+    b.d.owed.clear();
+    b.d.board.sessions.iter_mut().find(|s| s.id == sid).unwrap().set_state(SessionState::Sleeping);
+    b.d.drain_crown_wakes(None);
+    assert_eq!(b.reminders(), [handle], "still owed");
+    assert!(b.d.pending_resumes.is_empty(), "and the crown sleeps on");
+    assert!(b.sent_to(sid).is_empty());
 }

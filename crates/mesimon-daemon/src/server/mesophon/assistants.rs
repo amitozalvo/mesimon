@@ -1147,6 +1147,7 @@ impl Daemon {
                 stage: grant.stage,
                 switches: grant.switches,
                 board_name: Some(self.assistant_board_name()),
+                notices: true,
             },
         })
         .unwrap_or_default();
@@ -1278,8 +1279,8 @@ impl Daemon {
                 self.assistant_start(&g, &by, *operation, ticket)
             }
             wire::Request::Status { operation } => self.assistant_status(&g, *operation),
-            wire::Request::AskCrown { operation, text } => {
-                self.assistant_ask_crown(&g, &by, *operation, text)
+            wire::Request::AskCrown { operation, text, kind } => {
+                self.assistant_ask_crown(&g, &by, *operation, text, *kind)
             }
             // The crown's raised hands (T-2066): read and answered live.
             wire::Request::CrownHands {} => self.assistant_crown_hands(&by),

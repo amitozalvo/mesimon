@@ -4184,6 +4184,10 @@ struct ActExtra {
     detail: String,
     previous_title: Option<String>,
     words: Option<u64>,
+    /// An assistant's message, by the id this Mac made for it (T-2172).
+    msg: Option<String>,
+    /// Why that message was refused or ended, in a few words.
+    why: String,
 }
 
 /// An ask parked until its checkout is quiet (see `Daemon::queued`). The
@@ -6151,6 +6155,7 @@ impl Daemon {
         stage!(self, "control", self.control_tick());
         stage!(self, "host_restart", self.host_restart_tick());
         stage!(self, "merge_notices", self.tick_merge_notices(now_ms()));
+        stage!(self, "assistant_reminders", self.assistant_reminders_settle(now_ms()));
         if self.ticks.is_multiple_of(4) {
             stage!(self, "expire_grace", self.expire_grace());
             stage!(self, "sweep_reaping", self.sweep_reaping());
@@ -11030,8 +11035,11 @@ impl Daemon {
             // An assistant's ask (T-2062) is confirmed by this entry's own
             // receipt where the report carries no text to read; one that
             // does is judged by its words (`assistant_ask_heard`).
+            // An Enter that agy queued behind its running turn (T-2172):
+            // its box read empty is the session having the words, with no
+            // turn reading them yet.
             if let Some(ask) = owed.assistant.filter(|_| owed.parked.is_none() && words.is_none()) {
-                self.assistant_ask_confirmed(ask);
+                self.assistant_ask_confirmed(ask, owed.agy_queued);
             }
             // The mod's own report on a `submit` follows its prompt hook by
             // some 10 ms (T-2077): it is this delivery's, not no one's.
@@ -12404,6 +12412,8 @@ impl Daemon {
                 // left, where the train may take it (T-678).
                 if end_turn && seat.is_primary() {
                     self.look_after_turn(snapshot.ticket);
+                    // The crown's turn, and the questions it took (T-2172).
+                    self.assistant_turn_ended(snapshot.ticket);
                 }
             }
             // A seat with no pane has no turn open (T-936), as a park,
@@ -14718,7 +14728,7 @@ impl Daemon {
         if matches!(word, "sent" | WOKE_IT | "woke") {
             return;
         }
-        let ActExtra { word: told, detail, previous_title, words } = extra;
+        let ActExtra { word: told, detail, previous_title, words, msg, why } = extra;
         let word = told.unwrap_or(word);
         let detail = if detail.is_empty() { self.act_detail(target, word) } else { detail };
         let act = mesimon_core::crownact::CrownAct {
@@ -14738,6 +14748,12 @@ impl Daemon {
             previous_title: previous_title.as_deref().map(mesimon_core::crownact::title_detail),
             words,
             cause: self.crown_cause.clone(),
+            msg,
+            why: mesimon_core::text::cap_bytes(
+                &mesimon_core::text::scrub_text(&why),
+                mesimon_core::crownact::DETAIL_BYTES,
+            )
+            .into(),
         };
         self.crown_acts.append(&act);
     }
@@ -14774,17 +14790,35 @@ impl Daemon {
         detail: &str,
         words: u64,
     ) {
-        use mesimon_core::crownact::{Cause, ASSISTANT_ASKED, BOARD_REPLIED, WOKE_CROWN};
+        self.crown_heard_message(crown, word, detail, words, None);
+    }
+
+    /// `crown_heard_road` of an assistant's message (T-2172): the act
+    /// carries the message's own id, which its later acts name.
+    fn crown_heard_message(
+        &mut self,
+        crown: ulid::Ulid,
+        word: &'static str,
+        detail: &str,
+        words: u64,
+        msg: Option<String>,
+    ) {
+        use mesimon_core::crownact::{
+            Cause, ASSISTANT_ASKED, ASSISTANT_TOLD, BOARD_REPLIED, WOKE_CROWN,
+        };
         let cause = match word {
             WOKE_CROWN => Cause::Wake {
                 news: mesimon_core::text::cap_bytes(detail, mesimon_core::crownact::DETAIL_BYTES)
                     .into(),
             },
-            ASSISTANT_ASKED => Cause::Assistant { assistant: detail.to_string(), hand: false },
+            ASSISTANT_ASKED | ASSISTANT_TOLD => {
+                Cause::Assistant { assistant: detail.to_string(), hand: false }
+            }
             _ => Cause::Board { board: detail.to_string(), reply: word == BOARD_REPLIED },
         };
         self.crown_cause_owed = Some((words, cause));
-        let extra = ActExtra { detail: detail.into(), words: Some(words), ..ActExtra::default() };
+        let extra =
+            ActExtra { detail: detail.into(), words: Some(words), msg, ..ActExtra::default() };
         self.record_crown_act(crown, crown, word, mesimon_core::clock::now_ms(), extra);
     }
 
@@ -15349,7 +15383,8 @@ impl Daemon {
         let dropped = self.drop_archived_forge();
         let stale = self.drop_stale_overruns();
         let passed = self.drop_passed_permissions();
-        self.deliver_crown_wakes(landed, lost) || dropped || stale || passed
+        let answered = self.drop_answered_reminders();
+        self.deliver_crown_wakes(landed, lost) || dropped || stale || passed || answered
     }
 
     /// `drain_crown_wakes` past its losses: `lost` says a box's wakes came
@@ -15414,6 +15449,11 @@ impl Daemon {
             QueuedSeat::Pane(id) | QueuedSeat::Wake(id) => id,
             QueuedSeat::Start(..) => return false,
         };
+        // A reminder alone brings up no crown that is down (T-2172): it
+        // waits for the seat, or goes with the news that brings it up.
+        if !matches!(seat, QueuedSeat::Pane(_)) && self.only_reminders_owed() {
+            return lost;
+        }
         let by = Principal::Automation { rule: "crown_wake".into() };
         if authorize(&by, &Action::Mutate, &Resource::Session { id }).denied() {
             self.crown_wakes.clear();

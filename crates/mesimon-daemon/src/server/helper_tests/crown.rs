@@ -1049,7 +1049,7 @@ fn a_permission_wakes_the_crown_and_one_already_answered_does_not() {
     c.b.d.persist_crown();
     let text = std::fs::read_to_string(c.b.d.paths.crown_file()).unwrap();
     let json: serde_json::Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(json["schema_version"], crownledger::CROWN_SCHEMA);
+    assert_eq!(json["schema_version"], crownledger::PERMISSION_SCHEMA);
 
     let rec = c.b.d.board.sessions.iter_mut().find(|s| s.id == worker).unwrap();
     rec.set_state(SessionState::Running);

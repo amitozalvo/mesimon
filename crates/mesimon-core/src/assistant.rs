@@ -277,10 +277,14 @@ pub enum Request {
         operation: uuid::Uuid,
     },
     /// Words for the board's crown. The Mac picks the seat: the request
-    /// names no ticket, no session and no agent.
+    /// names no ticket, no session and no agent. `kind` says whether the
+    /// assistant waits for an answer (T-2172); a question is left off the
+    /// wire, so a Mac from before the field reads it as it always did.
     AskCrown {
         operation: uuid::Uuid,
         text: String,
+        #[serde(default, skip_serializing_if = "MessageKind::is_question")]
+        kind: MessageKind,
     },
     /// The open hands the crown's own session raised (T-2066). The Mac
     /// picks the crown: the request names no ticket.
@@ -305,6 +309,42 @@ pub enum Request {
         #[serde(default)]
         note: Option<String>,
     },
+}
+
+/// What an `ask_crown` is (T-2172), in the raised hand's own two words. A
+/// `question` waits for the crown's answer and reads `delivered` until it
+/// has one. A `notice` is finished once the crown's session has it: no
+/// answer is owed, and the crown may still give one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageKind {
+    #[default]
+    Question,
+    Notice,
+}
+
+impl MessageKind {
+    /// What a request without the field means, and what is left off the
+    /// wire: an older Mac refuses a field it does not know.
+    pub fn is_question(&self) -> bool {
+        *self == MessageKind::Question
+    }
+
+    pub fn word(self) -> &'static str {
+        match self {
+            MessageKind::Question => "question",
+            MessageKind::Notice => "notice",
+        }
+    }
+
+    /// The kind an MCP argument names; `None` for any other word.
+    pub fn parse(word: &str) -> Option<Self> {
+        match word {
+            "question" => Some(MessageKind::Question),
+            "notice" => Some(MessageKind::Notice),
+            _ => None,
+        }
+    }
 }
 
 /// What an assistant answers a hand with: a decision's option or a
@@ -443,6 +483,11 @@ pub enum Reply {
         switches: Switches,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         board_name: Option<String>,
+        /// This Mac reads an `ask_crown`'s `kind` (T-2172). Absent from a
+        /// Mac before it, which refuses the field: a notice is sent only
+        /// where this is said.
+        #[serde(default, skip_serializing_if = "is_false")]
+        notices: bool,
     },
     /// A waiting assistant's three words, to show its own person, who types
     /// them at the Mac.
@@ -639,6 +684,12 @@ pub struct Operation {
     /// crown switch is on and the Mac still keeps it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer: Option<String>,
+    /// What an `ask_crown` was taken as (T-2172): a `notice` owes no
+    /// answer, so `delivered` is where it rests. Absent for every other
+    /// operation and from a Mac before the field. Not `kind`, which is the
+    /// reply's own tag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_kind: Option<MessageKind>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -1214,6 +1265,7 @@ mod tests {
             reason: None,
             message: String::new(),
             answer: None,
+            message_kind: None,
         };
         let wire = serde_json::to_value(Reply::Operation(bare.clone())).unwrap();
         let mut keys: Vec<&str> = wire.as_object().unwrap().keys().map(String::as_str).collect();
@@ -1445,5 +1497,71 @@ mod tests {
         assert_eq!(age(60_000), "1 min ago");
         assert_eq!(age(2 * 3_600_000), "2 h ago");
         assert_eq!(age(3 * 86_400_000), "3 d ago");
+    }
+
+    /// T-2172: a question is what an `ask_crown` without a kind is, and is
+    /// left off the wire, so a Mac from before kinds, which refuses a field
+    /// it does not know, still takes it. A Mac says it reads kinds in its
+    /// hello; one that does not say so is sent no notice.
+    #[test]
+    fn a_question_is_left_off_the_wire_and_a_mac_says_it_takes_notices() {
+        let id = uuid::Uuid::from_u128(9);
+        let ask = |kind| Request::AskCrown { operation: id, text: "x".into(), kind };
+        let question = serde_json::to_value(ask(MessageKind::Question)).unwrap();
+        assert_eq!(
+            question,
+            serde_json::json!({"ask": "ask_crown", "operation": id, "text": "x"}),
+            "byte for byte what it was before kinds"
+        );
+        let notice = serde_json::to_value(ask(MessageKind::Notice)).unwrap();
+        assert_eq!(notice["kind"], "notice");
+        let read: Request = serde_json::from_value(question).unwrap();
+        assert_eq!(read, ask(MessageKind::Question));
+        let read: Request = serde_json::from_value(notice).unwrap();
+        assert_eq!(read, ask(MessageKind::Notice));
+        assert!(serde_json::from_value::<Request>(
+            serde_json::json!({"ask": "ask_crown", "operation": id, "text": "x", "kind": "order"})
+        )
+        .is_err());
+        assert_eq!(MessageKind::parse("notice"), Some(MessageKind::Notice));
+        assert_eq!(MessageKind::parse("Notice"), None);
+
+        // An older Mac's hello has no `notices`, and reads as it does not.
+        let old = serde_json::json!({
+            "kind": "ready", "incarnation": "i", "stage": "active", "switches": {}
+        });
+        match serde_json::from_value::<Reply>(old.clone()) {
+            Ok(Reply::Ready { notices, .. }) => assert!(!notices),
+            other => panic!("{other:?}"),
+        }
+        let Ok(Reply::Ready { incarnation, stage, switches, board_name, .. }) =
+            serde_json::from_value::<Reply>(old)
+        else {
+            unreachable!()
+        };
+        let says = |notices| {
+            serde_json::to_value(Reply::Ready {
+                incarnation: incarnation.clone(),
+                stage,
+                switches,
+                board_name: board_name.clone(),
+                notices,
+            })
+            .unwrap()
+        };
+        assert!(says(false).get("notices").is_none());
+        assert_eq!(says(true)["notices"], true);
+
+        // A status says which it was taken as, under a name of its own.
+        let op: Operation = serde_json::from_value(serde_json::json!({
+            "operation": id, "status": "delivered", "message_kind": "notice"
+        }))
+        .unwrap();
+        assert_eq!(op.message_kind, Some(MessageKind::Notice));
+        let wire = serde_json::to_value(Reply::Operation(op)).unwrap();
+        assert_eq!(
+            (wire["kind"].as_str(), wire["message_kind"].as_str()),
+            (Some("operation"), Some("notice"))
+        );
     }
 }

@@ -119,6 +119,8 @@ fn crown_move(time: &str) -> mesimon_core::crownact::CrownAct {
         previous_title: None,
         words: None,
         cause: None,
+        msg: None,
+        why: String::new(),
     }
 }
 

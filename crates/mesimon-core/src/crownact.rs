@@ -38,6 +38,15 @@ pub struct CrownAct {
     /// What started the crown's turn, where the board knows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cause: Option<Cause>,
+    /// A connected assistant's message, by an id this Mac made for it
+    /// (T-2172). Every act of one message's life carries the same one
+    /// (handed over, received, answered, closed), so a page pairs an answer
+    /// with the message it answered however two of them interleave.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub msg: Option<String>,
+    /// Why a message was refused or ended unanswered, in a few words.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
 }
 
 /// What the crown's turn answered.
@@ -91,6 +100,25 @@ pub const REPLIED_BOARD: &str = "replied_board";
 /// out to it (T-2062): `detail` is the assistant's name.
 pub const ASSISTANT_ASKED: &str = "assistant_asked";
 pub const ANSWERED_ASSISTANT: &str = "answered_assistant";
+/// The rest of a message's life (T-2172), each on the crown's own ticket
+/// with the assistant's name in `detail`. `assistant_asked` is a question
+/// handed over and `assistant_told` a notice; `assistant_received` says the
+/// crown's session confirmed the words; `assistant_closed` that it ended
+/// with no answer, for `why`. The last two are no row of their own: a page
+/// folds them into the message's line by `msg`. `assistant_refused` is a
+/// message the board turned away before any words went, with `why`.
+pub const ASSISTANT_TOLD: &str = "assistant_told";
+pub const ASSISTANT_RECEIVED: &str = "assistant_received";
+pub const ASSISTANT_CLOSED: &str = "assistant_closed";
+pub const ASSISTANT_REFUSED: &str = "assistant_refused";
+/// The crown's one reminder of an assistant's unanswered questions, as its
+/// wake sentence spells it around the questions' own words: said by the
+/// daemon and read back here for the crown's page.
+pub const UNANSWERED_HEAD: &str = "has not answered ";
+pub const UNANSWERED_TAIL: &str =
+    "delivered is what its assistant reads until answer_assistant, said once";
+/// `why` on the close of a question the crown had for a day.
+pub const UNANSWERED_A_DAY: &str = "unanswered after a day";
 /// The person's answer to the crown's own raised hand, passed on by a
 /// connected assistant (T-2066): `detail` is the assistant's name.
 pub const ASSISTANT_ANSWERED_HAND: &str = "assistant_answered_hand";
@@ -114,12 +142,78 @@ pub fn words_head(act: &CrownAct) -> Option<String> {
         WOKE_CROWN => "the board woke the crown".into(),
         BOARD_ASKED => format!("the {} board's crown asked", act.detail),
         BOARD_REPLIED => format!("the {} board's crown replied", act.detail),
-        ASSISTANT_ASKED => format!("the assistant {} asked", act.detail),
+        ASSISTANT_ASKED => format!("{} asked the crown", act.detail),
+        ASSISTANT_TOLD => format!("{} told the crown", act.detail),
         ASSISTANT_ANSWERED_HAND => {
             format!("the assistant {} passed on an answer to the crown's hand", act.detail)
         }
         _ => return None,
     })
+}
+
+/// A span as a message's line says it: `54 s`, `12 min`, `3 h`, `2 d`.
+pub fn span(ms: u64) -> String {
+    let secs = ms / 1000;
+    match secs {
+        0..=59 => format!("{secs} s"),
+        60..=3599 => format!("{} min", secs / 60),
+        3600..=86_399 => format!("{} h", secs / 3600),
+        _ => format!("{} d", secs / 86_400),
+    }
+}
+
+/// Where one assistant's message stands, folded from its acts.
+#[derive(Clone, Copy, Debug, Default)]
+struct Message<'a> {
+    opened_ms: u64,
+    received: bool,
+    answered_ms: Option<u64>,
+    closed: Option<&'a str>,
+}
+
+/// Every message the acts name, by its id. An act's own time is when that
+/// step happened, so the order they are read in decides nothing.
+fn messages(acts: &[CrownAct]) -> std::collections::HashMap<&str, Message<'_>> {
+    let mut out = std::collections::HashMap::<&str, Message>::new();
+    for a in acts {
+        let Some(id) = a.msg.as_deref() else { continue };
+        let m = out.entry(id).or_default();
+        match a.act.as_str() {
+            ASSISTANT_ASKED | ASSISTANT_TOLD => m.opened_ms = a.at_ms,
+            ASSISTANT_RECEIVED => m.received = true,
+            ANSWERED_ASSISTANT => m.answered_ms = Some(a.at_ms),
+            ASSISTANT_CLOSED => m.closed = Some(a.why.as_str()),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// What a message's line says after its sentence: how it ended, or how long
+/// it has waited. Nothing for a notice the crown's session has, which is
+/// finished, and nothing for a line from before messages had ids.
+fn message_tail(
+    act: &CrownAct,
+    all: &std::collections::HashMap<&str, Message>,
+    now_ms: u64,
+) -> String {
+    let notice = match act.act.as_str() {
+        ASSISTANT_ASKED => false,
+        ASSISTANT_TOLD => true,
+        _ => return String::new(),
+    };
+    let Some(m) = act.msg.as_deref().and_then(|id| all.get(id)) else { return String::new() };
+    if let Some(at) = m.answered_ms {
+        return format!(" ∙ answered in {}", span(at.saturating_sub(m.opened_ms)));
+    }
+    match m.closed {
+        Some(UNANSWERED_A_DAY) => " ∙ closed unanswered after a day".into(),
+        Some("") => " ∙ ended".into(),
+        Some(why) => format!(" ∙ ended: {why}"),
+        None if !m.received => " ∙ not yet confirmed".into(),
+        None if notice => String::new(),
+        None => format!(" ∙ waiting {}", span(now_ms.saturating_sub(m.opened_ms))),
+    }
 }
 
 /// How the ticket an act touched is named on the page reading it: `this
@@ -193,7 +287,10 @@ pub fn sentence(act: &CrownAct, s: &Subject) -> Option<String> {
         WOKE_CROWN => "the board woke the crown".into(),
         BOARD_ASKED => format!("the {d} board's crown asked"),
         BOARD_REPLIED => format!("the {d} board's crown replied"),
-        ASSISTANT_ASKED => format!("the assistant {d} asked the crown"),
+        ASSISTANT_ASKED => format!("{d} asked the crown"),
+        ASSISTANT_TOLD => format!("{d} told the crown"),
+        ASSISTANT_REFUSED if act.why.is_empty() => format!("{d}'s message was refused"),
+        ASSISTANT_REFUSED => format!("{d}'s message was refused ∙ {}", act.why),
         ANSWERED_ASSISTANT => format!("crown answered the assistant {d}"),
         ASSISTANT_ANSWERED_HAND => {
             format!("the assistant {d} passed on an answer to the crown's hand")
@@ -619,6 +716,7 @@ fn starts_like_wake_clause(s: &str) -> bool {
         "did not confirm your ask",
         "merged",
         "integration branch promoted to main",
+        UNANSWERED_HEAD,
     ];
     PREFIXES.iter().any(|p| p.starts_with(s) || s.starts_with(p))
 }
@@ -642,6 +740,7 @@ enum ParsedCause {
     Unstarted,
     Unconfirmed,
     Promotion,
+    Unanswered,
 }
 
 struct ParsedWake {
@@ -672,13 +771,14 @@ fn finish_wake_event(
     crown_key: Option<&str>,
     parsed: ParsedWake,
 ) -> Option<WakeEvent> {
-    let is_self_promo =
-        parsed.cause == ParsedCause::Promotion && crown_key.is_none_or(|ck| ck == key);
+    // News of the crown's own ticket names no other card.
+    let is_self_promo = matches!(parsed.cause, ParsedCause::Promotion | ParsedCause::Unanswered)
+        && crown_key.is_none_or(|ck| ck == key);
     let mut summary = parsed.summary;
     let mut qualifiers = parsed.pre_qualifiers;
     if let Some(changed) = parsed.changed.as_deref().filter(|c| !c.is_empty()) {
         match parsed.cause {
-            ParsedCause::Unstarted | ParsedCause::Promotion => {
+            ParsedCause::Unstarted | ParsedCause::Promotion | ParsedCause::Unanswered => {
                 qualifiers.push(changed.to_string());
             }
             _ => apply_changed(parsed.cause, changed, &mut summary, &mut qualifiers)?,
@@ -709,6 +809,14 @@ fn parse_clause_and_tail(s: &str, titled: bool) -> Option<ParsedWake> {
             ParsedCause::Promotion,
             "integration branch promoted to main",
             changed,
+        ));
+    }
+    if let Some(rest) = s.strip_prefix(UNANSWERED_HEAD) {
+        let said = rest.strip_suffix(&format!(" ({UNANSWERED_TAIL})"))?;
+        return Some(ParsedWake::new(
+            ParsedCause::Unanswered,
+            format!("reminded: no answer yet to {said}"),
+            Some("said once".into()),
         ));
     }
     if let Some(rest) = s.strip_prefix("could not start") {
@@ -1182,6 +1290,20 @@ pub fn lines_of_with(
     ticket: ulid::Ulid,
     lookup: impl Fn(ulid::Ulid) -> Option<ResolvedSubject>,
 ) -> Vec<Line> {
+    lines_of_at(board, tiers, acts, ticket, crate::clock::now_ms(), lookup)
+}
+
+/// [`lines_of_with`] at a given time: an assistant's question still waiting
+/// says for how long (T-2172).
+pub fn lines_of_at(
+    board: &crate::board::Board,
+    tiers: &crate::tier::Book,
+    acts: &[CrownAct],
+    ticket: ulid::Ulid,
+    now_ms: u64,
+    lookup: impl Fn(ulid::Ulid) -> Option<ResolvedSubject>,
+) -> Vec<Line> {
+    let messages = messages(acts);
     let crown_short = board.crown.and_then(|c| {
         board.ticket(c).map(|t| t.short_key.clone()).or_else(|| lookup(c).map(|s| s.key))
     });
@@ -1229,9 +1351,13 @@ pub fn lines_of_with(
         // into the crown's own. The crown's ask to another ticket went into
         // that one's conversation, not its own (T-1289).
         let words = a.words.filter(|_| a.ticket == ticket);
-        let Some(said) = sentence(a, &subject) else { continue };
+        let Some(mut said) = sentence(a, &subject) else { continue };
+        // How an assistant's message ended, on its row and on the prompt
+        // that held its words alike.
+        let tail = message_tail(a, &messages, now_ms);
+        said.push_str(&tail);
         let (head, title) = match words.and(words_head(a)) {
-            Some(head) => (head, String::new()),
+            Some(head) => (head + &tail, String::new()),
             None => (said.clone(), title),
         };
         let crown_key = own
@@ -1279,6 +1405,8 @@ mod tests {
             previous_title: None,
             words: None,
             cause: None,
+            msg: None,
+            why: String::new(),
         }
     }
 
@@ -1870,5 +1998,78 @@ mod tests {
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].summary, "finished its turn");
         assert_eq!(parsed[0].title.as_deref(), Some(r#"Fix "x" delivered (column A) bug"#));
+    }
+
+    /// T-2172: an assistant's message is one line that says how it ended.
+    /// Its acts are paired by the message's own id, so two questions whose
+    /// answers came back the other way round each read their own.
+    #[test]
+    fn an_assistants_message_line_says_how_it_ended() {
+        let crown = ulid::Ulid(1);
+        let step = |at_ms: u64, word: &str, msg: &str, why: &str| CrownAct {
+            at_ms,
+            ticket: crown,
+            msg: (!msg.is_empty()).then(|| msg.to_string()),
+            why: why.into(),
+            ..act(word, "Claude")
+        };
+        let acts = vec![
+            step(1_000, ASSISTANT_TOLD, "n1", ""),
+            step(1_100, ASSISTANT_RECEIVED, "n1", ""),
+            step(2_000, ASSISTANT_ASKED, "q1", ""),
+            step(2_100, ASSISTANT_RECEIVED, "q1", ""),
+            step(3_000, ASSISTANT_ASKED, "q2", ""),
+            step(3_100, ASSISTANT_RECEIVED, "q2", ""),
+            // Answered out of order: the later question first.
+            step(57_000, ANSWERED_ASSISTANT, "q2", ""),
+            step(722_000, ANSWERED_ASSISTANT, "q1", ""),
+            step(800_000, ASSISTANT_ASKED, "q3", ""),
+            step(800_100, ASSISTANT_RECEIVED, "q3", ""),
+            step(900_000, ASSISTANT_ASKED, "q4", ""),
+            step(900_100, ASSISTANT_RECEIVED, "q4", ""),
+            step(900_200, ASSISTANT_CLOSED, "q4", UNANSWERED_A_DAY),
+            step(910_000, ASSISTANT_ASKED, "q5", ""),
+            step(910_100, ASSISTANT_CLOSED, "q5", "you turned Words to the crown off"),
+            step(920_000, ASSISTANT_ASKED, "q6", ""),
+            step(930_000, ASSISTANT_REFUSED, "", "the crown waits on your answer"),
+            // From before messages had ids: the line as it always was.
+            step(940_000, ASSISTANT_ASKED, "", ""),
+        ];
+        let board = crate::board::Board { crown: Some(crown), ..Default::default() };
+        let now = 800_000 + 12 * 60_000;
+        let tiers = crate::tier::MachineTiers::default();
+        let book = crate::tier::Book::new(&tiers, &board);
+        let lines = lines_of_at(&board, &book, &acts, crown, now, |_| None);
+        let said: Vec<&str> = lines.iter().map(|l| l.alone.as_str()).collect();
+        assert_eq!(
+            said,
+            [
+                "Claude told the crown",
+                "Claude asked the crown ∙ answered in 12 min",
+                "Claude asked the crown ∙ answered in 54 s",
+                "crown answered the assistant Claude",
+                "crown answered the assistant Claude",
+                "Claude asked the crown ∙ waiting 12 min",
+                "Claude asked the crown ∙ closed unanswered after a day",
+                "Claude asked the crown ∙ ended: you turned Words to the crown off",
+                "Claude asked the crown ∙ not yet confirmed",
+                "Claude's message was refused ∙ the crown waits on your answer",
+                "Claude asked the crown",
+            ]
+        );
+        // The step acts are no rows of their own.
+        assert_eq!(lines.len(), 11);
+        assert_eq!(span(59_999), "59 s");
+        assert_eq!(span(3 * 3_600_000 + 5), "3 h");
+        assert_eq!(span(2 * 86_400_000), "2 d");
+        // An act written before the fields reads, and one without them
+        // writes neither.
+        let old: CrownAct = serde_json::from_str(
+            r#"{"at_ms":1,"crown":"00000000000000000000000001","ticket":"00000000000000000000000001","act":"assistant_asked","detail":"Claude"}"#,
+        )
+        .unwrap();
+        assert!(old.msg.is_none() && old.why.is_empty());
+        let bare = serde_json::to_string(&old).unwrap();
+        assert!(!bare.contains("msg") && !bare.contains("why"), "{bare}");
     }
 }
