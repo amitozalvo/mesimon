@@ -251,10 +251,40 @@ impl Paths {
         Ok(())
     }
 
+    /// macOS tmp_cleaner ages regular files even while a flock is held.
+    /// Keep the existing inodes and contents, never follow a substituted link.
+    pub(crate) fn refresh_runtime(&self, lock: &std::fs::File) -> Result<()> {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        let now = std::time::SystemTime::now();
+        let times = std::fs::FileTimes::new().set_accessed(now).set_modified(now);
+        lock.set_times(times)?;
+        if self.private_runtime_exists()? {
+            match std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(self.shell_env_file())
+            {
+                Ok(file) => {
+                    let meta = file.metadata()?;
+                    anyhow::ensure!(
+                        meta.is_file()
+                            && meta.nlink() == 1
+                            && meta.uid() == unsafe { libc::getuid() },
+                        "unsafe launch environment"
+                    );
+                    file.set_times(times)?;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(())
+    }
+
     /// Check the socket's trust boundary without creating or repairing it.
     pub(crate) fn private_runtime_exists(&self) -> Result<bool> {
         use std::os::unix::fs::MetadataExt;
-        for dir in [runtime_root().as_path(), self.rt_dir.as_path()] {
+        for dir in [self.rt_dir.parent().context("runtime parent")?, self.rt_dir.as_path()] {
             let meta = match std::fs::symlink_metadata(dir) {
                 Ok(meta) => meta,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
@@ -399,6 +429,31 @@ fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refresh_keeps_the_held_inode_and_ignores_a_substituted_environment() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = Paths::for_repo(dir.path()).unwrap();
+        p.rt_dir = dir.path().join("private/rt");
+        own_private_dir(p.rt_dir.parent().unwrap()).unwrap();
+        own_private_dir(&p.rt_dir).unwrap();
+        let lock = std::fs::File::create(p.lock_file()).unwrap();
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(86400);
+        lock.set_modified(old).unwrap();
+        let env = std::fs::File::create(p.shell_env_file()).unwrap();
+        env.set_modified(old).unwrap();
+        let ino = env.metadata().unwrap().ino();
+        p.refresh_runtime(&lock).unwrap();
+        assert!(lock.metadata().unwrap().modified().unwrap() > old);
+        assert!(env.metadata().unwrap().modified().unwrap() > old);
+        assert_eq!(p.shell_env_file().metadata().unwrap().ino(), ino);
+        std::fs::rename(p.shell_env_file(), p.rt_dir.join("other")).unwrap();
+        env.set_modified(old).unwrap();
+        std::os::unix::fs::symlink("other", p.shell_env_file()).unwrap();
+        assert!(p.refresh_runtime(&lock).is_err());
+        assert_eq!(env.metadata().unwrap().modified().unwrap(), old);
+    }
 
     #[test]
     fn socket_paths_fit_sun_path() {

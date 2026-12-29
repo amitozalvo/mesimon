@@ -4,6 +4,36 @@
 
 pub mod agy_stage;
 pub mod conf;
+mod listener;
+
+/// A missing name (or a refused connect when the accept queue fills) says
+/// nothing about an existing listener. This includes Codex's other endpoints.
+pub fn listener_absent(sock: &Path) -> Result<bool> {
+    Ok(listener::owners(sock)?.is_empty())
+}
+
+fn no_start() -> bool {
+    static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SUPPORTED.get_or_init(|| {
+        // 3.2 added -N and -D. Only a known older version takes the legacy path.
+        let Ok(o) = Command::new(tmux_bin()).arg("-V").output() else { return true };
+        let version = String::from_utf8_lossy(&o.stdout);
+        let mut parts = version.trim_start_matches("tmux ").split('.');
+        let major = parts.next().and_then(|s| s.parse::<u32>().ok());
+        let minor =
+            parts.next().and_then(|s| s.trim_end_matches(char::is_alphabetic).parse::<u32>().ok());
+        !matches!((major, minor), (Some(0..=2), _) | (Some(3), Some(0..=1)))
+    })
+}
+
+fn client_at(sock: &Path) -> Command {
+    let mut c = Command::new(tmux_bin());
+    if no_start() {
+        c.arg("-N");
+    }
+    c.arg("-S").arg(sock);
+    c
+}
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -265,7 +295,6 @@ pub fn nudge_reaper(server_pid: i32) -> bool {
 /// `set_path` on the writer's copy after the clone reaches the next sample's.
 #[derive(Clone)]
 pub struct TmuxBackend {
-    #[cfg(target_os = "macos")]
     bootstrap: std::sync::Arc<std::sync::Mutex<()>>,
     sock: PathBuf,
     conf: PathBuf,
@@ -310,7 +339,6 @@ impl TmuxBackend {
         let conf = conf_dir.join("tmux.conf");
         std::fs::write(&conf, conf::render(pane_died_cmd, false))?;
         Ok(Self {
-            #[cfg(target_os = "macos")]
             bootstrap: Default::default(),
             sock,
             conf,
@@ -448,17 +476,26 @@ impl TmuxBackend {
     }
 
     fn tmux(&self) -> Command {
-        let mut c = Command::new(tmux_bin());
-        c.arg("-S").arg(&self.sock).arg("-f").arg(&self.conf);
+        let mut c = client_at(&self.sock);
+        c.arg("-f").arg(&self.conf);
         c.env_clear();
         c.envs(self.env_pairs());
         c
     }
 
-    /// Start the private server before the first pane, on macOS, as a
-    /// process responsible for itself (T-690). Everywhere else the first
-    /// `new-session` forks one, as it always did.
-    ///
+    /// Called under bootstrap through the first new-session. A failed probe
+    /// is not permission to start, even if connect() refused.
+    fn ensure_server(&self) -> Result<bool> {
+        if self.server_alive() {
+            return Ok(false);
+        }
+        anyhow::ensure!(self.endpoint_absent(), "private server unavailable, refusing replacement");
+        if no_start() {
+            self.start_server()?;
+        }
+        Ok(true)
+    }
+
     /// macOS attributes a process's access to Documents, Desktop and
     /// Downloads to its *responsible process* — the app that launched the
     /// tree, inherited at fork. A server tmux forks for itself inherits the
@@ -482,30 +519,8 @@ impl TmuxBackend {
     /// `-D` also turns `exit-empty` off, so this server stays up with no
     /// session where the forked one exited with its last; `kill_server`
     /// ends it, and a daemon that stops leaves it running as before.
-    ///
-    /// Best effort: a tmux without `-D` (before 3.2) or a spawn failure is
-    /// said on stderr (the daemon's journal) and the pane's `new-session`
-    /// starts the server the old way.
-    fn ensure_server(&self) {
-        #[cfg(target_os = "macos")]
-        if !self.server_alive() {
-            // Concurrent fresh seats share one server. Another worker may
-            // have bootstrapped it while this one waited for the socket.
-            let _owner = self.bootstrap.lock().unwrap_or_else(|p| p.into_inner());
-            if self.server_alive() {
-                return;
-            }
-            if let Err(e) = self.start_server() {
-                eprintln!(
-                    "mesimon: the private tmux server did not start detached ({e:#}); \
-                     starting it with the first pane"
-                );
-            }
-        }
-    }
-
-    #[cfg(target_os = "macos")]
     fn start_server(&self) -> Result<()> {
+        #[cfg(target_os = "macos")]
         let argv: Vec<OsString> = vec![
             tmux_bin().into_os_string(),
             "-S".into(),
@@ -514,7 +529,35 @@ impl TmuxBackend {
             self.conf.clone().into_os_string(),
             "-D".into(),
         ];
+        #[cfg(target_os = "macos")]
         let pid = disclaim::spawn(&argv, &self.env_pairs()).context("posix_spawn of tmux")?;
+        #[cfg(not(target_os = "macos"))]
+        let pid = {
+            use std::os::unix::process::CommandExt;
+            use std::process::Stdio;
+            let mut c = Command::new(tmux_bin());
+            c.arg("-S")
+                .arg(&self.sock)
+                .arg("-f")
+                .arg(&self.conf)
+                .arg("-D")
+                .env_clear()
+                .envs(self.env_pairs())
+                .current_dir("/")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null());
+            // SAFETY: setsid is async-signal-safe.
+            unsafe {
+                c.pre_exec(|| {
+                    if libc::setsid() == -1 {
+                        Err(std::io::Error::last_os_error())
+                    } else {
+                        Ok(())
+                    }
+                });
+            }
+            c.spawn()?.id() as i32
+        };
         // Reap: the server is a child now, where the forked one was launchd's.
         std::thread::spawn(move || unsafe {
             let mut status = 0;
@@ -551,7 +594,32 @@ impl TmuxBackend {
     /// server with none, which a `-D` server is between its sessions
     /// (`exit-empty` off) — and read as dead, it was started twice (T-690).
     pub fn server_alive(&self) -> bool {
-        self.tmux().args(["list-sessions"]).output().map(|o| o.status.success()).unwrap_or(false)
+        use std::process::Stdio;
+        let Ok(mut child) = self
+            .tmux()
+            .arg("list-sessions")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        else {
+            return false;
+        };
+        let deadline = std::time::Instant::now() + SERVER_START_WAIT;
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return status.success(),
+                Ok(None) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(2))
+                }
+                _ => {
+                    // Only the probe client, never the server.
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return false;
+                }
+            }
+        }
     }
 
     /// Spawn a session: tmux session name = sid16, running `argv` in `cwd`.
@@ -575,7 +643,8 @@ impl TmuxBackend {
         argv: &[String],
         guard: Option<(&str, &str)>,
     ) -> Result<String> {
-        self.ensure_server();
+        let _owner = self.bootstrap.lock().unwrap_or_else(|p| p.into_inner());
+        let fresh = self.ensure_server()?;
         let mut args: Vec<String> = vec![
             "new-session".into(),
             "-d".into(),
@@ -629,7 +698,12 @@ impl TmuxBackend {
             }
         }
         let argrefs: Vec<&str> = args.iter().map(String::as_str).collect();
-        Ok(self.run(&argrefs)?.trim().to_string())
+        let pane = self.run(&argrefs);
+        if fresh && !cfg!(target_os = "macos") && no_start() {
+            // Preserve the Linux server's exit with its last session.
+            let _ = self.run(&["set-option", "-s", "exit-empty", "on"]);
+        }
+        Ok(pane?.trim().to_string())
     }
 
     /// The key (`conf::PANE_KEY`) of a session's pane — for a pane that
@@ -937,6 +1011,7 @@ impl TmuxBackend {
     /// its sessions (T-690), so an empty answer is now an everyday one.
     pub fn panes(&self) -> Result<Option<Vec<PaneSnapshot>>> {
         if !self.server_alive() {
+            anyhow::ensure!(self.endpoint_absent(), "private server did not answer");
             return Ok(None);
         }
         let out = self.list_panes(&[
@@ -949,19 +1024,35 @@ impl TmuxBackend {
         Ok(Some(parse_snapshot(&out)))
     }
 
-    /// No server stands behind the socket: the path is gone, or nothing
-    /// listens on it (a dead server's stale file). A pane cannot outlive its
-    /// server, so this is positive evidence that every pane is gone — unlike
-    /// a server that exists and does not answer, which proves nothing. The
-    /// reaper (`sweep_reaping`) and the restart reconcile read it where
-    /// `panes()` returned `None`.
+    /// True only after an exhaustive listener search. A moved socket may
+    /// still answer under this name, so check the directory entry as well.
     pub fn endpoint_absent(&self) -> bool {
-        match std::os::unix::net::UnixStream::connect(&self.sock) {
-            Err(e) => matches!(
-                e.kind(),
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
-            ),
-            Ok(_) => false,
+        match self.sock.symlink_metadata() {
+            Ok(meta) => {
+                use std::os::unix::fs::{FileTypeExt, MetadataExt};
+                if !meta.file_type().is_socket()
+                    || meta.nlink() != 1
+                    || meta.uid() != unsafe { libc::getuid() }
+                {
+                    return false;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(_) => return false,
+        }
+        listener_absent(&self.sock).unwrap_or_else(|e| {
+            eprintln!("mesimon: cannot verify private server absence: {e:#}");
+            false
+        }) && !listening(&self.sock)
+    }
+
+    pub fn guard_alive(&self) -> Option<bool> {
+        if self.server_alive() {
+            Some(true)
+        } else if self.endpoint_absent() {
+            Some(false)
+        } else {
+            None
         }
     }
 
@@ -1349,7 +1440,7 @@ impl TmuxBackend {
 
     /// argv for the focus handover (docs/19 §2): the TUI execs this as a child.
     pub fn attach_argv(&self, sid16: &str) -> Vec<String> {
-        vec![
+        let mut argv = vec![
             // The same binary that started the server, not whatever `tmux`
             // resolves to for the user: a client and server from different
             // tmux builds refuse each other over protocol version, and this
@@ -1362,7 +1453,13 @@ impl TmuxBackend {
             "attach".into(),
             "-t".into(),
             sid16.into(),
-        ]
+        ];
+        if no_start() {
+            argv.insert(1, "-N".into());
+        } else if !listening(&self.sock) {
+            return Vec::new();
+        }
+        argv
     }
 
     pub fn detach_all_clients(&self, sid16: &str) -> Result<()> {
@@ -1384,7 +1481,6 @@ impl TmuxBackend {
 }
 
 /// How long `start_server` waits for the server it spawned to answer.
-#[cfg(target_os = "macos")]
 const SERVER_START_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// `posix_spawn` with the responsibility disclaimed (macOS, T-690): the
@@ -1548,11 +1644,7 @@ pub enum Access {
 /// macOS's cut-off from outside a pane. `doctor` prints it and the daemon
 /// asks it when a spawn dies at launch (T-690).
 pub fn folder_access(sock: &Path, dir: &Path) -> Access {
-    let client = || {
-        let mut c = Command::new(tmux_bin());
-        c.arg("-S").arg(sock);
-        c
-    };
+    let client = || client_at(sock);
     // `list-sessions`, as `server_alive` — an empty server answers it.
     if !client().arg("list-sessions").output().is_ok_and(|o| o.status.success()) {
         return Access::NoServer;
@@ -1602,12 +1694,8 @@ pub fn running_panes(sock: &Path) -> Result<Vec<RunningPane>> {
         return Ok(Vec::new());
     }
     let format = fields(&["session_name", "pane_pid", "pane_dead", "socket_path"]);
-    let out = Command::new(tmux_bin())
-        .arg("-S")
-        .arg(sock)
-        .args(["list-panes", "-a", "-F", &format])
-        .output()
-        .context("run tmux")?;
+    let out =
+        client_at(sock).args(["list-panes", "-a", "-F", &format]).output().context("run tmux")?;
     if !out.status.success() {
         let why = String::from_utf8_lossy(&out.stderr).trim().to_string();
         // A server with no session left answers so, and holds no pane.
@@ -1645,12 +1733,7 @@ pub fn stop_server(sock: &Path) -> Result<()> {
         return Ok(());
     }
     running_panes(sock)?; // Refuses another board's.
-    let out = Command::new(tmux_bin())
-        .arg("-S")
-        .arg(sock)
-        .arg("kill-server")
-        .output()
-        .context("run tmux")?;
+    let out = client_at(sock).arg("kill-server").output().context("run tmux")?;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while listening(sock) {
         if std::time::Instant::now() >= deadline {
@@ -1664,12 +1747,7 @@ pub fn stop_server(sock: &Path) -> Result<()> {
 
 /// The pid of the server on `sock`, if one answers.
 pub fn server_pid(sock: &Path) -> Option<u32> {
-    let out = Command::new(tmux_bin())
-        .arg("-S")
-        .arg(sock)
-        .args(["display-message", "-p", "#{pid}"])
-        .output()
-        .ok()?;
+    let out = client_at(sock).args(["display-message", "-p", "#{pid}"]).output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().parse().ok())?
 }
 
@@ -1762,6 +1840,23 @@ mod tests {
         // sockets before removing the directory, including during unwinding.
         f.register(&f.dir, None, None, &f.dir.join(sock));
         f
+    }
+
+    #[test]
+    fn an_unlinked_listener_still_owns_the_address() {
+        let f = fixture("unlinked", "t.sock");
+        let path = f.dir.join("t.sock");
+        let be = TmuxBackend::new(path.clone(), &f.dir, None).unwrap();
+        let live = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(!be.endpoint_absent());
+        assert_eq!(be.guard_alive(), None);
+        assert!(be.panes().is_err());
+        assert!(be.spawn("lost", &f.dir, &["true".into()]).is_err());
+        assert!(!path.exists());
+        drop(live);
+        assert!(be.endpoint_absent());
+        assert_eq!(be.guard_alive(), Some(false));
     }
 
     /// The separator is printable, because every tmux before 3.6 rewrites a

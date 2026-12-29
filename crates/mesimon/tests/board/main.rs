@@ -42,4 +42,5 @@ mod team_link_e2e;
 mod team_rig;
 mod terminal_close_e2e;
 mod terminal_e2e;
+mod tmux_recovery_e2e;
 mod wake_straggler_e2e;

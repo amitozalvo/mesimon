@@ -1767,7 +1767,10 @@ pub fn run(paths: Paths) -> Result<()> {
     paths.ensure_dirs()?;
 
     // Singleton (02 §4): flock on the lock file; loser exits quietly.
-    let lock = std::fs::OpenOptions::new()
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let mut lock = std::fs::OpenOptions::new()
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .mode(0o600)
         .create(true)
         .truncate(false)
         .write(true)
@@ -1778,7 +1781,27 @@ pub fn run(paths: Paths) -> Result<()> {
     if rc != 0 {
         return Ok(()); // another daemon owns this repo
     }
-    std::fs::write(paths.lock_file(), format!("{}\n", std::process::id()))?;
+    let meta = lock.metadata()?;
+    anyhow::ensure!(
+        meta.is_file() && meta.nlink() == 1 && meta.uid() == unsafe { libc::getuid() },
+        "unsafe daemon lock"
+    );
+    let sock_path = paths.orch_sock();
+    // A temporary-file cleaner may have removed the previous writer's
+    // locked inode. Winning a new flock then proves nothing about it.
+    match UnixStream::connect(&sock_path) {
+        Ok(_) => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e)
+            if e.kind() == std::io::ErrorKind::ConnectionRefused
+                && mesimon_backend_tmux::listener_absent(&sock_path)? =>
+        {
+            ()
+        }
+        Err(e) => return Err(e).context("check existing daemon"),
+    }
+    lock.set_len(0)?;
+    writeln!(lock, "{}", std::process::id())?;
     let mut journal = crate::journal::Journal::open(&paths.daemon_log());
     journal.line(&format!(
         "started pid {} build {} exe {} repo {} {}",
@@ -1792,7 +1815,6 @@ pub fn run(paths: Paths) -> Result<()> {
         if std::env::var_os("MESIMON_DETACHED").is_some() { "detached" } else { "foreground" },
     ));
 
-    let sock_path = paths.orch_sock();
     let _ = std::fs::remove_file(&sock_path); // stale — we hold the lock
     let listener = UnixListener::bind(&sock_path).context("bind orch.sock")?;
     // Same-uid only, like hook.sock: the socket's mode is the whole auth.
@@ -1837,9 +1859,14 @@ pub fn run(paths: Paths) -> Result<()> {
         .filter(|s| s.agy_startup.is_some())
         .map(|s| (s.ticket, s.id))
         .collect();
-    let unowned =
-        if sessions_write_barred { Vec::new() } else { agy_startup::recover(&backend, &mut board) };
-    let panes = backend.panes();
+    let mut panes = backend.panes();
+    let unowned = if sessions_write_barred || panes.is_err() || staged.is_empty() {
+        Vec::new()
+    } else {
+        let unowned = agy_startup::recover(&backend, &mut board);
+        panes = backend.panes();
+        unowned
+    };
     // A failed/unavailable inspection cannot prove a parked process gone.
     // Reconstruct its lost reaper reservation before accepting any starts.
     // No server at all is an answer, though: a pane cannot outlive its
@@ -1850,7 +1877,8 @@ pub fn run(paths: Paths) -> Result<()> {
     let parked_unverified = unverified_parked(&board.sessions, inspected);
     let mut snap = panes.ok().flatten().unwrap_or_default();
     snap.retain(|p| !unowned.contains(&p.session_name));
-    let rec = reconcile(&board.sessions, &snap);
+    // Missing is a death verdict. An incomplete inspection supplies no links.
+    let rec = reconcile(if inspected { &board.sessions } else { &[] }, &snap);
     // The user may have left a session while the daemon was down (this repo
     // restarts one after every daemon-side rebuild). Reconcile still says
     // `Exited`; `park_on_exit` gets the same say it would have had live —
@@ -2347,6 +2375,7 @@ pub fn run(paths: Paths) -> Result<()> {
     let mut merge_reads = Vec::new();
     // Whether the last turn was the tick's, which releases no `on_ticked`
     // hold: a release may make a gated move, and the tick forks nothing.
+    let mut refreshed = Instant::now();
     let mut ticked = true;
     loop {
         // `on_ticked` (T-2065), for what the last turn ticked or made done:
@@ -2480,6 +2509,12 @@ pub fn run(paths: Paths) -> Result<()> {
         };
         d.tick_slowest = ("", Duration::ZERO);
         ticked = matches!(msg, Msg::Tick);
+        if ticked && refreshed.elapsed() >= Duration::from_secs(3600) {
+            refreshed = Instant::now();
+            if let Err(e) = d.paths.refresh_runtime(&lock) {
+                d.journal.line(&format!("runtime refresh failed: {e}"));
+            }
+        }
         match msg {
             Msg::AnswerLocated(ticket, id, ms, location) => {
                 d.record_answer_location(ticket, &id, ms, location)
@@ -2803,8 +2838,8 @@ pub fn run(paths: Paths) -> Result<()> {
 }
 
 /// Whether a pane listing proves panes absent: a listing that answered
-/// proves whatever `gone` reads off it; no server behind the socket is proof
-/// too (a pane cannot outlive its server); a server that exists and does not
+/// proves whatever `gone` reads off it. Otherwise require an exhaustive
+/// negative listener search. A server that exists and does not
 /// answer, or a failed inspection, proves nothing. Startup's reconcile and
 /// the reaper's sweep judge by this one rule.
 fn absence_proven(
@@ -29192,9 +29227,8 @@ impl Daemon {
         }) {
             return Err("Codex is still stopping; its native pane remains live".into());
         }
-        // `None` is a server that did not answer. The stale socket left by a
-        // dead server is safe only after a bounded endpoint probe positively
-        // excludes its listener. A server that answered with no pane has
+        // `None` requires a negative listener search. Recheck it at the
+        // cleanup boundary. A server that answered with no pane has
         // said the pane is gone — and a `-D` server lives on between its
         // sessions (T-690), so that answer is an everyday one, not a dead
         // server's silence.
@@ -30578,11 +30612,10 @@ impl Daemon {
         }
         // Create (idempotently) the gate session the first-run ceremony attaches to (D20).
         let argv = vec![self.self_exe.display().to_string(), "detach-guide".into()];
-        let alive = self
-            .backend
-            .snapshot()
-            .map(|s| s.iter().any(|p| p.session_name == GATE_SESSION && !p.pane_dead))
-            .unwrap_or(false);
+        let Ok(panes) = self.backend.snapshot() else {
+            return Response::Err { message: "Couldn’t open the guide. Try again.".into() };
+        };
+        let alive = panes.iter().any(|p| p.session_name == GATE_SESSION && !p.pane_dead);
         if !alive {
             let _ = self.backend.kill_session(GATE_SESSION);
             if let Err(e) = self.backend.spawn(GATE_SESSION, &self.paths.repo_root, &argv) {

@@ -891,6 +891,7 @@ name = "mesimon-backend-tmux"
 version = "0.1.0-beta.34.unstable.1"
 dependencies = [
  "anyhow",
+ "cc",
  "libc",
  "mesimon-core",
  "serde_json",

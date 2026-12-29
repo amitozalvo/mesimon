@@ -260,7 +260,12 @@ pub fn recovery_endpoint_absent(path: &Path) -> Result<(), String> {
         Ok(connected) => connected,
     };
     match connected {
-        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ECONNREFUSED)) => Ok(()),
+        Err(e)
+            if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ECONNREFUSED))
+                && mesimon_backend_tmux::listener_absent(path).unwrap_or(false) =>
+        {
+            Ok(())
+        }
         other => Err(format!(
             "An old Codex endpoint is still live or its absence cannot be verified: {}",
             match other {
@@ -765,7 +770,10 @@ mod tests {
         assert!(recovery_endpoint_absent(&socket).is_ok());
         let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
         assert!(recovery_endpoint_absent(&socket).is_err());
+        std::fs::remove_file(&socket).unwrap();
+        assert!(recovery_endpoint_absent(&socket).is_err(), "still listening without a name");
         drop(listener);
+        drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
         // Closing a listener with the probe queued can leave a transient
         // reset on macOS. A transient refusal is safe; retry only in the test.
         let deadline = Instant::now() + Duration::from_millis(250);
