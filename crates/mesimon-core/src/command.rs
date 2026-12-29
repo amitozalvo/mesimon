@@ -1491,6 +1491,10 @@ pub enum Command {
     GateStatus,
     GatePassed,
     Shutdown,
+    /// The local CLI confirmed parking these agents before shutdown.
+    ShutdownParking {
+        agents: Vec<uuid::Uuid>,
+    },
     /// Read-only diff viewer (M4b): the target's stable file list. Served on
     /// the connection thread, never the writer.
     DiffList {
@@ -2475,6 +2479,7 @@ impl Command {
             | TerminalEnd
             | GatePassed
             | Shutdown
+            | ShutdownParking { .. }
             | AgentMoveTicket { .. }
             // Logged by `handle_agent` with the agent as actor.
             | AgentWriteNote { .. }
@@ -2760,6 +2765,11 @@ impl FocusUnavailableReason {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "resp", rename_all = "snake_case")]
 pub enum Response {
+    StoppedWithPark {
+        parked: usize,
+        running: usize,
+        pending: usize,
+    },
     /// Interim, only for a local focus_v1 reader. Keep reading for the
     /// final response on this same request.
     FocusRepairing,

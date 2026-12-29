@@ -75,8 +75,8 @@ use ratatui::crossterm::event::{
 };
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{
-    disable_raw_mode, enable_raw_mode, supports_keyboard_enhancement, EnterAlternateScreen,
-    LeaveAlternateScreen,
+    disable_raw_mode, enable_raw_mode, supports_keyboard_enhancement, Clear, ClearType,
+    EnterAlternateScreen, LeaveAlternateScreen,
 };
 
 use app::App;
@@ -383,6 +383,15 @@ pub fn run(repo_root: &Path) -> Result<()> {
     if let (Ok(()), Some(root)) = (&result, app.pending_switch.take()) {
         return switch_board(&root);
     }
+    if result.is_ok() && app.quit {
+        if app.board.sessions.iter().any(|session| session.is_awake_agent()) {
+            println!("Your agents keep running. Type mesimon to come back.");
+            println!("Use mesimon stop to stop the background service. Agents can keep running.");
+        } else {
+            println!("Type mesimon to come back.");
+            println!("Use mesimon stop to stop the background service.");
+        }
+    }
     result
 }
 
@@ -569,6 +578,16 @@ fn event_loop(terminal: &mut Term, app: &mut App, mut veil: Option<loader::Veil>
                 app.client.presence(false, app.has_input.then_some(app.last_input), Some(pid))
             });
             let fast = !spawned || launched.elapsed() <= Duration::from_secs(1);
+            if ho.is_ok() && cwd.is_none() {
+                // tmux left its detach line on the primary screen, which we
+                // had already blanked for the attach. Clear it before q can
+                // bring that screen back.
+                execute!(
+                    std::io::stdout(),
+                    Clear(ClearType::All),
+                    ratatui::crossterm::cursor::MoveTo(0, 0)
+                )?;
+            }
             // Alt screen back up FIRST — the drain's settle sleep must not
             // leave the primary screen (stale logs) on display.
             dirty = true;

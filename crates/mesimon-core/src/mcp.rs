@@ -2898,6 +2898,7 @@ pub fn agent_allows(cmd: &Command) -> bool {
         | Command::GateStatus
         | Command::GatePassed
         | Command::Shutdown
+        | Command::ShutdownParking { .. }
         | Command::DiffList { .. }
         | Command::DiffFile { .. }
         // A pane's contents are the session itself. `authorize` already

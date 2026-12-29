@@ -14,9 +14,11 @@ mod mod_bridge;
 mod state;
 mod ticket;
 
-use std::path::PathBuf;
+use std::io::{self, IsTerminal, Write};
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
+use mesimon_daemon::control::{StopAgents, StopOutcome};
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -66,6 +68,7 @@ fn main() -> Result<()> {
             std::process::exit(code)
         }
         Some("daemon") => run_daemon_command(parse_daemon_args(&args[1..])),
+        Some("stop") => run_daemon_command(parse_daemon_args(&args)),
         // A board at an explicit root: a joined team board lives under the
         // state dir, not in a checkout (T-215).
         Some("open") => {
@@ -144,37 +147,54 @@ fn main() -> Result<()> {
 enum DaemonArgs {
     /// Run the daemon, for this repository or the current directory's.
     Run(Option<PathBuf>),
-    Stop(Option<PathBuf>),
+    Stop {
+        repo: Option<PathBuf>,
+        park_agents: bool,
+    },
     Help,
     StopHelp,
     Unknown,
 }
 
 const DAEMON_USAGE: &str = "usage: mesimon daemon [--repo <path>]";
-const DAEMON_STOP_USAGE: &str = "usage: mesimon daemon stop [--repo <path>]";
+const DAEMON_STOP_USAGE: &str = "usage: mesimon stop [--repo <path>] [--park-agents]\nusage: mesimon daemon stop [--repo <path>] [--park-agents]";
 
 /// Accept only the documented forms. `daemon --help` used to start a daemon
 /// in the foreground for the current directory (T-1201).
 fn parse_daemon_args(args: &[String]) -> DaemonArgs {
-    let (stop, flags) = match args {
-        [verb, flags @ ..] if verb == "stop" => (true, flags),
-        _ => (false, args),
-    };
-    let operation = if stop { DaemonArgs::Stop } else { DaemonArgs::Run };
-    match flags {
-        [] => operation(None),
+    match args {
+        [verb, flags @ ..] if verb == "stop" => parse_stop_args(flags),
+        [] => DaemonArgs::Run(None),
         [flag, repo] if flag == "--repo" && !repo.starts_with('-') => {
-            operation(Some(PathBuf::from(repo)))
+            DaemonArgs::Run(Some(PathBuf::from(repo)))
         }
-        [flag] if flag == "--help" || flag == "-h" => {
-            if stop {
-                DaemonArgs::StopHelp
-            } else {
-                DaemonArgs::Help
-            }
-        }
+        [flag] if flag == "--help" || flag == "-h" => DaemonArgs::Help,
         _ => DaemonArgs::Unknown,
     }
+}
+
+fn parse_stop_args(mut args: &[String]) -> DaemonArgs {
+    if matches!(args, [flag] if flag == "--help" || flag == "-h") {
+        return DaemonArgs::StopHelp;
+    }
+    let mut repo = None;
+    let mut park_agents = false;
+    while !args.is_empty() {
+        args = match args {
+            [flag, rest @ ..] if flag == "--park-agents" && !park_agents => {
+                park_agents = true;
+                rest
+            }
+            [flag, path, rest @ ..]
+                if flag == "--repo" && repo.is_none() && !path.starts_with('-') =>
+            {
+                repo = Some(PathBuf::from(path));
+                rest
+            }
+            _ => return DaemonArgs::Unknown,
+        };
+    }
+    DaemonArgs::Stop { repo, park_agents }
 }
 
 fn run_daemon_command(args: DaemonArgs) -> Result<()> {
@@ -191,15 +211,8 @@ fn run_daemon_command(args: DaemonArgs) -> Result<()> {
             });
             mesimon_daemon::run_foreground(&repo)
         }
-        DaemonArgs::Stop(repo) => {
-            let repo = repo_or_current_dir(repo)?;
-            let status = if mesimon_daemon::control::stop(&repo)? {
-                "Stopped daemon"
-            } else {
-                "No daemon running"
-            };
-            println!("{status} for {}", mesimon_core::text::scrub_text(&repo.to_string_lossy()));
-            Ok(())
+        DaemonArgs::Stop { repo, park_agents } => {
+            stop_board(&repo_or_current_dir(repo)?, park_agents)
         }
         DaemonArgs::Help => {
             print_help();
@@ -207,8 +220,10 @@ fn run_daemon_command(args: DaemonArgs) -> Result<()> {
         }
         DaemonArgs::StopHelp => {
             println!(
-                "{DAEMON_STOP_USAGE}\nStop the board's daemon (default: current directory).\n\
-                      If the daemon is already stopped, print its status and exit successfully."
+                "{DAEMON_STOP_USAGE}\nStop the board's background service (default: current directory).\n\
+                 In a terminal, Mesimon asks whether to park idle agents. Enter keeps agents running.\n\
+                 Use --park-agents to park idle agents without prompting, including in scripts.\n\
+                 Working agents keep running."
             );
             Ok(())
         }
@@ -217,6 +232,44 @@ fn run_daemon_command(args: DaemonArgs) -> Result<()> {
             std::process::exit(2);
         }
     }
+}
+
+fn stop_board(repo: &Path, park_agents: bool) -> Result<()> {
+    let mut confirm = |running, working| {
+        let noun = if running == 1 { "agent" } else { "agents" };
+        println!("This board has {running} running {noun} ({working} working).");
+        print!("Park idle agents before stopping the background service? [y/N] ");
+        io::stdout().flush()?;
+        let mut answer = String::new();
+        io::stdin().read_line(&mut answer)?;
+        Ok(matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes"))
+    };
+    let agents = if park_agents {
+        StopAgents::Park
+    } else if io::stdin().is_terminal() && io::stdout().is_terminal() {
+        StopAgents::Ask(&mut confirm)
+    } else {
+        StopAgents::Keep
+    };
+    let path = mesimon_core::text::scrub_text(&repo.to_string_lossy());
+    match mesimon_daemon::control::stop(repo, agents)? {
+        StopOutcome::AlreadyStopped => {
+            println!("No daemon running for {path}");
+            if park_agents {
+                println!("Open the board before using --park-agents.");
+            }
+        }
+        StopOutcome::Stopped => println!("Stopped daemon for {path}"),
+        StopOutcome::Parked { parked, running, pending } => {
+            let noun = if parked == 1 { "agent" } else { "agents" };
+            println!("Parked {parked} {noun}. {running} still running.");
+            if pending > 0 {
+                println!("Mesimon saved {pending} more sessions whose exit was still unconfirmed.");
+            }
+            println!("Stopped daemon for {path}");
+        }
+    }
+    Ok(())
 }
 
 /// `mesimon update`'s one flag: `Some(check_only)`, or `None` for anything
@@ -254,7 +307,8 @@ fn help_text() -> &'static str {
          mesimon doctor [section]       diagnose the environment; prints fixes, applies none\n  \
          mesimon doctor --mcp           print everything mesimon adds to a session's model input\n  \
          mesimon daemon [--repo <path>] run the daemon in the foreground; ^C stops it\n  \
-         mesimon daemon stop [--repo <path>] stop the board's daemon; sessions keep running\n  \
+         mesimon stop [--repo <path>] [--park-agents] stop the board's background service; asks before parking idle agents\n  \
+         mesimon daemon stop [--repo <path>] [--park-agents] same as mesimon stop\n  \
          mesimon open <dir>             open the board at a directory (a joined team board)\n  \
          mesimon update [--check]       install the newest release; --check only asks\n  \
          mesimon clean [--repo <path>]  take mesimon off one project; asks first, keeps unfinished work\n  \
@@ -299,18 +353,31 @@ mod tests {
     #[test]
     fn daemon_stop_takes_the_same_repo_flag_and_has_its_own_help() {
         let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(parse_daemon_args(&a(&["stop"])), DaemonArgs::Stop(None));
+        assert_eq!(
+            parse_daemon_args(&a(&["stop"])),
+            DaemonArgs::Stop { repo: None, park_agents: false }
+        );
         assert_eq!(
             parse_daemon_args(&a(&["stop", "--repo", "/r"])),
-            DaemonArgs::Stop(Some(std::path::PathBuf::from("/r")))
+            DaemonArgs::Stop { repo: Some("/r".into()), park_agents: false }
         );
         assert_eq!(parse_daemon_args(&a(&["stop", "--help"])), DaemonArgs::StopHelp);
         assert_eq!(parse_daemon_args(&a(&["stop", "-h"])), DaemonArgs::StopHelp);
+        for args in [
+            &["stop", "--park-agents", "--repo", "/r"][..],
+            &["stop", "--repo", "/r", "--park-agents"],
+        ] {
+            assert_eq!(
+                parse_daemon_args(&a(args)),
+                DaemonArgs::Stop { repo: Some("/r".into()), park_agents: true }
+            );
+        }
         for args in [
             &["stop", "now"][..],
             &["stop", "--repo"],
             &["stop", "--repo", "--help"],
             &["stop", "--repo", "/r", "extra"],
+            &["stop", "--park-agents", "--park-agents"],
         ] {
             assert_eq!(parse_daemon_args(&a(args)), DaemonArgs::Unknown);
         }

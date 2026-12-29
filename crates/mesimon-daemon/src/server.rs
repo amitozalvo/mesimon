@@ -882,6 +882,7 @@ pub struct Daemon {
     subscribers: HashMap<usize, std::sync::mpsc::SyncSender<()>>,
     focus: Option<FocusHold>,
     shutting_down: bool,
+    parking_shutdown: Option<ParkingShutdown>,
     /// `daemon.log`: started / stopping / stopped / slow turn (`journal`).
     journal: crate::journal::Journal,
     /// Each connection's Hello `client` string, by the writer `Arc`'s address,
@@ -2382,6 +2383,7 @@ pub fn run(paths: Paths) -> Result<()> {
     d.journal.line(&format!("serving after {} ms of startup", began.elapsed().as_millis()));
 
     let mut shutdown_reply = None;
+    let mut shutdown_result = None;
     // Keep asynchronous inputs that arrive during the final save in order.
     // If the disk refuses shutdown, their workers must still be heard.
     let mut deferred = std::collections::VecDeque::new();
@@ -2569,7 +2571,9 @@ pub fn run(paths: Paths) -> Result<()> {
             // Never over a merge: git may have made it, and the board has not
             // heard (T-2045). The flag stands until it has.
             Msg::Tick
-                if !d.merges.holds_stop() && TERM_REQUESTED.swap(false, Ordering::Relaxed) =>
+                if d.parking_shutdown.is_none()
+                    && !d.merges.holds_stop()
+                    && TERM_REQUESTED.swap(false, Ordering::Relaxed) =>
             {
                 d.begin_shutdown("SIGTERM");
             }
@@ -2717,7 +2721,8 @@ pub fn run(paths: Paths) -> Result<()> {
                 };
                 let before = d.session_saves.revision();
                 let mutates = env.command.meta().action != Action::Read;
-                let shutdown = matches!(env.command, Command::Shutdown);
+                let shutdown =
+                    matches!(env.command, Command::Shutdown | Command::ShutdownParking { .. });
                 d.steer_calls = matches!(
                     env.command,
                     Command::PromptSession { .. }
@@ -2783,7 +2788,7 @@ pub fn run(paths: Paths) -> Result<()> {
                 };
                 let reply = d.park_reply(reply);
                 if let Some(reply) = reply {
-                    if shutdown && d.shutting_down && matches!(resp, Response::Ok) {
+                    if shutdown && matches!(resp, Response::Ok) {
                         shutdown_reply = Some(reply);
                     } else if let Response::AgentTicket { ticket } = resp {
                         d.reply_ticket_view(
@@ -2812,13 +2817,17 @@ pub fn run(paths: Paths) -> Result<()> {
                 }
             }
         }
+        if let Some(result) = d.finish_parking_shutdown() {
+            shutdown_result = Some(result);
+        }
         if d.shutting_down && d.session_saves.idle() && !d.duplicate_busy {
             let error = d.session_saves.last_error().map(str::to_owned);
+            let result = shutdown_result.take().unwrap_or(Response::Ok);
             if let Some(reply) = shutdown_reply.take() {
                 let (delivered, receipt) = channel();
                 let response = match &error {
                     Some(message) => Response::Err { message: message.clone() },
-                    None => Response::Ok,
+                    None => result,
                 };
                 let _ =
                     reply.send(ClientReply { response, told: None, delivered: Some(delivered) });
@@ -3022,6 +3031,7 @@ impl Daemon {
             subscribers: HashMap::new(),
             focus: None,
             shutting_down: false,
+            parking_shutdown: None,
             journal,
             clients: HashMap::new(),
             presence: Default::default(),
@@ -5215,6 +5225,12 @@ enum Reading<'a> {
     Cached,
 }
 
+struct ParkingShutdown {
+    parked: Vec<uuid::Uuid>,
+    deadline: Instant,
+    reason: String,
+}
+
 impl Daemon {
     fn local_resource(&self, command: &Command) -> Resource {
         // Reading a pane IS reading the session, and the chokepoint should
@@ -5930,13 +5946,21 @@ impl Daemon {
             // a practice screen taught the way back. Always passed.
             Command::GateStatus => Response::Gate { passed: true, attach_argv: None },
             Command::GatePassed => Response::Ok,
-            Command::Shutdown => {
+            cmd @ (Command::Shutdown | Command::ShutdownParking { .. }) => {
+                if self.parking_shutdown.is_some() {
+                    return Response::Err { message: "shutdown is already parking agents".into() };
+                }
                 let who = self
                     .clients
                     .get(&conn_key(stream))
                     .cloned()
                     .unwrap_or_else(|| "a client that sent no hello".to_string());
-                self.begin_shutdown(&format!("shutdown asked by {who}"));
+                let reason = format!("shutdown asked by {who}");
+                if let Command::ShutdownParking { agents } = cmd {
+                    self.park_for_shutdown(agents, reason);
+                } else {
+                    self.begin_shutdown(&reason);
+                }
                 Response::Ok
             }
             // Never reaches the writer — client_loop short-circuits these to
@@ -6312,6 +6336,63 @@ impl Daemon {
         }
         // ≤1 write() per wheel bucket, no fsync (14 §1.7).
         let _ = stage!(self, "feed_flush", self.feed.flush());
+    }
+
+    fn park_for_shutdown(&mut self, agents: Vec<uuid::Uuid>, reason: String) {
+        let mut parked = Vec::new();
+        for id in agents {
+            let Some(s) = self.board.session(id) else { continue };
+            // The confirmation can be arbitrarily old. Check on the writer
+            // before each park, including work `sleep_one` would let x abandon.
+            if !s.is_awake_agent()
+                || mesimon_core::quiet::is_working(s)
+                || s.state.on_tasks()
+                || s.compacting
+                || self.owed_on(s.seat_key())
+                || self.queued.iter().any(|q| q.key() == s.seat_key())
+            {
+                continue;
+            }
+            if self.sleep_one(id, false, Park::Deliberate).is_ok() {
+                parked.push(id);
+            }
+        }
+        if !parked.is_empty() {
+            self.persist_and_notify();
+        }
+        self.parking_shutdown = Some(ParkingShutdown {
+            parked,
+            deadline: Instant::now() + REAP_GRACE + Duration::from_secs(2),
+            reason,
+        });
+    }
+
+    /// Let the normal tick finish the park's TERM/reaper ladder before entering
+    /// final shutdown, where ticks and pane events are deferred.
+    fn finish_parking_shutdown(&mut self) -> Option<Response> {
+        let stop = self.parking_shutdown.as_ref()?;
+        let mut parked = 0;
+        let mut pending = 0;
+        for s in stop.parked.iter().filter_map(|id| self.board.session(*id)) {
+            if s.state == SessionState::Sleeping {
+                if s.codex_stopping || self.reaping.contains_key(&s.sid16()) {
+                    pending += 1;
+                } else {
+                    parked += 1;
+                }
+            }
+        }
+        if pending > 0 && Instant::now() < stop.deadline {
+            return None;
+        }
+        let response = Response::StoppedWithPark {
+            parked,
+            running: self.board.sessions.iter().filter(|s| s.is_awake_agent()).count(),
+            pending,
+        };
+        let reason = self.parking_shutdown.take()?.reason;
+        self.begin_shutdown(&reason);
+        Some(response)
     }
 
     /// The one shutdown road, for `Command::Shutdown` and SIGTERM alike.

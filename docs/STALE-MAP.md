@@ -73858,3 +73858,24 @@ in an earlier turn now stays in the conversation, marked lowered, as it did at 1
 remembered "was forced" flag (the window's size is the fact); a second list for each of notes
 and helpers (two more keys on a footer with room for three); opening on the first hand (the
 latest is what the person was called for).
+
+## T-2183 · Board quit guidance and an opt-in park at shutdown
+
+`q` returns the terminal to the shell and prints the way back. An awake agent
+adds the reassurance that it keeps running. A raw tmux detach line reported
+after `q` came from the last pane visit and was still on the primary screen
+(T-1102). Clear that line on return from a successful attach, after the old
+shell output has already gone to scrollback.
+
+`mesimon stop` and `mesimon daemon stop` share the board-scoped shutdown.
+Enter and scripts keep agents running. An interactive yes or `--park-agents`
+requests the same park as `x`; the daemon rechecks which confirmed seats have
+work or messages waiting and leaves those alive. It runs the regular pane
+reaper before final shutdown, with a deadline and an explicit count for any
+unconfirmed exits. Sending plain Shutdown immediately after sleep would have
+skipped that reaper. The regression uses a pane that ignores TERM and an idle
+agent that starts a turn while the confirmation is open.
+
+The post-quit captures cover the empty board and an awake agent at 120×30
+and 80×24. The agent run visits its real tmux pane, returns with F12, quits the
+board, and checks that the agent pane is still alive.

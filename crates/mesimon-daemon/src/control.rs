@@ -18,10 +18,21 @@ use crate::Paths;
 
 const STOP_WAIT: Duration = Duration::from_secs(10);
 
+pub enum StopAgents<'a> {
+    Keep,
+    Park,
+    Ask(&'a mut dyn FnMut(usize, usize) -> Result<bool>),
+}
+
+pub enum StopOutcome {
+    AlreadyStopped,
+    Stopped,
+    Parked { parked: usize, running: usize, pending: usize },
+}
+
 /// Shut down an existing daemon and wait for its socket and lock to clear.
-/// Returns `false` when there is no running daemon for this board.
-pub fn stop(repo: &Path) -> Result<bool> {
-    stop_at(&Paths::for_repo(repo)?, false)
+pub fn stop(repo: &Path, agents: StopAgents<'_>) -> Result<StopOutcome> {
+    stop_with(&Paths::for_repo(repo)?, false, agents)
 }
 
 /// Why a daemon is not stopped by a caller that needs to know whose it is.
@@ -32,8 +43,12 @@ pub(crate) const UNNAMED: &str = "the background process there does not say whic
 /// is another board's is never stopped; `named` refuses one that does not say,
 /// as a daemon of another protocol does not.
 pub(crate) fn stop_at(paths: &Paths, named: bool) -> Result<bool> {
+    Ok(!matches!(stop_with(paths, named, StopAgents::Keep)?, StopOutcome::AlreadyStopped))
+}
+
+fn stop_with(paths: &Paths, named: bool, agents: StopAgents<'_>) -> Result<StopOutcome> {
     if !paths.private_runtime_exists()? {
-        return Ok(false);
+        return Ok(StopOutcome::AlreadyStopped);
     }
     let sock = paths.orch_sock();
     match std::fs::symlink_metadata(&sock) {
@@ -46,15 +61,17 @@ pub(crate) fn stop_at(paths: &Paths, named: bool) -> Result<bool> {
         Err(e) => return Err(e).context("inspect daemon socket"),
     }
 
-    let deadline = Instant::now() + STOP_WAIT;
-    match shut_down(paths, &sock, named)? {
-        Ok(Response::Ok) => {}
+    let outcome = match shut_down(paths, &sock, named, agents)? {
+        Ok(Response::Ok) => StopOutcome::Stopped,
+        Ok(Response::StoppedWithPark { parked, running, pending }) => {
+            StopOutcome::Parked { parked, running, pending }
+        }
         Err(Fault::Connect(e))
             if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) =>
         {
             return no_listener(paths);
         }
-        Err(Fault::Closed) => {} // Another client may already be shutting it down.
+        Err(Fault::Closed) => StopOutcome::Stopped, // Another client may already be shutting it down.
         Err(Fault::Receive(e))
             if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) =>
         {
@@ -63,12 +80,15 @@ pub(crate) fn stop_at(paths: &Paths, named: bool) -> Result<bool> {
         Ok(Response::Err { message }) => bail!("daemon refused shutdown: {}", scrub_text(&message)),
         Ok(other) => bail!("unexpected shutdown response: {}", scrub_text(&format!("{other:?}"))),
         Err(fault) => bail!("shutdown request failed: {}", scrub_text(&format!("{fault:?}"))),
-    }
+    };
 
+    // The prompt is outside the shutdown timeouts. After the reply, give
+    // the process time to remove its socket and release its lock.
+    let deadline = Instant::now() + STOP_WAIT;
     let lock = paths.lock_file();
     loop {
         if !sock.try_exists().context("check daemon socket after shutdown")? && !lock_held(&lock)? {
-            return Ok(true);
+            return Ok(outcome);
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
         ensure!(
@@ -97,7 +117,12 @@ pub(crate) fn is_ours(paths: &Paths, version: u32, repo_root: &str) -> Result<bo
 
 /// Ask who listens, and tell that one to stop. The two go down one connection,
 /// so a socket moved in between changes nothing.
-fn shut_down(paths: &Paths, sock: &Path, named: bool) -> Result<Result<Response, Fault>> {
+fn shut_down(
+    paths: &Paths,
+    sock: &Path,
+    named: bool,
+    agents: StopAgents<'_>,
+) -> Result<Result<Response, Fault>> {
     let open = || Line::open(sock, Some(STOP_WAIT), Some(STOP_WAIT));
     let ask = |command| Envelope { principal: Principal::Local, command };
     let mut line = match open() {
@@ -105,27 +130,61 @@ fn shut_down(paths: &Paths, sock: &Path, named: bool) -> Result<Result<Response,
         Err(fault) => return Ok(Err(fault)),
     };
     let hello = Command::Hello { version: PROTOCOL_VERSION, client: "mesimon-stop".into() };
-    match line.ask(&ask(hello)) {
+    let require_named = named || matches!(agents, StopAgents::Park);
+    let current = match line.ask(&ask(hello)) {
         Ok(Response::Hello { version, repo_root, .. }) => {
-            ensure!(is_ours(paths, version, &repo_root)? || !named, "{UNNAMED}");
+            let current = is_ours(paths, version, &repo_root)?;
+            ensure!(current || !require_named, "{UNNAMED}");
+            current
         }
         Err(Fault::Closed) => return Ok(Err(Fault::Closed)), // It is going already.
-        _ if named => bail!("{UNNAMED}"),
+        _ if require_named => bail!("{UNNAMED}"),
         // A daemon of another protocol hangs up on the hello.
         _ => match open() {
-            Ok(again) => line = again,
+            Ok(again) => {
+                line = again;
+                false
+            }
             Err(fault) => return Ok(Err(fault)),
         },
+    };
+    let mut command = Command::Shutdown;
+    if current && !matches!(agents, StopAgents::Keep) {
+        let board = match line.ask(&ask(Command::Snapshot)) {
+            Ok(Response::Board { board, .. }) => board,
+            Ok(Response::Err { message }) => {
+                bail!("could not read agent status: {}", scrub_text(&message))
+            }
+            Ok(_) => bail!("the daemon returned an unexpected response to the agent status check"),
+            Err(fault) => {
+                bail!("could not read agent status: {}", scrub_text(&format!("{fault:?}")))
+            }
+        };
+        let awake: Vec<_> = board.sessions.iter().filter(|s| s.is_awake_agent()).collect();
+        let park = match agents {
+            StopAgents::Keep => false,
+            StopAgents::Park => !awake.is_empty(),
+            StopAgents::Ask(confirm) => {
+                !awake.is_empty()
+                    && confirm(
+                        awake.len(),
+                        awake.iter().filter(|s| mesimon_core::quiet::is_working(s)).count(),
+                    )?
+            }
+        };
+        if park {
+            command = Command::ShutdownParking { agents: awake.iter().map(|s| s.id).collect() };
+        }
     }
-    Ok(line.ask(&ask(Command::Shutdown)))
+    Ok(line.ask(&ask(command)))
 }
 
-fn no_listener(paths: &Paths) -> Result<bool> {
+fn no_listener(paths: &Paths) -> Result<StopOutcome> {
     ensure!(
         !lock_held(&paths.lock_file())?,
         "daemon holds the lock but is not accepting connections"
     );
-    Ok(false)
+    Ok(StopOutcome::AlreadyStopped)
 }
 
 fn lock_held(lock: &Path) -> Result<bool> {

@@ -1491,20 +1491,23 @@ and what mesimon deliberately does not send.
 
 ## Stopping everything
 
-Agent sessions cost real tokens and keep running after the board closes. To stop all of them for a
-repo:
+Closing the board with `q` leaves its agents running. To stop the board's background service, run:
 
 ```sh
-mesimon doctor daemon --verbose    # shows the daemon and the project key
-mesimon daemon stop                # stops this board's daemon (sessions survive this)
-tmux -S /tmp/mesimon-$(id -u)/<project key>/tmux.sock kill-server   # stops the agents
+mesimon stop
 ```
 
-`mesimon daemon stop --repo <path>` selects a board from another directory. If the daemon is
-already stopped, the command prints its status and exits successfully.
+If agents are running on this board, Mesimon tells you how many are working and asks whether
+to park the idle ones. Press Enter to keep the agents running, or type `y` or `yes` to park
+eligible agents. Working agents keep running. Parked agents can resume their conversations
+when you open Mesimon again.
 
-Inside the board, `x` sleeps one ticket's sessions and `X` sleeps the finished agents in DONE,
-which is the gentler version.
+Scripts keep agents running by default. Use `mesimon stop --park-agents` to request parking
+without a prompt. Add `--repo <path>` to select a board from another directory.
+`mesimon daemon stop` is an alias. If the background service is already stopped, the command
+prints its status and exits successfully.
+
+Inside the board, `x` sleeps one ticket's sessions and `X` sleeps the finished agents in DONE.
 
 ## Uninstalling
 

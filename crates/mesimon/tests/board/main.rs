@@ -36,6 +36,7 @@ mod shutdown_flush_e2e;
 mod sleep_offer_e2e;
 mod slow_tmux_e2e;
 mod snooze_e2e;
+mod stop_e2e;
 mod team_adversarial_e2e;
 mod team_full_sync_e2e;
 mod team_link_e2e;

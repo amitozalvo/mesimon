@@ -147,8 +147,11 @@ changes nothing.
 [The first run, step by step](docs/USING.md#the-first-run-step-by-step) ·
 [Installing with Homebrew](docs/USING.md#installing)
 
-Agents keep running when you close the board, and idle ones sleep and wake into the same
-conversation. Also in [the docs](docs/USING.md): one ticket across several repositories, boards
+Agents keep running when you close the board with `q`. Use `mesimon stop` to stop the
+background service and choose whether to park idle agents. Parked agents can wake into the
+same conversation. [Stopping everything](docs/USING.md#stopping-everything)
+
+Also in [the docs](docs/USING.md): one ticket across several repositories, boards
 that ask each other, search, links, checklists on cards, your plan's quota, themes,
 notifications and the mouse.
 

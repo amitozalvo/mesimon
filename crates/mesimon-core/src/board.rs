@@ -1483,6 +1483,11 @@ impl SessionRecord {
         self.state.has_pane() || self.codex_stopping
     }
 
+    /// An awake agent managed by this board.
+    pub fn is_awake_agent(&self) -> bool {
+        self.kind.is_agent() && self.state.has_pane() && !self.observe_only()
+    }
+
     /// A Codex session mesimon launched whose runtime may still be running:
     /// its snapshot is polled and its checkout held until cleanup says so.
     pub fn owns_codex_runtime(&self) -> bool {
