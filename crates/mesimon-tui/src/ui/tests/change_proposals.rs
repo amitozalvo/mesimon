@@ -1818,3 +1818,41 @@ fn a_proposal_opens_on_the_whole_screen_and_approves_from_there() {
         assert!(!p.app.hand_full() && p.app.answers.sheet.is_none(), "{size:?}: back on the page");
     }
 }
+
+/// A setup proposal's words on the whole screen, where Tab goes back: Up from
+/// its first row reads them to the top, and Enter there acts on nothing out of
+/// sight (T-2164).
+#[test]
+fn a_long_proposal_reads_to_its_first_word_on_the_whole_screen() {
+    let said: Vec<String> = (1..=170).map(|i| format!("w{i:03}")).collect();
+    for size in [(120, 40), (80, 24), (60, 20)] {
+        let b = crowned();
+        let p = built(&b, PLAYBOOK, &qa_changes(PLAYBOOK), REASON);
+        let mut h = change_hand(HAND, REASON, 1);
+        h["ask"]["why"] = json!(said.join(" "));
+        let doc = serving(Some(&p), PLAYBOOK);
+        super::hand_open::set_clock(0);
+        let mut p = Page::served(with_hands(b, vec![h]), size, Profile::TrueColor, doc);
+        p.app.now = super::hand_open::now;
+        p.frame();
+        super::hand_open::onto_whole_screen(&mut p);
+        let lines = super::hand_open::settle(&p, 3000);
+        assert!(lines[0].contains(" HAND "), "{size:?}: {lines:#?}");
+        assert!(!lines.join("\n").contains("tab more"), "{size:?}: {lines:#?}");
+        let mut read = std::collections::BTreeSet::new();
+        for _ in 0..80 {
+            for l in p.lines() {
+                read.extend(l.split_whitespace().map(str::to_string));
+            }
+            p.press(KeyCode::Up);
+        }
+        let lost: Vec<_> = said.iter().filter(|w| !read.contains(*w)).collect();
+        assert!(lost.is_empty(), "{size:?}: {lost:?}\n{}", p.text());
+        if cursor_row(&p).is_empty() {
+            p.enter();
+            assert!(p.app.hand_full(), "{size:?}");
+            assert!(p.writes().is_empty(), "{size:?}: {:?}", p.writes());
+            assert!(!cursor_row(&p).is_empty(), "{size:?}: enter brings its row back");
+        }
+    }
+}

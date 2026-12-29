@@ -47,3 +47,11 @@ test("a constant recording clock offset preserves withdrawal and re-raise order 
     [0, "a", "Name?", false], [20, "b", "Name?", true],
   ]);
 });
+
+test("a long crown-routed hand is its call's whole words, once, on the phone", () => {
+  const whole = `${"word ".repeat(120)}and the end`;
+  const mark = { ms: 1000, reason: `${whole.slice(0, 397).trimEnd()}…` };
+  assert.deepEqual(projected(call(0, 1000, whole), mark), [[0, undefined, whole, true]]);
+  const other = projected(call(0, 1000, `Another ${whole}`), mark);
+  assert.equal(other.length, 2);
+});

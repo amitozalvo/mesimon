@@ -73514,3 +73514,33 @@ words used index 8 on a band also painted with 8, even with no dialog open.
 Leaving that band untouched preserved invisible hints. The footer now uses
 `dim1` where an ink matches the band, keeping the ticket's keycaps intact.
 The Links check reads the final Board and Ticket cells in every 16-colour theme.
+## A raised hand can always be read to the end (T-2164, 2026-12-29)
+
+The person met a hand cut on the full screen, where Tab had already been
+pressed. Four cuts were confirmed.
+
+- **The full screen folded the words.** Where the answer rows did not fit
+  under the words, the fold drew `+ N more rows ∙ tab more`. Alone on the
+  whole screen Tab goes back, so the rest could not be reached: 8 rows of a
+  nine-choice hand at 80×24. In the full-screen conversation two choices
+  were enough. This is the likeliest one the person saw. Now the words
+  scroll, and answer rows too tall to dock are windowed around the cursor.
+  A setup proposal on the whole screen reads upwards past its first row.
+- **A plain reason was cut at 400 bytes** in `board::sanitize_reason`, and
+  the page drew the cut words over the call's whole ones. Now a longer one
+  for the person is refused with its size (`Refusal::LongReason`), and
+  nothing is raised.
+- **A worker's hand for the crown** keeps its whole reason in `crown.json`
+  (T-1715). The ticket's mark ended at 400 bytes with no sign of it. It now
+  ends in `…` (`board::mark_reason`), and the page and the phone draw the
+  asker's own call whole (`mark_is_of`).
+- **Command and code lines ended in `~`.** They wrap, two further cells in,
+  and copy back as the one line they were.
+
+Refuted: keeping a long reason whole on the board. A card and the hand row
+hold six rows, a phone answer has 48 KB, and an ask already has `why` and
+`detail`. Keeping the whole reason on a crown hand's mark was refused too:
+T-1715 keeps it out of the ticket file and off shared boards.
+
+Unchanged: the rail's one-row title and the board's hand row. Opening the
+ticket reads both whole. The person's own note is still cut in its row.

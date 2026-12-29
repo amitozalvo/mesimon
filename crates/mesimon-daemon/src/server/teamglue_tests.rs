@@ -6017,7 +6017,8 @@ fn whole_hand_tests_sibling_sync_preserves_the_private_tail() {
     let ledger = b.d.paths.crown_file();
     assert_eq!(ledger.metadata().unwrap().permissions().mode() & 0o777, 0o600);
     assert!(std::fs::read_to_string(ledger).unwrap().contains("private recommendation"));
-    assert_eq!(worker.raised.as_ref().unwrap().reason, "x".repeat(400));
+    let mark = &worker.raised.as_ref().unwrap().reason;
+    assert_eq!(*mark, format!("{}…", "x".repeat(397)), "it says it goes on");
     for projection in [
         serde_json::to_string(&b.d.snapshot()).unwrap(),
         serde_json::to_string(&b.d.control_board().0).unwrap(),

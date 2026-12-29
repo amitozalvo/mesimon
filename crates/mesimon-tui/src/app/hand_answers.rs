@@ -289,6 +289,10 @@ pub(crate) struct Answers {
     pub hands_only: std::cell::Cell<bool>,
     /// The cursor's diff runs on below the window the last frame drew.
     pub diff_more: std::cell::Cell<bool>,
+    /// Rows the whole screen's proposal is read upwards from its first row
+    /// (T-2164), and whether the last frame had more over them.
+    pub lift: std::cell::Cell<usize>,
+    pub lift_more: std::cell::Cell<bool>,
     /// The open hand's detail: its motion, scroll and drawn rows (T-1884).
     pub open: super::hand_open::Open,
     /// The columns a diff row's words had in the last frame, 0 before one:

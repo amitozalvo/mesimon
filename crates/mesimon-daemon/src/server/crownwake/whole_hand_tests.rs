@@ -335,7 +335,7 @@ fn old_pending_and_told_ledgers_still_return_their_stored_preview() {
     acknowledge(&mut b);
     std::fs::remove_dir(barrier).unwrap();
     reload(&mut b);
-    let preview = "x".repeat(400);
+    let preview = mesimon_core::board::mark_reason(&"x".repeat(1000));
     assert!(!b.d.board.ticket(b.worker).unwrap().has_open_hand());
     assert_eq!(told(&b), Some(preview.clone()));
 

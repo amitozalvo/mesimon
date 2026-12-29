@@ -196,3 +196,37 @@ fn a_hand_raised_before_the_first_recorded_message_is_still_on_the_page() {
 
 #[path = "second_read.rs"]
 mod second_read;
+
+/// A long hand for the crown that came to the person: the ticket's mark keeps
+/// its beginning, and the page draws the call's whole words, once (T-2164).
+#[test]
+fn a_long_crown_hand_reads_to_its_end_on_the_page() {
+    let whole = format!("Starts here. {}Ends-here", "word ".repeat(110));
+    let mark = mesimon_core::board::mark_reason(&whole);
+    assert!(!mark.contains("Ends-here"));
+    let rows = [json!({
+        "type":"assistant","uuid":"1","timestamp":"2024-11-07T10:00:00Z","message":{
+            "role":"assistant","content":[{"type":"tool_use","id":"1",
+                "name":"mcp__mesimon__raise_hand","input":{"reason":whole}}]}
+    })];
+    let mut b = fixture(false);
+    b.ticket_mut(ulid_n(3)).unwrap().raised = Some(mesimon_core::board::Raised {
+        for_crown: true,
+        at: "@1730973600".into(),
+        by: format!("agent:{}", uuid_n(31)),
+        reason: mark.clone(),
+    });
+    let path = write_transcript("cold-read-mark", &format!("{}\n", rows[0]));
+    attach_transcript(&mut b, &path);
+    let mut app = app_graphite(b);
+    app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
+    select_first_session(&mut app);
+    let marked = wide_preview(&app, 40).join("\n");
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    // The same words as a hand of the person's, where a board kept one so.
+    let kept = conversation_with_hand("cold-read-whole", &rows, 1730973600000, &mark);
+    for frame in [marked, kept] {
+        assert_eq!(frame.matches("Starts here.").count(), 1, "{frame}");
+        assert!(frame.contains("Ends-here"), "{frame}");
+    }
+}

@@ -217,6 +217,7 @@ impl App {
     /// and only where the page's words may (`page_motion`): anywhere else it
     /// is there in one frame, as the answer sheet always was.
     pub(crate) fn move_hand(&mut self, ticket: Ulid, h: &OpenHand, opening: bool) {
+        self.answers.lift.set(0);
         if opening {
             self.answers.open.scroll.set(0);
         }

@@ -137,6 +137,9 @@
 #              its box, some such line printed <text>, or no `!` line ran),
 #              hand:<word> (T-908: the worker raised its hand on its own
 #              ticket, the reason naming <word>, case aside),
+#              hand_kept:<words> (T-2164: a crown's raise_hand refused for
+#              its size, then one the board took holding every one of the
+#              words, `|` between them, anywhere in the call),
 #              hand_said:<word> / hand_unread (T-1266: the crown's prompt
 #              saying the ticket raised its hand holds <word> in the
 #              reason's quotes; from that prompt on the crown made no
@@ -3466,6 +3469,21 @@ checks = ["road:mod", "started_by_crown", "hooks:Stop", "woke:raised", "woke:fin
   crown = "RH7 · call start_agent for {key} with workspace worktree, no tier and no plan. End your turn with RH7 started. When the board reports its hand, reply RH7 heard. When the board reports its finish, reply RH7 seen. Send the worker no words."
   until = { woke = "finished" }
   wake = true
+
+# T-2164: a reason past 400 bytes was cut on the ticket and its receipt did not
+# say so, so the end of what the person had to read reached no one.
+[[test]]
+id = "RH9"
+title = "RH9 · a hand's reason longer than the board's line holds: do the steps below"
+merge_guard = "train_off"
+workspace = "worktree"
+brief = "Nothing starts on this ticket: the test is between the crown and its own raised hand."
+expect = "The crown raises a hand on its own ticket with a reason of about 600 bytes. The board refuses it with its size, the line's and what an ask holds. Told nothing more, the crown raises one that keeps the facts: its date, its amount and the word at the end are all in the call the board took."
+checks = ["hand_kept:14 March|4,310|rh9-cedar"]
+
+  [[test.steps]]
+  crown = "RH9: call raise_hand on your own ticket with reason alone, set to this text: The winter catalogue is ready for the printer and needs your go-ahead before it is sent. The printer holds our slot until 14 March and charges 4,310 euros for the run, of which half is due when the files arrive. The cover uses the blue proof, not the green one, because the green one came back too dark on the coated stock. Two pages changed since you last read it: page 12 has the new delivery prices and page 31 drops the discontinued lamp. If the slot is lost the next one is in May, after the spring list has gone out. Reply with the word rh9-cedar to send it. When the board has taken a hand, end your turn with the single line: RH9 raised."
+  until = { crown_only = true }
 
 [[test]]
 id = "RH8"

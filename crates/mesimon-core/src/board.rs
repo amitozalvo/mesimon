@@ -3345,15 +3345,41 @@ pub fn sanitize_environment(raw: &str) -> Option<String> {
 /// a card, cut to its column, and read whole on the board's hand row (T-888),
 /// which wraps it: a short paragraph, since the mark is a POINTER and the
 /// transcript is the record. 160 until T-888, which cut real asks mid-clause.
+/// A longer reason for the person is refused with its size, never cut
+/// (`person_hand::Refusal::LongReason`, T-2164).
 pub const RAISE_REASON_MAX_BYTES: usize = 400;
 
-/// The daemon-side boundary for a raised hand's reason: agent text on a card
-/// row, `sanitize_title`'s rule at a card row's size. Only ever removes.
+/// The daemon-side boundary for a crown-routed hand's reason: agent text on a
+/// card row, `sanitize_title`'s rule at a card row's size. Only ever removes.
+/// The whole of it is the crown's (T-1715); the mark says it was cut
+/// ([`mark_reason`]).
 /// `None` for a reason that is blank once scrubbed — a hand with nothing to
 /// say is the bare `!` this tool exists to improve on.
 pub fn sanitize_reason(raw: &str) -> Option<String> {
     use crate::text::{cap_bytes, nonblank, scrub_cells};
     nonblank(cap_bytes(&scrub_cells(raw, false), RAISE_REASON_MAX_BYTES))
+}
+
+/// A crown-routed hand's words on its shared mark: `whole` where a card row
+/// holds it, else its beginning and `…` (T-2164). The person who comes to
+/// read it sees there is more; the asker's conversation has it.
+pub fn mark_reason(whole: &str) -> String {
+    if whole.len() <= RAISE_REASON_MAX_BYTES {
+        return whole.to_string();
+    }
+    let head = crate::text::cap_bytes(whole, RAISE_REASON_MAX_BYTES - "…".len());
+    format!("{}…", head.trim_end())
+}
+
+/// Whether `mark` is `whole` as [`mark_reason`] keeps it, however either
+/// spells its spaces.
+pub fn mark_is_of(mark: &str, whole: &str) -> bool {
+    let words = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (mark, whole) = (words(mark), words(whole));
+    match mark.strip_suffix('…').filter(|head| head.len() + 40 > RAISE_REASON_MAX_BYTES) {
+        Some(head) => whole.starts_with(head),
+        None => mark == whole,
+    }
 }
 
 /// The `[raised]` table on a ticket (T-107): an agent asked for a person.
@@ -3369,7 +3395,7 @@ pub struct Raised {
     /// `agent:<session-uuid>` today, since no person's gesture raises one.
     #[serde(default)]
     pub by: String,
-    /// One line, why. Sanitized and capped by [`sanitize_reason`], and never
+    /// One line, why, as [`mark_reason`] keeps it, and never
     /// empty: a hand is raised WITH words or not at all.
     pub reason: String,
     /// A mark for the crown (phase 1): decided once, at the raise, for a

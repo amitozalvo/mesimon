@@ -3,11 +3,11 @@
 //! copies them clean. Each line the agent wrote is a row of its own, wrapped
 //! to the width (a wrapped row joins the one above when copied); a list item
 //! hangs under its mark; a table is set in columns and a line's inline
-//! markdown read by `rich`, as everywhere else (T-2037); a fence is drawn as
-//! written, never wrapped but cut with `~` and copied whole. A step's command is a
-//! row of its own, never wrapped, cut with `~`, a stop `^n` picks: under
-//! the detail's first line where that line leads into it (it ends with a
-//! colon, as "Run in any terminal:"), else first.
+//! markdown read by `rich`, as everywhere else (T-2037); a fence's lines and
+//! a step's command are kept as written, on as many rows as each needs, and
+//! copied as the one line they are (T-2164). The command is a stop `^n`
+//! picks: under the detail's first line where that line leads into it (it
+//! ends with a colon, as "Run in any terminal:"), else first.
 use super::*;
 use crate::app::hand_open::CopyRow;
 use crate::rich::{letters, RowMeets};
@@ -38,7 +38,7 @@ pub(super) fn lay(
     let command_row = |out: &mut Vec<DetailRow>| {
         let command = mesimon_core::text::scrub_cells(command, false);
         let style = command_style.unwrap_or_else(|| theme.base());
-        out.push(cut_row(&command, 2, width, style, true));
+        out.extend(code_rows(&command, 2, width, style, true));
     };
     let lead = detail.lines().next().is_some_and(|l| l.trim_end().ends_with(':'));
     if !command.is_empty() && !lead {
@@ -63,7 +63,7 @@ pub(super) fn lay(
             continue;
         }
         if fence {
-            out.push(cut_row(line, 2, width, ink, false));
+            out.extend(code_rows(line, 2, width, ink, false));
             continue;
         }
         // A break is a blank row: a rule is the page's own (L1).
@@ -101,43 +101,67 @@ fn blank() -> DetailRow {
     DetailRow { line: Line::default(), copy: Some(copy) }
 }
 
-/// A row drawn as written, never wrapped: `indent` cells in, cut with `~`
-/// where it is wider than `width`, and copied whole.
-fn cut_row(text: &str, indent: usize, width: usize, style: Style, command: bool) -> DetailRow {
-    let room = width.saturating_sub(indent);
-    let shown = if text.width() > room {
-        let mut s = String::new();
+/// A line kept as written, `indent` cells in, on as many rows as it needs
+/// (T-2164): cut with `~`, its end could not be read anywhere. It breaks at
+/// a lone space late in a row, else inside a word, its later rows two
+/// cells further in; copied, the rows are the one line again. A `command`
+/// on one row is copied whole however little of it a drag reached.
+fn code_rows(
+    text: &str,
+    indent: usize,
+    width: usize,
+    style: Style,
+    command: bool,
+) -> Vec<DetailRow> {
+    let hang = indent + 2;
+    let cells = |c: &char| c.width().unwrap_or(0);
+    let letters: Vec<char> = text.trim_end().chars().collect();
+    let mut out: Vec<DetailRow> = Vec::new();
+    let mut from = 0;
+    // Whether the row begins inside a word, or in a run of spaces.
+    let mut in_word = false;
+    loop {
+        let x = if from == 0 { indent } else { hang };
+        let room = width.saturating_sub(x).max(2);
+        let mut to = from;
         let mut used = 0;
-        for c in text.chars() {
-            let cw = c.width().unwrap_or(0);
-            if used + cw > room.saturating_sub(1) {
-                break;
-            }
-            s.push(c);
-            used += cw;
+        while to < letters.len() && (used + cells(&letters[to]) <= room || to == from) {
+            used += cells(&letters[to]);
+            to += 1;
         }
-        s.trim_end().to_string()
-    } else {
-        text.to_string()
-    };
-    let cut = shown.len() < text.len();
-    let mut spans = vec![Span::raw(" ".repeat(indent)), Span::styled(shown.clone(), style)];
-    if cut {
-        // Picked, the `~` is the pick's too; else it wears no underline,
-        // nor its colour (T-1884).
-        let picked = style.underline_color.is_some_and(crate::rich::is_pick_mark);
-        let tilde = if picked {
-            style
-        } else {
-            let mut s = style.remove_modifier(Modifier::UNDERLINED);
-            s.underline_color = None;
-            s
-        };
-        spans.push(Span::styled("~", tilde));
+        let mut next = to;
+        let mut broke = false;
+        if to < letters.len() {
+            // A lone space is what a drag puts back between two rows.
+            let lone = |i: usize| {
+                letters[i] == ' '
+                    && i > from
+                    && letters[i - 1] != ' '
+                    && letters.get(i + 1).is_some_and(|c| *c != ' ')
+            };
+            // A space in the row's second half, so a long path after a short
+            // command does not leave the command alone on its row.
+            match (from + (to - from).div_ceil(2)..=to).rev().find(|&i| lone(i)) {
+                Some(i) => (to, next) = (i, i + 1),
+                None => {
+                    // Spaces end no row: a copy drops them there.
+                    while to > from + 1 && letters[to - 1] == ' ' {
+                        to -= 1;
+                    }
+                    (next, broke) = (to, true);
+                }
+            }
+        }
+        let shown: String = letters[from..to].iter().collect();
+        let line = Line::from(vec![Span::raw(" ".repeat(x)), Span::styled(shown.clone(), style)]);
+        let whole = (command && from == 0 && next >= letters.len()).then(|| text.to_string());
+        let copy = CopyRow { x: x as u16, drawn: shown, whole, joins: from > 0, in_word };
+        out.push(DetailRow { line, copy: Some(copy) });
+        if next >= letters.len() {
+            return out;
+        }
+        (from, in_word) = (next, broke);
     }
-    let whole = (cut || command).then(|| text.to_string());
-    let copy = CopyRow { x: indent as u16, drawn: shown, whole, joins: false, in_word: false };
-    DetailRow { line: Line::from(spans), copy: Some(copy) }
 }
 
 /// A list item's mark and its words: `• ` for `-`, `*` or `+`, the number
@@ -347,7 +371,7 @@ mod tests {
     }
 
     #[test]
-    fn a_command_is_never_wrapped_and_a_list_hangs_under_its_mark() {
+    fn a_command_wraps_whole_and_a_list_hangs_under_its_mark() {
         let theme = Theme::new(Flavor::Graphite, Profile::TrueColor);
         let rows = lay(
             &theme,
@@ -361,22 +385,57 @@ mod tests {
             words(&rows),
             [
                 "Run it:",
-                "  make a-very-long-~",
+                "  make a-very-long-t",
+                "    arget",
                 "• one two three four",
                 "  five six seven",
-                "  long fenced line~",
+                "  long fenced line",
+                "    that is cut",
             ]
         );
         let copy: Vec<_> = rows.iter().map(|r| r.copy.clone().unwrap()).collect();
-        assert_eq!(copy[1].whole.as_deref(), Some("make a-very-long-target"));
-        assert!(copy[3].joins && !copy[2].joins);
-        assert_eq!((copy[3].x, copy[3].drawn.as_str()), (2, "five six seven"));
-        assert_eq!(copy[4].whole.as_deref(), Some("long fenced line that is cut"));
+        assert!(copy[2].joins && copy[2].in_word, "a broken word comes back whole");
+        assert!(copy[4].joins && !copy[3].joins);
+        assert_eq!((copy[4].x, copy[4].drawn.as_str()), (2, "five six seven"));
+        assert!(copy[6].joins && !copy[6].in_word && !copy[5].joins);
         // With no line leading into it, the command comes first.
         let rows = lay(&theme, "It builds the trial.", "make trial", 20, None, None);
         assert_eq!(words(&rows), ["  make trial", "", "It builds the trial."]);
         let rows = lay(&theme, "Run it:", "make trial", 20, None, None);
         assert_eq!(words(&rows), ["Run it:", "  make trial"]);
+    }
+
+    /// T-2164: a line kept as written loses nothing at any width: no row is
+    /// cut or runs past it, and copied, its rows are the line again.
+    #[test]
+    fn a_code_line_is_whole_at_every_width() {
+        let lines = [
+            "python3 -B ~/.local/state/mesimon/0f3c2a91d7e45b18/worktrees/T-1729/trial.py --all",
+            "    let  spaced   =    \"two  runs   of    spaces\";     // and a tail",
+            "| wide | 表の行は二つの桁を取る | ends |",
+            "        ",
+            "x",
+            "",
+        ];
+        for text in lines {
+            for width in 16..90 {
+                let rows = code_rows(text, 2, width, Style::default(), false);
+                let mut back = String::new();
+                for (i, r) in rows.iter().enumerate() {
+                    let copy = r.copy.as_ref().unwrap();
+                    if i > 0 {
+                        assert!(copy.joins, "{width}: {text}");
+                        if !copy.in_word {
+                            back.push(' ');
+                        }
+                    }
+                    // The drag trims each row's end (`detail_copy`).
+                    back.push_str(copy.drawn.trim_end());
+                    assert!(r.line.width() <= width, "{width}: {:?}", r.line);
+                }
+                assert_eq!(back, text.trim_end(), "{width}");
+            }
+        }
     }
 
     /// T-2037: a table is set in columns, not shown as its pipes; too narrow

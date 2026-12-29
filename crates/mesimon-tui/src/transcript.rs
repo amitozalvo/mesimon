@@ -1157,14 +1157,24 @@ impl Transcript {
             });
         }
         if let Some(h) = m.person.and_then(|i| self.person_hands.get(i)) {
-            return &h.reason;
+            return self.whole_words(&h.reason, m);
         }
         if let Some(d) = self.answered.get(&m.key).and_then(|i| self.delivered.get(*i)) {
             return &d.shown;
         }
         match (&self.hand, m.hand) {
-            (Some(h), Some(Raise::Board | Raise::Waiting)) => &h.reason,
+            (Some(h), Some(Raise::Board | Raise::Waiting)) => self.whole_words(&h.reason, m),
             _ => self.row_slice(m),
+        }
+    }
+
+    /// The board's words for a hand, or its own call's where the board keeps
+    /// their beginning alone (`board::mark_reason`, T-2164).
+    fn whole_words<'a>(&'a self, reason: &'a str, m: &Message) -> &'a str {
+        let call = self.row_slice(m);
+        match reason.ends_with('…') && mesimon_core::board::mark_is_of(reason, call) {
+            true => call,
+            false => reason,
         }
     }
 
@@ -1175,7 +1185,11 @@ impl Transcript {
         place_person_hands(&mut out, &self.rows, &self.person_hands, &self.askers);
         let Some(h) = &self.hand else { return out };
         let newest = out.iter().rposition(|m| m.hand.is_some() && m.person.is_none());
-        match newest.filter(|&i| same_words(&self.rows[out[i].row].text, &h.reason)) {
+        // A mark that says its words go on (`mark_reason`) is that call: the
+        // page then draws the call's whole words (T-2164).
+        let is_its =
+            |i: &usize| mesimon_core::board::mark_is_of(&h.reason, &self.rows[out[*i].row].text);
+        match newest.filter(is_its) {
             Some(i) => out[i].hand = Some(if h.waiting { Raise::Waiting } else { Raise::Up }),
             None => place_hand(&mut out, h),
         }

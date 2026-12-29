@@ -362,10 +362,10 @@ fn a_drag_in_the_detail_copies_the_previews_clipboards() {
     let command = format!("Run in any terminal:\n{TRIAL}");
     let cases = [
         (BIG, "decision", "• hooks", "• Remote", evidence.to_string()),
-        (BIG, "step", "Run in any", "python3", command.clone()),
+        (BIG, "step", "Run in any", "trial.py", command.clone()),
         (BIG, "link", "Frames 2 to 6", "the linked page", "Frames 2 to 6 (a note added, refused, undone, 120×30, the phone) and the plan are on the linked page.".into()),
         (SMALL, "decision", "• hooks", "• Remote", evidence.to_string()),
-        (SMALL, "step", "Run in any", "python3", command),
+        (SMALL, "step", "Run in any", "trial.py", command),
         (SMALL, "question", "The Q4 export", "as soon as", "The Q4 export lands tomorrow morning. Please hold\nthe vendor form until then; I will send the file\nas soon as it is ready.".into()),
     ];
     for (size, kind, first, last, want) in cases {
@@ -394,16 +394,25 @@ fn a_drag_begun_outside_the_detail_copies_as_before() {
 }
 
 /// A step's command is a stop: `^n` picks it, Enter leaves it, Esc lets it
-/// go; `c` copies it whole though it is drawn cut, its row flashes and the
-/// pick lets go, so the next Enter answers the step.
+/// go; it is drawn whole, on as many rows as it takes (T-2164); `c` copies
+/// it as one line, its rows flash and the pick lets go, so the next Enter
+/// answers the step.
 #[test]
 fn a_steps_command_is_a_stop_copied_whole_that_enter_leaves() {
     for size in [BIG, SMALL] {
         let mut p = page("step", size);
         p.enter();
-        let open = settle(&p, 0);
-        let drawn = &open[row(&open, "python3 -B")];
-        assert!(drawn.trim_end().ends_with('~'), "{size:?}: cut, never wrapped: {drawn}");
+        let mut open = settle(&p, 0);
+        while !holds(&open, "Then:") {
+            p.press(KeyCode::Char('j'));
+            let next = p.lines();
+            assert_ne!(next, open, "{size:?}: j reads on");
+            open = next;
+        }
+        let (from, to) = (row(&open, "python3 -B"), row(&open, "Then:"));
+        let drawn: String =
+            open[from..to].iter().map(|l| l.split("    ✓").next().unwrap().trim()).collect();
+        assert!(drawn.starts_with(TRIAL), "{size:?}: whole: {drawn}");
         assert_eq!(sheet_walk(&mut p), [TRIAL], "{size:?}");
         p.key(KeyCode::Char('n'), KeyModifiers::CONTROL);
         p.app.status.clear();
@@ -846,32 +855,38 @@ fn a_picked_command_is_drawn_in_the_pick_ink() {
     for size in [BIG, SMALL] {
         let mut p = page("step", size);
         p.enter();
-        settle(&p, 0);
+        let mut lines = settle(&p, 0);
+        while !holds(&lines, "trial.py") {
+            p.press(KeyCode::Char('j'));
+            let next = p.lines();
+            assert_ne!(next, lines, "{size:?}: j reads on");
+            lines = next;
+        }
         p.key(KeyCode::Char('n'), KeyModifiers::CONTROL);
         let buf = p.frame();
         let lines = p.lines();
         let y = lines.iter().position(|l| l.contains("python3 -B")).expect("the command row");
         let x0 = lines[y].find("python3").map(|b| lines[y][..b].chars().count()).unwrap() as u16;
-        let tilde = lines[y].chars().position(|c| c == '~').expect("cut") as u16;
-        let cells = (tilde - x0 + 1) as usize;
-        let now_ms = (p.app.now)();
-        for (i, x) in (x0..=tilde).enumerate() {
-            let want = p.app.theme.link_pick(now_ms, cells, i);
-            assert_eq!(
-                buf[(x, y as u16)].fg,
-                want.fg.unwrap(),
-                "{size:?}: ({x},{y}) in the pick ink"
-            );
+        let end = row(&lines, "trial.py");
+        assert!(end > y, "{size:?}: on more rows than one");
+        let plain = p.app.theme.base().fg.unwrap();
+        let x1 = lines[end].find("trial.py").map(|b| lines[end][..b].chars().count()).unwrap();
+        let ends = [(x0, y as u16), (x1 as u16, end as u16)];
+        for at in ends {
+            assert_ne!(buf[at].fg, plain, "{size:?}: {at:?} in the pick ink");
         }
         for cell in buf.content() {
             assert!(!crate::rich::is_pick_mark(cell.underline_color), "{size:?}: a mark left");
         }
-        // Let go, it is the page's ink again, the `~` underlined by no colour.
+        // Let go, every row is the page's ink again, underlined by no colour.
         p.press(KeyCode::Esc);
         let buf = p.frame();
-        let c = &buf[(tilde, y as u16)];
-        assert!(!c.modifier.contains(ratatui::style::Modifier::UNDERLINED), "{size:?}: `~`");
-        assert_eq!(c.underline_color, ratatui::style::Color::Reset, "{size:?}: `~`");
+        for at in ends {
+            let c = &buf[at];
+            assert_eq!(c.fg, plain, "{size:?}: {at:?}");
+            assert!(!c.modifier.contains(ratatui::style::Modifier::UNDERLINED), "{size:?}: {at:?}");
+            assert_eq!(c.underline_color, ratatui::style::Color::Reset, "{size:?}: {at:?}");
+        }
     }
 }
 

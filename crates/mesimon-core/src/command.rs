@@ -4200,7 +4200,7 @@ pub struct AgentAskedView {
 }
 
 /// A raised hand the crown was told of (T-922): the reason as the agent
-/// gave it (sanitized and capped by `board::sanitize_reason`), and how long
+/// gave it, whole and sanitized (T-1715), and how long
 /// ago the crown was told.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentToldHandView {

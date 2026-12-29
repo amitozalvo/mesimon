@@ -697,10 +697,19 @@ pub enum Outcome {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Refusal {
     EmptyReason,
+    /// Longer than `board::RAISE_REASON_MAX_BYTES` (T-2164): cut, its end
+    /// would be lost with nobody told.
+    LongReason {
+        bytes: usize,
+    },
     UnknownHand,
     NotAsker,
-    AlreadyHasWords { id: String },
-    Full { oldest: String },
+    AlreadyHasWords {
+        id: String,
+    },
+    Full {
+        oldest: String,
+    },
 }
 
 /// The most hands open for the person on one ticket, across every asker.
@@ -1022,7 +1031,14 @@ impl PersonHands {
 
 /// A refusal and an AlreadyOpen receipt leave the entire record untouched.
 pub fn change(hands: &mut PersonHands, event: Change<'_>, now_ms: u64) -> Result<Outcome, Refusal> {
-    let words = |raw: &str| crate::board::sanitize_reason(raw).ok_or(Refusal::EmptyReason);
+    let words = |raw: &str| {
+        let whole = crate::text::nonblank(&crate::text::scrub_cells(raw, false))
+            .ok_or(Refusal::EmptyReason)?;
+        match whole.len() {
+            0..=crate::board::RAISE_REASON_MAX_BYTES => Ok(whole),
+            bytes => Err(Refusal::LongReason { bytes }),
+        }
+    };
     match event {
         Change::Raise { asker, conversation, fresh_id, reason } => {
             let reason = words(reason)?;

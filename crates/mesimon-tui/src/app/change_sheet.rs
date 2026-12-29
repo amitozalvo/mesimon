@@ -395,7 +395,14 @@ impl App {
         // Any line taller than the window is read down before the cursor
         // leaves it: a diff, or a long value wrapped (T-1955).
         let on_line = matches!(Self::change_item(&s), Some(Item::Line(_)));
+        // Over the first row, up reads the proposal's own words where they
+        // run past the whole screen (T-2164); down comes back first.
+        let lift = self.answers.lift.get();
         let moved = |app: &mut App, down: bool, step: usize| {
+            if down && lift > 0 {
+                app.answers.lift.set(lift.saturating_sub(step));
+                return;
+            }
             let Some(sh) = app.answers.sheet.as_mut() else { return };
             let Some(ch) = sh.change.as_mut() else { return };
             if on_line {
@@ -410,6 +417,12 @@ impl App {
                 return;
             }
             ch.diff_scroll = 0;
+            if !down && sh.cursor == 0 {
+                if app.answers.lift_more.get() {
+                    app.answers.lift.set(lift + step);
+                }
+                return;
+            }
             sh.cursor = if down { (sh.cursor + 1).min(n - 1) } else { sh.cursor.saturating_sub(1) };
         };
         match code {
@@ -423,6 +436,8 @@ impl App {
             KeyCode::Enter if mods == KeyModifiers::SHIFT || mods == KeyModifiers::ALT => {
                 self.open_clarify(&h, super::hand_answers::Back::Choose);
             }
+            // The cursor's row may be scrolled off: it is shown before it acts.
+            KeyCode::Enter if mods.is_empty() && lift > 0 => self.answers.lift.set(0),
             KeyCode::Enter if mods.is_empty() => self.change_enter(&s, &h)?,
             KeyCode::Char('n') if mods.is_empty() => self.change_note_edit(),
             _ => {}

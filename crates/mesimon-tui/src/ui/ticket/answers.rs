@@ -1377,7 +1377,14 @@ fn splice_rows(
     let room_now = room;
     let room = if moving { room + app.answers.open.room_gain.get() } else { room };
     let full = app.hand_full();
-    if whole(s, h, full) && (moving || docks(room, lines.len())) {
+    let wide = full || app.page_full();
+    if whole(s, h, wide) && (moving || wide || docks(room, lines.len())) {
+        // Full screen no `tab` opens more, so its words never fold (T-2164):
+        // they scroll, and answer rows too tall to dock window under them.
+        let mut lead = Vec::new();
+        if wide && !docks(room, lines.len()) {
+            (lead, lines, caret) = window_dock(theme, needs(app, h), lines, caret, s, room, width);
+        }
         let lit = needs(app, h);
         let f = app.hand_open_fraction(&h.id).unwrap_or(1.0);
         let body = end - head - 1;
@@ -1407,7 +1414,7 @@ fn splice_rows(
                 dock: lines.iter().map(|b| b.line.clone()).collect(),
             });
         }
-        let plain_fits = 1 + body + ruled + detail.len() + dock_n <= room;
+        let plain_fits = lead.is_empty() && 1 + body + ruled + detail.len() + dock_n <= room;
         // While it moves, the room grows as SESSIONS steps aside.
         let avail = room.saturating_sub(2 + dock_n).max(1);
         if plain_fits {
@@ -1456,7 +1463,8 @@ fn splice_rows(
                 flow.push(rule());
             }
             flow.extend(detail);
-            let most = flow.len() - avail - 1;
+            flow.extend(lead);
+            let most = flow.len().saturating_sub(avail + 1);
             let open = &app.answers.open;
             // Its keys are offered once it stands open, as the preview has it.
             open.windowed.set(!moving);
@@ -1532,14 +1540,7 @@ fn splice_rows(
         };
         let want = room - 1;
         let lit = needs(app, h);
-        let cue = |n: usize, up: bool| {
-            let tier = theme.glyph_tier();
-            let arrow =
-                if up { crate::glyphs::ahead_mark(tier) } else { crate::glyphs::behind_mark(tier) };
-            let words = if n == 1 { "1 more row".to_string() } else { format!("{n} more rows") };
-            let spans = vec![Span::styled(format!("  {arrow} {words}"), theme.dim2())];
-            bar_row(theme, lit, spans, width, Style::default())
-        };
+        let cue = |n: usize, up: bool| cue_row(theme, lit, n, up, width);
         // A note can leave just the question above its choices. Put the
         // cut cue in the blank before those choices, keeping the field,
         // its neighbours and Clarify together while they fit.
@@ -1562,6 +1563,7 @@ fn splice_rows(
             avail - usize::from(from + avail < total)
         };
         let mut from = (active + 2).saturating_sub(want).min(total.saturating_sub(want));
+        app.answers.lift_more.set(false);
         loop {
             let n = shown_of(from);
             if active >= from + n {
@@ -1582,6 +1584,11 @@ fn splice_rows(
             if let Some(head) = app.answers.diff_head.get() {
                 app.answers.diff_at.set(from.saturating_sub(head + off));
             }
+        }
+        // A proposal's words over its first row, read upwards (T-2164).
+        if full {
+            from = from.saturating_sub(app.answers.lift.get());
+            app.answers.lift_more.set(from > 0);
         }
         let shown_n = shown_of(from);
         let top_cut = from > 0;
@@ -1658,10 +1665,10 @@ pub(super) fn whole_open(s: &Sheet, h: &OpenHand) -> bool {
     h.ask.is_some() && crate::app::hand_texts::has_detail(h) && !crate::app::App::change_live(s, h)
 }
 
-/// `whole_open`, or any hand but a live setup proposal on the whole screen
-/// (T-1931): its why whole, detail or not.
-fn whole(s: &Sheet, h: &OpenHand, full: bool) -> bool {
-    whole_open(s, h) || (full && !crate::app::App::change_live(s, h))
+/// `whole_open`, or any hand but a live setup proposal full screen, alone
+/// (T-1931) or in its conversation (T-2164): its why whole, detail or not.
+fn whole(s: &Sheet, h: &OpenHand, wide: bool) -> bool {
+    whole_open(s, h) || (wide && !crate::app::App::change_live(s, h))
 }
 
 /// `l` without the bar `glyph` that leads it.
@@ -1760,13 +1767,104 @@ fn docks(room: usize, dock: usize) -> bool {
 
 /// Whether hand `id`'s open sheet draws it whole (`whole_open`, `docks`),
 /// `below` the rows its sheet lays (`sheet_lines`), asked only at rest.
+/// Alone on the whole screen every hand is whole, a proposal too: its `tab`
+/// goes back, so a fold there could never be opened (T-2164).
 pub(super) fn opens_whole(app: &App, id: &str, below: impl Fn() -> usize) -> bool {
+    let wide = app.hand_full() || app.page_full();
     match app.sheet_hand() {
-        Some((s, h)) if s.id == id && whole(s, h, app.hand_full()) => {
-            app.hand_open_fraction(id).is_some() || docks(app.answers.room.get().max(4), below())
+        Some((s, _)) if s.id == id && app.hand_full() => true,
+        Some((s, h)) if s.id == id && whole(s, h, wide) => {
+            wide || app.hand_open_fraction(id).is_some()
+                || docks(app.answers.room.get().max(4), below())
         }
         _ => false,
     }
+}
+
+/// Answer rows too tall to dock, windowed around the cursor's row or the
+/// caret under a full-screen hand's words (T-2164): the rows that scroll
+/// with the words instead, the rows docked, and the caret among them. What
+/// is said over the choices (the words as sent) scrolls, and so do the
+/// choices themselves where the cursor's one is taller than its window.
+fn window_dock(
+    theme: &crate::theme::Theme,
+    lit: bool,
+    mut lines: Vec<Built>,
+    mut caret: Option<(usize, u16)>,
+    s: &Sheet,
+    room: usize,
+    width: usize,
+) -> (Vec<Built>, Vec<Built>, Option<(usize, u16)>) {
+    let mut lead = Vec::new();
+    if caret.is_none() {
+        let first = lines.iter().position(|b| b.row.is_some()).unwrap_or(lines.len());
+        // The gap over the first row stays with it.
+        let said = first.saturating_sub(usize::from(first < lines.len()));
+        let rest = lines.split_off(said);
+        lead = std::mem::replace(&mut lines, rest);
+    }
+    // The head, a row of words and their cue are the hand's always; three
+    // rows of words where the cursor's row does not need the room.
+    let most = room.saturating_sub(3).max(1);
+    let active = active_line(&lines, caret, s.cursor);
+    let own = lines.get(active).and_then(|b| b.row);
+    let top = match own {
+        Some(_) if caret.is_none() => {
+            lines.iter().position(|b| b.row == own).unwrap_or(active).min(active)
+        }
+        _ => active,
+    };
+    let item = active + 1 - top;
+    let cap = room.saturating_sub(5).max((item + 2).min(most)).max(1);
+    if lines.len() <= cap {
+        return (lead, lines, caret);
+    }
+    let cues = if cap >= 3 { 2 } else { 0 };
+    if item + cues > cap {
+        lead.extend(lines.iter().map(|b| Built::of(b.line.clone())));
+    }
+    // The rows from `from`, less a cue row at each cut edge.
+    let total = lines.len();
+    let shown = |from: usize| {
+        let n = cap - usize::from(cues > 0 && from > 0);
+        n - usize::from(cues > 0 && from + n < total)
+    };
+    let mut from = top.saturating_sub(1);
+    while from > 0 && from - 1 + shown(from - 1) > active + 1 {
+        from -= 1;
+    }
+    while from < top && active >= from + shown(from) {
+        from += 1;
+    }
+    from = from.min(total - 1);
+    let n = shown(from).min(total - from);
+    let cue = |n: usize, up: bool| cue_row(theme, lit, n, up, width);
+    let mut out: Vec<Built> = Vec::new();
+    if cues > 0 && from > 0 {
+        out.push(Built::of(cue(from, true)));
+    }
+    caret = caret.map(|(y, x)| ((y + out.len()).saturating_sub(from), x));
+    out.extend(lines.drain(from..from + n));
+    let below = total - from - n;
+    if cues > 0 && below > 0 {
+        out.push(Built::of(cue(below, false)));
+    }
+    (lead, out, caret)
+}
+
+/// The cue row at a cut edge of the open hand's rows.
+fn cue_row(
+    theme: &crate::theme::Theme,
+    lit: bool,
+    n: usize,
+    up: bool,
+    width: usize,
+) -> Line<'static> {
+    let tier = theme.glyph_tier();
+    let arrow = if up { crate::glyphs::ahead_mark(tier) } else { crate::glyphs::behind_mark(tier) };
+    let words = if n == 1 { "1 more row".to_string() } else { format!("{n} more rows") };
+    let spans = vec![Span::styled(format!("  {arrow} {words}"), theme.dim2())];
+    bar_row(theme, lit, spans, width, Style::default())
 }
 
 /// Whether `line` is a closed hand's last row naming its detail or the

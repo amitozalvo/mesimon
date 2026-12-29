@@ -15896,11 +15896,13 @@ impl Daemon {
         };
         let preview = mesimon_core::board::sanitize_reason(raw);
         let empty = || Response::Err { message: "reason is empty once sanitized".into() };
+        let scrubbed = mesimon_core::text::scrub_cells(raw, false);
+        let whole = scrubbed.trim();
         // Replays of a person's open hand precede crown routing on this older
-        // receipt road too. Keep the person's existing bound and receipt.
+        // receipt road too: the whole of its words, or it is another hand.
         if let Some(reason) = &preview {
             let author = mesimon_core::person_hand::author(*session);
-            if t.open_hands.iter().any(|h| h.by == author && h.reason == *reason) {
+            if t.open_hands.iter().any(|h| h.by == author && h.reason == whole) {
                 return Response::AgentRaised {
                     reason: reason.clone(),
                     board_version: self.board_version,
@@ -15911,8 +15913,7 @@ impl Daemon {
         // beside the primary's and is told to the crown on its own.
         let seat = self.seat_key_of(*session, ticket);
         if !self.hand_is_the_crowns(seat) {
-            let Some(reason) = preview else { return empty() };
-            return match self.raise_person_hand(by, *session, ticket, &reason, now_ms()) {
+            return match self.raise_person_hand(by, *session, ticket, raw, now_ms()) {
                 Response::AgentHandReceipt { reason, board_version, .. } => {
                     Response::AgentRaised { reason, board_version }
                 }
@@ -15920,8 +15921,6 @@ impl Daemon {
             };
         }
         const MAX_CROWN_REASON_BYTES: usize = 4096;
-        let scrubbed = mesimon_core::text::scrub_cells(raw, false);
-        let whole = scrubbed.trim();
         if whole.len() > MAX_CROWN_REASON_BYTES {
             return Response::Err {
                 message: format!(
@@ -15952,7 +15951,7 @@ impl Daemon {
             for_crown: true,
             at: now_iso(),
             by: by.note_author(),
-            reason: reason.clone(),
+            reason: mesimon_core::board::mark_reason(whole),
         };
         let occurrence = crownwake::HandOccurrence::new(&raised, whole);
         *self.preparing_hand = Some((seat, occurrence.clone()));

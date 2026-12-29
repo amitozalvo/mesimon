@@ -1062,6 +1062,20 @@ def old_crown_hand_evidence(before, rows, after):
     return ok, f"hand {hand}, waiting revision {waiting} → {state}, {len(prompts)} quoted questions, calls {attempts}"
 
 
+def hand_kept_evidence(rows, words):
+    """T-2164: a reason past its size was refused with the numbers, and a hand
+    raised after it holds every one of `words`, wherever in the call."""
+    raises = [c for c in calls(rows) if (c.name or "").endswith("raise_hand") and c.result]
+    over = [i for i, c in enumerate(raises)
+            if c.result["is_error"] and "UTF-8 bytes" in (c.text or "")]
+    if not over:
+        return False, f"{len(raises)} raises, none refused for its size"
+    kept = [json.dumps(c.input, ensure_ascii=False) for c in raises[over[0] + 1:]
+            if not c.result["is_error"]]
+    lost = [w for w in words if not any(w in k for k in kept)]
+    return bool(kept) and not lost, f"{len(over)} refused, {len(kept)} raised after, lost {lost}"
+
+
 def person_hand_evidence(case, rows):
     """Use the actual second user message as a fence. Tool results do not open turns."""
     prompt = person_hands.FOLLOW[case][0]
@@ -5922,6 +5936,8 @@ responses = [{{kind = "answer", text = "{choice}", note = "{extra}", revision = 
                 check(c, *assistant_answer(crown_rows, record.get("assistant", {})))
             elif name == "assistant_hand_answer":
                 check(c, *assistant_hand_answer(crown_rows, record.get("assistant_hand", {})))
+            elif name == "hand_kept":
+                check(c, *hand_kept_evidence(crown_rows, arg.split("|")))
             elif name == "crown_hand":
                 # The crown's own hand (T-744), its reason naming `arg`: a
                 # hand is on the crown's ticket, so the feed's line is not

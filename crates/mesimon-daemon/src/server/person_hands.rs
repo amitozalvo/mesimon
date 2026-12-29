@@ -31,6 +31,13 @@ pub(super) const STAYS: &str = "This hand stays until the person lowers it or yo
 fn refused(r: Refusal, hands: &PersonHands) -> Response {
     let message = match r {
         Refusal::EmptyReason => "reason is empty once sanitized".to_string(),
+        Refusal::LongReason { bytes } => format!(
+            "reason is {bytes} UTF-8 bytes; the line on the board holds {}. Nothing was raised or \
+             changed. An ask's why holds {} and its detail {}.",
+            mesimon_core::board::RAISE_REASON_MAX_BYTES,
+            answers::WHY_MAX_BYTES,
+            person_hand::DETAIL_MAX_BYTES,
+        ),
         Refusal::UnknownHand => "hand is not open on this ticket".to_string(),
         Refusal::NotAsker => "that hand is not this session's to change".to_string(),
         Refusal::AlreadyHasWords { id } => {

@@ -869,7 +869,7 @@ fn collect_line(app: &App, width: usize) -> Option<Line<'static>> {
     ]))
 }
 
-/// The most rows the hand row takes. A reason is capped at
+/// The most rows the hand row takes. A reason is held to
 /// `RAISE_REASON_MAX_BYTES` (400), so six rows hold it whole on an
 /// 80-column board.
 const HAND_ROWS_MAX: usize = 6;

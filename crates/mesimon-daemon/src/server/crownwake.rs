@@ -3846,7 +3846,10 @@ impl Daemon {
         if self.orphan_raises.iter().any(|(w, _)| *w == worker) {
             self.orphan_raises.retain(|(w, _)| *w != worker);
         }
-        self.hear_hand(worker, session, &mark.reason, Some(hand.id));
+        // The sentence keeps the words' beginning; the whole is `get_ticket`'s.
+        let said = mesimon_core::board::sanitize_reason(&hand.reason)
+            .unwrap_or_else(|| mark.reason.clone());
+        self.hear_hand(worker, session, &said, Some(hand.id));
         self.open_crown_hands.insert(worker, hand);
     }
 

@@ -110,12 +110,18 @@ fn a_raised_hand_outlives_the_turn_and_is_lowered_by_the_person_or_the_next_turn
     assert!(c.board().ticket(ticket).unwrap().has_open_hand(), "a finished turn is not an answer");
 
     // ---- the words are the board's, not the agent's ----------------------
-    // Sanitized and capped at the boundary, and the receipt says what was
-    // kept — a control character never reaches a card row.
-    let long = "x".repeat(1000);
+    // One longer than a card row holds is refused with its size and raises
+    // nothing: cut, its end would reach no one (T-2164).
+    let before = open_ids(&mut c);
+    let msg = shim.call_err("raise_hand", json!({ "reason": "x".repeat(1000) }));
+    assert!(msg.contains("1000 UTF-8 bytes") && msg.contains("holds 400"), "{msg}");
+    assert_eq!(open_ids(&mut c), before, "a refused reason raises nothing");
+    // At the limit it is kept whole, sanitized at the boundary: a control
+    // character never reaches a card row, and the receipt says what was kept.
+    let long = "x".repeat(395);
     let r = shim.call_ok("raise_hand", json!({ "reason": format!("a\tb\u{7}c {long}") }));
     let kept = r["reason"].as_str().unwrap();
-    assert!(kept.len() <= mesimon_core::board::RAISE_REASON_MAX_BYTES, "{}", kept.len());
+    assert!(kept.ends_with(&long), "{kept}");
     assert!(!kept.contains('\u{7}'), "{kept}");
     assert_eq!(open_ids(&mut c).len(), 2, "different words are a second hand");
     assert_eq!(c.board().needs_you_count(), 1, "two hands are still one ticket in the count");

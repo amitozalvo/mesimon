@@ -6,7 +6,7 @@ from string import Formatter
 
 # check_ticket evaluates these on the ticket, board or crown even without a seat.
 AGENTLESS_CHECKS = set("""
-    partial_proposal proposal_question old_crown_hand crown_recovery woke woke_once no_wake_after crown_hand crown_reply crown_line crown_obstacle
+    partial_proposal proposal_question old_crown_hand crown_recovery woke woke_once no_wake_after crown_hand hand_kept crown_reply crown_line crown_obstacle
     crown crown_board proposed_tag peer_fed board_exchange assistant_answer assistant_hand_answer filed crown_wrote_nothing title_words
     title_never title_is title_match described create_start hand_said hand_unread
     helper_note helper_read_file crown_helper helper_tiers proposed_helper reviewer_notes reviewer_seat refusal_named wake_said wake_count woke_after no_fed_after crown_calls no_agent

@@ -474,6 +474,49 @@ fn crowns_own_rules_disclose_several_persistent_hands() {
     assert!(crate::mcp::CROWN_WAKES.ends_with(words));
 }
 
+/// Cut, a long reason's end would be lost with nobody told (T-2164).
+#[test]
+fn a_reason_is_kept_whole_or_refused_with_its_size() {
+    let holds = crate::board::RAISE_REASON_MAX_BYTES;
+    // The size is the kept words': what the board strips does not count.
+    let most = format!("{}é", "a".repeat(holds - 2));
+    let mut record = pair();
+    let raised = Change::Raise {
+        asker: A,
+        conversation: "",
+        fresh_id: "long",
+        reason: &format!("\u{202e}{most} "),
+    };
+    assert!(change(&mut record, raised, 11000).is_ok());
+    assert_eq!(record.open("long").unwrap().reason, most);
+    let over = format!("{most}!");
+    for event in [
+        Change::Raise { asker: A, conversation: "", fresh_id: "unused", reason: &over },
+        Change::Replace { asker: A, id: "h1", reason: &over },
+    ] {
+        let mut record = pair();
+        let refused = change(&mut record, event, 11000);
+        assert_eq!(refused, Err(Refusal::LongReason { bytes: holds + 1 }));
+        assert_eq!(record, pair());
+    }
+}
+
+/// A crown-routed hand's mark says where its words go on, and is known as the
+/// whole call's and no other's.
+#[test]
+fn a_mark_says_where_its_words_go_on() {
+    use crate::board::{mark_is_of, mark_reason, RAISE_REASON_MAX_BYTES};
+    assert_eq!(mark_reason("Which key?"), "Which key?");
+    assert!(mark_is_of("Which  key?", "Which key?"));
+    assert!(!mark_is_of("Which…", "Which key?"), "an agent's own ellipsis");
+    for whole in ["word ".repeat(200), "é".repeat(300)] {
+        let mark = mark_reason(whole.trim());
+        assert!(mark.ends_with('…') && mark.len() <= RAISE_REASON_MAX_BYTES, "{mark}");
+        assert!(mark_is_of(&mark, &whole));
+        assert!(!mark_is_of(&mark, &whole.replacen(['w', 'é'], "z", 1)));
+    }
+}
+
 #[test]
 #[ignore = "phase 1 contract"]
 fn a_blank_raise_and_a_blank_edit_leave_the_entire_record_intact() {

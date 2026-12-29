@@ -94,6 +94,24 @@ class Verdicts(unittest.TestCase):
         result["is_error"] = True
         self.assertFalse(verdict(rows))
 
+    def test_a_refused_long_reason_keeps_its_facts(self):
+        def turn(*raises):
+            rows = []
+            for i, (reason, error, text) in enumerate(raises):
+                rows += [
+                    {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": str(i),
+                     "name": "mcp__mesimon__raise_hand", "input": reason}]}},
+                    {"type": "user", "message": {"content": [{"type": "tool_result",
+                     "tool_use_id": str(i), "is_error": error, "content": text}]}}]
+            return claude.hand_kept_evidence(rows, ["4,310", "cedar"])[0]
+
+        long = ({"reason": "4,310 cedar"}, True, "reason is 612 UTF-8 bytes; the line holds 400")
+        kept = {"reason": "Send it?", "ask": {"why": "4,310", "detail": "cedar"}}
+        self.assertTrue(turn(long, (kept, False, "{}")))
+        self.assertFalse(turn(long))
+        self.assertFalse(turn((kept, False, "{}")))
+        self.assertFalse(turn(long, ({"reason": "Send it?"}, False, "{}")))
+
     def test_each_provider_positive(self):
         for provider in ["claude", "codex", "agy"]:
             for case, after in [("keep", BEFORE), ("withdraw", CLOSED), ("followup", FOLLOWUP)]:

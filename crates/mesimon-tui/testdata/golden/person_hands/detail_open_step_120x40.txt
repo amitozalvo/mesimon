@@ -11,7 +11,8 @@
  ▎ ─ detail ──────────────────────────────────────────────────────────────────────────    ✓ ᐱ agy                  >1y
 
  Run in any terminal:
-   python3 -B ~/.local/state/mesimon/0f3c2a91d7e45b18/worktrees/T-1729-ticket-page-l~
+   python3 -B ~/.local/state/mesimon/0f3c2a91d7e45b18/worktrees/T-1729-ticket-page-la
+     yout-and-style/target/approval/0d670902/trial.py
  Then:
  1. Space opens T-1.
  2. Look at the ticket header and the pane edges, at 80×24 and full screen.
@@ -21,7 +22,6 @@
  ▎   Reply…  write agy an answer
  ▎
  ▎   Clarify…  ask agy a question first                                    shift+enter
-
 
 
 

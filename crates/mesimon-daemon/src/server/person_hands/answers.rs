@@ -103,12 +103,16 @@ pub(in crate::server) fn command_input(words: &str) -> bool {
         })
 }
 
+/// The most bytes an ask's `why` holds.
+pub(in crate::server) const WHY_MAX_BYTES: usize = 1024;
+
 fn validate(reason: &str, ask: &AskSpec) -> Result<(), &'static str> {
     if !valid_words(reason, 512) {
-        return Err("the question needs one readable line");
+        return Err("the question needs one readable line of at most 512 bytes");
     }
-    if !valid_lines(&ask.why, 1024) {
-        return Err("the reason needs readable text: line breaks, no other controls");
+    if !valid_lines(&ask.why, WHY_MAX_BYTES) {
+        return Err("the reason (why) needs readable text of at most 1024 bytes: line breaks, no \
+                    other controls");
     }
     if !matches!(ask.kind.as_str(), "decision" | "notice" | "question" | "step") {
         return Err("unknown ask kind");
@@ -121,7 +125,7 @@ fn validate(reason: &str, ask: &AskSpec) -> Result<(), &'static str> {
                 .enumerate()
                 .any(|(i, w)| !valid_words(w, 512) || ask.options[..i].contains(w))
         {
-            return Err("a decision needs two to nine distinct choices");
+            return Err("a decision needs two to nine distinct choices of at most 512 bytes each");
         }
         if ask.recommend.as_ref().is_some_and(|r| !ask.options.contains(r)) {
             return Err("recommendation must name an offered choice");
