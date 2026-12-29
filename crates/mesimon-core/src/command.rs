@@ -124,6 +124,8 @@ pub struct WireRequest<T = Envelope> {
     /// A local reader that understands FocusUnavailable. Per request.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub focus_v1: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub setup_v1: bool,
 }
 
 /// One note named across the wire: the ticket it is on and its id.
@@ -249,6 +251,12 @@ pub enum Command {
     Hello {
         version: u32,
         client: String,
+    },
+    ResolveSetup {
+        ticket: ulid::Ulid,
+        attempt: ulid::Ulid,
+        choice: SetupChoice,
+        start: Box<Command>,
     },
     Mesophon {
         action: crate::mesophon::LocalAction,
@@ -2225,6 +2233,24 @@ pub struct Meta {
 }
 
 impl Command {
+    /// The only local launches a setup choice may replay. A wake names its
+    /// session instead of a ticket, so the caller resolves it on its board.
+    pub fn setup_ticket(&self, board: &Board) -> Option<ulid::Ulid> {
+        match self {
+            Self::SpawnSession { ticket, kind, .. } if kind.is_agent() => Some(*ticket),
+            Self::StartHelper { ticket, .. }
+            | Self::PromptSession { ticket, recipient: None, resend: false, .. } => Some(*ticket),
+            Self::PromptSessionBound { ticket, session, resend: false, .. } => board
+                .session(*session)
+                .filter(|s| s.ticket == *ticket && s.kind.is_agent())
+                .map(|s| s.ticket),
+            Self::ResumeSession { id, .. } | Self::WakeSession { id } => {
+                board.session(*id).filter(|s| s.kind.is_agent()).map(|s| s.ticket)
+            }
+            _ => None,
+        }
+    }
+
     /// The name serde puts on the wire (`create_ticket`), which is also the
     /// name the activity feed records — one spelling, derived, never typed.
     pub fn wire_name(&self) -> String {
@@ -2306,6 +2332,7 @@ impl Command {
             | TeamClaimLink { .. }
             | TeamConfirmLink { .. }
             | TeamReleaseSeatDevice { .. } => m(Action::Seat, true, None),
+            ResolveSetup { ticket, .. } => m(Action::ResolveSetup, true, Some(*ticket)),
             SpawnSessionTakeover { ticket, .. } => m(Action::Seat, true, Some(*ticket)),
             TeamSignIn { .. }
             | TeamSignOut
@@ -3017,6 +3044,11 @@ pub enum Response {
     /// worktree is being created off-thread; a BoardChanged follows when the
     /// session actually spawns.
     Provisioning,
+    /// Only the local caller that began this attempt receives its receipt.
+    SetupPending {
+        ticket: ulid::Ulid,
+        attempt: ulid::Ulid,
+    },
     /// MergeTicket's receipt. `notified` (T-613): the merge delivered the
     /// merged notice to the ticket's agent in the same step — a worker the
     /// crown started, with the merged-notice pref on — so the `m` flow has
@@ -5098,8 +5130,28 @@ pub struct TerminalItem {
     pub pane_key: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SetupChoice {
+    Retry,
+    StartAnyway,
+}
+
+/// A launch attempt while queued/running, or the failure blocking an attached folder.
+/// Historical InitRun records alone never block starts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProjectSetup {
+    pub attempt: ulid::Ulid,
+    pub failed: Vec<String>,
+    pub output: Vec<String>,
+    pub timed_out: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorktreeItem {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<ProjectSetup>,
     pub ticket: ulid::Ulid,
     /// Why a duplicate cannot start from this branch, before the Git checks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5158,6 +5210,10 @@ pub struct WorktreeItem {
 }
 
 impl WorktreeItem {
+    pub fn setup_failure(&self) -> Option<&ProjectSetup> {
+        self.setup.as_ref().filter(|s| self.status == "attached" && !s.failed.is_empty())
+    }
+
     /// `detail` while a provisioning worktree's init script runs (T-614).
     pub const INIT_RUNNING: &'static str = "init script running";
 
@@ -6229,6 +6285,7 @@ mod tests {
     #[test]
     fn single_repo_items_leave_repos_off_the_wire() {
         let mut w = WorktreeItem {
+            setup: None,
             duplicate_unavailable: None,
             ticket: ulid::Ulid(1),
             branch: "msmn/T-1-x".into(),

@@ -1012,15 +1012,12 @@ impl Conn {
         let limit = Instant::now() + wait;
         let until = progress.map_or(limit, |(_, end)| end.min(limit));
         let envelope = Envelope { principal: Principal::Local, command };
-        let mut json = if focus {
-            serde_json::to_vec(&mesimon_core::command::WireRequest {
-                envelope,
-                mcp_protocol: 0,
-                focus_v1: true,
-            })?
-        } else {
-            serde_json::to_vec(&envelope)?
-        };
+        let mut json = serde_json::to_vec(&mesimon_core::command::WireRequest {
+            envelope,
+            mcp_protocol: 0,
+            focus_v1: focus,
+            setup_v1: true,
+        })?;
         json.push(b'\n');
         let remaining = || {
             until

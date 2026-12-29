@@ -381,6 +381,7 @@ impl TestClient {
     ) -> std::io::Result<Response> {
         let env = Envelope { principal, command };
         let wire = mesimon_core::command::WireRequest {
+            setup_v1: false,
             focus_v1,
             envelope: env,
             mcp_protocol: mesimon_core::command::MCP_PROTOCOL,

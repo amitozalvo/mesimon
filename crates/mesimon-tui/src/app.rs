@@ -28,6 +28,7 @@ use background::ReadKey;
 use chord::Chord;
 pub(crate) use pr_preview::{PrAnchor, PrTip};
 pub(crate) mod launch;
+mod project_setup;
 mod search;
 mod summary;
 mod tiers;
@@ -3770,6 +3771,7 @@ pub struct App {
     /// The first refresh that shows the replayed session finishes it; any
     /// other keypress abandons it (the user moved on — never yank focus).
     pending_spawn_focus: Option<PendingSpawnFocus>,
+    setups: std::collections::HashMap<ulid::Ulid, project_setup::Launch>,
     /// The fresh agy pane to focus after its registry closes.
     pending_stage_focus: Option<uuid::Uuid>,
     /// The session a running handover holds focus on (and where the focus
@@ -4282,6 +4284,7 @@ impl App {
             pending_open: None,
             pending_stage_focus: None,
             pending_spawn_focus: None,
+            setups: Default::default(),
             focused_session_hint: None,
             prompt_history: Vec::new(),
             recent_tickets: Vec::new(),
@@ -5753,6 +5756,7 @@ impl App {
         self.reconcile_status_line();
         self.reconcile_usage_wants();
         self.reconcile_worn_theme();
+        self.settle_setup();
         self.settle_pending_spawn_focus()
     }
 
@@ -5903,8 +5907,13 @@ impl App {
         if self.focus_ask.is_some() {
             return Response::Err { message: "waiting for attachment preparation".into() };
         }
+        if self.offer_setup(&command) {
+            return Response::Ok;
+        }
+        let start = self.setup_start(&command);
         let result = self.client.request(command);
-        let r = self.answer(result);
+        let reply = self.answer(result);
+        let r = self.setup_receipt(start, reply);
         if let Some(id) = moved.filter(|_| !matches!(r, Response::Err { .. })) {
             self.own_moves.insert(id, (self.now)());
         }
@@ -7540,6 +7549,7 @@ impl App {
         // The page a raised hand may be standing on, before the key moves us.
         let was_on = self.on_crown_card();
         let result = act(self);
+        self.leave_setup();
         self.met_crown_card(was_on);
         self.open_new_crown_page();
         // Dispatch with the saving card still under the cursor. Opening a
@@ -7671,6 +7681,7 @@ impl App {
             self.end_crown_card_bye();
         }
         let acted = self.on_mouse_event(ev);
+        self.leave_setup();
         // A click that moved the cursor off an open hand folds it (T-1884).
         self.fold_off_cursor();
         self.mark_full_motion();
@@ -9383,6 +9394,9 @@ impl App {
     }
 
     pub(crate) fn prepare_handover(&mut self) -> bool {
+        for launch in self.setups.values_mut() {
+            launch.view = None;
+        }
         self.park_live();
         self.live_stopped()
     }
@@ -23397,15 +23411,25 @@ impl App {
         };
         if let Some(mode) = retry {
             let (tx, history) = std::sync::mpsc::channel();
+            if self.wt_item(ticket).and_then(WorktreeItem::setup_failure).is_some() {
+                self.status = "Start the agent first, then attach your files.".into();
+                self.recover_submission(mode);
+                return Ok(());
+            }
+            let mut start = self.setup_start(&command);
             let rx = self.client.prompt_with_files(command, images, tx);
             self.status = "sending attachments".into();
             return self.submit_reply(rx, move |app, answer| {
                 if matches!(answer, Response::Err { .. }) {
                     app.recover_submission(mode);
                 }
-                if let Ok(text) = history.try_recv() {
-                    app.remember_prompt(&text);
+                if let Ok(linked) = history.try_recv() {
+                    app.remember_prompt(&linked);
+                    if let Some(launch) = &mut start {
+                        launch.linked(linked);
+                    }
                 }
+                let answer = app.setup_receipt(start, answer);
                 finish(app, answer)
             });
         }
@@ -30292,6 +30316,7 @@ mod tests {
         // So does a worktree binding, with no session at all.
         let (mut app, sent) = app_with_note();
         app.worktrees = vec![mesimon_core::command::WorktreeItem {
+            setup: None,
             duplicate_unavailable: None,
             ticket: ulid::Ulid(1),
             branch: "msmn/T-1".into(),
@@ -31416,6 +31441,7 @@ mod tests {
         let (mut app, sent) = App::for_test_logged(board_three_columns(), theme(), false);
         let id = ulid::Ulid(1);
         let merged = mesimon_core::command::WorktreeItem {
+            setup: None,
             duplicate_unavailable: None,
             ticket: id,
             branch: "msmn/T-1-a".into(),
@@ -35295,6 +35321,7 @@ mod tests {
         let (mut app, _sent, _) = app_with_claude(SessionState::Running, false);
         let t = ulid::Ulid(1);
         app.worktrees.push(WorktreeItem {
+            setup: None,
             duplicate_unavailable: None,
             ticket: t,
             branch: "msmn/T-1-x".into(),
@@ -39699,6 +39726,91 @@ mod tests {
     }
 
     #[test]
+    fn setup_failure_requires_this_clients_start() {
+        let ticket = ulid::Ulid(1);
+        for case in ["stayed", "crown", "other client", "moved", "typing", "handover", "busy"] {
+            let (mut app, _, sid) = app_with_claude(SessionState::Sleeping, false);
+            app.page_on_session(ticket, sid);
+            let start = Command::ResumeSession { id: sid, confirm: false };
+            let attempt = ulid::Ulid(23);
+            if case != "crown" {
+                app.setup_receipt(
+                    app.setup_start(&start),
+                    Response::SetupPending {
+                        ticket,
+                        attempt: if case == "other client" { ulid::Ulid(99) } else { attempt },
+                    },
+                );
+            }
+            match case {
+                "moved" => {
+                    app.to_board();
+                    app.leave_setup();
+                    app.page_on_session(ticket, sid);
+                }
+                "handover" => {
+                    app.prepare_handover();
+                }
+                "typing" => {
+                    app.rich_keys = true;
+                    app.on_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
+                    app.on_paste("keep this").unwrap();
+                }
+                "busy" => app.show_failure(FailureState::Failed, "Earlier", vec![], vec![]),
+                _ => {}
+            }
+            app.worktrees = vec![serde_json::from_value(serde_json::json!({
+                "ticket":ticket, "branch":"topic", "status":"attached", "merged":false,
+                "conflict":false,"setup":{"attempt":attempt,"failed":[""],"output":["mirror unavailable"]}
+            })).unwrap()];
+            app.landing = app.snapshot_sent + 1;
+            app.settle_setup();
+            assert!(app.wt_item(ticket).unwrap().setup_failure().is_some());
+            if case == "busy" {
+                assert_eq!(app.failure.unwrap().message, "Earlier");
+                continue;
+            }
+            if case == "typing" {
+                assert!(
+                    matches!(&app.mode, Mode::Input { buffer, .. } if buffer.as_str()=="keep this")
+                );
+            }
+            assert_eq!(app.failure.is_some(), case == "stayed", "{case}");
+            if case == "stayed" {
+                let dialog = app.failure.as_ref().unwrap();
+                assert_eq!(dialog.details, ["mirror unavailable"]);
+                assert_eq!(
+                    dialog.actions.iter().map(|a| a.0).collect::<Vec<_>>(),
+                    ["Try again", "Start anyway"]
+                );
+                app.failure_key(KeyCode::Esc).unwrap();
+                app.settle_setup();
+                assert!(app.failure.is_none());
+                assert!(app.offer_setup(&start));
+                // Hold the snapshot too. The fake board has no running setup,
+                // so an immediate refresh would signal completion.
+                let hold = hold_background_replies(&mut app, true);
+                app.failure_key(KeyCode::Enter).unwrap();
+                let next = ulid::Ulid(24);
+                hold.borrow_mut().replies.front_mut().unwrap().0 =
+                    Ok(Response::SetupPending { ticket, attempt: next });
+                release(&hold);
+                app.pump().unwrap();
+                assert_eq!(app.setups[&ticket].attempt, next);
+                let d = app.failure.as_mut().unwrap();
+                let FailureState::Fixing { until, .. } = &mut d.state else { panic!() };
+                assert!(*until <= Instant::now() + crate::client::FOCUS_WAIT);
+                *until = Instant::now();
+                app.pump().unwrap();
+                let d = app.failure.as_ref().unwrap();
+                assert!(matches!(d.state, FailureState::Failed) && d.actions.is_empty());
+                app.failure_key(KeyCode::Esc).unwrap();
+                assert!(app.failure.is_none());
+            }
+        }
+    }
+
+    #[test]
     fn focus_failure_dialog_never_opens_for_a_crown_wake_or_agent_ask() {
         use mesimon_core::board::FailReason;
         for action in ["crown_wake", "ask"] {
@@ -39827,6 +39939,7 @@ mod tests {
         // return lands back on the page.
         let t = ulid::Ulid(1);
         app.worktrees.push(WorktreeItem {
+            setup: None,
             duplicate_unavailable: None,
             ticket: t,
             branch: "msmn/T-1-x".into(),
@@ -40228,6 +40341,7 @@ mod tests {
         // refuses outright — never an armed confirm the daemon would bounce.
         let (mut app, sent, _sid) = app_with_claude(SessionState::Running, false);
         app.worktrees.push(WorktreeItem {
+            setup: None,
             duplicate_unavailable: None,
             ticket: ulid::Ulid(1),
             branch: "msmn/T-1-work".into(),
@@ -40268,6 +40382,7 @@ mod tests {
             false,
         );
         let wt = |merged, ahead| WorktreeItem {
+            setup: None,
             duplicate_unavailable: None,
             merged_in: String::new(),
             merged_oid: String::new(),
@@ -40327,6 +40442,7 @@ mod tests {
             false,
         );
         let wt = |merged, ahead| WorktreeItem {
+            setup: None,
             duplicate_unavailable: None,
             merged_in: String::new(),
             merged_oid: String::new(),
@@ -40377,6 +40493,7 @@ mod tests {
             false,
         );
         app.worktrees.push(WorktreeItem {
+            setup: None,
             duplicate_unavailable: None,
             ticket: ulid::Ulid(1),
             branch: "msmn/T-1-work".into(),
@@ -40418,6 +40535,7 @@ mod tests {
             false,
         );
         let wt = || WorktreeItem {
+            setup: None,
             duplicate_unavailable: None,
             ticket: ulid::Ulid(1),
             branch: "msmn/T-1-work".into(),
@@ -42113,6 +42231,7 @@ mod tests {
     fn delete_refused_over_an_unmerged_branch_shakes_the_card() {
         let mut app = app_three_columns();
         app.worktrees.push(WorktreeItem {
+            setup: None,
             duplicate_unavailable: None,
             ticket: ulid::Ulid(1),
             branch: "msmn/T-1-x".into(),
@@ -45258,6 +45377,7 @@ mod tests {
         board.column_mut("done").unwrap().settings.train = TrainReach::Merge;
         let (mut app, _sent) = App::for_test_logged(board, theme(), false);
         let wt = |n: u128, needs_rebase| WorktreeItem {
+            setup: None,
             duplicate_unavailable: None,
             ticket: ulid::Ulid(n),
             branch: format!("msmn/T-{n}-work"),

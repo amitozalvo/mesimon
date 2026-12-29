@@ -6844,21 +6844,21 @@ impl Daemon {
                 .filter(|s| matches!(s.state, SessionState::Sleeping))
                 .map(|s| s.id)
         });
-        let answer = match (woke, words) {
+        let answer = self.explicit_start(id, |d| match (woke, words) {
             (Some(_), Some(text)) => {
-                self.prompt_sleeping(SeatKey::primary(id), text, false, super::Ack::PROMPT)
+                d.prompt_sleeping(SeatKey::primary(id), text, false, super::Ack::PROMPT)
             }
-            (Some(sid), None) => self.resume_session_in(sid, false, false),
+            (Some(sid), None) => d.resume_session_in(sid, false, false),
             (None, words) => {
-                let kind = self.tier_book().start_provider(id).session_kind();
+                let kind = d.tier_book().start_provider(id).session_kind();
                 // Start fresh on the stopped row is an explicit replacement.
-                let source = self
+                let source = d
                     .board
                     .dead_agent(id)
                     .map_or(SpawnSource::Ordinary, |s| SpawnSource::PhoneFresh(s.id));
-                self.spawn_session(id, kind, true, words, source, false)
+                d.spawn_session(id, kind, true, words, source, false)
             }
-        };
+        });
         self.person_woke(woke, &answer);
         let (status, session) = match answer {
             Response::Spawned { id, .. } => ("starting", Some(id)),
@@ -6898,8 +6898,12 @@ impl Daemon {
                 _ => None,
             });
             let delivery = |status: &str| Reply::delivery(status);
-            let (reply, done) = match start_progress(&self.board, session, provisioning, cut_failed)
-            {
+            let progress = if !provisioning && self.setup_blocked(ticket).is_some() {
+                Progress::Failed("Project setup failed. Start the agent again to retry.".into())
+            } else {
+                start_progress(&self.board, session, provisioning, cut_failed)
+            };
+            let (reply, done) = match progress {
                 Progress::Provisioning => (delivery("provisioning"), false),
                 Progress::Starting => (delivery("starting"), false),
                 Progress::Started => (delivery("started"), true),
@@ -10110,13 +10114,15 @@ impl Daemon {
         let reply = if queued {
             self.forget_queued(key, "queued_ask_replaced", "mesophon", "person");
             self.control.pending.insert(id, pending);
-            self.control_queue_prompt(grant, command, (key, id), text)
+            self.explicit_start(ticket, |d| d.control_queue_prompt(grant, command, (key, id), text))
         } else {
             // A steer refused before any key leaves the ask it would have
             // replaced as it was (T-958), and says so with no `replaced`.
             self.ahead_of_queue(key, "queued_ask_replaced", "mesophon", |d| {
                 d.control.pending.insert(id, pending);
-                d.control_steer((grant, device, command), (key, id), &text)
+                d.explicit_start(ticket, |d| {
+                    d.control_steer((grant, device, command), (key, id), &text)
+                })
             })
         };
         match reply {

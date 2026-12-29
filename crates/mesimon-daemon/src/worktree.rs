@@ -52,6 +52,8 @@ pub struct Binding {
     /// none and reads as no run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub init: Option<InitRun>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<mesimon_core::command::ProjectSetup>,
 }
 
 /// One leg of a workspace binding as persisted: which nested repo, and the
@@ -106,6 +108,7 @@ impl Binding {
             locked: false,
             repos: Vec::new(),
             recut: None,
+            setup: None,
             init: None,
         }
     }
@@ -310,6 +313,7 @@ pub fn rebuild_from_disk(repo: &Path, worktrees_root: &Path) -> Bindings {
                 locked: row.locked_reason.is_some(),
                 repos: Vec::new(),
                 recut: None,
+                setup: None,
                 init: None,
             },
         );
@@ -349,6 +353,7 @@ pub fn rebuild_from_disk(repo: &Path, worktrees_root: &Path) -> Bindings {
                 locked: row.locked_reason.is_some(),
                 repos: Vec::new(),
                 recut: None,
+                setup: None,
                 init: None,
             });
             if b.repos.is_empty() && root_found.contains(&ticket) {
@@ -815,6 +820,7 @@ pub fn provision(
         locked: false,
         repos: Vec::new(),
         recut: None,
+        setup: None,
         init: None,
     })
 }
@@ -847,6 +853,7 @@ fn adopt_interrupted(
         locked: false,
         repos: Vec::new(),
         recut: None,
+        setup: None,
         init: None,
     })
 }
@@ -1045,6 +1052,7 @@ pub fn provision_workspace(
         locked: false,
         repos,
         recut: None,
+        setup: None,
         init: None,
     })
 }
@@ -3108,8 +3116,7 @@ fn drain<R: Read + Send + 'static>(stream: Option<R>) -> std::thread::JoinHandle
 /// the bit runs under `sh`, so a first try needs no `chmod`. The cwd is the
 /// leg's worktree and stdin is closed. The script runs in a process group
 /// of its own, and past `timeout` the whole group is killed — a `cargo
-/// build` it started goes with it — and the run reads timed out. Nothing
-/// here blocks the agent: the caller stores the report and spawns anyway.
+/// build` it started goes with it — and the run reads timed out.
 pub fn run_init(
     launcher: &[String],
     leg: &Leg,
@@ -3156,9 +3163,10 @@ pub fn run_init(
         Ok(c) => c,
         Err(e) => {
             let ms = started.elapsed().as_millis() as u64;
+            eprintln!("could not start {}: {e}", script.display());
             return report(
                 InitRun { exit: None, timed_out: false, ms },
-                format!("could not start {}: {e}", script.display()),
+                "The setup script couldn’t start.".into(),
             );
         }
     };
@@ -3211,6 +3219,7 @@ mod tests {
             locked: false,
             repos: Vec::new(),
             recut: None,
+            setup: None,
             init: None,
         }
     }
@@ -3485,6 +3494,7 @@ mod tests {
                 locked: false,
                 repos: Vec::new(),
                 recut: None,
+                setup: None,
                 init: None,
             },
         );
@@ -3502,6 +3512,7 @@ mod tests {
                 locked: false,
                 repos: Vec::new(),
                 recut: None,
+                setup: None,
                 init: None,
             },
         );
@@ -3614,6 +3625,7 @@ mod tests {
             locked: false,
             repos: Vec::new(),
             recut: None,
+            setup: None,
             init: None,
         };
         bindings.insert(ulid::Ulid(1), blank);
@@ -5084,6 +5096,7 @@ mod tests {
                 },
             ],
             recut: None,
+            setup: None,
             init: None,
         }
     }

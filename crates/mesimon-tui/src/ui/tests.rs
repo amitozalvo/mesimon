@@ -410,6 +410,7 @@ fn install_diff(app: &mut App) {
         ),
     );
     app.worktrees = vec![mesimon_core::command::WorktreeItem {
+        setup: None,
         duplicate_unavailable: None,
         ticket: ulid_n(3),
         branch: "msmn/T-3-fix-osc-11-detection".into(),
@@ -2170,6 +2171,7 @@ fn train_offering_app() -> App {
     let mut app = app_graphite(board);
     app.seed_pref(|p| p.merge_train = false);
     app.worktrees.push(mesimon_core::command::WorktreeItem {
+        setup: None,
         duplicate_unavailable: None,
         ticket: ulid_n(5),
         branch: "msmn/T-5-grapheme-truncation".into(),
@@ -4418,6 +4420,7 @@ fn golden_card_branch_line_120() {
     // golden owed since; spec §G item 7).
     let mut app = app_graphite(fixture(false));
     app.worktrees = vec![mesimon_core::command::WorktreeItem {
+        setup: None,
         duplicate_unavailable: None,
         ticket: ulid_n(3),
         branch: "msmn/T-3-fix-osc-11-detection".into(),
@@ -4483,6 +4486,7 @@ fn a_worktree_asked_for_but_not_cut_wears_a_dormant_mark() {
     // A binding, once there is one, takes the mark back: the dot is the gap
     // between the choice and the tree, not a second way to say worktree.
     app.worktrees = vec![mesimon_core::command::WorktreeItem {
+        setup: None,
         duplicate_unavailable: None,
         ticket: ulid_n(1),
         branch: "msmn/T-1-decay-treatments".into(),
@@ -4539,6 +4543,7 @@ fn a_rebase_worktree_mark_is_colored_only_with_unmerged_commits() {
 fn the_worktree_glyph_holds_one_column() {
     use unicode_width::UnicodeWidthStr;
     let wt = |id: u128, ahead: u32, merged: bool| mesimon_core::command::WorktreeItem {
+        setup: None,
         duplicate_unavailable: None,
         merged_in: String::new(),
         merged_oid: String::new(),
@@ -4587,6 +4592,7 @@ fn the_worktree_glyph_holds_one_column() {
 fn a_provisioning_ticket_launches_too() {
     let mut app = app_graphite(fixture(false));
     let wt = |status: &str| mesimon_core::command::WorktreeItem {
+        setup: None,
         duplicate_unavailable: None,
         ticket: ulid_n(1),
         branch: "msmn/T-1-decay-treatments".into(),
@@ -6524,6 +6530,7 @@ fn app_prs() -> App {
     use mesimon_core::command::PrItem;
     let mut app = app_graphite(fixture(false));
     app.worktrees = vec![mesimon_core::command::WorktreeItem {
+        setup: None,
         duplicate_unavailable: None,
         ticket: ulid_n(5),
         branch: "msmn/T-5-grapheme-truncation".into(),
@@ -7012,6 +7019,7 @@ fn a_click_on_a_cards_prs_opens_the_dialog() {
 fn golden_merged_upstream_120() {
     let mut app = app_graphite(fixture(false));
     app.worktrees = vec![mesimon_core::command::WorktreeItem {
+        setup: None,
         duplicate_unavailable: None,
         ticket: ulid_n(5),
         branch: "msmn/T-5-grapheme-truncation".into(),
@@ -7108,6 +7116,7 @@ fn only_the_first_merge_notice_offers_skip() {
 fn a_confirmed_merge_says_it_is_merging() {
     let mut app = app_graphite(fixture(false));
     app.worktrees = vec![mesimon_core::command::WorktreeItem {
+        setup: None,
         duplicate_unavailable: None,
         ticket: ulid_n(5),
         branch: "msmn/T-5-grapheme-truncation".into(),
@@ -7152,6 +7161,7 @@ fn a_confirmed_merge_says_it_is_merging() {
 fn the_board_merges_the_selected_card_in_the_same_dialog() {
     let mut app = app_graphite(fixture(false));
     app.worktrees = vec![mesimon_core::command::WorktreeItem {
+        setup: None,
         duplicate_unavailable: None,
         ticket: ulid_n(5),
         branch: "msmn/T-5-grapheme-truncation".into(),
@@ -7212,6 +7222,7 @@ fn train_manual_app(reach: TrainReach) -> App {
     app.cursor_col = 2;
     app.cursor_row = Some(0);
     app.worktrees = vec![mesimon_core::command::WorktreeItem {
+        setup: None,
         duplicate_unavailable: None,
         ticket: ulid_n(5),
         branch: "msmn/T-5-grapheme-truncation".into(),
@@ -7685,6 +7696,7 @@ fn the_workspace_row_keeps_the_branch_name() {
 /// state row.
 fn tagged_worktree() -> mesimon_core::command::WorktreeItem {
     mesimon_core::command::WorktreeItem {
+        setup: None,
         duplicate_unavailable: None,
         ticket: ulid_n(3),
         branch: "msmn/T-3-tab-to-open-description-editing-like-ticket-composer-drop-ta".into(),
@@ -7806,6 +7818,7 @@ fn the_workspace_row_keeps_the_branch_and_its_state_at_every_width() {
 fn workspace_worktree() -> mesimon_core::command::WorktreeItem {
     use mesimon_core::command::WorktreeRepoItem;
     mesimon_core::command::WorktreeItem {
+        setup: None,
         duplicate_unavailable: None,
         ticket: ulid_n(5),
         branch: "msmn/T-5-grapheme-truncation".into(),
@@ -20441,6 +20454,7 @@ fn the_launch_list_follows_the_binding_and_the_record() {
     let mut app = app_graphite(b);
     app.screen = Screen::Ticket { ticket: ulid_n(2), rail_idx: 0 };
     let wt = |status: &str, detail: Option<&str>| mesimon_core::command::WorktreeItem {
+        setup: None,
         duplicate_unavailable: None,
         ticket: ulid_n(2),
         branch: "msmn/T-2-keymap-validator".into(),
@@ -20475,12 +20489,21 @@ fn the_launch_list_follows_the_binding_and_the_record() {
 
     app.worktrees = vec![wt("provisioning", Some(crate::app::launch::INIT_RUNNING))];
     let lines = render(&app, 120, 30);
-    assert!(has(&lines, "worktree made"), "{lines:?}");
-    assert!(has(&lines, "running the init script"), "{lines:?}");
+    assert!(has(&lines, "folder ready"), "{lines:?}");
+    assert!(has(&lines, "running project setup"), "{lines:?}");
     golden("ticket_init_running_120x30", &lines);
 
-    // The tree attached with its script failed, the agent starting anyway.
-    app.worktrees = vec![wt("attached", Some("init failed ∙ exit 2"))];
+    // Failure leaves a marked ticket with no agent until the person chooses.
+    app.worktrees = vec![wt("attached", Some("Setup failed ∙ Enter for options"))];
+    app.worktrees[0].setup = Some(mesimon_core::command::ProjectSetup {
+        failed: vec![String::new()],
+        ..Default::default()
+    });
+    let lines = render(&app, 120, 30);
+    assert!(has(&lines, "Setup failed ∙ Enter for options"));
+    assert!(!has(&lines, "starting claude"));
+    golden("ticket_init_failed_120x30", &lines);
+    app.worktrees = vec![wt("attached", None)];
     app.board_mut().sessions.push(session(
         21,
         ulid_n(2),
@@ -20488,11 +20511,8 @@ fn the_launch_list_follows_the_binding_and_the_record() {
         SessionState::Spawning,
     ));
     let lines = render(&app, 120, 30);
-    assert!(has(&lines, "init failed ∙ exit 2"), "{lines:?}");
-    assert!(has(&lines, "the agent starts anyway"), "{lines:?}");
     assert!(has(&lines, "starting claude"), "{lines:?}");
     assert!(has(&lines, "title typed, unsent"), "the enter road's words: {lines:?}");
-    golden("ticket_init_failed_120x30", &lines);
     assert!(!app.ctx().ticket_launching, "an agent exists: its own keys apply");
 
     // The step names the seat's own CLI (T-1251): an agy seat is not claude.

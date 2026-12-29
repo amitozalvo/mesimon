@@ -230,6 +230,45 @@ fn colliding(b: &Bed) -> (Envelope, Envelope, mesimon_core::mesophon::Command) {
     (kill, import, phone)
 }
 
+#[test]
+fn setup_accepted_during_a_merge_starts_once_after_it() {
+    use mesimon_core::command::{ProjectSetup, SetupChoice};
+    let mut b = bed();
+    let ticket = b.id;
+    let tree = b.d.worktrees[&ticket].path.clone();
+    crate::testrepo::run(&b.repo, &["worktree", "add", "-q", tree.to_str().unwrap(), "topic"]);
+    b.d.board.sessions.retain(|s| s.id != b.worker);
+    b.d.board.ticket_mut(ticket).unwrap().workspace = Some(WorkspaceStrategy::Worktree);
+    let attempt = ulid::Ulid::new();
+    b.d.worktrees.get_mut(&ticket).unwrap().setup =
+        Some(ProjectSetup { attempt, failed: vec![String::new()], ..Default::default() });
+    assert!(b.d.resolve_spawn_cwd(ticket).is_err(), "automatic start stays blocked");
+    b.d.hand_merge(ticket);
+    let looked = b.trip();
+    assert!(b.hear(looked).is_none() && b.d.merging(ticket));
+    let client = b.arm();
+    let cmd = Command::ResolveSetup {
+        ticket,
+        attempt,
+        choice: SetupChoice::StartAnyway,
+        start: Box::new(Command::SpawnSession {
+            ticket,
+            kind: SessionKind::Claude,
+            submit_prompt: false,
+            plan: false,
+        }),
+    };
+    let r = b.d.handle(envelope(Principal::Local, cmd), &client);
+    assert!(matches!(r, Response::Provisioning), "{r:?}");
+    assert!(b.d.worktrees[&ticket].setup.is_none());
+    assert_eq!(b.d.pending_spawns.len(), 1);
+    let landed = b.trip();
+    b.hear(landed);
+    assert!(b.d.pending_spawns.is_empty());
+    assert_eq!(b.d.board.sessions.iter().filter(|s| s.ticket == ticket).count(), 1);
+    let _ = b.d.backend.kill_server();
+}
+
 /// The writer's turn that begins a merge moves nothing, the look only reads,
 /// and the card goes on with the landing.
 #[test]

@@ -38,6 +38,8 @@ pub enum Action {
     /// rule, since each of those could add a computer to the seat or move
     /// an agent between machines.
     Seat,
+    /// Accepting a folder whose setup failed is the local person's alone.
+    ResolveSetup,
     /// Submit user input to an existing session; does not confer lifecycle authority.
     PromptExisting,
     /// Answer one pending native permission; no policy or lifecycle authority.
@@ -323,6 +325,12 @@ pub fn authorize(principal: &Principal, action: &Action, resource: &Resource) ->
             _ => deny("proposing a setup change is the crown's"),
         };
     }
+    if *action == Action::ResolveSetup {
+        return match (principal, resource) {
+            (Principal::Local, Resource::Ticket { .. }) => Decision::Allow,
+            _ => deny("only the person at this computer can accept a failed setup"),
+        };
+    }
     if *action == Action::Seat {
         return match principal {
             Principal::Local => Decision::Allow,
@@ -539,6 +547,26 @@ pub fn authorize_execution(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    macro_rules! setup_access {
+        ($name:ident, $principal:expr, $denied:expr) => {
+            #[test]
+            fn $name() {
+                let ticket = Resource::Ticket { id: ulid::Ulid::nil() };
+                assert_eq!(
+                    authorize(&$principal, &Action::ResolveSetup, &ticket).denied(),
+                    $denied
+                );
+            }
+        };
+    }
+    setup_access!(setup_local, Principal::Local, false);
+    setup_access!(setup_agent, Principal::Agent { session: uuid::Uuid::nil() }, true);
+    setup_access!(setup_remote, Principal::Remote { member: "m".into() }, true);
+    setup_access!(setup_peer, Principal::Peer { board: "b".into() }, true);
+    setup_access!(setup_rule, Principal::Automation { rule: "a".into() }, true);
+    setup_access!(setup_assistant, assistant_of(true, true, true, true), true);
+    setup_access!(setup_phone, Principal::Paired { device: "d".into(), grant: "g".into() }, true);
 
     /// T-1532: laying another board's structure is the local person's
     /// alone: no agent, paired phone, teammate, peer or rule of the daemon.
@@ -1018,6 +1046,7 @@ mod tests {
             ImportContent,
             LayStructure,
             Seat,
+            ResolveSetup,
             PromptExisting,
             ApproveExisting,
             FileTicket,
@@ -1056,6 +1085,7 @@ mod tests {
                 | ImportContent
                 | LayStructure
                 | Seat
+                | ResolveSetup
                 | PromptExisting
                 | ApproveExisting
                 | FileTicket

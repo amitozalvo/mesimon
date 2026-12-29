@@ -48,6 +48,7 @@ use crate::store;
 use crate::worktree::{self, Binding, BindingStatus};
 use crownwake::{CrownWake, ProbeWhy, TurnAsk, TurnProbe, WakeCause};
 use pr_aside::ArrivalBy;
+use project_setup::setup_words;
 
 /// Pictures a note references, prepared and ready to write: their metadata
 /// and their bytes.
@@ -166,6 +167,7 @@ mod person_hands;
 mod pr_aside;
 mod pr_preview;
 mod presence;
+mod project_setup;
 mod proposals;
 mod recut;
 mod responsive;
@@ -1151,6 +1153,8 @@ pub struct Daemon {
     /// A parked Shift+Enter must still submit its prompt — and carry the
     /// words it was given (T-294) — when the worktree finally lands.
     pending_spawns: Vec<PendingSpawn>,
+    /// An explicit start can retry setup on this ticket. Never set on ticks.
+    setup_retry: Option<ulid::Ulid>,
     /// Whether worktrees can be cut here, as starts read it (T-2134).
     folder: folder::FolderReads,
     /// Wakes parked behind provisioning (T-278), replayed beside the spawns.
@@ -2720,7 +2724,7 @@ pub fn run(paths: Paths) -> Result<()> {
                         | Command::AgentHelper { .. }
                 )
                 .then(Vec::new);
-                let resp = d.handle_compatible(env, protocol, &stream);
+                let resp = d.handle_launch(env, protocol, &stream);
                 d.responsive.attempt = None;
                 if let Some(job) = d.duplicate_wait.take() {
                     d.start_duplicate(job, reply);
@@ -3100,6 +3104,7 @@ impl Daemon {
             crown_rules: crownrules::CrownRules::default(),
             worktrees,
             pending_spawns: Vec::new(),
+            setup_retry: None,
             folder: Default::default(),
             pending_resumes: Vec::new(),
             wt_agg: HashMap::new(),
@@ -4800,11 +4805,13 @@ fn client_loop(stream: UnixStream, tx: Sender<Msg>, diff_ctx: Arc<DiffCtx>) {
         }
         let mut delivered = None;
         let mut told = None;
+        let mut setup_v1 = false;
         let mut focus_v1 = false;
         let mut client_protocol = mesimon_core::command::MCP_PROTOCOL;
         let resp = match serde_json::from_str::<mesimon_core::command::WireRequest>(&line) {
             Ok(request) => {
                 let mut env = request.envelope;
+                setup_v1 = request.setup_v1 && matches!(env.principal, Principal::Local);
                 focus_v1 = request.focus_v1 && matches!(env.principal, Principal::Local);
                 // Another board's structure (T-1532) is read here, off the
                 // writer, and only for the person at this machine: the
@@ -4918,6 +4925,7 @@ fn client_loop(stream: UnixStream, tx: Sender<Msg>, diff_ctx: Arc<DiffCtx>) {
         // variants introduced in newer contracts; stripping rules on protocol 0
         // must not mark them told.
         let resp = match resp {
+            Response::SetupPending { .. } if !setup_v1 => Response::Provisioning,
             Response::FocusUnavailable { reason } if !focus_v1 => {
                 Response::Err { message: reason.message().into() }
             }
@@ -5125,7 +5133,8 @@ impl Daemon {
             Command::PromptColumn { column, .. } => Resource::Column { name: column.clone() },
             // A note is the ticket's: the first local commands to name the
             // precise resource, which is what `authorize` was built to hear.
-            Command::DuplicateTicket { id: ticket }
+            Command::ResolveSetup { ticket, .. }
+            | Command::DuplicateTicket { id: ticket }
             | Command::DuplicateTicketWithOptions { id: ticket, .. }
             | Command::TicketCostHistory { ticket }
             | Command::ReadNote { ticket, .. }
@@ -5323,6 +5332,8 @@ impl Daemon {
             {
                 Response::Err { message: self.barred_message("worktrees") }
             }
+            Command::ResolveSetup { ticket, attempt, choice, start } =>
+                self.resolve_setup(ticket, attempt, choice, *start, stream),
             Command::SetWorkspace { id, workspace } => self.set_workspace(id, workspace),
             Command::SetTag { id, group, name } => self.set_tag(id, group, name),
             Command::ForgetTag { group, name } => self.forget_tag(group, name),
@@ -16613,6 +16624,7 @@ impl Daemon {
                 last: self.worktrees.get(&id).and_then(|b| b.init.as_ref()).map(|r| r.word()),
             }),
             worktree_error: self.worktrees.get(&id).and_then(|b| match &b.status {
+                BindingStatus::Attached => self.setup_blocked(id).map(|s| setup_words(s, false)),
                 BindingStatus::Error { stage, message } => {
                     Some(mesimon_core::text::scrub_text(&worktree::error_words(stage, message)))
                 }
@@ -17374,6 +17386,7 @@ impl Daemon {
     /// paired phone's board reads it (T-642).
     fn worktree_item(&self, tid: &ulid::Ulid, b: &worktree::Binding) -> WorktreeItem {
         WorktreeItem {
+            setup: b.setup.clone(),
             duplicate_unavailable: self.duplicate_unavailable(*tid),
             ticket: *tid,
             branch: b.branch.clone(),
@@ -17407,10 +17420,12 @@ impl Daemon {
                     }
                     // How the init script went, while it went wrong (T-614);
                     // else a leg whose sample failed (T-754).
-                    BindingStatus::Attached => self
-                        .recut_detail(*tid)
-                        .or_else(|| b.init.as_ref().and_then(|r| r.detail()))
-                        .or_else(|| self.leg_trouble(tid)),
+                    BindingStatus::Attached if self.setup_blocked(*tid).is_some() => {
+                        Some("Setup failed ∙ Enter for options".into())
+                    }
+                    BindingStatus::Attached => {
+                        self.recut_detail(*tid).or_else(|| self.leg_trouble(tid))
+                    }
                     _ => None,
                 }
             }),
@@ -26017,7 +26032,7 @@ impl Daemon {
         } else if self.start_falls_back(ticket) {
             Ok(Some(self.paths.repo_root.clone()))
         } else {
-            self.resolve_spawn_cwd(ticket)
+            self.resolve_cwd(ticket, kind.is_agent())
         };
         let cwd = match resolved {
             Ok(Some(p)) => p,
@@ -26359,6 +26374,15 @@ impl Daemon {
         &mut self,
         ticket: ulid::Ulid,
     ) -> std::result::Result<Option<std::path::PathBuf>, String> {
+        self.resolve_cwd(ticket, true)
+    }
+
+    /// A shell can inspect a failed folder. All callers observe the same locks.
+    fn resolve_cwd(
+        &mut self,
+        ticket: ulid::Ulid,
+        agent: bool,
+    ) -> std::result::Result<Option<std::path::PathBuf>, String> {
         let strategy = self
             .board
             .ticket(ticket)
@@ -26399,9 +26423,21 @@ impl Daemon {
                     return Ok(None);
                 }
                 match self.worktrees.get(&ticket).map(|b| b.status.clone()) {
-                    Some(BindingStatus::Attached) => Ok(Some(self.worktrees[&ticket].path.clone())),
+                    Some(BindingStatus::Attached)
+                        if !agent || self.setup_blocked(ticket).is_none() =>
+                    {
+                        Ok(Some(self.worktrees[&ticket].path.clone()))
+                    }
+                    Some(BindingStatus::Attached) if self.setup_retry != Some(ticket) => {
+                        Err("Project setup failed. Start the agent again to retry.".into())
+                    }
                     Some(BindingStatus::Queued) | Some(BindingStatus::Provisioning) => Ok(None),
-                    Some(BindingStatus::Evicted) | Some(BindingStatus::Error { .. }) | None => {
+                    Some(
+                        BindingStatus::Attached
+                        | BindingStatus::Evicted
+                        | BindingStatus::Error { .. },
+                    )
+                    | None => {
                         self.queue_provision(ticket);
                         // Creating the root can fail on this turn, before a
                         // waiter exists. No completion will arrive to replay it.
@@ -26431,6 +26467,9 @@ impl Daemon {
                 BindingStatus::Queued,
             )
         });
+        if entry.status != BindingStatus::Queued || entry.setup.is_none() {
+            entry.setup.get_or_insert_default().attempt = ulid::Ulid::new();
+        }
         entry.status = BindingStatus::Queued;
         let in_flight =
             self.worktrees.values().filter(|b| b.status == BindingStatus::Provisioning).count();
@@ -26461,10 +26500,11 @@ impl Daemon {
         // A full queue and a failed attempt both change status, but neither
         // gives up the saved branch. Only fresh provisions start blank.
         let existing = prior.filter(|b| {
-            matches!(
+            (matches!(
                 b.status,
                 BindingStatus::Evicted | BindingStatus::Queued | BindingStatus::Error { .. }
-            ) && !b.branch.is_empty()
+            ) || (b.status == BindingStatus::Attached && b.setup.is_some()))
+                && !b.branch.is_empty()
                 && !b.path.as_os_str().is_empty()
         });
         // A workspace root (T-368) gets a leg per census repo. The census is
@@ -26520,7 +26560,11 @@ impl Daemon {
                     ("MESIMON_WORKTREE_BRANCH".to_string(), b.branch.clone()),
                 ];
                 for leg in b.legs_with_target(&repo, "", base_override.as_deref()) {
-                    if worktree::init_script(&leg.repo).is_none() {
+                    if b.setup
+                        .as_ref()
+                        .is_some_and(|s| !s.failed.is_empty() && !s.failed.contains(&leg.name))
+                        || worktree::init_script(&leg.repo).is_none()
+                    {
                         continue;
                     }
                     let _ = ptx.send(Msg::ProvisionInit(ticket));
@@ -26822,7 +26866,7 @@ impl Daemon {
                 // feed one `worktree_init` line per leg with the exit code
                 // and the seconds, and the binding the worst run — a
                 // failure outranks the legs that went well — until the
-                // next provisioning. Nothing here holds the spawn below.
+                // next provisioning. Failed setup leaves the folder attached.
                 for r in &inits {
                     let leg = if r.leg.is_empty() { String::new() } else { format!(" {}", r.leg) };
                     self.journal.line(&format!(
@@ -26855,59 +26899,26 @@ impl Daemon {
                 {
                     self.wt_answered.entry(ticket).or_insert(false);
                 }
+                let attempt = self
+                    .worktrees
+                    .get(&ticket)
+                    .and_then(|old| old.setup.as_ref())
+                    .map(|s| s.attempt);
+                b.setup = project_setup::failure(attempt, &inits);
+                let failure = b.setup.as_ref().map(|s| setup_words(s, true));
                 self.worktrees.insert(ticket, b);
-                self.replay_worktree_waiters(ticket);
+                if let Some(why) = failure {
+                    self.fail_worktree_waiters(ticket, &why, true);
+                } else {
+                    self.replay_worktree_waiters(ticket);
+                }
             }
             Err((stage, message)) => {
-                // A start the crown asked for, or a wake of a worker it
-                // started, is told to the crown (T-777): its receipt said
-                // the tree was being cut, and nothing else would say it
-                // never was.
-                let crown = self.board.crown_holder().map(|t| t.id);
-                let mut by_crown = std::collections::BTreeMap::new();
-                if let Some(c) = crown {
-                    let spawns = self
-                        .pending_spawns
-                        .iter()
-                        .filter(|s| s.ticket == ticket && s.source.started_by().is_some())
-                        .map(PendingSpawn::key)
-                        .filter(|seat| *seat != SeatKey::primary(c));
-                    let resumes = self.pending_resumes.iter().filter(|r| r.ticket == ticket);
-                    let theirs = spawns.chain(resumes.filter_map(|r| {
-                        let seat = self.seat_key_of(r.session, ticket);
-                        let theirs = r.by == Some(c)
-                            || r.cause == ResumeCause::CrownTakeover(c)
-                            || self.started_by_crown(seat, c);
-                        theirs.then_some(seat)
-                    }));
-                    // Named now: a start's helper is known by the start alone,
-                    // which goes next.
-                    by_crown.extend(theirs.map(|seat| (seat, self.helper_words(seat))));
-                }
-                self.pending_spawns.retain(|s| s.ticket != ticket);
-                let failed: Vec<_> =
-                    self.pending_resumes.extract_if(.., |r| r.ticket == ticket).collect();
-                let words = worktree::error_words(&stage, &message);
-                for r in failed {
-                    if r.phone.is_some() {
-                        self.control_wake_failed(r.session, &format!("its worktree: {words}"));
-                    } else if r.prompt_receipt.is_some_and(|rid| self.control_rides(r.session, rid))
-                    {
-                        self.control_cancel(r.session);
-                    }
-                    if let Some(ride) = &r.assistant {
-                        self.assistant_ride_failed(ride);
-                    }
-                }
+                let why = format!("its worktree: {}", worktree::error_words(&stage, &message));
                 if let Some(b) = self.worktrees.get_mut(&ticket) {
                     b.status = BindingStatus::Error { stage, message };
                 }
-                for (seat, name) in by_crown {
-                    let why = format!("its worktree: {words}");
-                    if let Some(c) = crown {
-                        self.hear_unstarted_as(c, seat, &name, why);
-                    }
-                }
+                self.fail_worktree_waiters(ticket, &why, false);
             }
         }
         // A slot opened — start the next queued provision, if any.
@@ -26929,6 +26940,55 @@ impl Daemon {
         self.queue_worktree_flags();
         self.note_stage("queue_worktree_flags", flags.elapsed());
         self.persist_and_notify();
+    }
+
+    fn fail_worktree_waiters(&mut self, ticket: ulid::Ulid, why: &str, setup: bool) {
+        // A start the crown asked for, or a wake of a worker it
+        // started, is told to the crown (T-777): its receipt said
+        // the tree was being cut, and nothing else would say it
+        // never was.
+        let crown = self.board.crown_holder().map(|t| t.id);
+        let mut by_crown = std::collections::BTreeMap::new();
+        if let Some(c) = crown {
+            let spawns = self
+                .pending_spawns
+                .iter()
+                .filter(|s| s.ticket == ticket && s.source.started_by() == Some(c))
+                .map(PendingSpawn::key)
+                .filter(|seat| *seat != SeatKey::primary(c));
+            let resumes = self.pending_resumes.iter().filter(|r| r.ticket == ticket);
+            let theirs = spawns.chain(resumes.filter_map(|r| {
+                let seat = self.seat_key_of(r.session, ticket);
+                let theirs = r.by == Some(c)
+                    || r.cause == ResumeCause::CrownTakeover(c)
+                    || (!setup && self.started_by_crown(seat, c));
+                theirs.then_some(seat)
+            }));
+            // Named now: a start's helper is known by the start alone,
+            // which goes next.
+            by_crown.extend(theirs.map(|seat| (seat, self.helper_words(seat))));
+        }
+        self.pending_spawns.retain(|s| s.ticket != ticket);
+        let failed: Vec<_> = self.pending_resumes.extract_if(.., |r| r.ticket == ticket).collect();
+
+        for r in failed {
+            if r.phone.is_some() {
+                self.control_wake_failed(
+                    r.session,
+                    if setup { "Project setup failed." } else { why },
+                );
+            } else if r.prompt_receipt.is_some_and(|rid| self.control_rides(r.session, rid)) {
+                self.control_cancel(r.session);
+            }
+            if let Some(ride) = &r.assistant {
+                self.assistant_ride_failed(ride);
+            }
+        }
+        for (seat, name) in by_crown {
+            if let Some(c) = crown {
+                self.hear_unstarted_as(c, seat, &name, why.to_owned());
+            }
+        }
     }
 
     /// Take the worktree lock when a session starts in it (12 §12.3.2), on a
@@ -29451,10 +29511,13 @@ impl Daemon {
             || self.tree_busy(&ticket)
             || (strategy == WorkspaceStrategy::Worktree && self.merging(ticket))
             || self.worktrees.get(&ticket).is_some_and(|b| {
-                matches!(
-                    b.status,
-                    BindingStatus::Evicted | BindingStatus::Queued | BindingStatus::Provisioning
-                )
+                b.setup.is_some()
+                    || matches!(
+                        b.status,
+                        BindingStatus::Evicted
+                            | BindingStatus::Queued
+                            | BindingStatus::Provisioning
+                    )
             })
         {
             if strategy != WorkspaceStrategy::Worktree {
@@ -36484,6 +36547,7 @@ mod crown_checkout_tests {
                     locked: false,
                     repos: Vec::new(),
                     recut: None,
+                    setup: None,
                     init: None,
                 },
             );

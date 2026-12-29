@@ -344,9 +344,12 @@ before the ticket's agent starts, in your login shell's environment, with `MESIM
 naming your checkout and `MESIMON_WORKTREE` the new worktree, which is also its working
 directory. Executable, it runs as it is, so any language with a shebang works; otherwise it runs
 under `sh`. It is read from your checkout, so you can try it before you commit it; committed, it
-reaches every clone. mesimon never creates it and never changes it. A failure never holds the
-agent back: the ticket page reads `init failed ∙ exit 2` beside the branch, the activity feed
-keeps the exit code and the time it took, and the daemon journal keeps what it printed. Ten
+reaches every clone. mesimon never creates it and never changes it. If setup fails, the agent
+stays stopped. Open the ticket and press Enter to read the last lines of output. **Try again**
+runs setup again in the same folder, only where it failed. **Start anyway** accepts the folder
+as it is. Esc leaves the ticket marked **Setup failed**. A crown hears why its start failed
+and can retry. Only you can skip setup at your terminal. The activity feed keeps the exit
+code and time, and the daemon journal keeps the output. Ten
 minutes is the limit. The script is yours and runs as you, the same trust as a build script or a
 package's install hook; on a workspace of several repositories it runs in each one that has a
 script. An agent reads whether the repository has one and how the last run went on its own

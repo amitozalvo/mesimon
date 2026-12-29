@@ -12165,6 +12165,54 @@ fn a_crown_start_whose_worktree_cannot_be_cut_wakes_the_crown_with_why() {
     assert!(c.board().live_agent(w).is_none(), "no agent was started");
 }
 
+#[test]
+fn a_failed_setup_reports_to_the_crown_and_only_a_fresh_start_retries() {
+    let Some(h) = Harness::boot_with_env(
+        "crown_setup",
+        Some(RECORDING_STUB_PER_TICKET),
+        &[("MESIMON_PANE_QUIET_MS", "600000")],
+    ) else {
+        return;
+    };
+    init_repo(&h.repo, "a.txt", "hello\n");
+    let mut c = h.client("crown_setup");
+    let a = c.create_ticket("coordinate");
+    let w = c.create_ticket("prepare the catalogue");
+    let kw = c.key_of(w);
+    let sa = c.spawn_claude(a);
+    assert!(matches!(c.request(Command::CrownTicket { id: a }), Response::Ok));
+    settle_for(500);
+    h.prompt_turn(&mut c, sa);
+    hook_send(&h.paths.hook_sock(), &sa.to_string(), "Stop", r#"{"stop_hook_active":false}"#);
+    c.await_state(sa, "idle", |s| matches!(s, SessionState::Idle { .. }));
+    let script = h.repo.join(mesimon_core::workspace::INIT_SCRIPT);
+    std::fs::write(&script, format!("echo {}\necho 'mirror-2163' >&2\nexit 2\n", "p".repeat(350)))
+        .unwrap();
+    assert!(matches!(
+        c.crown_start(sa, &kw, "worktree"),
+        Response::AgentStarted { session_started: false, .. }
+    ));
+    let got = || std::fs::read_to_string(h.dir.join("got.txt")).unwrap_or_default();
+    wait_until(std::time::Duration::from_secs(15), "setup failure wake", || {
+        got().contains("mirror-2163")
+    });
+    assert!(got().contains("could not start"));
+    assert!(c.board().live_agent(w).is_none());
+    let why = c.agent_read(sa, &kw).unwrap().worktree_error.unwrap();
+    assert!(why.contains(&"p".repeat(256)) && why.ends_with("mirror-2163"), "{why}");
+    std::fs::write(&script, "touch retry-ok\n").unwrap();
+    assert!(matches!(
+        c.crown_start(sa, &kw, "worktree"),
+        Response::AgentStarted { session_started: false, .. }
+    ));
+    wait_until(std::time::Duration::from_secs(15), "crown retry", || {
+        c.board().live_agent(w).is_some()
+    });
+    assert!(std::path::Path::new(&c.board().live_agent(w).unwrap().cwd).join("retry-ok").exists());
+    assert_eq!(got().matches("mirror-2163").count(), 1);
+    assert!(!std::fs::read_to_string(h.paths.activity_log()).unwrap().contains("mirror-2163"));
+}
+
 /// T-802: a worker the crown started stops on a usage limit. The card needs
 /// you (QUOTA, the limit's words under the title), the crown hears `hit a
 /// usage limit`, and the worker's `get_ticket` says why. A prompt that runs

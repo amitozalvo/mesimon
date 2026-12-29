@@ -1501,6 +1501,7 @@ pub fn workspace(
     // The card's order (`card::worktree_mark`): what is wrong first.
     let state = match w.status.as_str() {
         _ if w.making() => "provisioning",
+        _ if w.setup_failure().is_some() => "error",
         "error" => "error",
         "evicted" => "evicted",
         _ if w.conflict => "conflict",
@@ -3269,6 +3270,7 @@ mod tests {
     fn a_ticket_s_workspace_reads_as_the_card_marks_it() {
         use crate::board::WorkspaceStrategy::{SharedCheckout, Worktree};
         let item = |status: &str| crate::command::WorktreeItem {
+            setup: None,
             duplicate_unavailable: None,
             ticket: ulid::Ulid::nil(),
             branch: "msmn/T-1-fix".into(),

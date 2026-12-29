@@ -73653,3 +73653,17 @@ where `●` sat. Shut, happy and other eyes are as they were, and so is every ot
 **Refuted: `▪` for every eye** (beady), **`◼`** (not in SF Mono, and it has an emoji form), and
 **half a cell:** `▄` drops the small face's eyes under its mouth and `▀` is wider than tall. The
 face is written bold, and in Meslo Bold a half block is 17 pixels tall by 14.
+
+## Stop before launching on failed project setup (T-2163, 2026-12-29)
+
+T-614 recorded setup failures and replayed the launch. A failed script now leaves
+the folder attached and the launch blocked. A fresh explicit start can retry the
+failed repositories in place. The historical result alone cannot block a folder.
+Only a local person can accept it as it stands. Acceptance survives a start
+waiting for a merge.
+
+A board update cannot identify who asked. The initiating client gets an attempt
+id and can open T-2158’s shared dialog while still on the ticket. A crown gets
+the failure through its own wake and ticket read. The feed retains the outcome,
+and the phone and team boards omit script output. The script can take ten
+minutes. The dialog holds input for at most three seconds before offering Esc.

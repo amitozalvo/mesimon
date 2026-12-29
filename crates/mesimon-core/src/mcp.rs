@@ -559,7 +559,7 @@ pub const WORKTREE_INIT_ABOUT: &str = "A script at the repository's root, run on
      person's login-shell environment, with the checkout's path in mesimon_checkout and the \
      worktree's in mesimon_worktree (uppercase, as every mesimon variable). Where a build cache \
      is seeded or dependencies installed so the worktree starts warm; absent, nothing runs, and \
-     a failure is reported while the agent starts anyway.";
+     a failure stops the launch. worktree_error reports what the script said. A new start retries setup. Only the person can skip it.";
 
 /// What a note's `Summary` heading does (T-696), on every `get_ticket`
 /// (`summary.about`, T-710): the one place an agent asked for "a checklist
@@ -2879,6 +2879,7 @@ pub fn agent_allows(cmd: &Command) -> bool {
         | Command::SetColumnSettings { .. }
         | Command::SortColumn { .. }
         | Command::MoveTicket { .. }
+        | Command::ResolveSetup { .. }
         | Command::SpawnSession { .. }
         | Command::StartHelper { .. }
         | Command::KillSession { .. }

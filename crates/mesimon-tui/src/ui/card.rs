@@ -901,6 +901,7 @@ fn worktree_mark(
     };
     Some(match w.status.as_str() {
         "queued" | "provisioning" => (format!("{g}{dots}"), WtTone::Quiet),
+        _ if w.setup_failure().is_some() => (format!("{g}x"), WtTone::Err),
         "error" => (format!("{g}x"), WtTone::Err),
         // A copied branch can have commits waiting before its first checkout.
         "evicted" if w.ahead == 0 || w.merged => (format!("{g}-"), WtTone::Quiet),
@@ -1226,7 +1227,11 @@ pub(super) fn render(
         (Some(ms), o) if o > 0 => marquee_offset(ms, o),
         _ => 0,
     };
-    let title = if scroll > 0 {
+    let title = if wt.is_some_and(|w| w.setup_failure().is_some()) {
+        truncate(&format!("Setup failed ∙ {}", ticket.title), title_budget)
+    } else if wt.and_then(|w| w.detail.as_deref()) == Some(crate::app::launch::INIT_RUNNING) {
+        truncate(&format!("Setup running ∙ {}", ticket.title), title_budget)
+    } else if scroll > 0 {
         marquee_window(&ticket.title, title_budget, scroll)
     } else {
         truncate(&ticket.title, title_budget)

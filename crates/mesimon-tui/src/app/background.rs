@@ -211,8 +211,15 @@ impl App {
         finish: impl FnOnce(&mut App, Response) -> Result<()> + 'static,
     ) -> Result<()> {
         debug_assert!(self.submission.is_none());
+        if self.offer_setup(&command) {
+            return Ok(());
+        }
+        let start = self.setup_start(&command);
         let rx = self.client.request_detached(command);
-        self.submit_reply(rx, finish)
+        self.submit_reply(rx, move |app, reply| {
+            let reply = app.setup_receipt(start, reply);
+            finish(app, reply)
+        })
     }
 
     pub(super) fn submit_reply(

@@ -597,6 +597,8 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
             " ∙ branch shared!".to_string()
         } else if w.merged {
             format!(" ∙ {}{offer}", merged_word(w))
+        } else if w.detail.as_deref() == Some(crate::app::launch::INIT_RUNNING) {
+            " ∙ Setting up project".into()
         } else if w.status != "attached" {
             format!(" ∙ {}", w.status)
         } else if w.needs_rebase {
@@ -634,7 +636,8 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
             wt_spans.push(Span::styled(state, style));
         }
         if note.is_none() {
-            if let Some(d) = &w.detail {
+            if let Some(d) = w.detail.as_deref().filter(|d| *d != crate::app::launch::INIT_RUNNING)
+            {
                 wt_spans.push(Span::styled(format!(" ∙ {d}"), d2));
             }
         }
@@ -3241,6 +3244,15 @@ fn empty_seat(app: &App, ticket: &mesimon_core::board::Ticket, area: Rect) -> Ve
             Line::from(Span::styled("   Open it there or via Remote Control.", theme.dim2())),
         ];
     }
+    if app.wt_item(ticket.id).is_some_and(|w| w.setup_failure().is_some()) {
+        return vec![
+            Line::default(),
+            Line::styled(
+                "   Setup failed ∙ Enter for options",
+                theme.base().add_modifier(Modifier::BOLD),
+            ),
+        ];
+    }
     let mut lines = vec![
         Line::default(),
         Line::from(Span::styled("   no agent yet", theme.dim1())),
@@ -3565,13 +3577,10 @@ fn launch_rows(
         Line::from(spans)
     };
     if let Some((step, branch)) = &l.worktree {
-        lines.push(row(step, "making the worktree", "worktree made", branch));
+        lines.push(row(step, "making the worktree", "folder ready", branch));
     }
     if let Some(step) = &l.init {
-        lines.push(row(step, "running the init script", "init script ran", ""));
-        if matches!(step, Step::Failed(_)) {
-            lines.push(Line::from(Span::styled("     the agent starts anyway", theme.dim2())));
-        }
+        lines.push(row(step, "running project setup", "project setup finished", ""));
     }
     let starting = format!("starting {agent}");
     let started = format!("{agent} starts");

@@ -858,7 +858,9 @@ impl Daemon {
         let kind = self.tier_book().start_provider(target).session_kind();
         // The outcome lands on the slot and the operation in `spawn_in_seat`
         // itself (`assistant_spawned`), now or when the worktree is ready.
-        let _ = self.spawn_session(target, kind, true, None, SpawnSource::Assistant(id), false);
+        let _ = self.explicit_start(target, |d| {
+            d.spawn_session(target, kind, true, None, SpawnSource::Assistant(id), false)
+        });
         if self.control.assistants.ops.stored.slots.iter().any(|s| s.op == id && s.ticket == target)
         {
             self.feed.board(by.actor(), "assistant_start_agent", Some(target));

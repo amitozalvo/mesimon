@@ -1,17 +1,17 @@
  TICKET (T-2) - Keymap validator  mesimon › kanban-tui
 
  TODO for >1y ∙ created >1y ago
- ⎇ msmn/T-2-keymap-validator ∙ init failed ∙ exit 2
+ ⎇ msmn/T-2-keymap-validator ∙ Setup failed ∙ Enter for options
 
-  PREVIEW                                                               tab full screen    SESSIONS                  1
+  PREVIEW                                                               tab full screen    SESSIONS                  0
 
-    starting the agent                                                                    ⠋ ✻ claude               >1y
-                                                                                           x sleep
-    ✓ worktree made                  msmn/T-2-keymap-validator                       0 s
-    ✗ init failed ∙ exit 2
-      the agent starts anyway
-    ⠋ starting claude                                                                0 s
-    · title typed, unsent
+    Setup failed ∙ Enter for options                                                       + agent session   on claude
+                                                                                           ^r agent/tier
+
+
+
+
+
 
 
 
@@ -24,7 +24,7 @@
                                                                                                ▄▀▀▀▀▄
                                                                                               ██▀███▀█
                                                                                              ██████████
-   -- alt+enter  ask agent -----------------------------------------------------------       ▀█████▀███
+   -- alt+enter  start + ask agent ---------------------------------------------------       ▀█████▀███
                                                                                               ▀▀▀█▀▀▀▀
 
- enter focus ∙ alt+enter ask agent ∙ v diff ∙ t merge by hand ∙ r rename ∙ n describe                esc board ∙ ? keys
+ enter start agent ∙ alt+enter start + ask agent ∙ v diff ∙ t merge by hand ∙ r rename               esc board ∙ ? keys

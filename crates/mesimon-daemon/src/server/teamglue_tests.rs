@@ -3721,6 +3721,7 @@ fn presence_goes_out_on_a_change_and_never_while_idle() {
             locked: false,
             repos: Vec::new(),
             recut: None,
+            setup: None,
             init: None,
         },
     );
@@ -3863,6 +3864,7 @@ fn bound(status: crate::worktree::BindingStatus) -> crate::worktree::Binding {
         locked: false,
         repos: Vec::new(),
         recut: None,
+        setup: None,
         init: None,
     }
 }

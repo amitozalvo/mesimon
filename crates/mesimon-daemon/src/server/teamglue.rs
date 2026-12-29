@@ -5328,6 +5328,36 @@ mod tests {
         (d, rx)
     }
 
+    #[test]
+    fn setup_output_stays_off_phone_and_team_boards() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _rx) = owner_daemon(dir.path());
+        let id = d.board.sessions[0].ticket;
+        let mut ticket = super::super::queued_person_push_tests::worker_ticket(id, "TODO", "a");
+        ticket.title = "Shared catalogue".into();
+        d.board.tickets.push(ticket);
+        let mut b = crate::worktree::Binding::new(
+            dir.path().into(),
+            "topic".into(),
+            String::new(),
+            String::new(),
+            crate::worktree::BindingStatus::Attached,
+        );
+        b.setup = Some(mesimon_core::command::ProjectSetup {
+            failed: vec![String::new()],
+            output: vec!["private-2163".into()],
+            ..Default::default()
+        });
+        d.worktrees.insert(id, b);
+        assert!(format!("{:?}", d.snapshot()).contains("private-2163"));
+        for reply in [format!("{:?}", d.control_board()), format!("{:?}", d.team_projection())] {
+            assert!(
+                reply.contains("Shared catalogue") && !reply.contains("private-2163"),
+                "{reply}"
+            );
+        }
+    }
+
     fn row(keys: &crypto::DeviceKeys, epochs: Vec<u32>) -> Member {
         Member {
             device: keys.id(),

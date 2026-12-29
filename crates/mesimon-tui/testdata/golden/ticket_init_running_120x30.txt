@@ -1,14 +1,14 @@
  TICKET (T-2) - Keymap validator  mesimon › kanban-tui
 
  TODO for >1y ∙ created >1y ago
- ⎇ msmn/T-2-keymap-validator ∙ provisioning ∙ init script running
+ ⎇ msmn/T-2-keymap-validator ∙ Setting up project
 
   PREVIEW                                                               tab full screen    SESSIONS                  0
 
     starting the agent                                                                     + agent session
 
-    ✓ worktree made                  msmn/T-2-keymap-validator                       0 s
-    ⠋ running the init script                                                        0 s
+    ✓ folder ready                   msmn/T-2-keymap-validator                       0 s
+    ⠋ running project setup                                                          0 s
     · claude starts
     · your words go when it is ready
 

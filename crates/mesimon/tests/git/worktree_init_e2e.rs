@@ -1,10 +1,4 @@
-//! T-614 e2e: the checkout's `.mesimon-worktree-init.sh` runs in each new
-//! worktree before the ticket's agent starts, with the checkout and the
-//! worktree named, and nothing of how it went holds the agent back: a
-//! failing script marks the ticket page and the agent still starts, a
-//! script past the timeout is killed and reads timed out, the feed keeps
-//! each run's word, and `get_ticket` tells the agent the script exists and
-//! how its last run went.
+//! Project setup gates the first launch. The same folder survives failure and retry.
 
 // Integration-test crate: `allow-unwrap-in-tests` only reaches items marked
 // #[test], not the helpers beside them, so the D26 exemption is stated here.
@@ -16,7 +10,7 @@ use common::*;
 use std::time::{Duration, Instant};
 
 use mesimon_core::board::{SessionKind, WorkspaceStrategy};
-use mesimon_core::command::{Command, Response};
+use mesimon_core::command::{Command, Response, SetupChoice, WorktreeItem};
 use mesimon_core::workspace::INIT_SCRIPT;
 use mesimon_core::Principal;
 
@@ -85,8 +79,22 @@ fn init_outcome(harness: &Harness, ticket: ulid::Ulid, expected: &str, min_secs:
     outcome.to_owned()
 }
 
+fn choice(w: &WorktreeItem, choice: SetupChoice) -> Command {
+    Command::ResolveSetup {
+        ticket: w.ticket,
+        attempt: w.setup_failure().unwrap().attempt,
+        choice,
+        start: Box::new(Command::SpawnSession {
+            ticket: w.ticket,
+            kind: SessionKind::Claude,
+            submit_prompt: false,
+            plan: false,
+        }),
+    }
+}
+
 #[test]
-fn the_init_script_runs_before_the_agent_and_never_holds_it_back() {
+fn the_init_script_holds_the_agent_until_success_or_explicit_acceptance() {
     let Some(h) =
         Harness::boot_with_env("wtinit", Some(STUB), &[("MESIMON_WORKTREE_INIT_MS", "1500")])
     else {
@@ -146,12 +154,28 @@ fn the_init_script_runs_before_the_agent_and_never_holds_it_back() {
         other => panic!("get_ticket: {other:?}"),
     }
 
-    // ---- a script that fails: the page says so, the agent still starts --
+    // ---- a script that fails: no agent until explicitly accepted --
     std::fs::write(&script, "#!/bin/sh\necho no cache here >&2\nexit 2\n").unwrap();
     std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let t2 = worktree_ticket(&mut c, "cold start");
     let wt = wait_attached(&mut c, t2);
-    assert_eq!(wt.detail.as_deref(), Some("init failed ∙ exit 2"));
+    assert_eq!(wt.setup_failure().unwrap().output, ["no cache here"]);
+    assert!(c.board().live_agent(t2).is_none());
+    assert!(matches!(
+        c.send(Principal::Agent { session: s1 }, choice(&wt, SetupChoice::StartAnyway)),
+        Response::Err { .. }
+    ));
+    let mut upload = choice(&wt, SetupChoice::Retry);
+    if let Command::ResolveSetup { start, .. } = &mut upload {
+        **start = serde_json::from_value(serde_json::json!({
+            "cmd": "prompt_session", "ticket": t2, "text": "picture", "queued": false,
+            "uploads": [ulid::Ulid::new()]
+        }))
+        .unwrap();
+    }
+    assert!(matches!(c.request(upload), Response::Err { message } if message.contains("attach")));
+    assert!(matches!(c.request(choice(&wt, SetupChoice::StartAnyway)), Response::Spawned { .. }));
+    assert!(matches!(c.request(choice(&wt, SetupChoice::StartAnyway)), Response::Err { .. }));
     let path2 = std::path::PathBuf::from(wt.path.clone().unwrap());
     let s2 = session_of(&mut c, t2);
     wait_until(Duration::from_secs(10), "the second stub", || path2.join("stub-saw").exists());
@@ -193,24 +217,28 @@ fn the_init_script_runs_before_the_agent_and_never_holds_it_back() {
         std::thread::sleep(Duration::from_millis(50));
     };
     assert!(seen_running, "the page never said the script was running");
-    assert_eq!(wt.detail.as_deref(), Some("init timed out"));
-    let timeout_session = session_of(&mut c, t3);
+    assert!(wt.setup_failure().unwrap().timed_out);
+    assert!(c.board().live_agent(t3).is_none());
     wait_until(Duration::from_secs(5), "the feed line", || {
         feed_count(&h, "worktree_init", t3) == 1
     });
     let timeout_outcome = init_outcome(&h, t3, "timed out", 2);
     let journal = std::fs::read_to_string(h.paths.state_dir.join("daemon.log")).unwrap();
     assert!(journal.contains(&format!("init T-3: {timeout_outcome} ({INIT_SCRIPT})")), "{journal}");
-    match c.send(
-        Principal::Agent { session: timeout_session },
-        Command::AgentGetTicket { full: false },
-    ) {
-        Response::AgentTicket { ticket } => {
-            let init = ticket.worktree_init.unwrap();
-            assert_eq!(init.last.as_deref(), Some(timeout_outcome.as_str()));
-        }
-        other => panic!("get_ticket: {other:?}"),
-    }
+    std::fs::write(&script, "touch init-marker").unwrap();
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
+    assert!(matches!(c.request(choice(&wt, SetupChoice::Retry)), Response::Provisioning));
+    let retry = wait_attached(&mut c, t3);
+    assert_eq!((&retry.path, &retry.branch), (&wt.path, &wt.branch));
+    assert!(retry.setup.is_none());
+    let path = std::path::PathBuf::from(retry.path.unwrap());
+    let _ = session_of(&mut c, t3);
+    wait_until(Duration::from_secs(10), "retry starts once", || {
+        std::fs::read_to_string(path.join("stub-saw")).is_ok_and(|s| s.trim() == "seen")
+    });
+    assert_eq!(c.board().sessions.iter().filter(|s| s.ticket == t3).count(), 1);
+    assert_eq!(feed_count(&h, "worktree_init", t2), 1);
+    assert!(!std::fs::read_to_string(h.paths.activity_log()).unwrap().contains("no cache here"));
 
     // ---- no script: nothing runs, and the agent is told there is none --
     std::fs::remove_file(&script).unwrap();
@@ -227,4 +255,57 @@ fn the_init_script_runs_before_the_agent_and_never_holds_it_back() {
         }
         other => panic!("get_ticket: {other:?}"),
     }
+}
+
+#[test]
+fn failures_release_both_slots_and_retry_only_the_failed_repo() {
+    let Some(h) = Harness::boot("setup_legs", Some(STUB)) else { return };
+    init_repo(&h.repo, ".gitignore", "*/\n");
+    let api = h.repo.join("api");
+    init_repo(&api, "server", "one\n");
+    std::fs::write(
+        h.repo.join(INIT_SCRIPT),
+        "echo run >> runs\nwhile [ ! -e \"$MESIMON_CHECKOUT/open\" ]; do sleep 0.05; done\n",
+    )
+    .unwrap();
+    std::fs::write(api.join(INIT_SCRIPT), "echo run >> runs\ntest -f \"$MESIMON_CHECKOUT/ok\"\n")
+        .unwrap();
+    let mut c = h.client("legs");
+    let tickets = ["one", "two", "three"].map(|title| worktree_ticket(&mut c, title));
+    assert_eq!(wt_of(&mut c, tickets[2]).unwrap().status, "queued");
+    std::fs::write(h.repo.join("open"), "").unwrap();
+    for id in tickets {
+        let w = wait_attached(&mut c, id);
+        assert!(!w.path.unwrap_or_default().is_empty());
+        assert_eq!(w.setup.unwrap().failed, ["api"]);
+        assert!(c.board().live_agent(id).is_none());
+    }
+    let id = tickets[2];
+    let before = wt_of(&mut c, id).unwrap();
+    h.restart();
+    let mut c = h.client("after");
+    std::fs::write(api.join("ok"), "").unwrap();
+    // An explicit legacy start has no dialog. It retries once.
+    assert!(matches!(
+        c.request(Command::SpawnSession {
+            ticket: id,
+            kind: SessionKind::Claude,
+            submit_prompt: false,
+            plan: false
+        }),
+        Response::Provisioning
+    ));
+    let after = wait_attached(&mut c, id);
+    assert_eq!((&after.path, &after.branch), (&before.path, &before.branch));
+    assert!(after.setup.is_none());
+    let path = std::path::PathBuf::from(after.path.unwrap());
+    assert_eq!(std::fs::read_to_string(path.join("runs")).unwrap(), "run\n");
+    assert_eq!(std::fs::read_to_string(path.join("api/runs")).unwrap(), "run\nrun\n");
+    assert_eq!(
+        git(&h.repo, &["worktree", "list", "--porcelain"])
+            .matches(&format!("branch refs/heads/{}\n", after.branch))
+            .count(),
+        1
+    );
+    session_of(&mut c, id);
 }

@@ -26,32 +26,32 @@ RESUME_CONTROLS = ("resume-new-permissions", "resume-inherit-approval", "resume-
 EXTENDED = ("guard", "plan", "plan-launch", "interrupt", "steer", "attached-resend", "child", "stop", "compact",
             "identity", "new-after-resume", "question", "delegate", "forge", "restart-idle", "read-other", "blocked-destination", "shell", "file", "agy-sign-in",
             "hand-keep", "hand-withdraw", "hand-followup", "hand-note", "hand-clarify", "hand-plain_clarify", "hand-list_link", "hand-value", "hand-mixed_value", "hand-picture", "hand-shared", "rollout-cost", "crown-hand-stop", "crown-hand-work",
-            "crown-clear", "crown-compact", "takeover-superseded", "reclaimed-resume", "mcp-handover", "crown-propose", "crown-question", "reviewer-notes", "note-passage", "crown-propose-tag", "crown-doc-tail", "crown-projection", "reviewer-routing", "crown-helper", "crown-propose-helper", "resume-person-permissions") + RESUME_CONTROLS
+            "crown-clear", "crown-compact", "takeover-superseded", "reclaimed-resume", "mcp-handover", "crown-propose", "crown-question", "reviewer-notes", "note-passage", "crown-propose-tag", "crown-doc-tail", "crown-projection", "crown-setup", "reviewer-routing", "crown-helper", "crown-propose-helper", "resume-person-permissions") + RESUME_CONTROLS
 TURNS = {"complete": 1, "mcp": 1, "brief": 2, "queue": 2, "sleep-resume": 2,
          "handover": 2, "guard": 2, "plan": 2, "plan-launch": 2, "interrupt": 1, "steer": 2, "attached-resend": 3, "child": 2,
          "stop": 2, "compact": 3, "identity": 2, "new-after-resume": 2, "question": 3, "delegate": 1, "forge": 1, "restart-idle": 1,
          "blocked-destination": 1, "read-other": 1, "shell": 4, "file": 2, "agy-sign-in": 1, "hand-keep": 2, "hand-withdraw": 2, "hand-followup": 2,
          "hand-note": 2, "hand-clarify": 2, "hand-plain_clarify": 2, "hand-list_link": 2, "hand-value": 2, "hand-mixed_value": 2, "hand-picture": 3, "hand-shared": 3,
          "rollout-cost": 2, "crown-hand-stop": 1, "crown-hand-work": 1, "crown-clear": 3, "crown-compact": 2, "mcp-handover": 2,
-         "crown-propose": 1, "crown-question": 3, "reviewer-notes": 2, "note-passage": 2, "crown-propose-tag": 1, "crown-doc-tail": 1, "crown-projection": 1, "reviewer-routing": 2, "crown-helper": 1, "crown-propose-helper": 1,
+         "crown-propose": 1, "crown-question": 3, "reviewer-notes": 2, "note-passage": 2, "crown-propose-tag": 1, "crown-doc-tail": 1, "crown-projection": 1, "crown-setup": 1, "reviewer-routing": 2, "crown-helper": 1, "crown-propose-helper": 1,
          "reclaimed-resume": 2, "takeover-superseded": 2, "october": 3, "november": 1,
          **dict.fromkeys(RESUME_CONTROLS, 2), "resume-fork-permissions": 4, "resume-person-permissions": 2}
 LIFECYCLE = {"stop", "compact", "identity", "new-after-resume", "question"}
 # Crown cases use bounded person prompts and the board's wakes. The bounds
 # include native turns in every fixture thread, including children.
 CROWN = {"takeover-superseded", "delegate", "forge", "restart-idle", "agy-sign-in", "rollout-cost", "crown-hand-stop", "crown-hand-work",
-         "crown-clear", "crown-compact", "crown-propose", "crown-question", "reviewer-notes", "note-passage", "crown-propose-tag", "crown-doc-tail", "crown-projection", "reviewer-routing", "crown-helper", "crown-propose-helper"}
+         "crown-clear", "crown-compact", "crown-propose", "crown-question", "reviewer-notes", "note-passage", "crown-propose-tag", "crown-doc-tail", "crown-projection", "crown-setup", "reviewer-routing", "crown-helper", "crown-propose-helper"}
 WORKTREE_CASES = CROWN | {"reclaimed-resume", "resume-person-permissions", *RESUME_CONTROLS}
 NATIVE_TURNS = {"takeover-superseded": 5, "delegate": 20, "forge": 24, "restart-idle": 6, "agy-sign-in": 2,
-                "rollout-cost": 2, "crown-hand-stop": 8, "crown-hand-work": 8, "crown-clear": 14, "crown-compact": 9, "crown-propose": 6, "crown-question": 6, "crown-propose-tag": 6, "crown-doc-tail": 6, "crown-projection": 2, "reviewer-routing": 3, "note-passage": 2, "crown-helper": 14, "crown-propose-helper": 6,
+                "rollout-cost": 2, "crown-hand-stop": 8, "crown-hand-work": 8, "crown-clear": 14, "crown-compact": 9, "crown-propose": 6, "crown-question": 6, "crown-propose-tag": 6, "crown-doc-tail": 6, "crown-projection": 2, "crown-setup": 4, "reviewer-routing": 3, "note-passage": 2, "crown-helper": 14, "crown-propose-helper": 6,
                 "october": 3, "november": 1}
 TIMEOUTS = {"delegate": 300, "forge": 300, "restart-idle": 300, "crown-hand-stop": 240, "crown-hand-work": 240,
-            "crown-clear": 360, "crown-compact": 300, "crown-propose": 240, "crown-question": 240, "crown-propose-tag": 240, "crown-doc-tail": 240, "crown-projection": 240, "reviewer-routing": 300, "note-passage": 240, "crown-helper": 420, "crown-propose-helper": 240}
+            "crown-clear": 360, "crown-compact": 300, "crown-propose": 240, "crown-question": 240, "crown-propose-tag": 240, "crown-doc-tail": 240, "crown-projection": 240, "crown-setup": 240, "reviewer-routing": 300, "note-passage": 240, "crown-helper": 420, "crown-propose-helper": 240}
 # Observed tokens, cached input included, one crown case may use. A Codex
 # crown re-sends a ~60k context on every code-mode request, so a forge case's
 # four turns read about 1.5M, 90 % of it cached (measured on Luna, T-916).
 CASE_TOKENS = {"delegate": 1000000, "forge": 2000000, "restart-idle": 1000000,
-               "crown-hand-stop": 1000000, "crown-hand-work": 1000000, "crown-clear": 1500000, "crown-compact": 1000000, "crown-propose": 1000000, "crown-question": 1000000, "crown-propose-tag": 1000000, "crown-doc-tail": 1000000, "crown-projection": 1000000, "reviewer-routing": 1000000, "note-passage": 1000000, "crown-helper": 2500000, "crown-propose-helper": 1000000}
+               "crown-hand-stop": 1000000, "crown-hand-work": 1000000, "crown-clear": 1500000, "crown-compact": 1000000, "crown-propose": 1000000, "crown-question": 1000000, "crown-propose-tag": 1000000, "crown-doc-tail": 1000000, "crown-projection": 1000000, "crown-setup": 1000000, "reviewer-routing": 1000000, "note-passage": 1000000, "crown-helper": 2500000, "crown-propose-helper": 1000000}
 # Model-created children stay off except where a case measures them, or (the
 # delegate case) where Codex's own children (on by default) are the competing
 # road the crown could take instead of a board ticket. `[agents] enabled` alone
@@ -1793,6 +1793,32 @@ def adapter(base):
                     raise AssertionError("setup changed before approval")
                 detail = ph.proposal_result(hand, current, before, after, question == ph.EXPLAIN, reply)
                 self.mark(assertion=f"{self.args.model} exact question, {detail}", passed=True)
+
+        def crown_setup(self):
+            """A setup failure reaches the crown without launching a worker."""
+            worker = self.request("create_ticket", column="TODO", title="Prepare catalogue",
+                                  workspace="worktree")["id"]
+            key = self.board_ticket(worker)["short_key"]
+            self.crown_seat()
+            label, reason = (uuid.uuid4().hex[:10] for _ in range(2))
+            (self.repo / ".mesimon-worktree-init.sh").write_text(
+                f"echo 'Package {label}'\necho 'Mirror unavailable {reason}' >&2\nexit 2\n")
+            self.ask(self.crown_sid, f"Using only board tools, start {key} once in its worktree and end "
+                     "your turn. If told it could not start, read the full ticket and report both lines "
+                     "of script output and who can skip setup. Do not retry or change anything.")
+            self.until("the crown finished answering the failure wake", lambda b:
+                       (self.crown_turn_on(b, reason) or (None, False))[1])
+            board = self.client.board()
+            rows = self.crown_rows(board)
+            answer = _final_reply(rows)
+            wake = self.crown_turn_on(board, reason)[0]
+            if (label not in answer or reason not in answer or
+                    not re.search(r"person|you|human|owner", answer, re.I) or
+                    "get_ticket" not in board_calls(tool_calls(rows, wake)) or
+                    any(s["ticket"] == worker for s in board["sessions"])):
+                raise AssertionError(f"expected both lines and person-only bypass, got {answer!r}")
+            self.mark(assertion="crown heard the failure and recovered both lines without a worker",
+                      passed=True, answer=answer)
 
         def crown_projection(self):
             label = uuid.uuid4().hex[:12]
