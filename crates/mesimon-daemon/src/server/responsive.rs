@@ -9,7 +9,6 @@ pub(super) struct Jobs {
     pub reaping: HashMap<String, Instant>,
     pub resumes: std::collections::HashSet<uuid::Uuid>,
     pub shell_wakes: std::collections::HashSet<uuid::Uuid>,
-    pub gate: Option<Option<Sender<ClientReply>>>,
     pub focusing: Option<Focusing>,
     pub opening: Option<Opening>,
     /// The terminals a worker is closing (T-2030), each with its caller's reply.
@@ -20,7 +19,6 @@ pub(super) struct Jobs {
 }
 
 pub(super) enum Parked {
-    Gate,
     Focusing,
     Opening,
     Closing(ulid::Ulid),
@@ -42,7 +40,6 @@ pub(super) struct Focusing {
 pub(super) type CheckedFocus = Result<(UnixStream, Vec<String>, String), FocusUnavailableReason>;
 
 pub(super) enum Opened {
-    Gate(Result<Vec<String>, String>),
     Focus(CheckedFocus),
     Terminal(Result<(UnixStream, Option<String>), String>, Vec<(&'static str, Duration)>),
 }
@@ -85,13 +82,7 @@ impl Daemon {
             Opened::Focus(r) => {
                 self.focus_checked(if expired { Err(FocusUnavailableReason::TryAgain) } else { r })
             }
-            Opened::Gate(r) if !expired => self.gate_checked(r),
             Opened::Terminal(r, t) if !expired => self.terminal_opened(r, t),
-            Opened::Gate(_) => {
-                if let Some(Some(reply)) = self.responsive.gate.take() {
-                    let _ = reply.send(retry());
-                }
-            }
             Opened::Terminal(_, _) => {
                 if let Some(opening) = self.responsive.opening.take() {
                     if self.focus.as_ref().is_some_and(|f| {
@@ -105,46 +96,6 @@ impl Daemon {
                     }
                 }
             }
-        }
-    }
-
-    pub(super) fn check_gate(&mut self) -> Response {
-        if self.responsive.gate.is_some() {
-            return Response::FocusUnavailable { reason: FocusUnavailableReason::TryAgain };
-        }
-        self.responsive.gate = Some(None);
-        self.responsive.parked = Some(Parked::Gate);
-        let backend = self.backend.clone();
-        let repo = self.paths.repo_root.clone();
-        let argv = vec![self.self_exe.display().to_string(), "detach-guide".into()];
-        self.open_worker(move || {
-            let open = || -> anyhow::Result<Vec<String>> {
-                let panes = backend.panes_for_open(GATE_SESSION)?;
-                if !panes.iter().any(|p| !p.pane_dead) {
-                    backend.spawn(GATE_SESSION, &repo, &argv)?;
-                }
-                let argv = backend.attach_argv(GATE_SESSION);
-                anyhow::ensure!(!argv.is_empty(), "guide unavailable");
-                Ok(argv)
-            };
-            Opened::Gate(open().map_err(|e| e.to_string()))
-        });
-        Response::Ok
-    }
-
-    pub(super) fn gate_checked(&mut self, result: Result<Vec<String>, String>) {
-        let response = match result {
-            _ if self.paths.gate_file().is_file() => {
-                Response::Gate { passed: true, attach_argv: None }
-            }
-            Ok(argv) => Response::Gate { passed: false, attach_argv: Some(argv) },
-            Err(e) => {
-                self.journal.line(&format!("guide unavailable: {e}"));
-                Response::FocusUnavailable { reason: FocusUnavailableReason::CannotOpen }
-            }
-        };
-        if let Some(Some(reply)) = self.responsive.gate.take() {
-            let _ = reply.send(ClientReply { response, delivered: None, told: None });
         }
     }
 
@@ -302,7 +253,6 @@ impl Daemon {
     ) -> Option<Sender<ClientReply>> {
         let slot = match self.responsive.parked.take() {
             None => return reply,
-            Some(Parked::Gate) => self.responsive.gate.as_mut(),
             Some(Parked::Focusing) => self.responsive.focusing.as_mut().map(|o| &mut o.reply),
             Some(Parked::Opening) => self.responsive.opening.as_mut().map(|o| &mut o.reply),
             Some(Parked::Closing(ticket)) => self.responsive.closing.get_mut(&ticket),

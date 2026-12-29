@@ -33,7 +33,6 @@ fn the_live_preview_renders_and_enter_attaches_from_page_and_board() {
     // Board Enter takes a hot agent straight to its pane.
     hook_send(&h.paths.hook_sock(), &session.to_string(), "UserPromptSubmit", "{}");
     c.await_state(session, "running turn", |s| matches!(s, SessionState::Running));
-    assert!(matches!(c.request(Command::GatePassed), Response::Ok));
     for from_board in [false, true] {
         let client = Client::connect_observer(&h.repo).unwrap();
         let argv = mesimon_tui::test_support::preview_then_enter(
@@ -78,7 +77,6 @@ fn the_live_preview_renders_and_enter_attaches_from_page_and_board() {
     // The fixture is no repository, and the notice before a first ticket
     // there (T-2134) is not what `o` is timed for.
     assert!(matches!(c.request(Command::AckSharedFolder), Response::Ok));
-    assert!(matches!(c.request(Command::GatePassed), Response::Ok));
     let cli = h.command(&[]);
     assert!(matches!(
         c.request(Command::MoveTicket { id: ticket, column: "TODO".into(), before: None }),

@@ -24,7 +24,6 @@ mod bidi;
 mod boards;
 mod chime;
 pub mod client;
-mod detach_guide;
 mod detect;
 mod doc_rows;
 mod external;
@@ -97,7 +96,6 @@ pub(crate) fn snooze_words(
 /// whether it is on, and which rung would hold it — named even while it is
 /// off, and named plainly when nothing here can.
 pub use caffeine::doctor_line as keep_awake_status;
-pub use detach_guide::run as run_detach_guide;
 /// The board's color profile and the environment evidence that selected it.
 pub use detect::doctor_line as color_status;
 /// What `mesimon doctor` says about the note editor's `^g`: which program

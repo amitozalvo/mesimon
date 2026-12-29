@@ -487,11 +487,11 @@ fn a_silent_server_cannot_hold_an_open_past_three_seconds() {
     let pid = mesimon_backend_tmux::server_pid(&h.paths.tmux_sock()).unwrap() as i32;
     assert!(pid > 1 && signal(pid, "-STOP"));
     let resume = Resume(pid);
-    for command in [
-        Command::GateStatus,
-        Command::OpenTerminal { ticket: None },
-        Command::FocusStart { session: id },
-    ] {
+    // An older board's first question never waits on the server (T-2162).
+    let start = std::time::Instant::now();
+    assert!(matches!(c.request(Command::GateStatus), Response::Gate { passed: true, .. }));
+    assert!(start.elapsed() < Duration::from_secs(1), "{:?}", start.elapsed());
+    for command in [Command::OpenTerminal { ticket: None }, Command::FocusStart { session: id }] {
         let start = std::time::Instant::now();
         let reply = c.send_capable(mesimon_core::Principal::Local, command, true).unwrap();
         assert!(start.elapsed() <= Duration::from_secs(3), "{:?}", start.elapsed());

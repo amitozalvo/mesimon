@@ -1,9 +1,43 @@
 //! The private server's tmux.conf — every line justified by docs/19 or a spike.
 
-/// The portable detach hint. Ctrl+5 remains an alias for terminals that emit
-/// it; Terminal.app can beep without sending any byte, so it is not promised.
-/// Fresh configs and live-server upgrades share this spelling.
-pub const STATUS_RIGHT: &str = " ^] back  ";
+/// The button that leads the session bar (T-2162). `BACK_CLICK` counts its
+/// cells, so the words and the click target change together.
+pub const BACK_BUTTON: &str = " ← Back to Mesimon ";
+
+/// Click the button, and only the button: the ticket's title beside it is
+/// `StatusLeft` too, and a click or a drag's end there must not leave the
+/// session. `e|<` compares numbers; a plain `<` compares strings, where
+/// column 4 is not below 19.
+const BACK_CLICK: &str = "#{e|<:#{mouse_x},19}";
+
+/// The session option the board sets as it attaches (`handover::with_back_key`):
+/// F12's name on the keyboard in front of the person, which this machine
+/// cannot know over SSH.
+pub const BACK_KEY_OPTION: &str = "@mesimon_back_key";
+
+/// Every way back to the board: F12 and the button are the ones shown, and
+/// `C-]` and `C-5` stay for hands that know them. Terminal.app can beep at
+/// Ctrl+5 without sending a byte, and Ctrl+] arrives as Esc on Hebrew, so the
+/// bar promises neither. One list for a fresh conf and a surviving server.
+pub const BACK_BINDINGS: [&[&str]; 4] = [
+    &["bind-key", "-n", "C-]", "detach-client"],
+    &["bind-key", "-n", "C-5", "detach-client"],
+    &["bind-key", "-n", "F12", "detach-client"],
+    &["bind-key", "-n", "MouseDown1StatusLeft", "if-shell", "-F", BACK_CLICK, "detach-client"],
+];
+
+/// The bar under the button. Neutral on every theme: the one saturated
+/// colour is the needs-you count's.
+pub const STATUS_STYLE: &str = "fg=#A8A399,bg=#272B31";
+
+/// What the bar opens with: the button, then its key. A board too old to
+/// name the key gets the spelling that is right on any keyboard.
+pub fn way_back() -> String {
+    format!(
+        "#[fg=#131417,bg=#E9E7E1,bold]{BACK_BUTTON}#[default]#[fg=#E9E7E1,bg=#3A3F47,bold] \
+         #{{?{BACK_KEY_OPTION},#{{{BACK_KEY_OPTION}}},F12 (Mac fn+F12)}} #[default]"
+    )
+}
 
 /// `ESC [ 27 ; 2 ; 13 ~` — Shift+Enter in the xterm modified-key form — as
 /// `send-keys -H` spells it. The root-table `S-Enter` bind sends these bytes
@@ -23,6 +57,13 @@ pub const SCROLL_BINDINGS: [(&str, &str, &str); 4] = [
     ("copy-mode-vi", "WheelUpPane", "select-pane; send-keys -N 3 -X scroll-up"),
     ("copy-mode-vi", "WheelDownPane", "select-pane; send-keys -N 3 -X scroll-down"),
 ];
+
+/// `BACK_BINDINGS` as conf lines, each argument that needs it quoted.
+fn back_bindings() -> String {
+    let quote = |a: &&str| if a.contains('#') { format!("'{a}'") } else { a.to_string() };
+    let line = |b: &&[&str]| b.iter().map(quote).collect::<Vec<_>>().join(" ");
+    BACK_BINDINGS.iter().map(line).collect::<Vec<_>>().join("\n")
+}
 
 /// The `status-position` word for a preference: tmux's own two values.
 pub fn status_position(top: bool) -> &'static str {
@@ -44,8 +85,7 @@ pub fn render(pane_died_cmd: Option<&str>, status_top: bool) -> String {
     // T-7 (remain-on-exit + pane-died), T-10 (clipboard/passthrough containment).
     // C-5 needs its own bind: `extended-keys` (on or always) negotiates CSI-u with the
     // outer terminal, so Ctrl+5 arrives as a distinct key (CSI 53;5u), not the legacy
-    // 0x1D alias docs/04 §2.14 rung 1b assumed. It is the layout-independent unfocus key
-    // (digits don't move on non-US layouts; Ctrl+physical-] sends Esc on Hebrew).
+    // 0x1D alias docs/04 §2.14 rung 1b assumed.
     // `on`, not `always` (T-488): `always` hands every pane the modified-key
     // encodings whether it asked or not, and snacks.nvim's terminal probe reads
     // that as "tmux will leak our reply" and skips its tmux-side workaround —
@@ -59,8 +99,7 @@ pub fn render(pane_died_cmd: Option<&str>, status_top: bool) -> String {
         r##"# mesimon private tmux server — generated, do not edit (docs/19-tmux-backend-v01.md)
 set -g prefix None
 unbind-key -a
-bind-key -n C-] detach-client
-bind-key -n C-5 detach-client
+@BACK_BINDINGS@
 bind-key -n S-Enter send-keys -H @SHIFT_ENTER_HEX@
 bind-key -n M-Enter send-keys -H @SHIFT_ENTER_HEX@
 set -g remain-on-exit on
@@ -74,16 +113,17 @@ set -g history-limit 50000
 set -g window-size latest
 set -g default-terminal "tmux-256color"
 set -g escape-time 10
-set -g status-style "reverse"
-set -g status-left " mesimon "
+set -g status-style "@STATUS_STYLE@"
+set -g status-left "@WAY_BACK@"
 set -g status-left-length 120
-set -g status-right "@STATUS_RIGHT@"
-set -g status-right-length 20
+set -g status-right ""
 set -g status-position @STATUS_POSITION@
 set -g window-status-format ""
 set -g window-status-current-format ""
 "##
-        .replace("@STATUS_RIGHT@", STATUS_RIGHT)
+        .replace("@BACK_BINDINGS@", &back_bindings())
+        .replace("@STATUS_STYLE@", STATUS_STYLE)
+        .replace("@WAY_BACK@", &way_back())
         .replace("@SHIFT_ENTER_HEX@", SHIFT_ENTER_HEX)
         .replace("@STATUS_POSITION@", status_position(status_top));
     for (table, key, command) in SCROLL_BINDINGS {
@@ -232,15 +272,20 @@ mod tests {
         assert_eq!(status_position(true), "top");
     }
 
-    /// The detach hint spells its keys the way the board's footer does — a
-    /// caret, never `Ctrl+` — and says the same thing on a fresh server's conf
-    /// as on a live one (T-261).
+    /// The bar leads with the button, and the click target is its cells, not
+    /// a column more: beside it stands the ticket's title (T-2162).
     #[test]
-    fn the_detach_hint_speaks_the_footers_language() {
-        assert!(!STATUS_RIGHT.contains("Ctrl"), "{STATUS_RIGHT:?}");
-        assert!(STATUS_RIGHT.contains("^]"));
-        assert!(!STATUS_RIGHT.contains("^5"), "Terminal.app may beep without sending this key");
-        assert!(render(None, false).contains(&format!("set -g status-right \"{STATUS_RIGHT}\"")));
+    fn the_bar_leads_with_the_way_back_and_only_the_button_is_clickable() {
+        assert!(BACK_CLICK.ends_with(&format!(",{}}}", BACK_BUTTON.chars().count())));
+        let conf = render(None, false);
+        assert!(conf.contains(&format!("set -g status-left \"{}\"\n", way_back())), "{conf}");
+        for key in ["C-]", "C-5", "F12"] {
+            assert!(conf.contains(&format!("bind-key -n {key} detach-client\n")), "{conf}");
+        }
+        let click =
+            "bind-key -n MouseDown1StatusLeft if-shell -F '#{e|<:#{mouse_x},19}' detach-client\n";
+        assert!(conf.contains(click), "{conf}");
+        assert!(way_back().contains("F12") && !way_back().contains("^]"));
     }
 
     #[test]

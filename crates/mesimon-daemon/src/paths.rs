@@ -127,9 +127,6 @@ impl Paths {
     pub fn mod_root(&self) -> PathBuf {
         self.state_dir.join("mod")
     }
-    pub fn gate_file(&self) -> PathBuf {
-        self.state_dir.join("gate-passed")
-    }
     pub fn daemon_log(&self) -> PathBuf {
         self.state_dir.join("daemon.log")
     }

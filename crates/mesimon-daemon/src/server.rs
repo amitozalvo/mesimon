@@ -215,8 +215,6 @@ fn delivered_word(seat: &QueuedSeat) -> &'static str {
         "sent"
     }
 }
-const GATE_SESSION: &str = "msmn-gate";
-
 /// A `pending_items` row of `action` on `ticket` with nothing else said:
 /// no words, no wait, no author, delivered when idle.
 fn pending_row(ticket: ulid::Ulid, action: PendingAction) -> Pending {
@@ -259,7 +257,7 @@ enum Park {
 
 /// Who holds the exclusive focus token (D22): a ticket's session, or the
 /// project's terminal (T-273) — a named tmux session on the private server
-/// that belongs to no ticket, like the gate's.
+/// that belongs to no ticket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Focus {
     Session(uuid::Uuid),
@@ -4844,9 +4842,7 @@ fn client_loop(stream: UnixStream, tx: Sender<Msg>, diff_ctx: Arc<DiffCtx>) {
                 let until = (matches!(env.principal, Principal::Local)
                     && matches!(
                         env.command,
-                        Command::FocusStart { .. }
-                            | Command::OpenTerminal { .. }
-                            | Command::GateStatus
+                        Command::FocusStart { .. } | Command::OpenTerminal { .. }
                     ))
                 .then(|| Instant::now() + Duration::from_millis(2750));
                 let forward = |env| {
@@ -5800,12 +5796,10 @@ impl Daemon {
                 self.pane_due.facts = true;
                 Response::Ok
             }
-            Command::GateStatus => self.gate_status(),
-            Command::GatePassed => {
-                let _ = std::fs::write(self.paths.gate_file(), "1");
-                let _ = self.backend.kill_session(GATE_SESSION);
-                Response::Ok
-            }
+            // Boards from before T-2162 ask these around a first focus, when
+            // a practice screen taught the way back. Always passed.
+            Command::GateStatus => Response::Gate { passed: true, attach_argv: None },
+            Command::GatePassed => Response::Ok,
             Command::Shutdown => {
                 let who = self
                     .clients
@@ -6560,8 +6554,8 @@ impl Daemon {
     /// one small tmux fork, where the off-thread treatment exists for git.
     ///
     /// Every way of not knowing is `None`, and the caller reads `None` as
-    /// away. Only a SESSION attach can answer: the `!` terminal and the gate
-    /// are somebody's own shell, and T-292's suppression was never theirs.
+    /// away. Only a SESSION attach can answer: the `!` terminal is
+    /// somebody's own shell, and T-292's suppression was never its.
     fn focus_quiet(&self) -> Response {
         let Some(Focus::Session(id)) = self.focus_held() else {
             return Response::FocusQuiet { quiet_ms: None };
@@ -30563,11 +30557,9 @@ impl Daemon {
         Response::Attach { argv }
     }
 
-    /// The focused status line renders the breadcrumb — same component as the
-    /// TUI header: ` mesimon › project !N › T-12 ticket title `. The needs-you
-    /// count uses terminal yellow (the 16-colour attn of 06 §2.7, both
-    /// flavors) popped out of the reversed bar; tmux chrome is backend-owned
-    /// display, not the wire — the daemon still never styles a wire string.
+    /// The focused status line (`status_left`). The needs-you count is the
+    /// bar's one saturated colour; tmux chrome is backend-owned display, not
+    /// the wire — the daemon still never styles a wire string.
     fn refresh_status_line(&mut self) {
         let Some(focus) = self.focus_held() else { return };
         // The terminal has no session on the board: the breadcrumb names
@@ -30602,14 +30594,12 @@ impl Daemon {
         let only_self =
             needs_you == 1 && queue.first().is_some_and(|s| focused.is_some_and(|f| s.id == f));
         let attn = if needs_you > 0 && !only_self {
-            // Painted chip, not bare fg: `noreverse` alone drops the segment
-            // to the terminal's default background (illegible on light
-            // terminals). Graphite's attn pair (06 §2.2) — legibility is
+            // Painted chip, not bare fg. Graphite's attn pair (06 §2.2) — legibility is
             // internal to the chip, so it needs no flavor detection here;
             // tmux maps the hex down to 256/16 colours itself. The daemon
             // is theme-blind (06 §2.9) — five themes exist in the TUI and
             // this chip wears graphite's pair on all of them.
-            format!("#[noreverse]#[fg=#131417,bg=#F0A93A,bold] !{needs_you} #[default]")
+            format!("#[fg=#131417,bg=#F0A93A,bold] !{needs_you} #[default]")
         } else {
             String::new()
         };
@@ -30678,13 +30668,6 @@ impl Daemon {
         };
         self.begin_terminal_open(ticket, by, cwd, vars)
     }
-
-    fn gate_status(&mut self) -> Response {
-        if self.paths.gate_file().is_file() {
-            return Response::Gate { passed: true, attach_argv: None };
-        }
-        self.check_gate()
-    }
 }
 
 /// Text destined for the tmux status line: `#` doubled (tmux format escape),
@@ -30704,13 +30687,15 @@ fn ticket_crumb(key: &str, title: &str) -> String {
     }
 }
 
-/// The focused status line: ` mesimon › repo › T-12 title › leaf `. The
-/// root terminal stands on no ticket (T-489), so its ticket crumb is empty
-/// and drops out with its separator — ` mesimon › repo › terminal `, never
-/// an empty `› ›` segment.
+/// The focused status line: the button back and its key, the needs-you count,
+/// then ` repo › T-12 title › leaf `. The count stands before the repo so a
+/// long name cannot push it off a 60-column bar (T-2162). The root terminal
+/// stands on no ticket (T-489), so its ticket crumb is empty and drops out
+/// with its separator, never an empty `› ›` segment.
 fn status_left(repo: &str, attn: &str, ticket: &str, leaf: &str) -> String {
     let ticket = if ticket.is_empty() { String::new() } else { format!(" › {ticket}") };
-    format!(" mesimon › #[bold]{repo}#[nobold]{attn}{ticket} › #[bold]{leaf}#[nobold] ")
+    let back = mesimon_backend_tmux::conf::way_back();
+    format!("{back}{attn} #[bold]{repo}#[nobold]{ticket} › #[bold]{leaf}#[nobold] ")
 }
 
 fn tmux_text(s: &str, max_chars: usize) -> String {
@@ -33736,13 +33721,15 @@ mod status_line_tests {
     /// and its separator rather than draw an empty segment (T-489).
     #[test]
     fn the_status_line_drops_an_empty_ticket_crumb() {
+        let back = mesimon_backend_tmux::conf::way_back();
         assert_eq!(
             status_left("mesimon", "", "", "terminal"),
-            " mesimon › #[bold]mesimon#[nobold] › #[bold]terminal#[nobold] "
+            format!("{back} #[bold]mesimon#[nobold] › #[bold]terminal#[nobold] ")
         );
         assert_eq!(
-            status_left("mesimon", "", "#[bold]T-4#[nobold] fix", "claude"),
-            " mesimon › #[bold]mesimon#[nobold] › #[bold]T-4#[nobold] fix › #[bold]claude#[nobold] "
+            status_left("mesimon", " !4 ", "#[bold]T-4#[nobold] fix", "claude"),
+            format!("{back} !4  #[bold]mesimon#[nobold] › #[bold]T-4#[nobold] fix › #[bold]claude#[nobold] "),
+            "the count before a repo name of any length"
         );
     }
 

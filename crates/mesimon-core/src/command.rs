@@ -1473,7 +1473,8 @@ pub enum Command {
     TerminalCapture {
         ticket: ulid::Ulid,
     },
-    /// Has the GATE ceremony been passed on this machine?
+    /// Asked by boards from before T-2162, around a first focus: the practice
+    /// screen is gone, and the daemon answers passed and does nothing.
     GateStatus,
     GatePassed,
     Shutdown,

@@ -44,7 +44,7 @@ Sleep 2s
 # work, or the stand-in, which draws its pane the same way. The bottom row
 # names where you are and the way back.
 Enter
-Wait+Screen@10s /\^\] back/
+Wait+Screen@10s /Back to Mesimon/
 Sleep 1.2s
 
 # Typed the ordinary way. A busy claude queues it and takes it up at its

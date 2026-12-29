@@ -183,7 +183,8 @@ curl -fsSL https://mesimon.dev/install.sh | sh -s -- --channel unstable
 If a card lights before then, its agent is waiting on you. Press `enter` to open its ticket
 page. A request the agent raised to you is under **NEEDS YOU**: answer it there. A permission
 prompt, a question or a plan is the agent's own dialog: press `enter` on the agent to step into
-its terminal and answer it, and `ctrl-]` to come back.
+its terminal and answer it. To come back, click `← Back to Mesimon` in the session's bar or press
+`F12` (`fn+F12` on a Mac).
 
 In some terminals `shift+enter` arrives as plain `enter`. Step 4 then saves the ticket without
 starting an agent. Press `space` to open its page and `enter` on `+ agent session`. The agent
@@ -303,36 +304,38 @@ its own terminal takes over your whole screen. The terminal has a row under the 
 while it is open: `enter` steps back into it, `shift+enter` puts its output in a message to the
 ticket's agent for you to send, and `x` closes it, unless a job is still running in it. A ticket
 cannot be archived, snoozed or deleted while its terminal is open. `!` on the board opens the
-checkout's own terminal, which holds no ticket. `ctrl-]` (or `ctrl-5`) steps back out to where you
-were. Before you step in, the page already shows the session's screen: at the foot of the
-preview, as its terminal draws it, in the agent's own colours, the input box, a question, a
-permission prompt or a plan, and above that the screen's rows going out into the page, with the
-whole conversation as mesimon reads it over them, newest at the foot: `{` and `}` page back
-through it, and `ctrl-n` / `ctrl-p` walk the links on the rows you can see (past either end they
-let go, and a link you page away from is let go). A picked link shimmers and the rest of the page
-steps back, so you can tell you are on one: `enter` opens it, `c` copies it, and `esc` lets it go
-without leaving the page. On a command, `enter` opens the ask field with `!` and the command in
-it, ready to send to the agent. The transcript and the note reader pick links with the same
-keys. A question, a
-permission prompt, a plan to approve or a trust prompt shows whole, the plan's text included; a
-dialog makes the window taller and the turn's end makes it shorter. The shin stands on the rail's
-foot level with the input box, wherever the cursor is, whenever the rail leaves it the room. The
-pane's input box shows no blinking cursor: the page is a picture until `shift+enter`
-opens the ask field on that box's own row, after its mark, and the cursor appears there, so what you
-type reads as it will to the agent; the delivery word (`now`, `queued`) and the `shift+tab` that
-cycles it are the row under it. In the page's ask field `shift+enter` starts a
-new line, as it does in the agent's own box, and `enter` sends every line as one message; `↑` and
-`↓` move between the lines before they step through earlier asks, and a pasted text keeps its
-lines. A card's ask field on the board is one line: there `shift+enter` sends a blank field as
-`enter` does, and opens the full composer on typed words with a new line already under them, as
-`tab` opens it without one. The box grows by a row per line, up to six, and the conversation moves up to make room. While the page shows a pane, the pane is sized to the page (never while a terminal is
-attached to it), and it takes your terminal's size again when you step in. The pointer resting
-on a row of the rail moves the cursor there, as it does on a card. `v` shows the diff once there is a worktree, and `m` on the branch line merges it:
-fast-forward only, so mesimon never mints a merge commit. A second `m` tells the agent its branch
-was merged; for an agent the crown started, the board tells it in the same step (where **Auto
-merge tells the agent after a merge** is on), the line reads `merged ∙ its agent was told`, and
-there is no second press. `m` on a card on the board opens the same dialog for that ticket, and
-its answers appear in the status line.
+checkout's own terminal, which holds no ticket. To step back out to where you were, click `← Back
+to Mesimon` at the left end of the session's bar or press `F12` (`fn+F12` on a Mac). `ctrl-]` and
+`ctrl-5` do the same. The agent keeps working. Before you step in, the page already shows the
+session's screen: at the foot of the preview, as its terminal draws it, in the agent's own
+colours, the input box, a question, a permission prompt or a plan, and above that the screen's
+rows going out into the page, with the whole conversation as mesimon reads it over them, newest
+at the foot: `{` and `}` page back through it, and `ctrl-n` / `ctrl-p` walk the links on the rows
+you can see (past either end they let go, and a link you page away from is let go). A picked link
+shimmers and the rest of the page steps back, so you can tell you are on one: `enter` opens it,
+`c` copies it, and `esc` lets it go without leaving the page. On a command, `enter` opens the ask
+field with `!` and the command in it, ready to send to the agent. The transcript and the note
+reader pick links with the same keys. A question, a permission prompt, a plan to approve or a
+trust prompt shows whole, the plan's text included; a dialog makes the window taller and the
+turn's end makes it shorter. The shin stands on the rail's foot level with the input box,
+wherever the cursor is, whenever the rail leaves it the room. The pane's input box shows no
+blinking cursor: the page is a picture until `shift+enter` opens the ask field on that box's own
+row, after its mark, and the cursor appears there, so what you type reads as it will to the
+agent; the delivery word (`now`, `queued`) and the `shift+tab` that cycles it are the row under
+it. In the page's ask field `shift+enter` starts a new line, as it does in the agent's own box,
+and `enter` sends every line as one message; `↑` and `↓` move between the lines before they step
+through earlier asks, and a pasted text keeps its lines. A card's ask field on the board is one
+line: there `shift+enter` sends a blank field as `enter` does, and opens the full composer on
+typed words with a new line already under them, as `tab` opens it without one. The box grows by a
+row per line, up to six, and the conversation moves up to make room. While the page shows a pane,
+the pane is sized to the page (never while a terminal is attached to it), and it takes your
+terminal's size again when you step in. The pointer resting on a row of the rail moves the cursor
+there, as it does on a card. `v` shows the diff once there is a worktree, and `m` on the branch
+line merges it: fast-forward only, so mesimon never mints a merge commit. A second `m` tells the
+agent its branch was merged; for an agent the crown started, the board tells it in the same step
+(where **Auto merge tells the agent after a merge** is on), the line reads `merged ∙ its agent
+was told`, and there is no second press. `m` on a card on the board opens the same dialog for
+that ticket, and its answers appear in the status line.
 
 A worktree starts cold: a fresh checkout with no build cache and no installed dependencies, so
 the first thing its agent does is wait for a build. To start it warm, put a script named
@@ -410,8 +413,8 @@ it, answer its questions, interrupt it.
 
 ![From a card to its ticket page, then into the agent's own terminal at full screen. A line is typed to it there and it answers. Then back to the ticket page, the agent still working](../assets/demo/agent.gif)
 
-<sub>With Enter on a card set to agent, `enter` steps into the agent's terminal and `ctrl-]`
-returns to the board while it keeps working.</sub>
+<sub>With Enter on a card set to agent, `enter` steps into the agent's terminal. A click on
+`← Back to Mesimon` or `F12` (`fn+F12` on a Mac) returns to the board while it keeps working.</sub>
 
 The board is deliberately quiet — exactly one saturated colour exists, and it means *this
 session is waiting on you*.
@@ -561,11 +564,18 @@ writing it.
 
 ## Keyboard layouts and terminals
 
-On Hebrew and other layouts that mirror the bracket keys, `ctrl-]` arrives as Esc — which
-interrupts the agent instead of detaching. `ctrl-5` is also bound where the terminal sends
-it. Terminal.app may beep without sending anything for `ctrl-5`; use `ctrl-]` with the
-English layout there. In iTerm2 you can also fix the keystroke itself, leaving Escape alone: Keys → Key
-Bindings → `ctrl-]` → Send Hex Code → `0x1d`.
+Every way back to mesimon from an open session:
+
+- Click `← Back to Mesimon` at the left end of the session's bar. It works on every keyboard
+  layout, and while you are scrolled up.
+- Press `F12`. On a Mac laptop that is `fn+F12`, or plain `F12` if you set the top row to
+  standard function keys.
+- Press `ctrl-]` or `ctrl-5`.
+
+On Hebrew and other layouts that mirror the bracket keys, `ctrl-]` arrives as Esc, which
+interrupts the agent instead of coming back. Terminal.app may beep without sending anything for
+`ctrl-5`. Use the button or `F12` there. In iTerm2 you can also fix the keystroke itself,
+leaving Escape alone: Keys → Key Bindings → `ctrl-]` → Send Hex Code → `0x1d`.
 
 Every key is an English letter, so on a layout whose letters are not Latin (Hebrew, Russian,
 Greek, Arabic) a letter pressed on the board is no key at all. mesimon pauses instead of

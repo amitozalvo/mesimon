@@ -22,13 +22,9 @@ class MachineLessons(unittest.TestCase):
             for name, data in files.items():
                 (person / name).write_bytes(data)
             (person / "unrelated").write_text("unused")
-            board = person / ("a" * 16)
-            board.mkdir()
-            (board / "gate-passed").touch()
             before = {name: (person / name).stat() for name in files}
-            names, passed = testboard.machine_lessons(copy, person)
+            names = testboard.machine_lessons(copy, person)
             self.assertCountEqual(names, files)
-            self.assertTrue(passed)
             self.assertCountEqual(os.listdir(copy), files)
             for name, data in files.items():
                 self.assertEqual((copy / name).read_bytes(), data)
@@ -37,15 +33,6 @@ class MachineLessons(unittest.TestCase):
                 self.assertEqual((person / name).stat().st_mode, before[name].st_mode)
                 self.assertEqual((person / name).stat().st_mtime_ns, before[name].st_mtime_ns)
                 self.assertEqual((person / name).read_bytes(), data)
-
-    def test_only_a_personal_board_counts_as_having_passed_the_lesson(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root, dest = Path(tmp, "state"), Path(tmp, "copy")
-            dest.mkdir()
-            (root / "cache").mkdir(parents=True)
-            (root / "cache/gate-passed").touch()
-            _, passed = testboard.machine_lessons(dest, root)
-            self.assertFalse(passed)
 
     def test_check_and_interactive_launch_choose_their_own_preference_roads(self):
         # Stop at the first git command. Everything up to here is the real CLI and layout.
@@ -62,13 +49,15 @@ class MachineLessons(unittest.TestCase):
 
 
 class DemoWords(unittest.TestCase):
-    def test_start_here_uses_the_bound_keys_and_prefers_the_layout_independent_one(self):
-        listing = "bind-key -T root C-] detach-client\nbind-key -T root C-5 detach-client\n"
+    def test_start_here_names_the_button_then_the_bound_keys(self):
+        listing = "bind-key -T root C-] detach-client\nbind-key -T root C-5 detach-client\n" \
+            "bind-key -T root F12 detach-client\n" \
+            "bind-key -T root MouseDown1StatusLeft if-shell -F x detach-client\n"
         with patch.object(testboard.subprocess, "run", return_value=Mock(returncode=0, stdout=listing)):
             leave = testboard.leave_keys("tmux", "demo.sock")
-        self.assertEqual(leave, "ctrl+5 (or ctrl+])")
+        self.assertEqual(leave, testboard.LEAVE_KEYS)
         self.assertEqual(testboard.start_here_text({"start_here": ["Leave with {leave}"]}, leave),
-                         "1. Leave with ctrl+5 (or ctrl+])\n")
+                         f"1. Leave with {leave}\n")
 
     def test_a_plain_raise_and_its_replay_print_the_promised_lines(self):
         agent = object.__new__(scripted_agent.Agent)

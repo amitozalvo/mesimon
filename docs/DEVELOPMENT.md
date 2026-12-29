@@ -96,7 +96,7 @@ keys that read nothing (navigation, the frame) never wait.
 flight per category (notes, archive, archived sessions, shell tail), on the client's reusable
 read connection. A delayed reply never holds `pump`; note identity/revision and the snapshot
 sequence reject obsolete answers. The archive keeps its displayed page while that read is
-pending and replaces only rows it supplied. `GateStatus` and attachment preparation loan the
+pending and replaces only rows it supplied. Attachment preparation loans the
 board's own connection to a worker: the focus token belongs to that connection, so a disposable
 read connection cannot hold it. A grant arriving after navigation is released, not attached.
 Snooze/hand acknowledgements have one worker and coalesce repeated keys until their stamped

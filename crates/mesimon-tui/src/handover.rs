@@ -7,7 +7,7 @@ use std::process::Command;
 use anyhow::{bail, Context, Result};
 
 /// Run outside raw mode / alt screen — the caller restores the terminal first
-/// and re-initializes after. Returns when the user detaches (Ctrl+]).
+/// and re-initializes after. Returns when the user detaches (`conf::BACK_BINDINGS`).
 /// `cwd` is for the `!` shell-in-worktree handover (M4b); attach argvs pass None,
 /// and so does the note editor's `^g` (`external.rs`), which rides the same
 /// road and wants the exit status judged.
@@ -77,6 +77,28 @@ pub fn with_client_features(mut argv: Vec<String>, features: Option<&str>) -> Ve
     argv
 }
 
+/// A daemon's attach argv, naming F12 in the session's bar as this board's
+/// keyboard has it (T-2162). The option is set on the session just before
+/// the attach, in the same tmux call, so the first frame already says it.
+pub fn with_back_key(mut argv: Vec<String>, key: &str) -> Vec<String> {
+    let Some(at) = argv.iter().position(|a| a == "attach") else { return argv };
+    let Some(session) = argv.get(at + 2).cloned() else { return argv };
+    let option = mesimon_backend_tmux::conf::BACK_KEY_OPTION;
+    let set = ["set-option", "-t", &session, option, key, ";"].map(String::from);
+    argv.splice(at..at, set);
+    argv
+}
+
+/// F12's name on the person's own keyboard. A Mac's top row needs fn unless
+/// its owner turned that round, and over SSH the keyboard may be any.
+pub fn back_key(ssh: bool, mac: bool) -> &'static str {
+    match (ssh, mac) {
+        (true, _) => "F12 (Mac fn+F12)",
+        (false, true) => "fn+F12",
+        (false, false) => "F12",
+    }
+}
+
 /// Spike T-4: tmux queries DA1/DA2/OSC 10/11 at attach; on a fast detach the
 /// terminal's replies can land in our stdin. Drain before the event loop
 /// reads keys. Called AFTER the alt screen is back up: the 50 ms settle would
@@ -115,5 +137,18 @@ mod tests {
             ["tmux", "-T", "hyperlinks", "-S", "/s", "attach", "-t", "a"].map(String::from)
         );
         assert!(with_client_features(Vec::new(), Some("hyperlinks")).is_empty());
+    }
+
+    #[test]
+    fn the_back_key_is_named_on_the_session_before_the_attach() {
+        let argv: Vec<String> = ["tmux", "-S", "/s", "attach", "-t", "a"].map(String::from).into();
+        assert_eq!(
+            with_back_key(argv, "F12").join(" "),
+            "tmux -S /s set-option -t a @mesimon_back_key F12 ; attach -t a"
+        );
+        assert!(with_back_key(Vec::new(), "F12").is_empty());
+        assert_eq!(back_key(false, true), "fn+F12");
+        assert_eq!(back_key(false, false), "F12");
+        assert_eq!(back_key(true, true), back_key(true, false), "SSH hides the keyboard");
     }
 }

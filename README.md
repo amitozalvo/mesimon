@@ -66,8 +66,9 @@ column can take a card when its pipeline passes or its merge is deployed.
 ## The real Claude Code, Codex and agy
 
 `enter` on a card opens its ticket, and `enter` on its session steps into the agent's own
-terminal, with the same prompt, slash commands and permission dialogs. `ctrl-]` steps back out
-while it keeps working.
+terminal, with the same prompt, slash commands and permission dialogs. To come back while it
+keeps working, click `← Back to Mesimon` in the session's bar or press `F12` (`fn+F12` on a Mac).
+`ctrl-]` and `ctrl-5` work too.
 
 ![From a card to its ticket page, then into the agent's own terminal at full screen. A line is typed to it there and it answers. Then back to the ticket page, the agent still working](assets/demo/agent.gif)
 

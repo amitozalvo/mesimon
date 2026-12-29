@@ -585,7 +585,6 @@ impl World {
             | Command::BoardPresence { .. }
             | Command::FocusQuiet
             | Command::SetFollowUpMode { .. } => Response::Ok,
-            Command::GateStatus => Response::Gate { passed: true, attach_argv: None },
             // Going to an agent's session leaves the board: on the practice
             // board the card is the whole of it.
             Command::FocusStart { .. } | Command::OpenTerminal { .. } => {

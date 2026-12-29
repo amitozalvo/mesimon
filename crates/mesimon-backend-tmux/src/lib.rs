@@ -1328,17 +1328,21 @@ impl TmuxBackend {
     /// as a live command — a running server never re-reads its conf, and a
     /// server predating the 120-length conf still holds the old cap, so the
     /// length rides along.
+    ///
+    /// The ways back are bound before the text that names them (T-2162): a
+    /// server that outlived its daemon never shows a button that does nothing.
     pub fn set_status_left(&self, text: &str) -> Result<()> {
+        for bind in conf::BACK_BINDINGS {
+            self.run(bind)?;
+        }
+        self.run(&["set-option", "-g", "status-style", conf::STATUS_STYLE])?;
         self.run(&["set-option", "-g", "status-left-length", "120"])?;
         self.run(&["set-option", "-g", "status-left", text])?;
-        // Live servers predate conf wording changes; keep the right side in step.
-        self.run(&["set-option", "-g", "status-right", conf::STATUS_RIGHT])?;
+        // The old hint lived on the right; the button says it now.
+        self.run(&["set-option", "-g", "status-right", ""])?;
         // And the side (T-264): a server that outlived the daemon holding the
         // preference converges on what this daemon holds, on the first focus.
         self.run(&["set-option", "-g", "status-position", conf::status_position(self.status_top)])?;
-        // Live servers also predate the C-5 bind (extended-keys makes Ctrl+5 a
-        // distinct key, so the C-] bind alone doesn't catch it).
-        self.run(&["bind-key", "-T", "root", "C-5", "detach-client"])?;
         // And predate `extended-keys on` with its Shift+Enter bind (T-488):
         // converge, or a live server keeps typing iTerm2's XTVERSION reply
         // into nvim until it is restarted.
@@ -2512,6 +2516,90 @@ finally:
                 .unwrap()
                 .iter()
                 .any(|pane| pane.session_name == "keys" && !pane.pane_dead));
+            be.kill_server().unwrap();
+        }
+    }
+
+    /// Every way back to the board, through a real attached client, on a fresh
+    /// server and on one that was already running when the button came
+    /// (T-2162): the button, F12 and both spellings of the older keys. A click
+    /// on the title or on empty bar, and a drag out of the pane that ends on
+    /// the button, stay in the session.
+    #[test]
+    fn every_way_back_leaves_and_the_rest_of_the_bar_does_not() {
+        const CLIENT: &str = r#"
+import fcntl, os, pty, select, struct, sys, termios, time
+argv = sys.argv[1:]
+def client():
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.environ['TERM'] = 'xterm-256color'
+        os.environ.pop('TMUX', None)
+        os.execv(argv[0], argv)
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 100, 0, 0))
+    return pid, fd, bytearray()
+def pump(c, seconds, until=lambda: False):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end and not until():
+        if select.select([c[1]], [], [], 0.02)[0]:
+            try: c[2].extend(os.read(c[1], 65536))
+            except OSError: time.sleep(0.02)
+    return until()
+gone = {}
+def left(c):
+    if c[0] not in gone:
+        got, status = os.waitpid(c[0], os.WNOHANG)
+        if got: gone[c[0]] = status
+    return c[0] in gone
+def attach():
+    c = client()
+    assert pump(c, 5, lambda: 'Back to Mesimon'.encode() in c[2]), bytes(c[2][-900:])
+    pump(c, 0.2)
+    return c
+def click(col): return b'\x1b[<0;%d;24M\x1b[<0;%d;24m' % (col, col)
+def leaves(c, what, typed):
+    os.write(c[1], typed)
+    assert pump(c, 5, lambda: left(c)), what + ' did not leave: ' + repr(bytes(c[2][-900:]))
+    assert gone[c[0]] == 0, (what, gone[c[0]])
+def stays(c, what, typed):
+    os.write(c[1], typed)
+    pump(c, 0.5)
+    assert not left(c), what + ' left the session'
+for what, typed in [('F12', b'\x1b[24~'), ('ctrl+]', b'\x1d'), ('ctrl+] extended', b'\x1b[93;5u'),
+                    ('ctrl+5 extended', b'\x1b[53;5u'), ('ctrl+5 modifyOtherKeys', b'\x1b[27;5;53~'),
+                    ('the first cell', click(1)), ('column 5', click(5)), ('the last cell', click(19))]:
+    leaves(attach(), what, typed)
+c = attach()
+stays(c, 'the cell after the button', click(20))
+stays(c, 'the ticket title', click(45))
+stays(c, 'empty bar', click(95))
+stays(c, 'a drag ending on the button',
+      b'\x1b[<0;10;10M\x1b[<32;12;12M\x1b[<32;8;23M\x1b[<32;5;24M\x1b[<0;5;24m')
+stays(c, 'a wheel up', b'\x1b[<64;10;10M')
+leaves(c, 'the button while scrolled up', click(5))
+"#;
+        for upgrade in [false, true] {
+            let f = fixture("backend-ways-back", "t.sock");
+            let be = TmuxBackend::new(f.dir.join("t.sock"), &f.dir, None).unwrap();
+            let pane = "seq 200; exec sleep 60";
+            be.spawn("way", &f.dir, &["sh".into(), "-c".into(), pane.into()]).unwrap();
+            if upgrade {
+                // What a server from before the button holds.
+                for key in ["F12", "MouseDown1StatusLeft", "C-5"] {
+                    be.run(&["unbind-key", "-T", "root", key]).unwrap();
+                }
+                be.run(&["set-option", "-g", "status-left", " mesimon "]).unwrap();
+                be.run(&["set-option", "-g", "status-right", " ^] back  "]).unwrap();
+            }
+            let line = format!("{} #[bold]shortlink#[nobold] \u{203a} T-4 title", conf::way_back());
+            be.set_status_left(&line).unwrap();
+            let shown = be.run(&["show-options", "-gv", "status-right"]).unwrap();
+            assert_eq!(shown.trim(), "", "the old hint is gone");
+            let mut argv = vec!["python3".into(), "-c".into(), CLIENT.into()];
+            argv.extend(be.attach_argv("way"));
+            f.spawn(argv, Default::default()).join().unwrap();
+            assert!(!be.has_clients("way").unwrap());
+            assert!(be.snapshot().unwrap().iter().any(|p| p.session_name == "way" && !p.pane_dead));
             be.kill_server().unwrap();
         }
     }

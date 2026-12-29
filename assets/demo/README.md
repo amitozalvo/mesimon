@@ -98,8 +98,7 @@ What each file does:
   the TUI. It answers Setup first, as one person on one repository would, and files each
   ticket in TODO, then moves it where the tape wants it. `BOARDS` holds one ticket list per
   tape, each on the four columns Setup leaves. It also starts the agents that are already at
-  work when the recording opens, on the tickets `AT_WORK` names for the tape, and marks the
-  first step into an agent as practised, so the practice screen does not open in a take. A
+  work when the recording opens, on the tickets `AT_WORK` names for the tape. A
   ticket in `IN_CHECKOUT` (each take's crown) is set to the shared checkout before its agent
   starts, so its card and page carry no worktree. A board whose crown is filed in `CROWNS`
   gets that column, CROWN, after TODO and stacked under it: the crown's card is filed there

@@ -457,9 +457,6 @@ def board(repo, tape="demo", start=True):
               "glab" if tape == "columns" else "gh")
     # The first-run offer to write an agent brief would sit in the header.
     w.ask({"cmd": "ignore_brief_offer"})
-    # The first step into an agent practises the way back first; the person
-    # on the tape has done that once already (agent.tape steps in).
-    w.ask({"cmd": "gate_passed"})
     # ci/sandbox.sh with the real claude starts none: an agent spends usage.
     # The cost take's ledger is written with the daemon down (record.sh),
     # and its agent started once the daemon is back (`start`).

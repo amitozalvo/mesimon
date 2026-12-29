@@ -73548,3 +73548,27 @@ T-1715 keeps it out of the ticket file and off shared boards.
 
 Unchanged: the rail's one-row title and the board's hand row. Opening the
 ticket reads both whole. The person's own note is still cut in its row.
+## A button back from an open session (T-2162, 2026-12-29)
+
+The session bar opens with a clickable `← Back to Mesimon`, then `F12` as this
+keyboard has it, then `!N`, then the breadcrumb. `Ctrl+]` and `Ctrl+5` stay
+bound and are no longer advertised on the bar: the first is Esc on Hebrew and
+the second is nothing in Terminal.app. One list, `conf::BACK_BINDINGS`, serves
+a fresh conf and a surviving server, and is bound before the text naming it.
+
+Refused: a click anywhere on the bar. The title is `StatusLeft` as well, so a
+click there, or a drag ending there, left the session. The bind is a mouse
+DOWN inside the button's 19 cells, compared with `e|<`; a plain `<` compares
+strings and misses column 4. `!N` moved before the repo because a long repo
+name pushed it off a 60-column bar. The bar has fixed neutral colours: `reverse`
+followed the terminal and could not hold a button apart from it.
+
+F12's label is the board's to say, not the daemon's, which cannot see the
+keyboard: the client sets `@mesimon_back_key` on the session in its own attach
+call. Over SSH it is unknown, so both spellings show. A board too old to set
+it gets both too.
+
+The practice screen before a first focus is gone, with its worker and its
+`gate-passed` file. Boards ask for the attach directly. `GateStatus` still
+answers `Gate { passed: true }` and `GatePassed` `Ok`: a bare `Ok` to the first
+would leave an older board waiting for ever.

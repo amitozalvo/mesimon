@@ -268,10 +268,8 @@ def repo_path(path):
     return norm
 
 
-# The keys that leave a pane, as the board's footer spells them, where the
-# board's tmux cannot be asked: its conf binds both (ctrl+5 is the one no
-# keyboard layout moves).
-LEAVE_KEYS = "ctrl+5 (or ctrl+])"
+# The ways out of a pane where the board's tmux cannot be asked.
+LEAVE_KEYS = "← Back to Mesimon, or F12 (or ctrl+5) (or ctrl+])"
 
 
 def start_here_text(sc, leave=LEAVE_KEYS):
@@ -282,8 +280,8 @@ def start_here_text(sc, leave=LEAVE_KEYS):
 
 
 def leave_keys(tmux, sock):
-    """The keys the board's tmux binds to leave a pane (`detach-client` in
-    its root table), as the footer spells them; None where it cannot say."""
+    """The ways the board's tmux leaves a pane (`detach-client` in its root
+    table): the bar's button, then the keys; None where it cannot say."""
     out = subprocess.run([tmux, "-S", sock, "list-keys", "-T", "root"],
                          capture_output=True, text=True)
     if out.returncode != 0:
@@ -293,21 +291,21 @@ def leave_keys(tmux, sock):
         parts = line.split()
         if "detach-client" in parts and len(parts) > 3:
             key = parts[3]
-            if key.startswith("C-"):
-                keys.append("ctrl+" + key[2:])
-    # The layout-independent one first: ctrl+] is Esc on some layouts.
-    keys.sort(key=lambda k: k != "ctrl+5")
+            if key == "F12" or key.startswith("C-"):
+                keys.append(key.replace("C-", "ctrl+"))
+    # The bar's own key first, then the one no layout moves.
+    keys.sort(key=lambda k: ("F12", "ctrl+5").index(k) if k in ("F12", "ctrl+5") else 2)
     if not keys:
         return None
-    return keys[0] + "".join(f" (or {k})" for k in keys[1:])
+    button = "← Back to Mesimon, or " if "MouseDown1StatusLeft" in out.stdout else ""
+    return button + keys[0] + "".join(f" (or {k})" for k in keys[1:])
 
 
 def machine_lessons(state_root, real_root):
     """A read-only copy of the person's own machine state the board's keys
     and lessons read: `prefs.json` (their machine preferences) and
-    `welcomed` (the intro seen), and the first-focus practice marked passed
-    where they passed it on a board of their own, so no first-run lesson
-    stands in the way. Reads theirs, writes only the copy."""
+    `welcomed` (the intro seen), so no first-run lesson stands in the way.
+    Reads theirs, writes only the copy."""
     if not os.path.isdir(real_root):
         return None
     copied = []
@@ -318,15 +316,7 @@ def machine_lessons(state_root, real_root):
             shutil.copyfile(src, dst)
             os.chmod(dst, 0o444)
             copied.append(name)
-    # Only a board's own directory (its sixteen-hex-digit project key)
-    # says the person passed the practice there.
-    board = re.compile(r"[0-9a-f]{16}")
-    try:
-        passed = any(board.fullmatch(d) and os.path.isfile(os.path.join(real_root, d, "gate-passed"))
-                     for d in os.listdir(real_root))
-    except OSError:
-        passed = False
-    return copied, passed
+    return copied
 
 
 # ---------------------------------------------------------------- ticket files
@@ -434,7 +424,6 @@ class TestBoard:
         # Headless boards start with a fresh Mesimon machine configuration.
         self.isolated = False
         self.report = say
-        self.gate_passed = False
         self.live = sc.get("live")
         self.send_briefs = True  # a live seat's brief goes in once it is warm
         self.agy = None     # (agy's path, the model's label) on a live board
@@ -497,8 +486,7 @@ class TestBoard:
         state_root = os.path.join(self.home, ".local", "state", "mesimon")
         os.makedirs(state_root)
         real = os.path.join(os.path.expanduser("~"), ".local", "state", "mesimon")
-        lessons = machine_lessons(state_root, real) if not self.isolated else None
-        copied, self.gate_passed = lessons or ([], False)
+        copied = (machine_lessons(state_root, real) if not self.isolated else None) or []
         if "welcomed" not in copied:
             with open(os.path.join(state_root, "welcomed"), "w") as f:
                 f.write("skipped board testboard\n")
@@ -566,10 +554,6 @@ class TestBoard:
         self.paths.state_dir = os.path.join(state_root, self.paths.proj16)
         self.paths.daemon_log = os.path.join(self.paths.state_dir, "daemon.log")
         os.makedirs(self.paths.state_dir, mode=0o700)
-        if self.gate_passed:
-            # The first-focus practice, passed on the person's own boards.
-            with open(os.path.join(self.paths.state_dir, "gate-passed"), "w") as f:
-                f.write("passed on the person's own board\n")
         self.start_daemon()
         with self.wire(connect_for=30) as w:
             self.pid = w.hello.get("daemon_pid")

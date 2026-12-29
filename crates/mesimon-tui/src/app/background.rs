@@ -150,11 +150,12 @@ pub(super) struct FocusAsk {
     preview: Option<std::rc::Rc<crate::live::Shot>>,
     subject: Option<ulid::Ulid>,
     scope: Scope,
+    /// What to ask once the preview has let go of the pane.
+    grant: Command,
     phase: Phase,
     rx: Option<Receiver<Result<Response>>>,
 }
 enum Phase {
-    Gate(Box<Command>),
     Attach,
     Release,
 }
@@ -509,9 +510,8 @@ impl App {
         true
     }
 
-    /// The focus road every attach takes: GATE (D20) — prove the unfocus key
-    /// once before the first real focus — then the command that grants the
-    /// attach argv, parked for the main loop's handover with the target it
+    /// The focus road every attach takes: the command that grants the attach
+    /// argv, parked for the main loop's handover with the target it
     /// holds the token on, so `after_handover` knows what to release.
     pub(super) fn begin_focus(&mut self, target: FocusTarget, grant: Command) {
         if self.focus_ask.is_some() {
@@ -529,7 +529,8 @@ impl App {
             preview,
             subject: self.subject(),
             scope: self.scope(),
-            phase: Phase::Gate(Box::new(grant)),
+            grant,
+            phase: Phase::Attach,
             rx: None,
         });
         self.poll_focus();
@@ -537,14 +538,16 @@ impl App {
 
     pub(super) fn poll_focus(&mut self) -> bool {
         let mut changed = false;
-        // At most gate, attachment and cancellation. Immediate fakes retain
+        // At most attachment and cancellation. Immediate fakes retain
         // the old behavior; a real delayed reply returns to the event loop.
-        for _ in 0..3 {
-            if self.focus_ask.as_ref().is_some_and(|ask| ask.rx.is_none()) {
+        for _ in 0..2 {
+            if let Some(grant) =
+                self.focus_ask.as_ref().filter(|ask| ask.rx.is_none()).map(|ask| ask.grant.clone())
+            {
                 if !self.live_stopped() {
                     break;
                 }
-                let rx = self.client.request_async(Command::GateStatus);
+                let rx = self.client.request_async(grant);
                 self.focus_ask.as_mut().expect("pending above").rx = Some(rx);
             }
             let Some(ask) = &self.focus_ask else { break };
@@ -568,17 +571,6 @@ impl App {
                 }
             };
             match (ask.phase, response) {
-                (Phase::Gate(grant), Response::Gate { passed: true, .. }) if current => {
-                    ask.phase = Phase::Attach;
-                    ask.rx = Some(self.client.request_async(*grant));
-                    self.focus_ask = Some(ask);
-                }
-                (Phase::Gate(_), Response::Gate { passed: false, attach_argv: Some(argv) })
-                    if current =>
-                {
-                    self.pending_attach = Some(self.client_argv(argv));
-                    self.pending_gate_then = Some(ask.target);
-                }
                 (Phase::Attach, Response::Attach { argv }) if current => {
                     self.pending_attach = Some(self.client_argv(argv));
                     self.focused_session_hint = Some(ask.target);

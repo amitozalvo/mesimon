@@ -138,7 +138,6 @@ fn the_tickets_terminal_is_listed_previewed_entered_and_closed() {
     }
 
     // Enter on its row attaches the same pane.
-    assert!(matches!(c.request(Command::GatePassed), Response::Ok));
     let argv = mesimon_tui::test_support::enter_terminal(
         Box::new(BoardTransport(h.client("term-enter"))),
         h.repo.clone(),

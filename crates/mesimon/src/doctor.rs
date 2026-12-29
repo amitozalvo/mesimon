@@ -399,20 +399,18 @@ fn multiplexer(repo: &Path, verbose: bool) -> Section {
             }
         }
     }
-    // The detach key, and the one layout where pressing it is worse than
-    // doing nothing. `conf.rs` binds both C-] and C-5 to detach-client; on
-    // Hebrew the bracket keys are mirrored, so ctrl+physical-] emits 0x1B,
-    // tmux never sees its key, and the byte lands in the pane as Esc — which
-    // interrupts the agent. C-5 exists for exactly that (digits do not move).
-    // The terminal can also fix the keystroke, which is the better repair:
-    // it leaves the Escape key itself — and so vim, the board's menu and
-    // Claude's own Esc — untouched.
-    records.push(rec(Level::Note, "back to board", "Ctrl+] or Ctrl+5").advice(
-        "On Hebrew and other layouts that mirror the bracket keys, Ctrl+] arrives as Esc, \
-         which interrupts the agent instead of detaching. Ctrl+5 is an alias only where the \
-         terminal sends it; Terminal.app may beep and send nothing. Use Ctrl+] with the \
-         English layout there.\nRemapping the keystroke fixes the key itself and leaves Escape alone:\n\
-         iTerm2: Keys > Key Bindings > Ctrl+] > Send Hex Code 0x1d",
+    // The ways back (`conf::BACK_BINDINGS`), and the one layout where
+    // pressing one is worse than doing nothing: on Hebrew the bracket keys
+    // are mirrored, so ctrl+physical-] emits 0x1B, tmux never sees its key,
+    // and the byte lands in the pane as Esc, which interrupts the agent. The
+    // terminal can fix that keystroke and leave the Escape key itself alone.
+    let ways = "click \u{2190} Back to Mesimon, or press F12 (fn+F12 on a Mac), Ctrl+] or Ctrl+5";
+    records.push(rec(Level::Note, "back to board", ways).advice(
+        "The button is at the left end of an open session's bar.\n\
+         On Hebrew and other layouts that mirror the bracket keys, Ctrl+] arrives as Esc, \
+         which interrupts the agent instead. Terminal.app may beep at Ctrl+5 and send nothing. \
+         Use the button or F12 there.\nRemapping the keystroke fixes Ctrl+] itself and leaves \
+         Escape alone:\niTerm2: Keys > Key Bindings > Ctrl+] > Send Hex Code 0x1d",
     ));
     Section { name: "multiplexer", records }
 }

@@ -807,7 +807,6 @@ def slow_boot(w, ticket):
 with Wire(paths.orch_sock) as w:
     w.request({"cmd": "apply_setup", "template": "kanban", "noun": "PR", "merge_into": "main",
                "workspace": "shared_checkout", "agent_tools": "annotate"})
-    w.request({"cmd": "gate_passed"})
     w.request({"cmd": "set_agent_provider", "provider": "agy"})
     w.request({"cmd": "set_mcp_tools", "on": True})
     ticket = w.create_ticket("TODO", task, workspace="shared_checkout")

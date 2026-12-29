@@ -3716,7 +3716,6 @@ pub struct App {
     /// so it is the fact and never the intention — and being a plain field
     /// is what lets a golden seed it with no holder in existence.
     pub caffeinated: bool,
-    pending_gate_then: Option<FocusTarget>,
     /// M4: `c` on an unprovisioned worktree ticket parks the spawn daemon-side
     /// (`Response::Provisioning`); this parks the focus half of that keypress.
     /// The first refresh that shows the replayed session finishes it; any
@@ -4230,7 +4229,6 @@ impl App {
             artifact_copies: None,
             agy_brain: None,
             pending_open: None,
-            pending_gate_then: None,
             pending_stage_focus: None,
             pending_spawn_focus: None,
             focused_session_hint: None,
@@ -6324,7 +6322,7 @@ impl App {
 
     /// The ticket the handover about to start puts on the terminal: a
     /// session's, or the `!` terminal's. `None` for a pane that is nobody's
-    /// ticket (the GATE ceremony, the checkout's shell) and for the `^g`
+    /// ticket (the checkout's shell) and for the `^g`
     /// editor, which is not a handover the loop asks about.
     fn focus_ticket(&self) -> Option<ulid::Ulid> {
         match self.focused_session_hint {
@@ -7031,8 +7029,8 @@ impl App {
     /// A snapshot in flight gets `SNAPSHOT_FRAME` (T-911): nothing wakes
     /// the terminal's poll when the lane answers, so at 100 ms a key's
     /// board landed up to 100 ms after it was in, on a ~15 ms round trip.
-    /// The same wait applies while focus advances through preview cleanup,
-    /// the gate and the attachment grant, and while the page's shown note
+    /// The same wait applies while focus advances through preview cleanup
+    /// and the attachment grant, and while the page's shown note
     /// is on the wire (T-1837). Past `SNAPSHOT_SOON` the idle pace waits.
     fn frame_wait(&self, moving: bool) -> Duration {
         if self.ranking.active.is_some()
@@ -18766,7 +18764,7 @@ impl App {
     /// (`Command::OpenTerminal`), so the same `!` finds the same shell from
     /// every screen and after a reload.
     fn open_terminal(&mut self) {
-        let grant = self.grant_for(FocusTarget::Terminal);
+        let grant = Command::OpenTerminal { ticket: self.terminal_ticket() };
         self.begin_focus(FocusTarget::Terminal, grant);
     }
 
@@ -24108,16 +24106,12 @@ impl App {
     /// A daemon's attach argv as this board's terminal runs it: with the
     /// features tmux cannot learn from the terminal itself (T-1095).
     fn client_argv(&self, argv: Vec<String>) -> Vec<String> {
+        let ssh = ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]
+            .iter()
+            .any(|v| std::env::var_os(v).is_some());
+        let key = crate::handover::back_key(ssh, cfg!(target_os = "macos"));
+        let argv = crate::handover::with_back_key(argv, key);
         crate::handover::with_client_features(argv, self.terminal.client_features())
-    }
-
-    /// What grants the attach for a target — the gate's second half asks it
-    /// again once the ceremony is passed.
-    fn grant_for(&self, target: FocusTarget) -> Command {
-        match target {
-            FocusTarget::Session(sid, _) => Command::FocusStart { session: sid },
-            FocusTarget::Terminal => Command::OpenTerminal { ticket: self.terminal_ticket() },
-        }
     }
 
     /// Which ticket's worktree the terminal opens in from the current
@@ -24140,19 +24134,7 @@ impl App {
 
     /// Called by the main loop after a handover returns.
     pub fn after_handover(&mut self) -> Result<()> {
-        if let Some(target) = self.pending_gate_then.take() {
-            // Detaching from the gate session IS the proof (D20).
-            self.send(Command::GatePassed)?;
-            match self.req(self.grant_for(target)) {
-                Response::Attach { argv } => {
-                    self.pending_attach = Some(self.client_argv(argv));
-                    self.focused_session_hint = Some(target);
-                    return Ok(());
-                }
-                Response::Err { message } => self.status = message,
-                _ => {}
-            }
-        } else if let Some(FocusTarget::Terminal) = self.focused_session_hint {
+        if let Some(FocusTarget::Terminal) = self.focused_session_hint {
             // The terminal is nobody's session: give the token back and
             // stay where the key was pressed.
             self.focused_session_hint = None;
@@ -24182,15 +24164,13 @@ impl App {
     /// updater quitting it) or never ran. The daemon granted the token all
     /// the same, and this board's connection is alive, so nothing else
     /// would hand it back: every later focus read "another session is
-    /// focused" until the board quit (T-923). The GATE's second half is
-    /// dropped too — a failed ceremony proved nothing.
+    /// focused" until the board quit (T-923).
     ///
     /// Best effort and never an error: an attach fails most often while the
     /// daemon restarts or is down, which is when the give-back fails too, and
     /// a board that quit over it would be worse than the leak. The status
     /// keeps both errors; a daemon that comes back new holds no token.
     pub fn handover_failed(&mut self, error: &anyhow::Error) {
-        self.pending_gate_then = None;
         let give_back = match self.focused_session_hint.take() {
             Some(FocusTarget::Session(sid, _)) => Some(Command::FocusEnd { session: sid }),
             Some(FocusTarget::Terminal) => Some(Command::TerminalEnd),
@@ -25088,9 +25068,6 @@ pub(crate) mod test_support {
                     let id = ticket.id;
                     self.board.tickets.push(ticket);
                     return Ok(Response::Created { id });
-                }
-                Command::GateStatus => {
-                    return Ok(Response::Gate { passed: true, attach_argv: None });
                 }
                 Command::FocusStart { .. } => {
                     return Ok(if self.refuse_focus {
@@ -26873,7 +26850,6 @@ mod tests {
                         | Command::TicketSessions { .. }
                         | Command::PaneTail { .. }
                         | Command::TerminalTail { .. }
-                        | Command::GateStatus
                         | Command::FocusStart { .. }
                         | Command::OpenTerminal { .. }
                         | Command::SeenTicket { .. }
@@ -27787,9 +27763,8 @@ mod tests {
         let hold = hold_background(&mut app);
         app.begin_focus(FocusTarget::Terminal, Command::OpenTerminal { ticket: None });
         assert!(app.pending_attach.is_none());
-        release(&hold); // gate
         app.poll_focus();
-        assert_eq!(hold.borrow().asks, 2);
+        assert_eq!(hold.borrow().asks, 1, "the grant is asked at once");
         press(&mut app, 'j');
         assert_eq!(app.cursor_row, Some(1));
         release(&hold); // terminal opened after the person left its card
@@ -27808,7 +27783,6 @@ mod tests {
         let hold = hold_background(&mut app);
         app.board_enter().unwrap();
         assert!(matches!(app.screen, Screen::Board), "pending is not a refusal");
-        release(&hold);
         app.poll_focus();
         release(&hold);
         app.poll_focus();
@@ -27869,9 +27843,6 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         app.poll_focus();
-        assert_eq!(preview_row(&app), Some(row), "the gate is still pending");
-        release(&hold);
-        app.poll_focus();
         assert_eq!(preview_row(&app), Some(row), "the grant is still pending");
         app.focus_ask.as_mut().unwrap().started = Instant::now() - SNAPSHOT_SOON;
         assert_eq!(app.frame_wait(false), Duration::from_millis(100), "a stalled grant can idle");
@@ -27887,7 +27858,6 @@ mod tests {
         app.seed_pref(|p| p.enter_ticket_page = false);
         let hold = hold_background(&mut app);
         app.board_enter().unwrap();
-        release(&hold);
         app.poll_focus();
         release(&hold);
         app.poll_focus();
@@ -45937,9 +45907,7 @@ mod tests {
         assert!(sent_contains(&sent, text), "sent: {:?}", sent.borrow());
         held.borrow_mut().remove(0).send(Ok(answer)).unwrap();
         assert!(app.poll_submission().unwrap(), "the reply landed");
-        let focused = sent_contains(&sent, "FocusStart")
-            || sent_contains(&sent, "GateStatus")
-            || app.pending_attach.is_some();
+        let focused = sent_contains(&sent, "FocusStart") || app.pending_attach.is_some();
         (app, focused)
     }
 

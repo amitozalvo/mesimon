@@ -92,9 +92,6 @@ fn the_daemon_says_how_long_the_attached_pane_has_been_quiet() {
     };
     let sid16 = sid.simple().to_string()[..16].to_string();
 
-    // The gate stands between a board and its first attach (D20), and this
-    // test is not about the ceremony.
-    let _ = c.request(Command::GatePassed);
     assert!(
         matches!(c.request(Command::FocusStart { session: sid }), Response::Attach { .. }),
         "the focus token is what names the pane"

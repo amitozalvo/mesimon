@@ -232,7 +232,6 @@ def up(args):
     w.request({"cmd": "apply_setup", "template": "kanban", "noun": "PR", "merge_into": "main",
                "workspace": "shared_checkout", "agent_tools": "full"})
     w.request({"cmd": "ignore_brief_offer"})
-    w.request({"cmd": "gate_passed"})
     for tier in (WORKER, CROWN):
         w.save_tier("board", tier)
     w.set_default_tier("board", WORKER["id"])

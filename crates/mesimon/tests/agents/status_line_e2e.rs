@@ -52,15 +52,15 @@ fn the_status_line_moves_on_a_fresh_server_and_a_live_one() {
         tier: None,
     });
     let ticket = c.board().tickets.first().expect("ticket").id;
-    match c.request(Command::SpawnSession {
+    let session = match c.request(Command::SpawnSession {
         ticket,
         kind: SessionKind::Claude,
         submit_prompt: false,
         plan: false,
     }) {
-        Response::Spawned { .. } => {}
+        Response::Spawned { id, .. } => id,
         other => panic!("spawn failed: {other:?}"),
-    }
+    };
     // The first server read the re-rendered conf.
     wait_until(Duration::from_secs(5), "a server on top", || status_position(&sock) == "top");
 
@@ -70,4 +70,22 @@ fn the_status_line_moves_on_a_fresh_server_and_a_live_one() {
     wait_until(Duration::from_secs(5), "the live server moved down", || {
         status_position(&sock) == "bottom"
     });
+
+    // The way back leads the bar, and a server from before it learns the
+    // keys and the button from the daemon's word at a focus (T-2162).
+    for key in ["F12", "MouseDown1StatusLeft"] {
+        assert!(tmux(&sock).args(["unbind-key", "-n", key]).status().unwrap().success());
+    }
+    assert!(matches!(c.request(Command::FocusStart { session }), Response::Attach { .. }));
+    let show =
+        |args: &[&str]| String::from_utf8(tmux(&sock).args(args).output().unwrap().stdout).unwrap();
+    let bar = || show(&["show-option", "-gv", "status-left"]);
+    wait_until(Duration::from_secs(5), "the repo on the bar", || bar().contains(" \u{203a} "));
+    assert!(bar().contains("\u{2190} Back to Mesimon"), "{}", bar());
+    let keys = show(&["list-keys", "-T", "root"]);
+    for key in ["F12", "C-]", "C-5", "MouseDown1StatusLeft"] {
+        let bound =
+            |l: &&str| l.split_whitespace().any(|w| w == key) && l.contains("detach-client");
+        assert_eq!(keys.lines().filter(bound).count(), 1, "{key}: {keys}");
+    }
 }
