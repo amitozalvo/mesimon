@@ -11167,6 +11167,50 @@ fn golden_rename_dialog() {
 }
 
 #[test]
+fn the_first_dialog_frame_recedes_each_screen_once_and_spares_the_footer() {
+    use super::dialog;
+    use ratatui::layout::Rect;
+
+    // No mode or dialog-specific setup. A new caller of frame gets the
+    // backdrop even if the screen knows nothing about the dialog.
+    let mut app = app_graphite(fixture(true));
+    install_diff(&mut app);
+    install_releases(&mut app);
+    for screen in [
+        Screen::Board,
+        Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 },
+        Screen::Diff,
+        Screen::Releases,
+    ] {
+        app.screen = screen.clone();
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal
+            .draw(|f| {
+                super::draw(f, &app);
+                let before = f.buffer_mut().clone();
+                let open = |f: &mut ratatui::Frame, x| {
+                    let ink = &app.theme.rest;
+                    let edges = dialog::Edges { title: dialog::title(ink, "TEST"), tail: vec![] };
+                    dialog::frame(f, &app, Rect::new(x, 8, 24, 6), None, ink, edges);
+                };
+                open(f, 8);
+                let first = f.buffer_mut().clone();
+                assert_ne!(first[(1, 0)].fg, before[(1, 0)].fg, "{screen:?} header");
+                assert_ne!(first[(1, 16)].bg, before[(1, 16)].bg, "{screen:?} body");
+                assert!(first[(11, 8)].modifier.contains(Modifier::BOLD));
+                open(f, 48);
+                let second = f.buffer_mut();
+                assert_eq!(second[(11, 8)], first[(11, 8)], "{screen:?} first title");
+                assert_eq!(second[(1, 0)], first[(1, 0)], "{screen:?} backdrop");
+                for x in 0..80 {
+                    assert_eq!(second[(x, 23)], before[(x, 23)], "{screen:?} footer");
+                }
+            })
+            .unwrap();
+    }
+}
+
+#[test]
 fn rename_backdrop_quiets_the_whole_screen_except_the_dialog_and_footer() {
     use crate::live::{contrast, fixed_rgb};
 
@@ -17593,15 +17637,11 @@ fn the_cursors_card_leaves_an_open_ghost_that_shrinks() {
 /// card stays as it was, lit.
 #[test]
 fn the_board_recedes_behind_a_cards_dialog() {
-    let mut plain = app_graphite(fixture(false));
-    plain.cursor_col = 1;
-    plain.cursor_row = Some(0);
-    let before = cells(&plain, 120, 30);
-    let mut app = app_graphite(fixture(false));
-    app.cursor_col = 1;
-    app.cursor_row = Some(0);
+    let mut app = app_summary();
+    let before = cells(&app, 120, 30);
     app.mode = Mode::Summary { ticket: ulid_n(3), idx: 0 };
     let after = cells(&app, 120, 30);
+    assert_eq!(app.frames.borrow().len(), 1, "the summary is on screen");
     let row = |buf: &ratatui::buffer::Buffer, needle: &str| {
         lines_of(buf).iter().position(|l| l.contains(needle)).expect(needle) as u16
     };

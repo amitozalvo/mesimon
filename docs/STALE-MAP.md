@@ -73493,3 +73493,18 @@ fields and keep the remaining path intact.
 An incomplete inventory can still prove an existing pane on a verified
 server. Allow that target to open. Keep new starts, absence decisions and
 clean blocked until the inventory is complete.
+
+## Every dialog dims its screen once (T-2161, 2026-12-29)
+
+The Board's mode check missed other screens and could dim the columns even
+when a Summary had no rows to draw. `dialog::frame` now applies the Rename
+backdrop above the footer on Board, Ticket, Diff and Releases. The anchor
+and a linked card's lit phase stay clear. The muted range keeps the mascot's
+shading and quiets reversed alerts even where colour mixing is unavailable.
+
+Counting borders misses the editor's first instant as an unframed card.
+A flag reset on each draw lets that card, stacked dialogs and framed previews
+share one pass. The structural test draws two frames on each screen without
+setting a mode. The Board test now opens a populated Summary, and the Cost
+test checks for chart colour leaks against the dimmed page. Text and layout
+goldens stay unchanged. The four standing rules live in the TUI's `CLAUDE.md`.

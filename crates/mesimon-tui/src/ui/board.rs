@@ -1565,55 +1565,6 @@ fn head_name(
     (Span::styled(name.to_uppercase(), bold(style)), None)
 }
 
-/// One phase of a linked card's flash, in spinner frames: the MOVE
-/// ghost's 400 ms (`Theme::move_blink`).
-const LINK_FLASH_FRAMES: usize = 4;
-
-/// The board behind a card's dialog (T-817): every cell of the columns but
-/// their header row and the card the dialog is about recedes toward the
-/// ground, so that card is the one the board still shows; behind the
-/// composer's dialog (T-1144) it is the card its ticket's note or prompt
-/// came from, or none. Drawn after the columns and the bolts, before the
-/// dialogs.
-pub(super) fn recede(f: &mut Frame, app: &App, area: Rect) {
-    // The composer's dialog recedes the board too (T-1144), with no card
-    // of its own to keep: a new ticket's, or a column's prompt. So does the
-    // notice before the first ticket (T-2134).
-    let whole = matches!(app.mode, Mode::Editor(_) | Mode::SharedFolder { .. });
-    if app.dialog_card().is_none() && !whole {
-        return;
-    }
-    let keep = app.dialog_anchor();
-    // The card a links row names (T-820) blinks out of the recess on the
-    // MOVE ghost's cadence: lit, then receded with the rest, while hovered.
-    let flash = app
-        .link_hovered()
-        .and_then(|id| {
-            app.spots.borrow().card(id).map(|c| Rect {
-                x: c.x,
-                y: c.y,
-                width: c.width,
-                height: c.rows,
-            })
-        })
-        .filter(|_| crate::glyphs::lit(app.spin_frame(), LINK_FLASH_FRAMES));
-    let theme = &app.theme;
-    let buf = f.buffer_mut();
-    for y in area.y.saturating_add(1)..area.bottom() {
-        for x in area.x..area.right() {
-            let at = ratatui::layout::Position { x, y };
-            if keep.is_some_and(|r| r.contains(at)) || flash.is_some_and(|r| r.contains(at)) {
-                continue;
-            }
-            let cell = &mut buf[(x, y)];
-            cell.fg = theme.recede(cell.fg);
-            if cell.bg != ratatui::style::Color::Reset && Some(cell.bg) != theme.bg {
-                cell.bg = theme.recede_ground(cell.bg);
-            }
-        }
-    }
-}
-
 /// Where `brief` (`card::brief_spans`) stands on `line`, the card's second
 /// line, as its x offset and width — `None` where the line does not end in
 /// it and its one-cell margin (a trail, the delete flash, no PRs). Where

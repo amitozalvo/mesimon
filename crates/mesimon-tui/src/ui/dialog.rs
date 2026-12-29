@@ -154,6 +154,7 @@ pub(super) fn frame(
     ink: &Ramp,
     edges: Edges,
 ) -> Rect {
+    backdrop(f.buffer_mut(), app);
     let inner = bare_frame(f, &app.theme, area, surface, ink, edges);
     if inner != area {
         app.frames.borrow_mut().push(area);
@@ -780,10 +781,23 @@ pub(super) fn draw_drawer(f: &mut Frame, app: &App, idx: usize) {
     list(f, app, &name, true, Scope::Drawer, idx, &rows);
 }
 
-/// Dim the finished screen to a muted range before drawing
-/// a modal. This also quiets reversed alerts, tag backgrounds and pane ink.
-/// On mono only the foreground dialog keeps its emphasis.
-pub(super) fn backdrop(f: &mut Frame, area: Rect, theme: &Theme) {
+/// Quiet the finished screen above the footer, including reversed alerts,
+/// tag backgrounds and pane ink. Mono loses emphasis without using SGR 2.
+pub(super) fn backdrop(buf: &mut ratatui::buffer::Buffer, app: &App) {
+    // One pass per draw, even for stacked dialogs, side-by-side previews
+    // and an editor still growing from its unframed card.
+    if app.backdrop_drawn.replace(true) {
+        return;
+    }
+    let area = buf.area;
+    let theme = &app.theme;
+    // Only the board has an anchor (T-817, T-1144) or a linked card
+    // blinking out of the recess on the MOVE ghost's 400 ms cadence (T-820).
+    let anchor = app.dialog_anchor();
+    let flash = app
+        .link_hovered()
+        .and_then(|id| app.spots.borrow().card(id).map(|card| card.rect()))
+        .filter(|_| crate::glyphs::lit(app.spin_frame(), 4));
     let mut ground = theme.tip_shadow().or(theme.bg).unwrap_or(Color::Reset);
     let ink = if theme.profile == Profile::TrueColor {
         // A tip's narrow shadow is faint on paper. Deepen it across the
@@ -808,9 +822,12 @@ pub(super) fn backdrop(f: &mut Frame, area: Rect, theme: &Theme) {
         }
         ink
     };
-    let buf = f.buffer_mut();
-    for y in area.y..area.bottom() {
+    for y in area.y..area.bottom().saturating_sub(1) {
         for x in area.x..area.right() {
+            let at = (x, y).into();
+            if anchor.is_some_and(|r| r.contains(at)) || flash.is_some_and(|r| r.contains(at)) {
+                continue;
+            }
             let cell = &mut buf[(x, y)];
             cell.modifier &= Modifier::HIDDEN;
             cell.underline_color = Color::Reset;
@@ -842,8 +859,6 @@ pub(super) fn draw_rename(
 
     let theme = &app.theme;
     let screen = f.area();
-    // Keep the mode chip on the last row at full contrast.
-    backdrop(f, Rect { height: screen.height.saturating_sub(1), ..screen }, theme);
     let area = centred(screen, 3, MAX_W);
     // On dark grounds lift the frame and inset the field. On light grounds
     // the page is already the brighter surface. Keep the terminal's own

@@ -9,6 +9,22 @@ field's byte `limit` — the same number the daemon caps at. A new text field pa
 a stray key. `TextArea::paste` is the multi-line counterpart: newlines kept, CRLF
 normalised, same limit.
 
+## Standing dialog and failure rules (owner, 2026-12-29)
+
+1. **Every dialog has a backdrop.** Use `dialog::frame` on every screen. It dims the screen once
+   per draw, keeping the footer, the Board's anchor card and the lit phase of a linked card
+   clear. Omitting the backdrop requires explicit owner approval.
+2. **Never let the person wait unknowingly.** Show a non-dismissible `Fixing` dialog in plain
+   English before starting a repair. Close it on success or turn it into a dismissible
+   `Failed` dialog in place by a bounded deadline.
+3. **Use one shared failure funnel.** One data-driven dialog handles `Fixing` → `Failed`.
+   Callers supply only plain words and an optional retry. Remove old one-off failure strings
+   as callers migrate. Keep per-case UI branches and duplicate dialogs out.
+4. **Route failures to whoever started the action.** For a person's action, show the shared
+   dialog if they are still on that ticket or view. If they moved on while the action ran,
+   mark the card and keep their draft. Report a crown's or agent's failure clearly back to
+   that initiator so they can retry. Never open a dialog for the person in that case.
+
 ## Traps that were measured
 
 - **tmux keeps one XTVERSION reply per client and types the next one.** Its own attach-time

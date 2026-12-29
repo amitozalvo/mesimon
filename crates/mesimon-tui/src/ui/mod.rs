@@ -242,6 +242,7 @@ fn draw_screen(f: &mut Frame, app: &App) {
     }
     // This frame's dialog frames, recorded as they are drawn (`dialog::frame`).
     app.frames.borrow_mut().clear();
+    app.backdrop_drawn.set(false);
     app.cost_plot.borrow_mut().clear();
     *app.spots.borrow_mut() = Default::default();
     *app.mascot.borrow_mut() = None;
@@ -370,8 +371,6 @@ fn draw_screen(f: &mut Frame, app: &App) {
     if !app.table_view() {
         crate::glide::draw(f, app, outer[2]);
     }
-    // Behind a card's dialog the rest of the board recedes (T-817).
-    board::recede(f, app, outer[2]);
     if !hand.is_empty() {
         f.render_widget(Paragraph::new(hand), outer[3]);
     }

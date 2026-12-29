@@ -271,6 +271,16 @@ fn colors_allowed(app: &App, closed: &Buffer, open: &Buffer) -> bool {
     true
 }
 
+// Compare the plot with the page as it stands behind every dialog. A
+// chart colour outside the plot must still fail the cell-by-cell check.
+fn page_behind_cost(app: &mut App) -> Buffer {
+    let mode = std::mem::replace(&mut app.mode, Mode::Normal);
+    let mut page = cells(app, 80, 24);
+    super::super::dialog::backdrop(&mut page, app);
+    app.mode = mode;
+    page
+}
+
 #[test]
 fn cost_ink_and_structure_are_cell_local() {
     for flavor in Flavor::ALL {
@@ -282,9 +292,7 @@ fn cost_ink_and_structure_are_cell_local() {
             {
                 let mut app = fixture_for(case, flavor, profile);
                 app.theme.block_gaps = gaps;
-                let mode = std::mem::replace(&mut app.mode, Mode::Normal);
-                let closed = cells(&app, 80, 24);
-                app.mode = mode;
+                let closed = page_behind_cost(&mut app);
                 let open = cells(&app, 80, 24);
                 assert!(
                     colors_allowed(&app, &closed, &open),
@@ -318,9 +326,7 @@ fn cost_ink_and_structure_are_cell_local() {
         }
     }
     let mut app = fixture_for(0, Flavor::Graphite, Profile::TrueColor);
-    let mode = std::mem::replace(&mut app.mode, Mode::Normal);
-    let closed = cells(&app, 80, 24);
-    app.mode = mode;
+    let closed = page_behind_cost(&mut app);
     let open = cells(&app, 80, 24);
     let r = rect(&app);
     let marks = app.cost_plot.borrow().clone();

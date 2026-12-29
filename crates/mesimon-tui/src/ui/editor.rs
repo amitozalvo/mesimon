@@ -190,6 +190,8 @@ pub(super) fn draw_dialog(f: &mut Frame, app: &App, ed: &Editor, cards: Rect) {
     // clear — so the cards beside it stay whole.
     let outer = area;
     let area = if at_card {
+        // The grow starts before there is an edge for dialog::frame to draw.
+        dialog::backdrop(f.buffer_mut(), app);
         f.render_widget(ratatui::widgets::Clear, area);
         if let Some(bg) = surface.or(theme.bg) {
             f.render_widget(
