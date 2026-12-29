@@ -134,6 +134,13 @@ pub enum Action {
     /// person's, at the keyboard. No agent (the crown is one), phone,
     /// teammate, peer or rule of the daemon does it.
     SetPrAside,
+    /// Ask the daemon to test one standing warning's condition now
+    /// (T-2177): the read launches the person's own forge CLI under their
+    /// sign-in, off its schedule and past its backoff. The person's alone,
+    /// at the keyboard and on the board as a whole: no agent (the crown is
+    /// one), phone, teammate, peer or rule of the daemon spends it, which
+    /// `Read` would grant the first three and `Mutate` the last.
+    RecheckWarning,
     /// Read a ticket's free text (T-2047): its description, its notes and
     /// its agent's latest line. For everyone who may `Read` the ticket this
     /// is that same read. A connected assistant is the one requester the
@@ -347,6 +354,12 @@ pub fn authorize(principal: &Principal, action: &Action, resource: &Resource) ->
         return match (principal, resource) {
             (Principal::Local, Resource::Ticket { .. }) => Decision::Allow,
             _ => deny("closing a ticket's terminal is the person's, at this machine"),
+        };
+    }
+    if *action == Action::RecheckWarning {
+        return match (principal, resource) {
+            (Principal::Local, Resource::Board) => Decision::Allow,
+            _ => deny("checking a warning again is the person's, at this machine"),
         };
     }
     if *action == Action::SetPrAside {
@@ -1068,6 +1081,7 @@ mod tests {
             RestartHost,
             CloseTerminal,
             SetPrAside,
+            RecheckWarning,
             AskCrown,
             ReadCrownHand,
             AnswerCrownHand,
@@ -1105,6 +1119,7 @@ mod tests {
                 | RestartHost
                 | CloseTerminal
                 | SetPrAside
+                | RecheckWarning
                 | AskCrown
                 | ReadCrownHand
                 | AnswerCrownHand => {}
@@ -1388,6 +1403,35 @@ mod tests {
             Principal::Peer { board: "b".into() },
         ] {
             assert!(authorize(&principal, &close, &ticket).denied(), "{principal:?}");
+        }
+    }
+
+    /// T-2177: a warning's re-check launches the person's own CLI, so it
+    /// is theirs at this machine and on the board alone. Neither `Read`
+    /// (a phone, an agent, a teammate) nor `Mutate` (a rule) reaches it.
+    #[test]
+    fn only_the_person_at_the_machine_rechecks_a_warning() {
+        use crate::command::Command;
+        let command = Command::RecheckWarning { id: "forge:host:h".into(), attempt: 1 };
+        let meta = command.meta();
+        assert_eq!(
+            (&meta.action, meta.logged, meta.subject),
+            (&Action::RecheckWarning, false, None)
+        );
+        assert!(!crate::mcp::agent_allows(&command));
+        assert_eq!(authorize(&Principal::Local, &meta.action, &Resource::Board), Decision::Allow);
+        let ticket = Resource::Ticket { id: ulid::Ulid::nil() };
+        assert!(authorize(&Principal::Local, &meta.action, &ticket).denied());
+        for principal in [
+            agent(),
+            automation(),
+            remote(),
+            Principal::Paired { device: "d".into(), grant: "g".into() },
+            Principal::Peer { board: "b".into() },
+        ] {
+            for resource in [Resource::Board, ticket.clone()] {
+                assert!(authorize(&principal, &meta.action, &resource).denied(), "{principal:?}");
+            }
         }
     }
 

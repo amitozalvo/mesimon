@@ -1,0 +1,30 @@
+ BOARD   mesimon › kanban-tui  !1    7 tickets
+
+   TODO                     2    IN PROGRESS              2    REVIEW                   2    DONE                    1
+
+   Decay treatments       >1y    ⠋ Fix OSC-11 detection >1y    ✓ Grapheme truncation  >1y    z Painted accent bar  >1y
+
+   Keymap validator       >1y    ! Adopt drawer import  >1y    x Flaky e2e on runner  >1y
+                           ╭─ △ WARNINGS ───────────────────────────────────────────────────╮
+                           │                                                                │
+                           │ ▸ New agents can't read this folder                 enter fix  │
+                           │                                                                │
+                           │   macOS has stopped Mesimon's agents from reading this         │
+                           │   folder, so a new agent closes the moment it starts.          │
+                           │   The fix restarts the part of Mesimon that runs your          │
+                           │   agents: every agent is put to sleep and wakes where it       │
+                           │   left off, and open ! terminals close. It is refused while    │
+                           │   an agent is mid-turn or can't be put to sleep yet, and       │
+                           │   nothing restarts then.                                       │
+                           │                                                                │
+                           │   Press enter to restart it now.                               │
+                           │                                                                │
+                           ╰──────────────────────────────────────── enter fix ∙ esc close ─╯
+
+
+
+
+
+
+                                                                                    △ agents can't read this folder (i)
+ WARNINGS  enter fix ∙ esc close                                                                                 ? keys

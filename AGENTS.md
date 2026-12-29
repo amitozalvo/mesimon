@@ -168,7 +168,8 @@ actual deliverable. Report checks run, failures, reruns and skipped coverage.
 
 ## Rendering and the web client
 
-Exactly one saturated colour on the board, reserved for needs-you; preserve the geometry and
+Exactly one saturated colour on the board, reserved for needs-you; a standing warning wears
+the theme's quiet yellow, always weaker than it (T-2177). Preserve the geometry and
 colour laws, update goldens only for an intended visual change and inspect the diff. A moving
 TUI change is plan-first, with frames the person approves. Mesophon is served without a build
 step under a no-inline-style/script CSP: `web/mesophon/CLAUDE.md`.

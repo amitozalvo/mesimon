@@ -4486,6 +4486,204 @@ fn a_cli_never_signed_in_is_trouble_with_its_fix() {
     let _ = std::fs::remove_dir_all(&stub_dir);
 }
 
+/// T-2177, the repository's half, found by driving the board: a repository
+/// whose reads fail stands as its own warning, in its backoff. A press of
+/// Check again reads it now, and while it still fails the answer is
+/// `failing`, never `cleared`; once it answers, the next press clears it.
+#[test]
+fn a_recheck_reads_a_failing_repository_now_and_says_it_still_fails() {
+    const STUB: &str = SILENT_STUB;
+    let name = "forge_recheck_repo";
+    let (stub_dir, path_var) = gh_stub(name);
+    let prs_file = stub_dir.join("prs.json");
+    let fail = stub_dir.join("fail");
+    let log = stub_dir.join("calls.log");
+    write(&prs_file, "[]");
+    let Some(h) = Harness::boot_with_env(
+        name,
+        Some(STUB),
+        &[
+            ("MESIMON_WT_REFRESH_TICKS", "4"),
+            ("MESIMON_FORGE_EVERY_MS", "1000"),
+            ("MESIMON_FORGE_BACKOFF_MS", "600000"),
+            ("MESIMON_PANE_QUIET_MS", "600000"),
+            ("PATH", &path_var),
+            ("MSMN_GH_PRS", &prs_file.display().to_string()),
+            ("MSMN_GH_FAIL", &fail.display().to_string()),
+            ("MSMN_GH_LOG", &log.display().to_string()),
+        ],
+    ) else {
+        return;
+    };
+    let lists = || {
+        let calls = std::fs::read_to_string(&log).unwrap_or_default();
+        calls.lines().filter(|l| l.starts_with("pr list")).count()
+    };
+    let read = |c: &mut TestClient| match c.request(Command::Snapshot) {
+        Response::Board { notices, rechecks, .. } => (
+            notices.into_iter().find(|n| n.kind == "forge_unreachable"),
+            rechecks.into_iter().map(|r| (r.id, r.attempt, r.state)).collect::<Vec<_>>(),
+        ),
+        other => panic!("not a board: {other:?}"),
+    };
+    init_repo(&h.repo, "a.txt", "hello\n");
+    git(&h.repo, &["remote", "add", "origin", "https://github.com/example/forge.git"]);
+    let mut c = h.client(name);
+    through_prs(&mut c);
+    let (ticket, _, branch, _) = ready(&mut c, "keep");
+    write(&prs_file, &format!("[{}]", numbered_pr(42, &branch, "0000", false)));
+    wait_until(Duration::from_secs(20), "the PR to bind", || {
+        prs_of(&mut c).iter().any(|p| p.ticket == ticket && p.number == 42)
+    });
+    // The forge stops answering for this repository.
+    write(&fail, "");
+    let id = "forge:repo:github.com/example/forge";
+    wait_until(Duration::from_secs(20), "the repository's own warning", || {
+        read(&mut c).0.is_some_and(|n| n.id == id)
+    });
+    let warning = read(&mut c).0.unwrap();
+    assert_eq!(warning.target.as_deref(), Some("github.com/example/forge"));
+    assert_eq!(warning.detail.as_deref(), Some("HTTP 502: Bad Gateway"));
+    // In its backoff (ten minutes here) nothing reads it.
+    let quiet = lists();
+    std::thread::sleep(Duration::from_millis(2500));
+    assert_eq!(lists(), quiet, "the backoff holds the repository");
+    // A press reads it now, and it still fails: said so, and still standing.
+    assert!(matches!(
+        c.request(Command::RecheckWarning { id: id.into(), attempt: 1 }),
+        Response::Ok
+    ));
+    wait_until(Duration::from_secs(10), "the press answered", || {
+        read(&mut c).1.iter().any(|r| r.1 == 1 && r.2 != "checking")
+    });
+    assert_eq!(read(&mut c).1, [(id.to_string(), 1, "failing".to_string())]);
+    assert!(lists() > quiet, "the repository was read for the press");
+    assert!(read(&mut c).0.is_some_and(|n| n.id == id), "the warning still stands");
+    // It answers again: the next press clears it, and the card keeps its PR.
+    std::fs::remove_file(&fail).unwrap();
+    assert!(matches!(
+        c.request(Command::RecheckWarning { id: id.into(), attempt: 2 }),
+        Response::Ok
+    ));
+    wait_until(Duration::from_secs(10), "the press answered cleared", || {
+        read(&mut c).1 == [(id.to_string(), 2, "cleared".to_string())]
+    });
+    assert!(read(&mut c).0.is_none());
+    assert!(prs_of(&mut c).iter().any(|p| p.ticket == ticket && p.number == 42));
+}
+
+/// T-2177: a person's re-check of a standing forge warning. The host's
+/// account does not answer, on a cadence far longer than the test: the
+/// warning carries the host's own id and reason, `RecheckWarning` has the
+/// host asked again at once (the probe is made off the minute), the
+/// snapshot answers that press by its number with `failing` while it still
+/// fails and `cleared` once it answers, and a warning that is not standing
+/// is refused. Nothing is merged and no ticket moves.
+#[test]
+fn a_recheck_asks_a_lost_host_again_now_and_answers_the_press() {
+    const STUB: &str = SILENT_STUB;
+    let name = "forge_recheck";
+    let (stub_dir, path_var) = gh_stub(name);
+    let offline = stub_dir.join("offline");
+    let glab = stub_dir.join("glab");
+    let stub = GLAB_STUB.replacen(
+        "user) echo '{\"username\":\"me\"}' ;;",
+        "user)\n        [ -f \"$(dirname \"$0\")/offline\" ] && { echo 'dial tcp: lookup \
+             gitlab.example.com: no such host' >&2; exit 1; }\n        echo \
+             '{\"username\":\"me\"}' ;;",
+        1,
+    );
+    assert_ne!(stub, GLAB_STUB, "the stub's account answer is gated");
+    std::fs::write(&glab, stub).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&glab, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    write(&offline, "");
+    let mrs = stub_dir.join("mrs.json");
+    let glab_log = stub_dir.join("glab.log");
+    write(&mrs, "[]");
+    let Some(h) = Harness::boot_with_env(
+        name,
+        Some(STUB),
+        &[
+            ("MESIMON_WT_REFRESH_TICKS", "4"),
+            // The minute is far off: only a person's ask reads sooner.
+            ("MESIMON_FORGE_EVERY_MS", "15000"),
+            ("MESIMON_FORGE_BACKOFF_MS", "600000"),
+            ("MESIMON_PANE_QUIET_MS", "600000"),
+            ("PATH", &path_var),
+            ("MSMN_GLAB_MRS", &mrs.display().to_string()),
+            ("MSMN_GLAB_LOG", &glab_log.display().to_string()),
+        ],
+    ) else {
+        return;
+    };
+    let users = || {
+        let log = std::fs::read_to_string(&glab_log).unwrap_or_default();
+        log.lines().filter(|l| l.ends_with(" user")).count()
+    };
+    let read = |c: &mut TestClient| match c.request(Command::Snapshot) {
+        Response::Board { notices, rechecks, .. } => (
+            notices.into_iter().find(|n| n.kind == "forge_unreachable"),
+            rechecks.into_iter().map(|r| (r.id, r.attempt, r.state)).collect::<Vec<_>>(),
+        ),
+        other => panic!("not a board: {other:?}"),
+    };
+    init_repo(&h.repo.join("api"), "a.txt", "one\n");
+    git(
+        &h.repo.join("api"),
+        &["remote", "add", "origin", "https://gitlab.example.com/lab/api.git"],
+    );
+    let mut c = h.client(name);
+    through_prs(&mut c);
+    let (id, _, _, _) = cut(&mut c, "lab");
+    let column = |c: &mut TestClient| match c.request(Command::Snapshot) {
+        Response::Board { board, .. } => board.ticket(id).map(|t| t.column.clone()),
+        other => panic!("not a board: {other:?}"),
+    };
+    let before = column(&mut c);
+    let host = "forge:host:gitlab.example.com";
+    wait_until(Duration::from_secs(60), "the host's own warning", || {
+        read(&mut c).0.is_some_and(|n| n.id == host)
+    });
+    let warning = read(&mut c).0.unwrap();
+    assert_eq!(
+        (warning.reason.as_str(), warning.target.as_deref()),
+        ("account", Some("gitlab.example.com"))
+    );
+    assert!(warning.text.starts_with("pull requests not read — gitlab.example.com account"));
+    // A warning that does not stand is refused, and asks nothing.
+    let asked = users();
+    match c.request(Command::RecheckWarning { id: "forge:host:nowhere".into(), attempt: 9 }) {
+        Response::Err { message } => assert!(message.contains("no longer standing"), "{message}"),
+        other => panic!("refused: {other:?}"),
+    }
+    // Still offline: the press is answered `failing`, by a read made for
+    // it, long before the cadence would have asked.
+    assert!(matches!(
+        c.request(Command::RecheckWarning { id: host.into(), attempt: 1 }),
+        Response::Ok
+    ));
+    wait_until(Duration::from_secs(10), "the press answered failing", || {
+        read(&mut c).1 == [(host.to_string(), 1, "failing".to_string())]
+    });
+    assert!(users() > asked, "the account was asked again for the press");
+    assert!(read(&mut c).0.is_some(), "and the warning still stands");
+    // The person fixed it: the next press clears it at once.
+    std::fs::remove_file(&offline).unwrap();
+    assert!(matches!(
+        c.request(Command::RecheckWarning { id: host.into(), attempt: 2 }),
+        Response::Ok
+    ));
+    wait_until(Duration::from_secs(10), "the press answered cleared", || {
+        read(&mut c).1 == [(host.to_string(), 2, "cleared".to_string())]
+    });
+    assert!(read(&mut c).0.is_none(), "the warning is gone with it");
+    assert_eq!(column(&mut c), before, "the ticket is where it was");
+}
+
 /// T-1067, the author's report: after a wake from sleep GitLab's MRs stayed
 /// unread until Merge into was toggled. glab's sign-in answered while its
 /// `api user` did not, and the probe was believed for six hours with no

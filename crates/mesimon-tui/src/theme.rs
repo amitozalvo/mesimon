@@ -276,6 +276,34 @@ impl Flavor {
             Flavor::Ice => &ICE,
         }
     }
+
+    /// The standing warnings' ink (T-2177), as (truecolor, 256-colour): a
+    /// quiet straw yellow, one hue in every theme (CIELAB h 98 to 100),
+    /// under the needs-you colour by at least 12 of chroma and readable at
+    /// 4.5:1 on the ground and on the cursor surface. The person asked for
+    /// a yellow that tells warnings from the grey quota line beside them,
+    /// which is the one exception the saturated-colour law now names: it
+    /// is a second hue, never a second saturated one (`test_chroma_law`).
+    /// `None` is a theme with one hue to its name, where the chip is bold
+    /// bright ink and its `△` instead, as it is on 16 colours and fewer.
+    /// Fifteen arms, no `_`, hand-set as every palette is.
+    pub(crate) fn warn(self) -> Option<(u32, u8)> {
+        match self {
+            Flavor::Graphite | Flavor::Void => Some((0xEBDD9C, 186)),
+            Flavor::Blue | Flavor::Green => Some((0xEEDE89, 186)),
+            Flavor::Gruvbox => Some((0xEBDF89, 186)),
+            Flavor::Nord => Some((0xE7DEAC, 187)),
+            Flavor::Mocha => Some((0xE6DEB0, 187)),
+            Flavor::Rose => Some((0xE8DDB0, 187)),
+            Flavor::Tokyo | Flavor::Ice => Some((0xEADDA4, 187)),
+            Flavor::Chalk => Some((0x6B643C, 58)),
+            Flavor::Solarized => Some((0x6E663E, 58)),
+            Flavor::Latte => Some((0x6A6210, 58)),
+            Flavor::GruvboxLight => Some((0x666021, 58)),
+            // Amber is one hue by design: a straw beside it is a second.
+            Flavor::Amber => None,
+        }
+    }
 }
 
 /// The 4-step value ramp of one component state (06 §2.1, D19).
@@ -1908,6 +1936,30 @@ impl Theme {
             Ground::Dark => self.dim3(),
         }
     }
+
+    /// The standing warnings' chip and mark (T-2177, `Flavor::warn`): the
+    /// quiet yellow where the terminal can show one apart from needs-you's,
+    /// bold bright ink where it cannot (16 colours and fewer, where the
+    /// only yellow IS needs-you's, and a one-hue theme).
+    pub fn warn_text(&self) -> Style {
+        // A theme wearing the other ground's greys (T-2181: light Chalk on a
+        // black terminal it leaves the page to) wears that ground's yellow
+        // too: its own would be dark on dark.
+        let worn = match self.ground() {
+            g if g == self.flavor.ground() => self.flavor,
+            Ground::Dark => Flavor::Graphite,
+            Ground::Light => Flavor::Chalk,
+        };
+        let quiet = match (self.profile, worn.warn()) {
+            (Profile::TrueColor, Some((rgb, _))) => Some(hex(rgb)),
+            (Profile::Ansi256, Some((_, idx))) => Some(Color::Indexed(idx)),
+            _ => None,
+        };
+        match quiet {
+            Some(ink) => Style::default().fg(ink),
+            None => self.base().add_modifier(Modifier::BOLD),
+        }
+    }
     pub fn attn_text(&self) -> Style {
         if self.has_colour() {
             Style::default().fg(self.attn)
@@ -3362,7 +3414,9 @@ mod tests {
     /// is 45 since the same ticket — sRGB has no cyan past C* 45 — with the
     /// beam the most chromatic token by ≥ 12, which is what 60 was for.
     /// Every kind: the changed-word tints are their lines' tints a step
-    /// stronger (`assert_diff_hi`).
+    /// stronger (`assert_diff_hi`), and the warnings' yellow is a hue of its
+    /// own that never rivals needs-you (`assert_warn_is_quiet`, T-2177: the
+    /// person's own exception to "nothing chromatic but the registers").
     #[test]
     fn test_chroma_law() {
         for f in Flavor::ALL {
@@ -3614,6 +3668,128 @@ mod tests {
                 }
             }
             assert_diff_hi(f);
+            assert_warn_is_quiet(f);
+        }
+    }
+
+    /// An xterm 256-colour index as the colour xterm draws: the 6×6×6 cube
+    /// and the grey ramp (the first sixteen are the terminal's own).
+    fn xterm(i: u8) -> u32 {
+        if i >= 232 {
+            let v = 8 + 10 * (i as u32 - 232);
+            return (v << 16) | (v << 8) | v;
+        }
+        let i = i as u32 - 16;
+        let level = |n: u32| [0, 95, 135, 175, 215, 255][n as usize];
+        (level(i / 36) << 16) | (level((i / 6) % 6) << 8) | level(i % 6)
+    }
+
+    /// The warnings' yellow (T-2177), in truecolor and in 256 colours: AA
+    /// text (4.5:1) on the ground and on the cursor surface; one straw hue;
+    /// under needs-you by a register's margin of chroma and far enough from
+    /// it and from every ink to be told apart; and no colour the palette
+    /// already spends.
+    fn assert_warn_is_quiet(f: Flavor) {
+        let Some((warn, idx)) = f.warn() else {
+            assert_eq!(f, Flavor::Amber, "{f:?}: only the one-hue theme goes without");
+            return;
+        };
+        let t = tc(f);
+        for surface in [t.bg, t.selected] {
+            let ratio = contrast(warn, surface);
+            assert!(ratio >= 4.5, "{f:?}: warn {warn:06X} on {surface:06X} is {ratio:.2}:1");
+        }
+        let (_, cw) = lch(warn);
+        let (_, ca) = lch(t.attn);
+        assert!((93.0..=103.0).contains(&hue(warn)), "{f:?}: warn hue {:.0}", hue(warn));
+        assert!(cw >= 20.0, "{f:?}: warn C* {cw:.1} reads as grey beside the quota line");
+        assert!(cw + 12.0 <= ca, "{f:?}: warn C* {cw:.1} rivals attn C* {ca:.1}");
+        assert!(
+            delta_e(warn, t.attn) >= 20.0,
+            "{f:?}: warn is {:.0} from attn",
+            delta_e(warn, t.attn)
+        );
+        for ink in t.rest.iter().chain(t.sel.iter()).chain([&t.err, &t.calm]) {
+            assert!(
+                delta_e(warn, *ink) >= 15.0,
+                "{f:?}: warn is {:.0} from {ink:06X}",
+                delta_e(warn, *ink)
+            );
+        }
+        // 256 colours: the cube has few yellows, so the floor is AA on the
+        // palette's own surfaces, under needs-you in chroma, and unspent.
+        let a = &f.palette().ansi256;
+        let ground = a.bg.map_or(t.bg, xterm);
+        for surface in [ground, a.selected.map_or(ground, xterm)] {
+            let ratio = contrast(xterm(idx), surface);
+            assert!(ratio >= 4.5, "{f:?}: warn {idx} on {surface:06X} is {ratio:.2}:1");
+        }
+        assert!(lch(xterm(idx)).1 < lch(xterm(a.attn)).1, "{f:?}: 256 warn rivals attn");
+        let spent = [a.attn, a.err, a.calm, a.ghost, a.dormant, a.cursor];
+        assert!(!spent.iter().chain(a.ramp.iter()).any(|c| *c == idx), "{f:?}: {idx} is spent");
+    }
+
+    /// Where no yellow can be told from needs-you's (16 colours and fewer,
+    /// no colour at all, a one-hue theme) the chip is bold bright ink and
+    /// never the needs-you colour; elsewhere it is its own colour, unbold.
+    /// T-2181 met T-2177: a theme that leaves its page to a terminal of the
+    /// other ground wears that ground's greys, and its warning yellow goes
+    /// with them, legible on the page actually drawn.
+    #[test]
+    fn warn_follows_the_ground_a_theme_is_drawn_on() {
+        use crate::live::contrast;
+        let rgb = |c: Color| match c {
+            Color::Indexed(i) => {
+                let v = xterm(i);
+                ((v >> 16) as u8, (v >> 8) as u8, v as u8)
+            }
+            other => panic!("an indexed ink: {other:?}"),
+        };
+        let mut worn_elsewhere = 0;
+        for (flavor, page, other) in [
+            (Flavor::Chalk, (0, 0, 0), Ground::Dark),
+            (Flavor::Graphite, (255, 255, 255), Ground::Light),
+        ] {
+            let own = Theme::new(flavor, Profile::Ansi256);
+            if flavor.palette().ansi256.bg.is_some() {
+                continue; // it paints its own page: nothing is left to the terminal
+            }
+            let (r, g, b) = page;
+            let worn = own.on_terminal(Some(Color::Rgb(r, g, b)), flavor.ground());
+            assert_eq!(worn.ground(), other, "{flavor:?}");
+            let ink = worn.warn_text().fg.unwrap();
+            assert_ne!(Some(ink), own.warn_text().fg, "{flavor:?}: not its own yellow");
+            assert!(contrast(rgb(ink), page) >= 4.5, "{flavor:?}: {:.2}", contrast(rgb(ink), page));
+            worn_elsewhere += 1;
+        }
+        assert!(worn_elsewhere > 0, "Chalk leaves its 256-colour page to the terminal");
+    }
+
+    #[test]
+    fn warn_falls_back_to_bold_ink_and_is_never_attn() {
+        for f in Flavor::ALL {
+            for p in [
+                Profile::TrueColor,
+                Profile::Ansi256,
+                Profile::Ansi16,
+                Profile::Ansi8,
+                Profile::Mono,
+            ] {
+                let t = Theme::new(f, p);
+                let s = t.warn_text();
+                let coloured =
+                    matches!(p, Profile::TrueColor | Profile::Ansi256) && f != Flavor::Amber;
+                assert_eq!(!s.add_modifier.contains(Modifier::BOLD), coloured, "{f:?}/{p:?}");
+                if p != Profile::Mono {
+                    assert_ne!(s.fg, Some(t.attn), "{f:?}/{p:?}");
+                }
+                if coloured {
+                    assert!(![t.rest.base, t.rest.dim1, t.rest.dim2, t.err, t.calm]
+                        .contains(&s.fg.unwrap()));
+                } else {
+                    assert_eq!(s.fg, Some(t.rest.base), "{f:?}/{p:?}");
+                }
+            }
         }
     }
 

@@ -144,6 +144,19 @@ the row is inert), never what Enter does and never the label again; empty is fin
 spellings name Enter: `∙ enter again confirms`, `{error} ∙ enter tries again`, `∙ enter copies
 it` (`keymap::HINT_ENTER_WORDS`; `a_hint_never_explains_enter` reads the source, T-677).
 
+**A standing warning** (T-2177; the warnings spot beside the quota and its dialog, `i`):
+1. The daemon says it as a `Notice` on the snapshot (`Notice::new(kind, text)` plus what the
+   dialog needs: `with_id` when one kind can stand more than once, `with_reason`,
+   `with_target`, `with_tickets`, `with_command`, `with_detail`, `since`). The writer forks
+   nothing to learn it.
+2. Its row in `core/src/warning.rs::ROWS`: plain-words title, body and steps, and its `Act`.
+   `Fix` names a `Verb` the Esc menu already offers and rides `App::show_failure`; `Check`
+   means the daemon can look again now, which is `Daemon::recheck_warning`'s to do and to
+   answer by attempt number; `Open` needs `tickets`; `hides` only where there is nothing to do.
+   A kind with no row still shows, under `OTHER`.
+3. A warning the TUI alone knows (the ptys count) is added in `App::warnings_in`.
+4. Review the `warnings_*` goldens at 80×24: the title fits 64 cells beside its action word.
+
 **Something the mouse can pick** (T-716): record a `mouse::Target` over its rect with
 `app.hits.borrow_mut().record` as it is drawn, and a `point_*` arm in `App::click` that presses
 the key a keyboard would (`App::press`), never a second road. A key hint needs nothing: every

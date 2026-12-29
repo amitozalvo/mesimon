@@ -258,6 +258,7 @@ impl World {
             resources: Default::default(),
             worktrees,
             notices: Vec::new(),
+            rechecks: Vec::new(),
             shell_env: Default::default(),
             agy_models: Default::default(),
             git: Default::default(),

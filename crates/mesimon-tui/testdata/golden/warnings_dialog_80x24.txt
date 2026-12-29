@@ -1,0 +1,24 @@
+ BOARD   mesimon › kanban-tui  !1    7 tickets
+
+   TODO                           2    IN PROGRESS                   2   2   1
+       ╭─ △ WARNINGS (3) ───────────────────────────────────────────────╮
+   Deca│                                                                │R   D
+       │ ▸ gitlab.com: pull requests not read            r check again  │E   O
+   Keym│   T-1 is waiting behind your unsent text       enter open T-1  │V   N
+       │   A damaged file was set aside                  nothing to do  │I   E
+       │                                                                │E
+       │   Mesimon can't sign in to gitlab.com, so the pull requests    │W
+       │   shown on your cards stop updating. Nothing is lost.          │
+       │                                                                │
+       │   1. In any terminal, run the line below (c copies it).        │
+       │   2. Come back here and press r. Mesimon checks right away.    │
+       │                                                                │
+       │     glab auth login --hostname gitlab.com                      │
+       │                                                                │
+       │   It said: gitlab.com sign-in: token expired                   │
+       │                                                                │
+       ╰─────────────── jk select ∙ r check again ∙ c copy ∙ esc close ─╯
+
+
+                                                               △ 3 warnings (i)
+ WARNINGS  jk select ∙ r check again ∙ c copy ∙ esc close                ? keys

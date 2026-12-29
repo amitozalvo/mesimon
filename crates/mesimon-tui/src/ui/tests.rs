@@ -2301,11 +2301,16 @@ fn test_shell_env_change_is_offered_and_says_what_it_reaches() {
     assert!(!head.contains("shell env"), "a reload in flight is not an offer: {head:?}");
 
     // A capture that FAILED is the same act but not the same news: panes are
-    // running on a fallback, and the chip is the only place that gets said.
+    // running on a fallback. It is a standing warning (T-2177), said once
+    // by the warnings' chip and never again as a header offer.
     app.shell_env.reloading = false;
     app.shell_env = mesimon_core::command::ShellEnvStatus { failed: true, ..Default::default() };
-    let head = &render(&app, 120, 30)[0];
-    assert!(head.ends_with("◦ shell env unreadable (esc)"), "{head:?}");
+    app.notices =
+        vec![mesimon_core::command::Notice::new("shell_env", "could not read the login shell")];
+    app.mode = Mode::Normal;
+    let screen = render(&app, 120, 30);
+    assert!(!screen[0].contains("shell env"), "{:?}", screen[0]);
+    assert!(screen[28].ends_with("△ shell settings not read (i)"), "{:?}", screen[28]);
     app.mode = Mode::Menu { idx: 0 };
     let menu = render(&app, 120, 30).join("\n");
     assert!(menu.contains("Try the shell environment again"), "{menu}");
@@ -2329,13 +2334,14 @@ fn test_suggestion_priority_picks_the_chip() {
     app.resources.archive_tickets = 2;
     let head = &render(&app, 120, 30)[0];
     assert!(head.ends_with("◦ sleep 3 agents (X ∙ esc)"), "{head:?}");
-    // A chip that cannot fit says nothing rather than shearing the line — the
-    // menu is still one Esc away. Scarcity outranks an offer for the room.
+    // Scarcity is a standing warning (T-2177) and takes none of the
+    // header's room: the offer keeps its chip on a narrow terminal, and
+    // the warnings' chip says the terminals are running out.
     app.resources.pty_total = 511;
     app.resources.pty_used = 409;
-    let narrow = &render(&app, 80, 30)[0];
-    assert!(narrow.contains("close to the limit"), "the warning keeps its words: {narrow:?}");
-    assert!(!narrow.contains('◦'), "no room, no chip: {narrow:?}");
+    let narrow = render(&app, 80, 30);
+    assert!(narrow[0].ends_with("◦ sleep 3 agents (X ∙ esc)"), "{:?}", narrow[0]);
+    assert!(narrow[28].ends_with("△ terminals almost full (i)"), "{:?}", narrow[28]);
 }
 
 /// The header and the menu can never disagree about what is on offer.
@@ -5155,18 +5161,24 @@ fn test_the_hover_row_names_the_cursor_card() {
     app.header_focus = false;
     app.mode = Mode::Menu { idx: 0 };
     assert!(!hover(&app, 120).contains("T-1"));
-    // A notice is about something that happened; it keeps the row.
+    // A standing warning no longer takes the row from the card (T-2177):
+    // it is a chip at the row's right end, and the card keeps its name.
     app.mode = Mode::Normal;
     app.notices =
         vec![mesimon_core::command::Notice::new("shell_env", "could not read the login shell")];
-    assert_eq!(hover(&app, 120), " could not read the login shell");
-    // The row starts where the footer does (T-473), and a notice cut to fit
-    // keeps its count: the tail is inside the budget, not pushed off.
+    let row = hover(&app, 120);
+    assert!(row.starts_with(" T-1 Decay treatments for every ramp"), "{row:?}");
+    assert!(row.ends_with("△ shell settings not read (i)"), "{row:?}");
+    assert_eq!(row.width(), 119, "a cell of padding at the right: {row:?}");
+    // The row starts where the footer does (T-473). Several warnings are
+    // counted, and the chip gives up its words before the card its name.
     assert_eq!(render(&app, 120, 30)[29].find(|c: char| c != ' '), Some(1), "the footer's inset");
-    app.notices[0].text = "could not read the login shell: zsh exited 1 after 2s".into();
     app.notices.push(mesimon_core::command::Notice::new("other", "a second one"));
+    let row = hover(&app, 120);
+    assert!(row.ends_with("△ 2 warnings (i)"), "{row:?}");
     let narrow = hover(&app, 60);
-    assert!(narrow.ends_with("~ ∙ +1 more"), "{narrow:?}");
+    assert!(narrow.starts_with(" T-1 Decay"), "{narrow:?}");
+    assert!(narrow.ends_with("△ 2 warnings (i)"), "{narrow:?}");
     assert!(narrow.width() <= 59, "a cell of padding: {narrow:?}");
 }
 
@@ -5200,7 +5212,8 @@ fn crown_upgrade_keeps_the_whole_notice_on_screen() {
         let rows = render(&app, w, h);
         let screen = rows.iter().map(|l| l.trim()).collect::<Vec<_>>().join(" ");
         assert!(screen.contains(CROWN_UPGRADE_TEXT), "{screen}");
-        assert!(screen.contains("Restart to retry."), "{screen}");
+        // The other notice is a standing warning: the chip's (T-2177).
+        assert!(screen.contains("△ board upgrade not saved (i)"), "{screen}");
     }
 }
 
@@ -6478,7 +6491,9 @@ fn golden_train_blocked_120() {
         "merge_train_blocked",
         "merge train held for T-5 — uncommitted changes in the main \
          checkout — commit or stash them first",
-    )];
+    )
+    .with_detail("uncommitted changes in the main checkout — commit or stash them first")
+    .with_tickets(vec!["T-5".into()])];
     app.pending = vec![mesimon_core::command::Pending {
         ticket: ulid_n(5),
         action: mesimon_core::command::PendingAction::Merge,
@@ -6510,12 +6525,25 @@ fn golden_train_blocked_120() {
         "a blocked merge is not waiting on the board:\n{}",
         lines.join("\n")
     );
+    // The advisory row's chip names the hold (T-2177), and its dialog says
+    // why in the checkout's own words, with the ticket one Enter away. It
+    // offers no merge: the train's gates are the train's.
     assert!(
-        lines.iter().any(|l| l.contains("commit or stash them first")),
-        "the advisory row says why:\n{}",
+        lines[28].ends_with("△ merge on hold: T-5 (i)"),
+        "the chip names the hold:\n{}",
         lines.join("\n")
     );
     golden("train_blocked_120x30", &render(&app, 120, 30));
+    app.open_warnings();
+    let dialog = render(&app, 120, 30).join("\n");
+    assert!(
+        squash(&render(&app, 120, 30)).contains("commit or stash them first"),
+        "the dialog says why:\n{dialog}"
+    );
+    assert!(dialog.contains("enter open T-5"), "{dialog}");
+    assert!(!dialog.contains("check again"), "no re-check stands in for the train:\n{dialog}");
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    assert_eq!(app.ticket_page(), Some(ulid_n(5)), "Enter opens the held ticket");
 }
 
 /// T-5 on a worktree with four pull requests (T-739): a failing one under
@@ -13639,7 +13667,13 @@ fn test_pty_warning_threshold() {
     assert!(!lines[0].contains("ptys"), "quiet headroom must stay hidden");
     app.resources.pty_used = 409; // 80% of 511, rounded up
     let lines = render(&app, 120, 30);
-    assert!(lines[0].contains("ptys 409/511 ∙ close to the limit"));
+    // A standing warning since T-2177: the chip's, off the header, with
+    // the count in its dialog.
+    assert!(!lines[0].contains("ptys"), "{:?}", lines[0]);
+    assert!(lines[28].ends_with("△ terminals almost full (i)"), "{:?}", lines[28]);
+    app.open_warnings();
+    let dialog = render(&app, 120, 30).join("\n");
+    assert!(dialog.contains("409 of 511 terminal slots"), "{dialog}");
 }
 
 /// The cursor-column treatment: the cursor column's header row is a
@@ -15615,15 +15649,31 @@ fn usage_line_gives_up_its_parts_in_order() {
     app.seed_pref(|p| p.usage_resets = crate::prefs::UsageResets::Always);
     let always = advisory(&app, 120);
     assert!(always.contains("5h 14% resets 17:50 ∙ week 63% resets Sat 08:00"), "{always:?}");
-    // A notice keeps the row; the line takes what is left.
+    // The warnings' chip sits before the line, three cells apart (T-2177),
+    // and the line takes what the chip leaves.
     app.notices = vec![mesimon_core::command::Notice::new(
         "shell_env",
         "could not read the login shell: zsh exited 1 after 2s, panes are on a fallback",
     )];
-    let tight = advisory(&app, 100);
-    assert!(tight.ends_with("claude Fable 64%"), "the headline alone: {tight:?}");
-    let gone = advisory(&app, 80);
+    let wide = advisory(&app, 120);
+    assert!(
+        wide.ends_with(
+            "△ shell settings not read (i)   claude 5h 14% resets 17:50 ∙ week 63% resets Sat \
+             08:00 ∙ Fable 64%"
+        ),
+        "{wide:?}"
+    );
+    let tight = advisory(&app, 64);
+    assert!(
+        tight.ends_with("△ shell settings not read (i)   claude Fable 64%"),
+        "the headline alone: {tight:?}"
+    );
+    // With a card to name as well, the chip stays and the line stands aside.
+    app.cursor_row = Some(0);
+    let gone = advisory(&app, 64);
+    assert!(gone.ends_with("△ shell settings not read (i)"), "{gone:?}");
     assert!(!gone.contains("claude"), "no room, no line: {gone:?}");
+    app.cursor_row = None;
     // The settings name the windows: a window that is off never shows.
     app.notices.clear();
     app.seed_pref(|p| {
@@ -24620,4 +24670,418 @@ fn golden_ticket_others_queued_words() {
             let _ = std::fs::remove_file(&path);
         }
     }
+}
+
+// ---- the standing warnings (T-2177) ---------------------------------------
+
+type WarningBed = std::rc::Rc<
+    std::cell::RefCell<(Vec<mesimon_core::command::Notice>, Vec<mesimon_core::command::Recheck>)>,
+>;
+
+/// Three standing warnings as a daemon raises them: a host whose sign-in
+/// was lost (checked again), a message waiting behind a draft (its ticket
+/// opened), and a damaged file set aside (nothing to do).
+fn warning_notices(now: u64) -> Vec<mesimon_core::command::Notice> {
+    use mesimon_core::command::Notice;
+    let line = "gitlab.com sign-in: token expired (glab auth login --hostname gitlab.com)";
+    vec![
+        Notice::new("quarantined", "queue.json could not be read — kept as queue.json.bad-1")
+            .with_path("/Users/me/.local/state/mesimon/b/queue.json")
+            .with_detail("expected value at line 1 column 1"),
+        Notice::new("box_held", "T-1: a message waits behind unsent text in its agent's box")
+            .with_id("box_held:T-1")
+            .with_tickets(vec!["T-1".into()])
+            .since(now - 41 * 60_000),
+        Notice::new("forge_unreachable", format!("pull requests not read — {line}"))
+            .with_id("forge:host:gitlab.com")
+            .with_reason("sign_in")
+            .with_target("gitlab.com")
+            .with_command(Some("glab auth login --hostname gitlab.com".into()))
+            .with_detail("gitlab.com sign-in: token expired"),
+    ]
+}
+
+/// A board whose daemon reports `warning_notices`, the bed to move them
+/// under the app, and what the app sent.
+fn warned(flavor: Flavor) -> (App, WarningBed, std::rc::Rc<std::cell::RefCell<Vec<String>>>) {
+    let now = (app_graphite(fixture(false)).now)();
+    let bed: WarningBed =
+        std::rc::Rc::new(std::cell::RefCell::new((warning_notices(now), Vec::new())));
+    let fake = bed.clone();
+    let (app, sent) =
+        App::for_test_with(fixture(true), Theme::new(flavor, Profile::TrueColor), move |f| {
+            f.notices = fake
+        });
+    (app, bed, sent)
+}
+
+/// A screen's words on one line, frames and wrapping taken out, for an
+/// assertion about a sentence a dialog wraps.
+fn squash(lines: &[String]) -> String {
+    lines.join(" ").replace(['│', '▸'], " ").split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn key(app: &mut App, c: char) {
+    app.handle_key(KeyCode::Char(c), KeyModifiers::NONE).unwrap();
+}
+
+/// The chip beside the quota line, and the dialog behind it, at both
+/// sizes: warnings counted on the board's advisory row with the card under
+/// the cursor still named, the rows ordered by what can be done, and the
+/// selected one in plain words inside 80×24.
+#[test]
+fn golden_warnings_chip_and_dialog() {
+    let (mut app, _, _) = warned(Flavor::Graphite);
+    for (w, h) in [(120, 30), (80, 24)] {
+        let board = render(&app, w, h);
+        let row = &board[h as usize - 2];
+        assert!(row.starts_with(" T-"), "the card keeps its name: {row:?}");
+        assert!(row.ends_with("△ 3 warnings (i)"), "{row:?}");
+        golden(&format!("warnings_board_{w}x{h}"), &board);
+    }
+    key(&mut app, 'i');
+    assert!(matches!(app.mode, Mode::Warnings { idx: 0, .. }));
+    for (w, h) in [(120, 30), (80, 24)] {
+        let screen = render(&app, w, h);
+        let text = screen.join("\n");
+        // What can be checked leads, then what opens a ticket, then the rest.
+        let at = |needle: &str| text.find(needle).unwrap_or_else(|| panic!("{needle}:\n{text}"));
+        assert!(at("r check again") < at("enter open T-1"), "{text}");
+        assert!(at("enter open T-1") < at("nothing to do"), "{text}");
+        assert!(text.contains("     glab auth login --hostname gitlab.com  "), "one line: {text}");
+        assert!(text.contains("It said: gitlab.com sign-in: token expired"), "{text}");
+        // The frame closes on the screen, its keys on its bottom edge.
+        let foot = screen.iter().rposition(|l| l.contains('╰')).expect("the frame's foot");
+        assert!(foot < h as usize - 1, "{text}");
+        assert!(screen[foot].contains("r check again"), "{:?}", screen[foot]);
+        assert!(screen.iter().all(|l| l.width() <= w as usize));
+        golden(&format!("warnings_dialog_{w}x{h}"), &screen);
+    }
+    // The draft's row: how long it has waited, and Enter opens its ticket.
+    key(&mut app, 'j');
+    let text = render(&app, 80, 24).join("\n");
+    assert!(text.contains("It has waited for 41"), "{text}");
+    assert!(text.contains("Mesimon never types over your words"), "{text}");
+    golden("warnings_dialog_open_80x24", &render(&app, 80, 24));
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    assert_eq!(app.ticket_page(), Some(ulid_n(1)));
+    // The ticket page has no quota row: the chip rides its top row with the
+    // needs-you count, and the row never runs past the screen.
+    for (w, h) in [(120, 30), (80, 24)] {
+        let page = render(&app, w, h);
+        assert!(page[0].contains("△ 3 warnings (i)"), "{:?}", page[0]);
+        assert!(page[0].contains(" !"), "needs-you keeps its mark: {:?}", page[0]);
+        assert!(page[0].width() <= w as usize, "{:?}", page[0]);
+        golden(&format!("warnings_ticket_{w}x{h}"), &page);
+    }
+    key(&mut app, 'i');
+    assert!(matches!(app.mode, Mode::Warnings { .. }), "i opens them from a ticket page");
+}
+
+/// One warning is named on the chip; the chip is the warnings' own quiet
+/// yellow, never the needs-you colour nor the quota line's grey; a click on
+/// it, `i` on the header, and the Esc menu's first row all open the dialog.
+#[test]
+fn the_warnings_chip_is_named_yellow_and_opens_three_ways() {
+    for flavor in [Flavor::Graphite, Flavor::Chalk, Flavor::Solarized] {
+        let (mut app, bed, _) = warned(flavor);
+        bed.borrow_mut().0.truncate(1);
+        bed.borrow_mut().0.push(warning_notices((app.now)()).remove(2));
+        app.refresh().unwrap();
+        let row = render(&app, 120, 30)[28].clone();
+        assert!(row.ends_with("△ 2 warnings (i)"), "{row:?}");
+        bed.borrow_mut().0.remove(0);
+        app.refresh().unwrap();
+        let row = render(&app, 120, 30)[28].clone();
+        assert!(row.ends_with("△ gitlab.com sign-in lost (i)"), "{row:?}");
+        let x = row.chars().position(|c| c == '△').unwrap() as u16;
+        let ink = cells(&app, 120, 30)[(x + 2, 28)].style().fg;
+        assert_eq!(ink, app.theme.warn_text().fg, "{flavor:?}");
+        assert_ne!(ink, Some(app.theme.attn), "{flavor:?}: never the needs-you colour");
+        assert_ne!(ink, app.theme.dim2().fg, "{flavor:?}: never the quota line's grey");
+        assert_ne!(ink, app.theme.base().fg, "{flavor:?}");
+        // The mouse (T-716).
+        click(&mut app, (x + 3, 28));
+        assert!(matches!(app.mode, Mode::Warnings { .. }), "{flavor:?}: a click is its key");
+        app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+        assert_eq!(app.mode, Mode::Normal);
+        // The header, which has keys of its own.
+        app.header_focus = true;
+        key(&mut app, 'i');
+        assert!(matches!(app.mode, Mode::Warnings { .. }), "{flavor:?}: i on the header");
+        key(&mut app, 'i');
+        assert_eq!(app.mode, Mode::Normal, "i closes what it opened");
+        app.header_focus = false;
+        // The Esc menu.
+        app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+        let menu = render(&app, 120, 30).join("\n");
+        assert!(menu.contains("Warnings (1)"), "{menu}");
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert!(matches!(app.mode, Mode::Warnings { .. }), "{flavor:?}: the menu's first row");
+    }
+    // No warning: no chip, no key, no row.
+    let mut app = app_graphite(fixture(false));
+    assert!(!render(&app, 120, 30).join("\n").contains('△'));
+    key(&mut app, 'i');
+    assert_eq!(app.mode, Mode::Normal);
+}
+
+/// `r` asks the daemon to test one warning, by id and a number of this
+/// window's own; only the answer to that number settles the row; Esc leaves
+/// the check running; and it is said cleared only by a fresh result.
+#[test]
+fn check_again_is_answered_only_by_its_own_fresh_result() {
+    use mesimon_core::command::Recheck;
+    let (mut app, bed, sent) = warned(Flavor::Graphite);
+    let asked = |sent: &std::rc::Rc<std::cell::RefCell<Vec<String>>>| {
+        sent.borrow()
+            .iter()
+            .filter(|c| c.starts_with("RecheckWarning"))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    key(&mut app, 'i');
+    key(&mut app, 'r');
+    assert_eq!(asked(&sent), [r#"RecheckWarning { id: "forge:host:gitlab.com", attempt: 1 }"#]);
+    let text = render(&app, 80, 24).join("\n");
+    assert!(text.contains("Checking now…"), "{text}");
+    // A second press while one is out starts nothing.
+    key(&mut app, 'r');
+    assert_eq!(asked(&sent).len(), 1);
+    // Esc restores the view, and the check is still running behind it.
+    app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+    assert_eq!(app.mode, Mode::Normal);
+    key(&mut app, 'i');
+    assert!(render(&app, 80, 24).join("\n").contains("Checking now…"));
+    // Another window's answer, and an older attempt's, are not this one's.
+    let answer = |attempt: u64, state: &str| Recheck {
+        id: "forge:host:gitlab.com".into(),
+        attempt,
+        state: state.into(),
+    };
+    bed.borrow_mut().1 = vec![answer(7, "cleared"), answer(0, "failing")];
+    app.refresh().unwrap();
+    assert!(render(&app, 80, 24).join("\n").contains("Checking now…"));
+    // Its own: still failing, by a read made after the press.
+    bed.borrow_mut().1 = vec![answer(1, "failing")];
+    app.refresh().unwrap();
+    let text = render(&app, 80, 24).join("\n");
+    assert!(text.contains("Checked just now: it is still not working."), "{text}");
+    assert!(text.contains("r check again"), "the key is live again: {text}");
+    // Again: no answer inside the bound says so, and the late answer is
+    // still taken when it lands.
+    key(&mut app, 'r');
+    assert_eq!(asked(&sent).len(), 2);
+    app.warning_checks_aged(std::time::Duration::from_secs(26));
+    assert!(app.pump().unwrap(), "the bound redraws by itself");
+    let text = render(&app, 80, 24).join("\n");
+    assert!(text.contains("No answer yet. The check is still running"), "{text}");
+    // The fresh result for attempt 2 clears it: the row leaves, and the
+    // dialog says it worked rather than closing under the person.
+    bed.borrow_mut().0.retain(|n| n.kind != "forge_unreachable");
+    bed.borrow_mut().1 = vec![answer(2, "cleared")];
+    app.refresh().unwrap();
+    let text = render(&app, 80, 24).join("\n");
+    assert!(text.contains("Cleared: gitlab.com sign-in lost. It is working again."), "{text}");
+    assert!(!text.contains("gitlab.com: pull requests"), "its row left: {text}");
+    assert!(matches!(app.mode, Mode::Warnings { .. }));
+    // A rate limit is no check: the key is inert and the row says why.
+    bed.borrow_mut().0.insert(
+        0,
+        mesimon_core::command::Notice::new("forge_unreachable", "x")
+            .with_id("forge:repo:o/r")
+            .with_reason("rate_limited")
+            .with_target("o/r"),
+    );
+    app.refresh().unwrap();
+    app.mode = Mode::Warnings { idx: 1, scroll: 0 };
+    let text = squash(&render(&app, 120, 30));
+    assert!(text.contains("asking sooner would only extend the limit"), "{text}");
+    key(&mut app, 'r');
+    assert_eq!(asked(&sent).len(), 2, "a rate-limited repository is never asked again by hand");
+}
+
+/// A fix is its Esc-menu verb through the shared failure box: `Fixing`
+/// until the warning is gone, `Failed` with a way to try again at the
+/// bound. The restart's row says what it costs and when it is refused.
+#[test]
+fn a_fix_rides_the_shared_failure_box() {
+    use crate::app::FailureState;
+    use mesimon_core::command::{Notice, SERVER_CUT_OFF};
+    let (mut app, bed, sent) = warned(Flavor::Graphite);
+    bed.borrow_mut().0 = vec![Notice::new(SERVER_CUT_OFF, "macOS cut the server off")];
+    app.refresh().unwrap();
+    assert!(render(&app, 120, 30)[0].find('◦').is_none(), "no header offer repeats it");
+    key(&mut app, 'i');
+    let screen = render(&app, 120, 30);
+    let text = screen.join("\n");
+    assert!(text.contains("enter fix"), "{text}");
+    let said = squash(&screen);
+    assert!(said.contains("every agent is put to sleep and wakes where it left off"), "{text}");
+    assert!(said.contains("It is refused while an agent is mid-turn"), "{text}");
+    golden("warnings_dialog_fix_120x30", &screen);
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    assert!(sent.borrow().iter().any(|c| c == "RestartServer"), "{:?}", sent.borrow());
+    assert!(matches!(app.mode, Mode::Normal), "the box stands alone, the list closed under it");
+    let waiting = render(&app, 80, 24).join("\n");
+    assert!(waiting.contains("Restarting your agents…"), "{waiting}");
+    assert!(!waiting.contains("WARNINGS ("), "one dialog on screen:\n{waiting}");
+    let Some(d) = &mut app.failure else { panic!("the fix waits in the shared box") };
+    let FailureState::Fixing { words, until } = &mut d.state else { panic!() };
+    assert_eq!(*words, "Restarting your agents…");
+    // The bound passes with the warning still standing: Failed, in the
+    // same box, with one way on.
+    *until = std::time::Instant::now();
+    app.pump().unwrap();
+    let d = app.failure.as_ref().unwrap();
+    assert!(matches!(d.state, FailureState::Failed));
+    assert_eq!(d.message, "Couldn’t restart your agents.");
+    assert_eq!(d.actions.len(), 1);
+    let failed = render(&app, 80, 24).join("\n");
+    assert!(
+        failed.contains("It did not finish in time and may still be working."),
+        "said whole, inside the shared box:\n{failed}"
+    );
+    // Try again, and this time the warning goes: the box closes by itself.
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    assert_eq!(sent.borrow().iter().filter(|c| *c == "RestartServer").count(), 2);
+    assert!(matches!(app.failure.as_ref().unwrap().state, FailureState::Fixing { .. }));
+    bed.borrow_mut().0.clear();
+    app.refresh().unwrap();
+    assert!(app.failure.is_none(), "fixed: the box lets go");
+}
+
+/// `x` puts a warning that needs nothing out of the count until its words
+/// change, and never one that holds something back; `c` copies the row's
+/// command.
+#[test]
+fn only_a_warning_that_needs_nothing_can_be_hidden() {
+    use mesimon_core::command::Notice;
+    use mesimon_core::warning::WRITE_BARRED;
+    let (mut app, bed, _) = warned(Flavor::Graphite);
+    bed.borrow_mut().0.push(
+        Notice::new("quarantined", "columns.toml could not be opened").with_reason(WRITE_BARRED),
+    );
+    app.refresh().unwrap();
+    key(&mut app, 'i');
+    assert_eq!(app.warnings().len(), 4);
+    // The sign-in row: nothing to hide, a command to copy.
+    key(&mut app, 'x');
+    assert_eq!(app.warnings().len(), 4);
+    key(&mut app, 'c');
+    assert!(app.status.contains("command"), "{:?}", app.status);
+    // The write bar is said as one, and stays.
+    app.mode = Mode::Warnings { idx: 2, scroll: 0 };
+    let text = render(&app, 120, 30).join("\n");
+    assert!(text.contains("▸ Changes to a file are not being saved"), "{text}");
+    assert!(squash(&render(&app, 120, 30)).contains("lost when Mesimon restarts"), "{text}");
+    key(&mut app, 'x');
+    assert_eq!(app.warnings().len(), 4, "a write bar is never hidden as already handled");
+    // The file set aside needs nothing: hidden, and off the chip's count.
+    app.mode = Mode::Warnings { idx: 3, scroll: 0 };
+    key(&mut app, 'x');
+    assert_eq!(app.warnings().len(), 3);
+    app.refresh().unwrap();
+    assert_eq!(app.warnings().len(), 3, "it stays hidden across snapshots");
+    // Until it changes.
+    bed.borrow_mut().0[0].text = "queue.json could not be read — kept as queue.json.bad-2".into();
+    app.refresh().unwrap();
+    assert_eq!(app.warnings().len(), 4);
+}
+
+/// A long warning's words scroll inside 80×24 rather than running off it.
+#[test]
+fn a_long_warning_pages_inside_a_short_screen() {
+    use mesimon_core::command::Notice;
+    let (mut app, bed, _) = warned(Flavor::Graphite);
+    let said = "zsh: ".to_string() + &"a very long complaint from a startup file ".repeat(24);
+    bed.borrow_mut().0 = vec![
+        Notice::new("shell_env", "could not read the login shell").with_detail(said),
+        Notice::new("other", "one"),
+        Notice::new("other", "two").with_id("b"),
+    ];
+    app.refresh().unwrap();
+    key(&mut app, 'i');
+    let first = render(&app, 80, 24);
+    assert!(first.iter().rposition(|l| l.contains('╰')).unwrap() <= 22, "{first:?}");
+    assert!(first.join("\n").contains("pgdn"), "the paging keys are offered: {first:?}");
+    app.handle_key(KeyCode::PageDown, KeyModifiers::NONE).unwrap();
+    let second = render(&app, 80, 24);
+    assert_ne!(first, second, "the words moved");
+    assert!(
+        second.join("\n").contains("▸ Your shell settings could not be read"),
+        "the list stays put"
+    );
+    for _ in 0..40 {
+        app.handle_key(KeyCode::PageDown, KeyModifiers::NONE).unwrap();
+    }
+    let Mode::Warnings { scroll, .. } = app.mode else { panic!() };
+    assert_eq!(scroll, app.warning_overflow.get(), "paging stops at the last line");
+    // On 120×30 the same words fit a taller frame, still inside the screen.
+    let tall = render(&app, 120, 30);
+    assert!(tall.iter().rposition(|l| l.contains('╰')).unwrap() <= 28);
+}
+
+/// Guardrail 5 (T-2180's 80×24 page): the needs-you count, the warnings'
+/// chip, the awake mark and Remote Control's word are all counted before
+/// the title is fitted, so a long title is what gives way, never a mark,
+/// and the chip shortens to its mark and count rather than leave.
+#[test]
+fn a_ticket_headers_marks_are_reserved_before_its_title_at_80() {
+    let (mut app, _, _) = warned(Flavor::Graphite);
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    assert_eq!(app.ticket_page(), Some(ulid_n(1)));
+    let title = "Decay treatments for every card that has waited longer than its column allows";
+    std::sync::Arc::make_mut(&mut app.board).ticket_mut(ulid_n(1)).unwrap().title = title.into();
+    app.control.enabled = true;
+    app.control.connected = false;
+    app.seed_pref(|p| p.keep_awake = true);
+    app.caffeinated = false;
+    for (w, chip) in [(64u16, "△3"), (80, "△ 3 (i)"), (120, "△ 3 warnings (i)")] {
+        let row = render(&app, w, 24)[0].clone();
+        assert!(row.width() <= w as usize, "{w}: {row:?}");
+        assert!(row.contains(" !1 "), "{w}: needs-you: {row:?}");
+        assert!(row.contains(chip), "{w}: the chip, as {chip}: {row:?}");
+        assert!(row.trim_end().ends_with("∙ remote offline"), "{w}: whole to the end: {row:?}");
+        assert!(row.contains('☾'), "{w}: awake: {row:?}");
+        assert!(row.contains("Decay treatments"), "{w}: the title still names it: {row:?}");
+        assert!(!row.contains(title), "{w}: the title is what gave way: {row:?}");
+    }
+    // The chip is still the way in from there.
+    key(&mut app, 'i');
+    assert!(matches!(app.mode, Mode::Warnings { .. }));
+}
+
+/// Found by driving the board: a host's sign-in clears on the check and
+/// the same read brings its repository's own warning. The line names what
+/// cleared, so it is never read as the new warning working again, and the
+/// new warning's own check starts clean.
+#[test]
+fn a_cleared_check_names_its_warning_when_another_takes_its_place() {
+    use mesimon_core::command::{Notice, Recheck};
+    let (mut app, bed, _) = warned(Flavor::Graphite);
+    bed.borrow_mut().0.retain(|n| n.kind == "forge_unreachable");
+    app.refresh().unwrap();
+    key(&mut app, 'i');
+    key(&mut app, 'r');
+    let repo = Notice::new("forge_unreachable", "pull requests not read — o/r: no such host")
+        .with_id("forge:repo:o/r")
+        .with_target("o/r")
+        .with_detail("dial tcp: no such host");
+    *bed.borrow_mut() = (
+        vec![repo],
+        vec![Recheck { id: "forge:host:gitlab.com".into(), attempt: 1, state: "cleared".into() }],
+    );
+    app.refresh().unwrap();
+    let screen = render(&app, 80, 24);
+    let text = screen.join("\n");
+    assert!(text.contains("Cleared: gitlab.com sign-in lost. It is working again."), "{text}");
+    assert!(text.contains("▸ o/r: pull requests"), "the new warning is selected: {text}");
+    assert!(!text.contains("Checked just now"), "and has no check of its own yet: {text}");
+    assert!(text.contains("r check again"), "{text}");
+    // Its own press drops the old line.
+    key(&mut app, 'r');
+    let text = render(&app, 80, 24).join("\n");
+    assert!(!text.contains("Cleared:"), "{text}");
+    assert!(text.contains("Checking now"), "{text}");
 }

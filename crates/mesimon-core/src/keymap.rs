@@ -347,13 +347,16 @@ pub enum Scope {
     Cost,
     /// The ticket page's rail as a list over its full screen (T-2180).
     PageList,
+    /// The standing warnings (T-2177): the list, and the selected one's
+    /// words and action.
+    Warnings,
 }
 
 impl Scope {
     /// Every scope, for the validators. Beside the enum so a new variant is
     /// added here in the same edit; `scope_list_is_complete` catches the one
     /// that is not.
-    pub const ALL: [Scope; 55] = [
+    pub const ALL: [Scope; 56] = [
         Scope::Global,
         Scope::Board,
         Scope::Ticket,
@@ -409,6 +412,7 @@ impl Scope {
         Scope::SharedFolder,
         Scope::SleepConfirm,
         Scope::PageList,
+        Scope::Warnings,
     ];
 
     /// The scope a key falls through to when this one does not bind it.
@@ -443,6 +447,7 @@ impl Scope {
             | Scope::Import
             | Scope::Cost
             | Scope::Usage
+            | Scope::Warnings
             | Scope::Summary
             | Scope::Reader
             | Scope::PullRequests
@@ -508,6 +513,7 @@ impl Scope {
             Scope::Import => "IMPORT",
             Scope::Cost => "COST",
             Scope::Usage => "USAGE",
+            Scope::Warnings => "WARNINGS",
             Scope::Brief => "AGENT BRIEF",
             Scope::SharedFolder => "SHARED CHECKOUT",
             Scope::SleepConfirm => "PARK AGENT",
@@ -841,6 +847,16 @@ pub enum Verb {
     /// names a reset, and its providers.
     Usage,
     UsageRefresh,
+    /// The standing warnings (T-2177). `Warnings` opens their dialog from
+    /// the board, a ticket page or the header (`i`, a click on the chip,
+    /// the Esc menu's row). In it, Enter is `Act` (the row's fix, or its
+    /// ticket), and `WarningCheck` asks for its condition to be tested now,
+    /// `WarningCopy` copies its command or path, `WarningHide` puts one
+    /// that needs nothing out of the count until it changes.
+    Warnings,
+    WarningCheck,
+    WarningCopy,
+    WarningHide,
     /// `$` on the board, and the Usage settings' last row: a card's corner
     /// shows the ticket's estimated cost rather than its age.
     CardCorner,
@@ -2117,6 +2133,20 @@ pub struct Ctx {
     pub summary_word: &'static str,
     /// The Usage dialog has ticket rows to select and open.
     pub usage_tickets: bool,
+    /// The standing warnings in the count (T-2177): none hides the chip,
+    /// the key and the menu row together.
+    pub warnings: usize,
+    /// What the Warnings dialog's selected row offers: Enter fixes it,
+    /// Enter opens its ticket, `r` tests it again (and one is out), `c`
+    /// has a command or a path to copy, `x` may hide it, and its words run
+    /// past the dialog's foot.
+    pub warning_fixes: bool,
+    pub warning_opens: bool,
+    pub warning_checks: bool,
+    pub warning_checking: bool,
+    pub warning_copies: bool,
+    pub warning_hides: bool,
+    pub warning_more: bool,
     pub cost_view: Option<CostView>,
     pub cost_parent: bool,
     /// The board runs in iTerm2, directly (no outer tmux): the rows that
@@ -2945,6 +2975,19 @@ static ARCADE: &[Binding] = &[
 ];
 
 static BOARD: &[Binding] = &[
+    Binding {
+        // The standing warnings (T-2177): the chip spells the key, so the
+        // footer does not.
+        keys: &[Key::Char('i')],
+        verb: Verb::Warnings,
+        show: "i",
+        hint: |_| "warnings",
+        avail: |c| c.warnings > 0,
+        class: Class::Plain,
+        group: Group::App,
+        mutates: false,
+        prio: 0,
+    },
     // `,` opens Settings (T-717), the shortcut many apps give their
     // preferences; overlay-only, since the menu's row names it already.
     Binding {
@@ -3904,6 +3947,19 @@ static COST: &[Binding] = &[
 ];
 
 static TICKET: &[Binding] = &[
+    Binding {
+        // The standing warnings (T-2177): the chip spells the key, so the
+        // footer does not.
+        keys: &[Key::Char('i')],
+        verb: Verb::Warnings,
+        show: "i",
+        hint: |_| "warnings",
+        avail: |c| c.warnings > 0,
+        class: Class::Plain,
+        group: Group::App,
+        mutates: false,
+        prio: 0,
+    },
     Binding {
         keys: &[Key::Char('$')],
         verb: Verb::OpenCost,
@@ -6354,6 +6410,14 @@ pub fn hints_explaining_enter(src: &str) -> Vec<String> {
 
 static MENU_ITEMS: &[MenuItem] = &[
     MenuItem {
+        // What is wrong outranks what is on offer (T-2177).
+        verb: Verb::Warnings,
+        label: |c| format!("Warnings ({})", c.warnings),
+        detail: |_| "what stopped working, and how to fix it".into(),
+        avail: |c| c.warnings > 0,
+        key: "i",
+    },
+    MenuItem {
         verb: Verb::Reload,
         label: |_| "Restart on the new build".into(),
         detail: |_| "a newer mesimon is on disk ∙ sessions keep running".into(),
@@ -7777,9 +7841,9 @@ pub struct Suggestion {
 }
 
 static SUGGESTIONS: &[Suggestion] = &[
-    // First: nothing on the board starts until it is taken (T-690), where
-    // an update is news about the next run and a tidy-up can wait.
-    Suggestion { verb: Verb::RestartServer, headline: |_| "sessions cut off".into(), key: "" },
+    // What stopped working is the warnings chip's (T-2177): the server
+    // macOS cut off and a shell environment that could not be read are
+    // said there once, with their fix, and offered here no more.
     Suggestion { verb: Verb::Reload, headline: |_| "update ready".into(), key: "U" },
     Suggestion {
         // Below `Reload` because they are two stages of one story and the
@@ -7791,15 +7855,8 @@ static SUGGESTIONS: &[Suggestion] = &[
     },
     Suggestion {
         verb: Verb::ReloadShellEnv,
-        // A failure and a change lead to the same act but are not the same
-        // news, and the chip is the only place the difference gets said.
-        headline: |c| {
-            if c.shell_env_failed {
-                "shell env unreadable".into()
-            } else {
-                "shell env changed".into()
-            }
-        },
+        // A change is an offer; a failed read is a warning (T-2177).
+        headline: |_| "shell env changed".into(),
         key: "",
     },
     Suggestion {
@@ -7834,7 +7891,17 @@ fn menu_row(verb: Verb) -> Option<&'static MenuItem> {
 /// The standing offers right now, highest priority first. Each one's
 /// availability IS its menu row's — that is the whole connection.
 pub fn suggestions(ctx: &Ctx) -> Vec<&'static Suggestion> {
-    SUGGESTIONS.iter().filter(|s| menu_row(s.verb).is_some_and(|m| m.live(ctx))).collect()
+    SUGGESTIONS
+        .iter()
+        .filter(|s| menu_row(s.verb).is_some_and(|m| m.live(ctx)))
+        .filter(|s| !(s.verb == Verb::ReloadShellEnv && ctx.shell_env_failed))
+        .collect()
+}
+
+/// Whether the Esc menu offers `verb` right now: what a warning's fix asks
+/// (`warning::act`), so a fix is never shown without the row that does it.
+pub fn menu_live(verb: Verb, ctx: &Ctx) -> bool {
+    menu_row(verb).is_some_and(|m| m.live(ctx))
 }
 
 /// Is this menu row the thing a header chip is pointing at? The menu marks
@@ -8858,8 +8925,13 @@ pub fn column_items(ctx: &Ctx) -> Vec<&'static MenuItem> {
 pub fn menu_items(ctx: &Ctx) -> Vec<&'static MenuItem> {
     // Suggested rows float to the top, in suggestion order, so Esc followed by
     // Enter takes the highest-priority offer without a single motion key.
-    let top: Vec<&'static MenuItem> =
-        suggestions(ctx).into_iter().filter_map(|s| menu_row(s.verb)).collect();
+    // Above them all, the standing warnings' row (T-2177): what stopped
+    // working outranks what is on offer.
+    let top: Vec<&'static MenuItem> = menu_row(Verb::Warnings)
+        .filter(|m| m.live(ctx))
+        .into_iter()
+        .chain(suggestions(ctx).into_iter().filter_map(|s| menu_row(s.verb)))
+        .collect();
     let mut rows = top.clone();
     rows.extend(MENU_ITEMS.iter().filter(|m| m.live(ctx) && !top.iter().any(|t| t.verb == m.verb)));
     rows
@@ -9008,6 +9080,89 @@ static USAGE: &[Binding] = &[
         verb: Verb::Back,
         show: "esc",
         hint: |_| "back",
+        avail: always,
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: false,
+        prio: 250,
+    },
+];
+
+/// The Warnings dialog (T-2177): the list on `jk`, and the selected row's
+/// own action, named by what it does. A row offers at most one of Enter's
+/// two meanings, and `r` only where its cause is outside mesimon.
+static WARNINGS: &[Binding] = &[
+    Binding {
+        keys: &[Key::Char('j'), Key::Down, Key::Char('k'), Key::Up],
+        verb: Verb::CursorDown,
+        show: "jk",
+        hint: |_| "select",
+        avail: |c| c.warnings > 1,
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: false,
+        prio: 10,
+    },
+    Binding {
+        keys: &[Key::Enter],
+        verb: Verb::Act,
+        show: "enter",
+        hint: |c| if c.warning_fixes { "fix" } else { "open ticket" },
+        avail: |c| c.warning_fixes || c.warning_opens,
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: false,
+        prio: 15,
+    },
+    Binding {
+        keys: &[Key::Char('r')],
+        verb: Verb::WarningCheck,
+        show: "r",
+        hint: |c| if c.warning_checking { "checking" } else { "check again" },
+        avail: |c| c.warning_checks && !c.warning_checking,
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: false,
+        prio: 20,
+    },
+    Binding {
+        keys: &[Key::Char('c')],
+        verb: Verb::WarningCopy,
+        show: "c",
+        hint: |_| "copy",
+        avail: |c| c.warning_copies,
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: false,
+        prio: 30,
+    },
+    Binding {
+        keys: &[Key::Char('x')],
+        verb: Verb::WarningHide,
+        show: "x",
+        hint: |_| "hide",
+        avail: |c| c.warning_hides,
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: false,
+        prio: 40,
+    },
+    Binding {
+        keys: &[Key::PageDown, Key::PageUp],
+        verb: Verb::PageDown,
+        show: "pgdn pgup",
+        hint: |_| "more",
+        avail: |c| c.warning_more,
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: false,
+        prio: 50,
+    },
+    Binding {
+        keys: &[Key::Char('q'), Key::Esc, Key::Char('i')],
+        verb: Verb::Back,
+        show: "esc",
+        hint: |_| "close",
         avail: always,
         class: Class::Plain,
         group: Group::Navigate,
@@ -9930,6 +10085,19 @@ static LINK: &[Binding] = &[
 /// dialog, the Merge into row or the Reaches boards list; `k` stays inert
 /// above the top row.
 static HEADER: &[Binding] = &[
+    Binding {
+        // The standing warnings (T-2177): the chip spells the key, so the
+        // footer does not.
+        keys: &[Key::Char('i')],
+        verb: Verb::Warnings,
+        show: "i",
+        hint: |_| "warnings",
+        avail: |c| c.warnings > 0,
+        class: Class::Plain,
+        group: Group::App,
+        mutates: false,
+        prio: 0,
+    },
     Binding {
         keys: &[Key::Char('h'), Key::Left],
         verb: Verb::CursorLeft,
@@ -10993,6 +11161,7 @@ pub fn bindings(scope: Scope) -> &'static [Binding] {
         Scope::Boards => BOARDS,
         Scope::Import => IMPORT,
         Scope::Cost => COST,
+        Scope::Warnings => WARNINGS,
         Scope::Usage => USAGE,
         Scope::Brief => BRIEF,
         Scope::SharedFolder => SHARED_FOLDER,
@@ -11608,6 +11777,7 @@ mod tests {
                 Scope::SharedFolder => 52,
                 Scope::SleepConfirm => 53,
                 Scope::PageList => 54,
+                Scope::Warnings => 55,
             }
         }
         for (i, s) in Scope::ALL.iter().enumerate() {
@@ -14299,14 +14469,23 @@ mod tests {
                 "archive 2 tickets"
             ]
         );
-        // A server macOS cut off outranks all of it: nothing starts until
-        // it is restarted (T-690), so its chip leads and its row is the
-        // menu's first.
-        let cut = Ctx { server_cut_off: true, ..all.clone() };
+        // A server macOS cut off is a standing warning (T-2177), said once
+        // by the warnings' chip with its fix: no header offer repeats it,
+        // the warnings' row leads the menu, and the restart's own row is
+        // still there for the fix to press, only while the notice stands.
+        let cut = Ctx { server_cut_off: true, warnings: 1, ..all.clone() };
         let heads: Vec<String> = suggestions(&cut).iter().map(|s| (s.headline)(&cut)).collect();
-        assert_eq!(heads[0], "sessions cut off");
-        assert_eq!(menu_items(&cut)[0].verb, Verb::RestartServer);
-        assert!(!is_suggested(Verb::RestartServer, &all), "offered only while the notice stands");
+        assert_eq!(heads[0], "update ready");
+        assert!(!is_suggested(Verb::RestartServer, &cut));
+        assert_eq!(menu_items(&cut)[0].verb, Verb::Warnings);
+        assert!(menu_live(Verb::RestartServer, &cut) && !menu_live(Verb::RestartServer, &all));
+        assert!(!menu_live(Verb::Warnings, &all), "no warning, no row");
+        // A shell environment that could not be read is one too; one that
+        // merely changed is still the header's offer.
+        let failed = Ctx { shell_env_failed: true, warnings: 1, ..all.clone() };
+        assert!(!is_suggested(Verb::ReloadShellEnv, &failed));
+        assert!(menu_live(Verb::ReloadShellEnv, &failed));
+        assert!(is_suggested(Verb::ReloadShellEnv, &all));
         let one = Ctx { bulk_sleep: 1, bulk_archive: 1, train_offer: 1, ..Default::default() };
         let heads: Vec<String> = suggestions(&one).iter().map(|s| (s.headline)(&one)).collect();
         assert_eq!(
@@ -14352,9 +14531,12 @@ mod tests {
                     );
                 }
                 if SUGGESTIONS.iter().any(|s| s.verb == m.verb) {
+                    // But for a read that failed: that row is a warning's
+                    // fix, and the chip that says so is the warnings'.
+                    let warned = m.verb == Verb::ReloadShellEnv && ctx.shell_env_failed;
                     assert_eq!(
                         suggested,
-                        (m.avail)(&ctx),
+                        (m.avail)(&ctx) && !warned,
                         "{:?} must be suggested exactly when its row applies",
                         m.verb
                     );
@@ -14682,6 +14864,7 @@ mod tests {
             Scope::Remote,
             Scope::Tour,
             Scope::Setup,
+            Scope::Warnings,
         ] {
             assert_eq!(resolve(s, Key::Char('q'), &ctx), Some(Verb::Back), "{s:?}");
             assert_eq!(resolve(s, Key::Esc, &ctx), Some(Verb::Back), "{s:?}");

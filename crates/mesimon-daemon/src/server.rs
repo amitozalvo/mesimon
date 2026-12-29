@@ -171,6 +171,7 @@ mod project_setup;
 mod proposals;
 mod recut;
 mod responsive;
+mod warnings;
 use mesimon_core::command::FocusUnavailableReason;
 #[cfg(test)]
 mod same_column_move_tests;
@@ -952,6 +953,13 @@ pub struct Daemon {
     /// (`quiet::working_tickets`), which is what keeps a second paste out of
     /// the same checkout in the same pass.
     owed: HashMap<uuid::Uuid, Owed>,
+    /// The re-checks of a standing warning a person asked for (T-2177).
+    rechecks: Vec<warnings::RecheckRun>,
+    /// Since when each message has waited behind text left in its agent's
+    /// box (T-2177), continuously: gone the tick it no longer does.
+    draft_since: HashMap<warnings::DraftKey, u64>,
+    /// The held-draft warnings the last tick showed, by id and reason.
+    draft_shown: Vec<(String, String)>,
     /// Deliveries past their owed entry whose outcome may still be told
     /// (T-2077, `aftermath`). Memory alone, as `owed` is.
     aftermath: HashMap<uuid::Uuid, Vec<aftermath::Aftermath>>,
@@ -3056,6 +3064,9 @@ impl Daemon {
             machines,
             async_hooks: Default::default(),
             owed: HashMap::new(),
+            rechecks: Vec::new(),
+            draft_since: HashMap::new(),
+            draft_shown: Vec::new(),
             aftermath: HashMap::new(),
             agy_prefills: HashMap::new(),
             queued,
@@ -5813,6 +5824,7 @@ impl Daemon {
                 }
                 Response::Ok
             }
+            Command::RecheckWarning { id, attempt } => self.recheck_warning(id, attempt),
             Command::RefreshUsage { claude, codex } => {
                 self.usage.ask(Wants { claude, codex });
                 if self.drive_usage(now_ms()) {
@@ -6156,6 +6168,11 @@ impl Daemon {
         stage!(self, "host_restart", self.host_restart_tick());
         stage!(self, "merge_notices", self.tick_merge_notices(now_ms()));
         stage!(self, "assistant_reminders", self.assistant_reminders_settle(now_ms()));
+        stage!(self, "warnings", {
+            if self.tick_warnings(now_ms()) {
+                self.broadcast();
+            }
+        });
         if self.ticks.is_multiple_of(4) {
             stage!(self, "expire_grace", self.expire_grace());
             stage!(self, "sweep_reaping", self.sweep_reaping());
@@ -17754,14 +17771,17 @@ impl Daemon {
             .collect();
         if !train_fused.is_empty() {
             train_fused.sort();
-            notices.push(Notice::new(
-                "merge_train_suspended",
-                format!(
-                    "merge train suspended for {} — asked to rebase too often. \
-                     m on it, or a move by hand, clears it.",
-                    train_fused.join(", ")
-                ),
-            ));
+            notices.push(
+                Notice::new(
+                    "merge_train_suspended",
+                    format!(
+                        "merge train suspended for {} — asked to rebase too often. \
+                         m on it, or a move by hand, clears it.",
+                        train_fused.join(", ")
+                    ),
+                )
+                .with_tickets(train_fused),
+            );
         }
         // A merge the checkout refused, in the same voice and for the same
         // reason (T-289): the train has stopped trying and the card cannot
@@ -17782,17 +17802,24 @@ impl Daemon {
             }
         }
         for (detail, keys) in blocked {
-            notices.push(Notice::new(
-                "merge_train_blocked",
-                format!("merge train held for {} — {detail}", keys.join(", ")),
-            ));
+            // Its step is on the ticket (T-2177): a warning opens it, and
+            // asks for no merge the train's own gates have not passed.
+            notices.push(
+                Notice::new(
+                    "merge_train_blocked",
+                    format!("merge train held for {} — {detail}", keys.join(", ")),
+                )
+                .with_id(format!("merge_train_blocked:{}", keys.join(",")))
+                .with_detail(detail)
+                .with_tickets(keys),
+            );
         }
         if !fused.is_empty() {
             fused.sort();
-            notices.push(Notice::new(
-                "automation_suspended",
-                crate::movegate::suspended_notice(&fused),
-            ));
+            notices.push(
+                Notice::new("automation_suspended", crate::movegate::suspended_notice(&fused))
+                    .with_tickets(fused),
+            );
         }
         // The machine's tiers file, quarantined or from a newer build
         // (T-443): a standing advisory like any state file's.
@@ -17801,12 +17828,10 @@ impl Daemon {
         // requests on the cards are as old as the last pass that answered.
         // Only a board that merges through them reads a forge; the train
         // merges nothing there, so it holds nothing for it.
-        if let Some(trouble) = self.forge.trouble().filter(|_| self.through_prs()) {
-            notices.push(Notice::new(
-                "forge_unreachable",
-                format!("pull requests not read — {trouble}"),
-            ));
-        }
+        // One a host and a repository (T-2177), each with its own fix.
+        notices.extend(self.forge_notices());
+        // A message waiting a minute behind text left in an agent's box.
+        notices.extend(self.box_held_notices(now_ms()));
         // An archived ticket stays home (T-842), and so does a parked record
         // of one (T-804): the archived list and the picker ask
         // `ArchivedTickets` for them, the ticket page and the picker's
@@ -17858,6 +17883,7 @@ impl Daemon {
             resources: self.resources(),
             worktrees,
             notices,
+            rechecks: self.rechecks_snapshot(),
             shell_env: mesimon_core::command::ShellEnvStatus {
                 installed_agents: self.installed_agents.clone(),
                 stale: self.shell_env_stale(),
@@ -27946,7 +27972,9 @@ impl Daemon {
         let path = self.shell_env.path.as_deref();
         let mut probes = Vec::new();
         for (remote, _) in repos {
-            let fresh = self.forge.probes.get(&remote.host).is_some_and(|p| !p.stale());
+            // A host a person asked about is asked whatever its age.
+            let fresh = !self.forge.forced.remove(&remote.host)
+                && self.forge.probes.get(&remote.host).is_some_and(|p| !p.stale());
             if fresh || probes.iter().any(|p: &crate::forge::ProbeQuery| p.host == remote.host) {
                 continue;
             }
@@ -27999,6 +28027,7 @@ impl Daemon {
         if moved {
             self.broadcast();
         }
+        self.settle_rechecks(gen);
     }
 
     /// A read's repositories' errors replace theirs; one the read left out
@@ -33359,6 +33388,71 @@ mod queued_person_push_tests {
         assert!(matches!(serde_json::from_str::<Event>(&line), Ok(Event::BoardChanged)));
         let _ = release.send(());
         assert!(holder.join().unwrap(), "broadcast waited for the suspended subscriber");
+    }
+
+    /// T-2177: a message behind a draft becomes a standing warning once it
+    /// has waited `BOX_HELD_AFTER_MS` without a break, and the clock is the
+    /// hold's own: typing, a paste of the board's still owed, or an emptied
+    /// box each start it over. Text the board could not confirm it sent is
+    /// said as "text", never as the person's draft.
+    #[test]
+    fn a_message_behind_a_draft_warns_after_a_minute_of_continuous_hold() {
+        use mesimon_core::warning::{BOX_HELD, BOX_HELD_AFTER_MS};
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, sid, _rx) = daemon(dir.path());
+        let (id, ticket) = (d.board.sessions[0].id, d.board.sessions[0].ticket);
+        d.board.tickets.push(worker_ticket(ticket, "TODO", "a"));
+        let gen = d.pane_gen;
+        let t0 = now_ms();
+        let draft = screen(&[RULE, "❯ half a thought", RULE]);
+        let empty = screen(&[RULE, "❯ ", RULE]);
+        d.on_pane_sampled(sample(gen, &sid, t0, Some(draft.clone())));
+        assert!(!d.tick_warnings(t0), "the clock starts; nothing is said yet");
+        assert!(!d.tick_warnings(t0 + BOX_HELD_AFTER_MS - 1));
+        assert!(d.box_held_notices(t0 + BOX_HELD_AFTER_MS - 1).is_empty());
+        // The minute passes with nothing else moving: the tick itself
+        // says the snapshot changed.
+        assert!(d.tick_warnings(t0 + BOX_HELD_AFTER_MS), "the crossing pushes");
+        assert!(!d.tick_warnings(t0 + BOX_HELD_AFTER_MS + 1_000), "and only once");
+        let notices = d.box_held_notices(t0 + BOX_HELD_AFTER_MS);
+        assert_eq!(notices.len(), 1);
+        let n = &notices[0];
+        assert_eq!(
+            (n.kind.as_str(), n.id.as_str(), n.reason.as_str()),
+            (BOX_HELD, "box_held:T-1", "")
+        );
+        assert_eq!((n.tickets.clone(), n.since_ms), (vec!["T-1".to_string()], t0));
+        assert_eq!(d.queued.len(), 1, "the ask still waits; nothing was typed or cleared");
+        // The person is typing again (a client heard from inside the
+        // bound): no warning, and the clock starts over when they stop.
+        let t1 = t0 + 90_000;
+        let mut typing = sample(gen, &sid, t1, Some(draft.clone()));
+        typing.facts.as_mut().unwrap()[0].activity = Some(t1 / 1000);
+        d.on_pane_sampled(typing);
+        assert!(d.tick_warnings(t1), "the warning leaves");
+        assert!(d.box_held_notices(t1 + 600_000).is_empty());
+        let t2 = t1 + 10_000;
+        d.on_pane_sampled(sample(gen, &sid, t2, Some(draft.clone())));
+        d.tick_warnings(t2);
+        assert!(d.box_held_notices(t2 + BOX_HELD_AFTER_MS - 1).is_empty(), "a new minute");
+        assert_eq!(d.box_held_notices(t2 + BOX_HELD_AFTER_MS)[0].since_ms, t2);
+        // Words the board could not confirm it sent may be what sits in
+        // the box: "text", not "your draft".
+        d.board.sessions[0].unsent = Some(mesimon_core::board::Unsent::default());
+        assert_eq!(d.box_held_notices(t2 + BOX_HELD_AFTER_MS)[0].reason, "text");
+        d.board.sessions[0].unsent = None;
+        // A paste of the board's own, still owed its ack, is no draft.
+        let words = Parked { text: "ours".into(), brief: false, title: false };
+        d.owed.insert(id, Owed::launch(SeatKey::primary(ticket), words, Ack::PROMPT));
+        d.tick_warnings(t2 + 1_000);
+        assert!(d.box_held_notices(t2 + 600_000).is_empty());
+        d.owed.clear();
+        // An emptied box holds nothing.
+        d.tick_warnings(t2 + 2_000);
+        let t3 = t2 + 3_000;
+        d.on_pane_sampled(sample(gen, &sid, t3, Some(empty)));
+        d.tick_warnings(t3);
+        assert!(d.box_held_notices(t3 + 600_000).is_empty());
     }
 
     #[test]

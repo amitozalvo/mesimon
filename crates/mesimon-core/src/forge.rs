@@ -1669,6 +1669,31 @@ pub fn missing_trouble(host: &str, candidates: &[Forge]) -> String {
     )
 }
 
+/// Which of the three a lost host's line is (T-2177), as the warnings
+/// table's reason: `sign_in`, `account`, `no_cli`. Read off the line the
+/// functions above made, which is all a probe keeps; one none of them made
+/// is the kind's own row.
+pub fn trouble_reason(line: &str) -> &'static str {
+    if line.contains(" sign-in: ") {
+        "sign_in"
+    } else if line.contains(" account unknown: ") {
+        "account"
+    } else if line.contains(": no ") && line.contains(" on PATH") {
+        "no_cli"
+    } else {
+        ""
+    }
+}
+
+/// The shell line a lost host's line offers as its fix (T-2177), for the
+/// dialog to show and copy: the `auth login` in its closing brackets.
+pub fn trouble_command(line: &str) -> Option<String> {
+    let inner = line.strip_suffix(')')?;
+    let inner = &inner[inner.rfind('(')? + 1..];
+    let command = inner.rsplit(", then ").next()?;
+    command.contains(" auth login ").then(|| command.to_string())
+}
+
 /// Why the forge is who merges a ticket with a PR bound (T-778), in
 /// `get_ticket`'s `merge.why`, or `None` with none bound: its PRs closed
 /// unmerged, every one (T-797), else its work goes through them.
@@ -2267,6 +2292,26 @@ pub fn pr_number_of(url: &str) -> Option<(Forge, u64)> {
 
 #[cfg(test)]
 mod tests {
+    /// T-2177: the warnings table's reason and fix are read off the very
+    /// lines the three producers write, so a reworded line turns this red.
+    #[test]
+    fn a_lost_hosts_line_names_its_reason_and_its_fix() {
+        let sign_in = sign_in_trouble(Forge::GitLab, "gitlab.com", "token (expired)");
+        assert_eq!(trouble_reason(&sign_in), "sign_in");
+        assert_eq!(
+            trouble_command(&sign_in).as_deref(),
+            Some("glab auth login --hostname gitlab.com")
+        );
+        let account = account_trouble("gitlab.com", "timed out", 1);
+        assert_eq!(trouble_reason(&account), "account");
+        assert_eq!(trouble_command(&account), None);
+        let missing = missing_trouble("git.corp", &[Forge::GitHub, Forge::GitLab]);
+        assert_eq!(trouble_reason(&missing), "no_cli");
+        assert_eq!(trouble_command(&missing).as_deref(), Some("gh auth login --hostname git.corp"));
+        assert_eq!(trouble_reason("o/r: HTTP 502"), "");
+        assert_eq!(trouble_command("o/r: HTTP 502 (bad gateway)"), None);
+    }
+
     use super::*;
 
     fn pr(repo: &str, number: u64, state: PrState, head: &str, updated: u64) -> Pr {

@@ -19,6 +19,7 @@ mod images;
 mod import;
 pub(crate) mod message_walk;
 mod nav_pass;
+pub(crate) mod warnings;
 #[cfg(test)]
 pub(crate) use nav_pass::only_moves;
 mod pr_preview;
@@ -638,6 +639,12 @@ const JOIN_CODE_MAX_BYTES: usize = 64;
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Mode {
+    /// The standing warnings (T-2177): the list's cursor, and how far the
+    /// selected one's words are scrolled.
+    Warnings {
+        idx: usize,
+        scroll: u16,
+    },
     Cost(Box<crate::cost::Dialog>),
     Duplicate(duplicate::Dialog),
     /// Remote Control (T-2071), one page at a time.
@@ -3958,6 +3965,12 @@ pub struct App {
     input_generation: u64,
     focus_ask: Option<background::FocusAsk>,
     pub(crate) failure: Option<Failure>,
+    /// The standing warnings' own state (T-2177): what is hidden, and the
+    /// checks asked for from this window.
+    pub(crate) warnings: warnings::State,
+    /// The Warnings dialog's selected row ran past its foot at the last
+    /// draw, so its paging keys are live.
+    pub(crate) warning_overflow: std::cell::Cell<u16>,
     focus_retried: bool,
     /// When the ask in flight went (`frame_wait`).
     snapshot_asked_at: Instant,
@@ -4344,6 +4357,8 @@ impl App {
             input_generation: 0,
             focus_ask: None,
             failure: None,
+            warnings: warnings::State::default(),
+            warning_overflow: std::cell::Cell::new(0),
             focus_retried: false,
             snapshot_asked_at: Instant::now(),
             snapshot_wanted: false,
@@ -5968,6 +5983,7 @@ impl App {
             resources,
             worktrees,
             notices,
+            rechecks,
             shell_env,
             agy_models,
             git,
@@ -6134,6 +6150,7 @@ impl App {
         }
         self.notices = notices;
         self.shell_env = shell_env;
+        self.absorb_warnings(rechecks);
         let was_agy_reading = self.agy_models.reading;
         let settled_agy =
             self.agy_models_asked.is_some_and(|need| self.landing >= need && !agy_models.reading);
@@ -7046,6 +7063,9 @@ impl App {
         if let Some(Failure { state: FailureState::Fixing { until, .. }, .. }) = &self.failure {
             wait = wait.min(until.saturating_duration_since(Instant::now()));
         }
+        if let Some(check) = self.warning_wait() {
+            wait = wait.min(check);
+        }
         if let Some(pr) = self.pr_preview_wait() {
             wait = wait.min(pr);
         }
@@ -7331,6 +7351,7 @@ impl App {
                 dirty = true;
             }
         }
+        dirty |= self.poll_warnings();
         dirty |= self.poll_acknowledgements()?;
         dirty |= self.poll_submission()?;
         // A transport-level advisory (build skew that would not settle) joins
@@ -7947,6 +7968,7 @@ impl App {
             Target::Example(i) => self.point_example(i),
             Target::Chip(chip) => self.point_chip(chip),
             Target::NeedsYou => self.point_needs_you(),
+            Target::Warnings => self.point_warnings(),
             Target::Rail(i) => self.point_rail(i),
             Target::Tag(row, col) => self.point_tag(row, col),
             Target::File(i) => self.point_file(i),
@@ -8138,6 +8160,7 @@ impl App {
             | Mode::Theme { idx, .. }
             | Mode::Settings { idx }
             | Mode::Usage { idx }
+            | Mode::Warnings { idx, .. }
             | Mode::Prompts { idx, editing: None }
             | Mode::Sharing { idx, editing: None, .. }
             | Mode::Tiers { idx, naming: None }
@@ -13104,6 +13127,7 @@ impl App {
             Mode::Cost(_) => Scope::Cost,
             Mode::Duplicate(_) => Scope::Duplicate,
             Mode::Usage { .. } => Scope::Usage,
+            Mode::Warnings { .. } => Scope::Warnings,
             // Editing a template IS a text field, the Name row's rule.
             Mode::Prompts { editing: Some(_), .. } => Scope::Input,
             Mode::Prompts { .. } => Scope::Prompts,
@@ -13201,6 +13225,7 @@ impl App {
                     | Scope::Sections
                     | Scope::Cost
                     | Scope::Usage
+                    | Scope::Warnings
                     | Scope::Prompts
                     | Scope::Sharing
                     | Scope::Remote
@@ -13659,6 +13684,15 @@ impl App {
             },
             cost_parent: matches!(&self.mode, Mode::Cost(d) if d.chart.as_ref().is_some_and(|c| c.has_parent())),
             usage_tickets: self.costs.iter().any(|c| self.board.ticket(c.ticket).is_some()),
+            // Filled last, from the finished facts (`warning_ctx`).
+            warnings: 0,
+            warning_fixes: false,
+            warning_opens: false,
+            warning_checks: false,
+            warning_checking: false,
+            warning_copies: false,
+            warning_hides: false,
+            warning_more: false,
             iterm2: matches!(self.terminal, crate::title::Terminal::ITerm2 { .. }),
             iterm2_status: self.terminal == crate::title::Terminal::ITerm2 { status: true },
             notify_dock_bounce: self.prefs.notify_dock_bounce,
@@ -13874,6 +13908,7 @@ impl App {
                 keymap::column_items(&ctx).get(*idx).map(|m| m.verb) == Some(Verb::SortColumn);
         }
         self.sheet_ctx(&mut ctx);
+        self.warning_ctx(&mut ctx);
         ctx
     }
 
@@ -14451,6 +14486,10 @@ impl App {
                 self.mode = Mode::Usage { idx: 0 };
                 self.refresh_usage(true);
             }
+            Verb::Warnings => self.open_warnings(),
+            Verb::WarningCheck => self.warning_recheck()?,
+            Verb::WarningCopy => self.warning_copy(),
+            Verb::WarningHide => self.warning_hide(),
             Verb::BoardView => {
                 let was = self.board_prefs.board_view();
                 let v = was.next();
@@ -15936,6 +15975,9 @@ impl App {
                 }
                 self.read_from_ask(was);
             }
+            Verb::PageDown | Verb::PageUp if scope == Scope::Warnings => {
+                self.warning_page(verb == Verb::PageDown);
+            }
             Verb::PageDown | Verb::PageUp | Verb::HalfPageDown | Verb::HalfPageUp => {
                 let dir: isize =
                     if matches!(verb, Verb::PageDown | Verb::HalfPageDown) { 1 } else { -1 };
@@ -16770,6 +16812,13 @@ impl App {
                 let idx = step(idx, self.costly_tickets().len(), down);
                 self.mode = Mode::Usage { idx };
             }
+            Scope::Warnings => {
+                let Mode::Warnings { idx, .. } = self.mode else {
+                    return;
+                };
+                let idx = step(idx, self.warnings().len(), down);
+                self.mode = Mode::Warnings { idx, scroll: 0 };
+            }
             Scope::Links => {
                 if let Mode::Links { links, idx, .. } = &mut self.mode {
                     *idx = step(*idx, links.len(), down);
@@ -17159,6 +17208,7 @@ impl App {
             Scope::CrownOffer => self.act_crown_offer(),
             Scope::CrownPlaybook => self.accept_crown_playbook(),
             Scope::Drawer => self.adopt_external(true),
+            Scope::Warnings => self.warning_act(),
             // A costly ticket's row opens its page (T-327).
             Scope::Usage => {
                 let Mode::Usage { idx } = self.mode else {
@@ -17279,6 +17329,10 @@ impl App {
             }
             Scope::Cost => self.mode = Mode::Normal,
             Scope::Usage => self.return_to_settings(Verb::Usage),
+            Scope::Warnings => {
+                self.warnings.cleared = None;
+                self.mode = Mode::Normal;
+            }
             Scope::Prompts => self.return_to_settings(Verb::AgentPrompts),
             Scope::Tiers => self.return_to_settings(Verb::Tiers),
             // Opened by the header's chip (T-905): back onto it.
@@ -24775,6 +24829,7 @@ struct Snapshot {
     resources: Resources,
     worktrees: Vec<WorktreeItem>,
     notices: Vec<mesimon_core::command::Notice>,
+    rechecks: Vec<mesimon_core::command::Recheck>,
     shell_env: mesimon_core::command::ShellEnvStatus,
     git: mesimon_core::command::RepoGit,
     pending: Vec<mesimon_core::command::Pending>,
@@ -24821,6 +24876,7 @@ impl Snapshot {
                 resources,
                 worktrees,
                 notices,
+                rechecks,
                 shell_env,
                 agy_models,
                 git,
@@ -24855,6 +24911,7 @@ impl Snapshot {
                 resources,
                 worktrees,
                 notices,
+                rechecks,
                 shell_env,
                 agy_models,
                 git,
@@ -24993,6 +25050,14 @@ pub(crate) mod test_support {
     use mesimon_core::board::ExitReason;
 
     pub struct FakeTransport {
+        /// The standing notices and re-check answers the next snapshot
+        /// carries (T-2177), shared so a test moves them under the app.
+        pub notices: std::rc::Rc<
+            std::cell::RefCell<(
+                Vec<mesimon_core::command::Notice>,
+                Vec<mesimon_core::command::Recheck>,
+            )>,
+        >,
         pub board: Board,
         pub grace: Vec<GraceItem>,
         pub external: Vec<ExternalItem>,
@@ -25845,7 +25910,8 @@ pub(crate) mod test_support {
                         external_scanning: false,
                         resources: self.resources.clone(),
                         worktrees: Vec::new(),
-                        notices: Vec::new(),
+                        notices: self.notices.borrow().0.clone(),
+                        rechecks: self.notices.borrow().1.clone(),
                         prs: Vec::new(),
                         forge: Default::default(),
                         shell_env: self.shell_env.clone(),
@@ -26407,6 +26473,7 @@ pub(crate) mod test_support {
         ) -> App {
             let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
             let fake = FakeTransport {
+                notices: Default::default(),
                 board,
                 grace: vec![],
                 external: vec![],
@@ -26489,6 +26556,7 @@ pub(crate) mod test_support {
         ) -> (App, std::rc::Rc<std::cell::RefCell<Vec<String>>>) {
             let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
             let mut fake = FakeTransport {
+                notices: Default::default(),
                 board,
                 grace: vec![],
                 external: vec![],
@@ -26793,6 +26861,7 @@ pub(crate) mod tests {
     fn app_offered_claude_md() -> App {
         let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let fake = super::test_support::FakeTransport {
+            notices: Default::default(),
             // Off, as a person left it (T-816: on by default).
             board: Board { system_prompt: false, ..board_three_columns() },
             grace: vec![],
@@ -28796,6 +28865,7 @@ pub(crate) mod tests {
             resources: Resources::default(),
             worktrees: Vec::new(),
             notices: Vec::new(),
+            rechecks: Vec::new(),
             prs: Vec::new(),
             forge: Default::default(),
             shell_env: Default::default(),
@@ -29248,6 +29318,7 @@ pub(crate) mod tests {
         let notes: std::collections::HashMap<_, _> =
             bodies.iter().map(|&(id, text)| (ulid::Ulid(id), text.to_string())).collect();
         let fake = super::test_support::FakeTransport {
+            notices: Default::default(),
             board: b,
             grace: vec![],
             external: vec![],
@@ -29323,6 +29394,7 @@ pub(crate) mod tests {
         notes.insert(ulid::Ulid(90), LINKED_NOTE.to_string());
         notes.insert(ulid::Ulid(91), LINKED_NOTE_2.to_string());
         let fake = super::test_support::FakeTransport {
+            notices: Default::default(),
             board: b,
             grace: vec![],
             external: vec![],
@@ -39063,6 +39135,7 @@ pub(crate) mod tests {
     fn a_refused_mint_keeps_the_draft() {
         let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let fake = super::test_support::FakeTransport {
+            notices: Default::default(),
             board: board_three_columns(),
             grace: vec![],
             external: vec![],
@@ -42429,6 +42502,7 @@ pub(crate) mod tests {
     fn a_clean_checkout_opens_on_push_and_pull() {
         let open = |clean: bool| {
             let fake = super::test_support::FakeTransport {
+                notices: Default::default(),
                 board: board_three_columns(),
                 grace: vec![],
                 external: vec![],
@@ -44773,6 +44847,7 @@ pub(crate) mod tests {
         let mut notes = std::collections::HashMap::new();
         notes.insert(ulid::Ulid(90), "the first draft".to_string());
         let fake = super::test_support::FakeTransport {
+            notices: Default::default(),
             board: b.clone(),
             grace: vec![],
             external: vec![],

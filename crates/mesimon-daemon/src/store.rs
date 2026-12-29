@@ -532,6 +532,7 @@ pub fn load_versioned<T: serde::de::DeserializeOwned>(
         Err(e) => {
             notices.push(
                 Notice::new("quarantined", format!("{what} could not be opened — not written to"))
+                    .with_reason(mesimon_core::warning::WRITE_BARRED)
                     .with_path(f.display())
                     .with_detail(e.to_string()),
             );
@@ -570,6 +571,7 @@ pub fn load_versioned<T: serde::de::DeserializeOwned>(
                 None => format!("{what} could not be read — not written to"),
             },
         )
+        .with_reason(aside_reason(moved.is_some()))
         .with_path(f.display())
         .with_detail(detail),
     );
@@ -690,7 +692,21 @@ fn quarantine_notice(path: &Path, moved: Option<&Path>, detail: String) -> Notic
             short_name(path)
         ),
     };
-    Notice::new("quarantined", text).with_path(path.display()).with_detail(detail)
+    Notice::new("quarantined", text)
+        .with_reason(aside_reason(moved.is_some()))
+        .with_path(path.display())
+        .with_detail(detail)
+}
+
+/// The warnings table's reason for a file that could not be read (T-2177):
+/// one set aside and replaced is done with; one left where it is bars its
+/// writes, and says so until it opens.
+fn aside_reason(moved: bool) -> &'static str {
+    if moved {
+        ""
+    } else {
+        mesimon_core::warning::WRITE_BARRED
+    }
 }
 
 /// The last two path components — enough to identify the file in one line of
@@ -802,6 +818,7 @@ fn load_columns(
                     "quarantined",
                     format!("{} could not be opened", short_name(cols_path)),
                 )
+                .with_reason(mesimon_core::warning::WRITE_BARRED)
                 .with_path(cols_path.display())
                 .with_detail(e.to_string()),
             );
@@ -877,6 +894,7 @@ fn load_sessions(sf: &Path, notices: &mut Vec<Notice>) -> (Vec<SessionRecord>, b
         Err(e) => {
             notices.push(
                 Notice::new("quarantined", format!("{} could not be opened", short_name(sf)))
+                    .with_reason(mesimon_core::warning::WRITE_BARRED)
                     .with_path(sf.display())
                     .with_detail(e.to_string()),
             );
@@ -1579,6 +1597,7 @@ pub fn load_machine_file<T: MachineFile>(path: &Path) -> MachineLoad<T> {
         Err(e) => {
             let notice =
                 Notice::new("quarantined", format!("{} could not be opened", short_name(path)))
+                    .with_reason(mesimon_core::warning::WRITE_BARRED)
                     .with_path(path.display())
                     .with_detail(e.to_string());
             return MachineLoad { notice: Some(notice), barred: true, ..Default::default() };

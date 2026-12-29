@@ -74006,3 +74006,69 @@ quiet words on a code slab take the second. Dark themes on dark terminals keep e
 **Refuted: assume white or black from the OS alone** (wrong exactly where the bug was seen), and
 **paint Horizon's pane in the page's colour when the terminal is unknown** (it would turn the default
 screen into None). **Not covered:** a terminal that answers no colour query, under an OS that says dark.
+## Standing warnings have their own spot, a dialog and a Check again (T-2177, 2026-12-29)
+
+**Was:** a standing notice took the board's advisory row whole, as one clipped line in the
+quota's grey, with nothing to press. Only the first forge failure was said, so a lost sign-in
+on one host hid a rate limit on another. A message held behind the person's own unsent text
+was a word on one card and sat 40 minutes unseen.
+
+**What changed:**
+- **The chip.** The advisory row's right end is `△ <name> (i)` then the quota; the left keeps
+  the grace or the hover line, which a notice no longer replaces. One warning is named, more
+  are counted, and the forms shorten to `△N`. The ticket page has no quota row, so the chip is
+  a header mark after `!N`. Its room is counted with `!N`, awake and remote before the title is
+  fitted, and its shortest form is always kept (`TICKET_WARNING_MIN`).
+- **The dialog** (`i` on the board, the ticket page and the header, a click on the chip, or the
+  Esc menu's first row): the list, then the selected warning in plain words with its numbered
+  steps, a shell line on its own row (`c` copies it), what the tool said and the file. It fits
+  or pages inside 80×24.
+- **One table**, `core/src/warning.rs::ROWS`, by `(Notice.kind, Notice.reason)`: words and one
+  `Act`. `Fix` names a verb the Esc menu already has and rides `App::show_failure`
+  (`Fixing` then `Failed`) with no failure UI of its own; the list closes under that box, so
+  one dialog is on screen. `Open` opens the named ticket. `x`
+  hides only a row with nothing to do, until it changes. A kind with no row shows under `OTHER`.
+- **Check again** is `Command::RecheckWarning { id, attempt }` under `Action::RecheckWarning`:
+  the person at this machine alone (`Local` + `Board`); a paired browser, an agent and
+  automation are refused. The daemon looks the id up again, refuses a warning that is gone or
+  rate limited, lifts that one target's backoff or probe age, and queues a forge pass behind
+  any pass already out. The run is tagged with that pass's `gen` and only that pass settles
+  it, so the snapshot's `rechecks` answers a press by its number: `checking`, `failing`,
+  `cleared`. The TUI shows `Checking now…` for at most 25 s (`CHECK_SHOWN_MS`), then says no
+  answer came yet; Esc leaves it running. An unreadable shell environment is checked with the
+  existing `ReloadShellEnv`. A cleared check is said by name (`Cleared: github.com sign-in
+  lost. It is working again.`): driven on a test board, a host's sign-in cleared and the same
+  read raised its repository's own warning, and an unnamed "it is working again" stood over
+  the new warning's words.
+- **One warning a failing target** (`forge::State::troubles`): hosts then repositories, each
+  with a stable id (`forge:host:<h>`, `forge:repo:<path>`), a reason, the `auth login` line and
+  the tool's words. A list row names a repository without its host, which the words under it
+  give whole. `forge.trouble` is still the first, for the other clients.
+- **A held draft is a warning** (`server/warnings.rs::draft_holds`): a queued ask or an owed
+  crown wake held by `after your draft`, per seat and message, once it has stood 60 s without a
+  break (`BOX_HELD_AFTER_MS`). Typing, a reserved hand input, a paste of the board's still owed
+  its ack and an emptied box all end the clock. Where the board cannot tell the words are the
+  person's (`SessionRecord::unsent`), it says "text in the box". The action is Open only.
+- **Said once.** The header's `ptys` clause, and the header offers for a cut-off server and an
+  unreadable shell environment, are warnings now. `shell env changed` stays a header offer.
+- **The colour law is amended, by the person's decision.** `Flavor::warn` is a pale yellow per
+  theme (hue 93 to 103), and `assert_warn_is_quiet` in `test_chroma_law` holds it to 4.5:1 on
+  the ground and on the selected row, at least 12 C* under needs-you and ΔE 20 from it, in
+  truecolor and 256 colours. On 16 colours, mono and the Amber theme there is no second
+  yellow: the chip is bold ink, and `△` and its place carry it. A theme wearing the other
+  ground's greys (T-2181: Chalk on a black 256-colour terminal) wears that ground's yellow.
+
+**Refuted:**
+- **Reporting the next forge pass as the check's answer.** A pass asked before the person
+  signed in again lands after the press and says "still failing"; one that healed by
+  coincidence would say "cleared" for a read the press never caused.
+- **A Fix for a held merge.** It would run a train merge past the gates that held it. The
+  warning opens the ticket; the train tries again by itself.
+- **Sending or clearing the draft from the dialog.** The words are the person's (T-958, T-987).
+- **Hiding "changes to a file are not being saved" as already handled.** An unreadable file
+  that bars writes (`WRITE_BARRED`) is never hideable; only a file set aside and replaced is.
+- **A second saturated colour.** In 13 of 15 themes needs-you is already amber, gold or
+  yellow, so a saturated warning yellow would read as needs-you.
+
+**Not changed:** the Sharing page's "couldn't connect" row (T-2160), the `remote offline`
+word, and the phone, which draws no warnings spot.

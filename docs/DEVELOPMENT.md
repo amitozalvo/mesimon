@@ -309,7 +309,11 @@ keeps its worktree lock. The gate is the same predicate `resume_session` judges 
 conversation inside a living pane, and neither may relabel a real death.
 
 **One hard visual rule: exactly one saturated colour on the board**, reserved for needs-you
-(`Theme::attn`; `test_attn_provenance*` enforces it), nothing else ever. Rendering goldens live
+(`Theme::attn`; `test_attn_provenance*` enforces it), nothing else ever. The one other hue is
+the standing-warning yellow (`Theme::warn_text`, T-2177, the person's decision): quiet by
+law (`assert_warn_is_quiet` in `test_chroma_law`: AA on the ground and the selected row, at
+least 12 C* weaker than needs-you and ΔE 20 from it), and bold ink where the terminal has no
+second yellow (16 colours, mono, the Amber theme). Rendering goldens live
 in `mesimon-tui/testdata/golden/`. The L1 laws ban SGR 2/3/5/9, reserve SGR 4, and admit a box
 glyph only on a recorded frame perimeter, inside a recorded picture (`App::mascot`, the pairing
 QR's `App::qr`), and in a raised hand’s answer gutter (the quiet `│` stem and the

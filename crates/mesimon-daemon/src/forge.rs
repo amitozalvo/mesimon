@@ -2679,6 +2679,9 @@ pub struct State {
     /// Why each ticket's merged PRs have not reached an environment, as its
     /// last read found (T-2053). Memory only: the next pass finds it again.
     pub waits: HashMap<ulid::Ulid, Vec<Wait>>,
+    /// The hosts a person asked to have probed again now (T-2177,
+    /// `ask_again`): the next pass asks them whatever the probe's age.
+    pub forced: HashSet<String>,
     pub last: Option<Instant>,
     pub last_discovery: Option<Instant>,
     /// Unix ms of the last pass that answered, for the snapshot.
@@ -3207,30 +3210,91 @@ impl State {
         self.sets.get(&ticket).and_then(|s| forge::closed_at(s, &paths, tip))
     }
 
-    /// The one line the advisory row says while a host is read by no CLI
-    /// (T-798, T-810: its sign-in failed or no CLI is on PATH, with the fix)
-    /// or a repository cannot be read; `ForgeStatus.trouble` carries it to
-    /// every client.
-    pub fn trouble(&self) -> Option<String> {
-        let lost = self
+    /// Everything that keeps pull requests from being read, one a target
+    /// (T-2177): each host no CLI reads (T-798, T-810: its sign-in failed
+    /// or no CLI is on PATH, with the fix), by name, then each repository
+    /// whose last call failed. A warning each on the board, so one host's
+    /// lost sign-in never hides another's rate limit.
+    pub fn troubles(&self) -> Vec<Trouble> {
+        let mut out: Vec<Trouble> = self
             .probes
             .iter()
-            .filter_map(|(host, p)| Some((host, p.lost.as_ref()?)))
-            .min_by(|a, b| a.0.cmp(b.0));
-        if let Some((_, why)) = lost {
-            return Some(why.clone());
+            .filter_map(|(host, p)| {
+                let line = p.lost.as_ref()?;
+                let command = forge::trouble_command(line);
+                // The CLI's words without the fix in brackets after them,
+                // which the dialog shows as a line of its own.
+                let why = match line.rfind(" (").filter(|_| command.is_some()) {
+                    Some(at) => line[..at].to_string(),
+                    None => line.clone(),
+                };
+                Some(Trouble {
+                    id: format!("forge:host:{host}"),
+                    reason: forge::trouble_reason(line),
+                    target: mesimon_core::text::scrub_text(host),
+                    line: line.clone(),
+                    why,
+                    command,
+                })
+            })
+            .collect();
+        out.sort_by(|a, b| a.id.cmp(&b.id));
+        for (key, why) in &self.errors {
+            // A key can come from a URL a session printed (T-795).
+            let target = mesimon_core::text::scrub_text(key);
+            let limited = rate_limited(why);
+            let line = if limited {
+                let minutes = backoff_minutes();
+                format!("{target}: rate limited by the forge ∙ read again in {minutes} min")
+            } else {
+                format!("{target}: {why}")
+            };
+            out.push(Trouble {
+                id: format!("forge:repo:{key}"),
+                reason: if limited { "rate_limited" } else { "" },
+                target,
+                line,
+                why: mesimon_core::text::scrub_text(why),
+                command: None,
+            });
         }
-        let (key, why) = self.errors.first()?;
-        // A key can come from a URL a session printed (T-795).
-        let key = mesimon_core::text::scrub_text(key);
-        // The forge's rate limit (T-895): named, with when the repository
-        // is read again, in place of the CLI's paragraph.
-        if rate_limited(why) {
-            let minutes = backoff_minutes();
-            return Some(format!("{key}: rate limited by the forge ∙ read again in {minutes} min"));
-        }
-        Some(format!("{key}: {why}"))
+        out
     }
+
+    /// A person asked for this trouble's target to be read now (T-2177):
+    /// its host's probe is asked on the next pass whatever its age, its
+    /// repository is taken out of its backoff. A rate-limited repository
+    /// is never one (`warning::rechecks` refuses it before this).
+    pub fn ask_again(&mut self, id: &str) {
+        if let Some(host) = id.strip_prefix("forge:host:") {
+            self.forced.insert(host.to_string());
+        } else if let Some(key) = id.strip_prefix("forge:repo:") {
+            self.asked.remove(key);
+        }
+    }
+
+    /// The one line `ForgeStatus.trouble` carries to every client: the
+    /// first of `troubles`, a lost host before a repository.
+    pub fn trouble(&self) -> Option<String> {
+        self.troubles().into_iter().next().map(|t| t.line)
+    }
+}
+
+/// One thing that keeps pull requests from being read (`State::troubles`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Trouble {
+    /// `forge:host:<host>` or `forge:repo:<key>`: stable while it stands.
+    pub id: String,
+    /// The warnings table's reason (`core/src/warning.rs`).
+    pub reason: &'static str,
+    /// The host or repository, as a person names it.
+    pub target: String,
+    /// The one line it has always been said in.
+    pub line: String,
+    /// The CLI's own words.
+    pub why: String,
+    /// The sign-in command that fixes it, where one does.
+    pub command: Option<String>,
 }
 
 /// The `daemon.log` line for a read that took `SLOW_READ` or longer

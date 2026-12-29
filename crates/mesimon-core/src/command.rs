@@ -52,11 +52,98 @@ pub struct Notice {
     /// line, never the headline (13 §13.10.3).
     #[serde(default)]
     pub detail: Option<String>,
+    /// Which one of its kind this is (T-2177): `forge:host:gitlab.com`,
+    /// `box_held:T-12`. Stable while the condition stands, so a re-check
+    /// names it and a client keeps its row. Empty is the kind's only one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
+    /// Why, as a word `warning::row` reads (T-2177): a kind's reasons each
+    /// have their own words and their own action. Empty is the kind's own.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reason: String,
+    /// The host, repository or file it is about, as a person names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// The tickets it names, by key: the dialog opens the first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tickets: Vec<String>,
+    /// A shell line that fixes it, for the dialog to show and copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// Unix ms since which it has stood; zero where nobody timed it.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub since_ms: u64,
 }
+
+/// How one asked re-check of a standing warning stands (T-2177), on the
+/// snapshot until a while after it settles. `attempt` is the asker's own
+/// number, so a client reads only the answer to the press it made, and a
+/// warning that merely vanished between two reads is never taken for one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Recheck {
+    pub id: String,
+    pub attempt: u64,
+    /// A WORD, as `Notice.kind` is: `checking` | `cleared` | `failing`.
+    pub state: String,
+}
+
+pub const RECHECK_CHECKING: &str = "checking";
+pub const RECHECK_CLEARED: &str = "cleared";
+pub const RECHECK_FAILING: &str = "failing";
 
 impl Notice {
     pub fn new(kind: &str, text: impl Into<String>) -> Self {
-        Self { kind: kind.into(), text: text.into(), path: None, detail: None }
+        Self {
+            kind: kind.into(),
+            text: text.into(),
+            path: None,
+            detail: None,
+            id: String::new(),
+            reason: String::new(),
+            target: None,
+            tickets: Vec::new(),
+            command: None,
+            since_ms: 0,
+        }
+    }
+
+    /// The id a re-check and a client's row go by: its own, else its kind.
+    pub fn key(&self) -> &str {
+        if self.id.is_empty() {
+            &self.kind
+        } else {
+            &self.id
+        }
+    }
+
+    pub fn with_id(mut self, id: impl Into<String>) -> Self {
+        self.id = id.into();
+        self
+    }
+
+    pub fn with_reason(mut self, reason: &str) -> Self {
+        self.reason = reason.into();
+        self
+    }
+
+    pub fn with_target(mut self, target: impl Into<String>) -> Self {
+        self.target = Some(target.into());
+        self
+    }
+
+    pub fn with_tickets(mut self, keys: Vec<String>) -> Self {
+        self.tickets = keys;
+        self
+    }
+
+    pub fn with_command(mut self, command: Option<String>) -> Self {
+        self.command = command;
+        self
+    }
+
+    pub fn since(mut self, ms: u64) -> Self {
+        self.since_ms = ms;
+        self
     }
 
     pub fn with_path(mut self, p: impl std::fmt::Display) -> Self {
@@ -1010,6 +1097,18 @@ pub enum Command {
     /// the daemon says when it is needed (`server_cut_off`) and never does
     /// it unasked, because every pane ends.
     RestartServer,
+    /// Test one standing warning's condition now (T-2177), the Warnings
+    /// dialog's `r`: `id` is the notice's (`Notice::key`), `attempt` the
+    /// asker's own number, echoed in the snapshot's `rechecks`. The daemon
+    /// looks the warning up again, refuses one whose action is not a check
+    /// (a rate limit, a ticket's own step) and asks its reader for a fresh
+    /// read behind any already out. It merges nothing and moves no ticket.
+    /// The person's alone, at this machine (`Action::RecheckWarning`): the
+    /// read launches their own CLI under their sign-in.
+    RecheckWarning {
+        id: String,
+        attempt: u64,
+    },
     /// Fetch the checkout's upstream remote now (the Esc menu's `Fetch origin`
     /// row), whether or not the periodic opt-in is armed. A person's gesture:
     /// it reaches the network and writes remote-tracking refs, which is why
@@ -2390,6 +2489,9 @@ impl Command {
             // page's `agy models` refresh (T-1327) updates the machine's model
             // list cache the same way.
             SetUsageWants { .. } | RefreshUsage { .. } | RefreshAgyModels => m(Read, false, None),
+            // A standing warning's re-check (T-2177): the daemon's reading
+            // schedule too, but never a viewer's, a phone's or a rule's.
+            RecheckWarning { .. } => m(Action::RecheckWarning, false, None),
             // The ticket, never the text: the feed records that the user
             // asked, not what they asked.
             PromptSession { ticket, .. }
@@ -2941,6 +3043,10 @@ pub enum Response {
         /// daemon parses as empty.
         #[serde(default)]
         notices: Vec<Notice>,
+        /// The re-checks a person asked for (T-2177), each until a while
+        /// after it settles. Absent from an older daemon: none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        rechecks: Vec<Recheck>,
         /// What the user's shell environment is doing (see [`ShellEnvStatus`]).
         /// Serde-additive: absent from an older daemon parses as "fresh and
         /// empty", which shows no offer — the right way to fail.

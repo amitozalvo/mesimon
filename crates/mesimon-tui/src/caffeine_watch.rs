@@ -368,6 +368,7 @@ mod tests {
             resources: Default::default(),
             worktrees: vec![],
             notices: vec![],
+            rechecks: Vec::new(),
             shell_env: Default::default(),
             agy_models: Default::default(),
             git: Default::default(),

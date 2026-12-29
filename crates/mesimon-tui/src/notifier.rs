@@ -639,6 +639,7 @@ mod tests {
                 resources: Default::default(),
                 worktrees: Vec::new(),
                 notices: Vec::new(),
+                rechecks: Vec::new(),
                 crown_touches: Vec::new(),
                 crown_said: Vec::new(),
                 machine_tiers: Default::default(),

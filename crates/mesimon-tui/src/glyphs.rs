@@ -315,6 +315,16 @@ pub(crate) fn crumb(tier: Tier) -> &'static str {
 
 /// Equal-width wake glyphs keep the header still as the hold changes.
 /// The preference controls visibility; the crescent means enabled but idle.
+/// The standing warnings' mark (T-2177), on their chip and their dialog:
+/// what tells them from the quota line where no colour can.
+pub(crate) fn warn_mark(tier: Tier) -> &'static str {
+    if tier == Tier::Ascii {
+        "^"
+    } else {
+        "△"
+    }
+}
+
 pub(crate) fn awake_label(tier: Tier, held: bool) -> &'static str {
     match (tier == Tier::Ascii, held) {
         (false, true) => "☕️",  // VS16 explicitly requests emoji presentation.

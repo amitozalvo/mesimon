@@ -63,6 +63,7 @@ pub mod tracked;
 pub mod train;
 pub mod usage;
 pub mod verdict;
+pub mod warning;
 pub mod workspace;
 
 pub use authorize::{authorize, Action, Decision, Resource};

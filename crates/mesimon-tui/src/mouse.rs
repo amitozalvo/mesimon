@@ -60,6 +60,9 @@ pub(crate) enum Target {
     Chip(HeaderChip),
     /// The ticket header's board-wide attention count.
     NeedsYou,
+    /// The standing warnings' chip (T-2177), on the board's advisory row
+    /// and a ticket page's top row: a click is its `i`.
+    Warnings,
     /// A ticket page's rail row, by `rail_idx`.
     Rail(usize),
     /// A tag picker cell, by its row and its cell along it.

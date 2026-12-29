@@ -44,6 +44,24 @@ pub(super) fn breadcrumb(app: &App, ink: &Ramp) -> Vec<Span<'static>> {
     spans
 }
 
+/// What a ticket page's title keeps before the warnings' chip takes a
+/// longer form, and the widest that chip grows there.
+const TICKET_TITLE_FLOOR: usize = 28;
+const TICKET_WARNING_MAX: usize = 34;
+/// Its shortest form with its cell of space, `△12`: kept whatever the
+/// title wants, as the needs-you count is.
+const TICKET_WARNING_MIN: usize = 4;
+
+/// The standing warnings' chip as a header mark: a cell of space, then the
+/// chip in its own ink. Empty with no warning, or no room for its
+/// shortest form.
+fn warning_mark(app: &App, room: usize) -> Vec<Span<'static>> {
+    match app.warning_chip(room.saturating_sub(1)) {
+        Some(chip) => vec![Span::raw(" "), Span::styled(chip, app.theme.warn_text())],
+        None => Vec::new(),
+    }
+}
+
 fn attention_mark(app: &App) -> Vec<Span<'static>> {
     let theme = &app.theme;
     let needs_you = app.board.needs_you_count_by(app.needs_here());
@@ -195,18 +213,8 @@ pub(super) fn draw_header(f: &mut Frame, area: Rect, app: &App, leaf: Option<&st
         // Asleep count cut from the header (author 2026-08-30): sleeping is
         // the quiet, correct condition — the card's own state word carries
         // it; the header only speaks when something is spendable (the offer)
-        // or scarce. PTY headroom is machine-wide noise until it isn't:
-        // surface it only past 80% of the OS cap, as a warning (author
-        // 2026-08-30: suggestions over dashboards). Grey ramp, not the
-        // accent — attn stays needs-you-only (L3).
-        if r.pty_total > 0 && r.pty_used * 5 >= r.pty_total * 4 {
-            // Full-value text, no bold — 06 §5.1's bold allowlist doesn't
-            // include the header, and the value step is the warning.
-            spans.push(Span::styled(
-                format!("   ptys {}/{} ∙ close to the limit", r.pty_used, r.pty_total),
-                theme.base(),
-            ));
-        }
+        // or scarce. PTY headroom past 80% of the OS cap is a standing
+        // warning, and the warnings' chip's since T-2177.
         if r.rss_measured > 0 {
             let gib = r.rss_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
             spans.push(Span::styled(format!(" ∙ {gib:.1}GiB"), theme.dim2()));
@@ -415,13 +423,28 @@ pub(super) fn ticket_header(
     ]);
     let start = area.x + (prefix.width() as u16).min(area.width);
     f.render_widget(Paragraph::new(prefix), area);
-    let marks = [
+    let available = usize::from(area.right() - start).saturating_sub(1);
+    let fixed = [
         (attention_mark(app), Target::NeedsYou),
         (awake_mark(app), Target::Chip(HeaderChip::Awake)),
         (remote_mark(app), Target::Chip(HeaderChip::Remote)),
     ];
+    // The standing warnings' chip (T-2177): this page has no quota row, so
+    // it sits with the marks, counted with them before the title and the
+    // breadcrumb are fitted, in what the other three and a title's floor
+    // leave: named on a wide page, the mark and a count on a narrow one.
+    let fixed_w: usize = fixed.iter().map(|(spans, _)| super::spans_width(spans)).sum();
+    let warn_room = available
+        .saturating_sub(fixed_w + TICKET_TITLE_FLOOR + 1)
+        .max(TICKET_WARNING_MIN.min(available.saturating_sub(fixed_w)));
+    let [attention, awake, remote] = fixed;
+    let marks = [
+        attention,
+        (warning_mark(app, warn_room.min(TICKET_WARNING_MAX)), Target::Warnings),
+        awake,
+        remote,
+    ];
     let marks_w = marks.iter().map(|(spans, _)| super::spans_width(spans)).sum();
-    let available = usize::from(area.right() - start).saturating_sub(1);
     let mut room = available.saturating_sub(marks_w);
     if let Some(label) = crate::strike::page_label(app, ticket.id, (app.now)()) {
         let budget = room.saturating_sub(2);
@@ -666,14 +689,18 @@ fn suggestion_chip(app: &App, budget: usize) -> Vec<Span<'static>> {
     vec![Span::styled(format!("{mark} "), theme.dim3()), Span::styled(text, theme.dim2())]
 }
 
-/// The one-line advisory row. Grace wins when both are present: it is a 9 s
-/// countdown with an undo behind it, while a notice is a standing condition
-/// that will still be there next frame. With neither, it names the card
-/// under the cursor (`hover_line`).
+/// The widest the warnings' chip grows on the advisory row: one long name
+/// never takes the row from the quota and the card under the cursor.
+const WARNING_CHIP_MAX: usize = 44;
+
+/// The one-line advisory row: on the left a grace's countdown, else the
+/// card under the cursor (`hover_line`); on the right the standing
+/// warnings' chip (T-2177) and the quota line.
 ///
-/// Notices live here rather than in the header because the header already
-/// carries up to five optional `∙` clauses and a sixth pushes the update chip
-/// off a 100-column terminal.
+/// The warnings sit here rather than in the header because the header
+/// already carries up to five optional `∙` clauses and a sixth pushes the
+/// update chip off a 100-column terminal. They are one chip, in their own
+/// quiet yellow (`Theme::warn_text`), and the words are their dialog's.
 pub(super) fn draw_advisory(f: &mut Frame, area: Rect, app: &App) {
     // `u` and what it undoes (T-1132), off the footer and onto the row
     // that names the card, at its right end: the board's footer gave its
@@ -690,57 +717,61 @@ pub(super) fn draw_advisory(f: &mut Frame, area: Rect, app: &App) {
         }
         f.render_widget(Paragraph::new(Line::from(spans)), area);
     };
-    // The subscription quota (T-327) takes the row's right side, one cell in
-    // from the edge like the footer's own cluster: after a grace or a notice
-    // in what they leave, before the hover row, which gives way to it.
-    let compose = |left: Option<Line<'static>>, quota: Vec<Span<'static>>| {
+    // The row's right side, one cell in from the edge like the footer's
+    // own cluster: the standing warnings' chip (T-2177), then the
+    // subscription quota (T-327). After a grace in what it leaves, before
+    // the hover row, which gives way to both.
+    let compose = |left: Option<Line<'static>>, right: Vec<Span<'static>>| {
         let mut spans: Vec<Span<'static>> = left.map(|l| l.spans).unwrap_or_default();
         let used: usize = super::spans_width(&spans);
-        let qw: usize = super::spans_width(&quota);
-        if qw > 0 {
-            spans.push(Span::raw(" ".repeat(width.saturating_sub(used + qw + 1))));
-            spans.extend(quota);
+        let rw: usize = super::spans_width(&right);
+        if rw > 0 {
+            spans.push(Span::raw(" ".repeat(width.saturating_sub(used + rw + 1))));
+            spans.extend(right);
         }
         Line::from(spans)
     };
-    let quota_after = |left: &Line<'static>| {
-        let used: usize = super::spans_width(&left.spans);
-        super::usage::line(app, width.saturating_sub(used + 3 + 1))
+    // The chip is fitted first: what is wrong outranks what is spent. Then
+    // the quota in what the chip leaves, three cells apart. The chip's
+    // cells are the mouse's (T-716).
+    let right_of = |room: usize| -> Vec<Span<'static>> {
+        let chip = app.warning_chip(room.min(WARNING_CHIP_MAX));
+        let cw = chip.as_ref().map_or(0, |c| c.width());
+        let quota = super::usage::line(app, room.saturating_sub(if cw > 0 { cw + 3 } else { 0 }));
+        let qw: usize = super::spans_width(&quota);
+        let mut spans = Vec::new();
+        if let Some(chip) = chip {
+            let total = cw + if qw > 0 { 3 + qw } else { 0 };
+            let x = area.x + (width.saturating_sub(total + 1)) as u16;
+            app.hits.borrow_mut().record(
+                Rect { x, y: area.y, width: cw as u16, height: 1 }.intersection(area),
+                crate::mouse::Target::Warnings,
+            );
+            spans.push(Span::styled(chip, app.theme.warn_text()));
+            if qw > 0 {
+                spans.push(Span::raw("   "));
+            }
+        }
+        spans.extend(quota);
+        spans
     };
     let Some(g) = app.grace.last() else {
-        // The upgrade has its own wrapped lines above this row.
-        let mut notices =
-            app.notices.iter().filter(|n| n.kind != mesimon_core::command::CROWN_UPGRADE);
-        if let Some(n) = notices.next() {
-            let more = 1 + notices.count();
-            let tail = if more > 1 { format!(" ∙ +{} more", more - 1) } else { String::new() };
-            // One cell in from each edge, the footer's inset, and the tail
-            // is counted so a long notice never pushes it off the row.
-            let room = width.saturating_sub(2 + tail.width());
-            // The value step, not the accent: this is a warning, and the one
-            // saturated colour stays reserved for needs-you (L3).
-            let line = Line::from(Span::styled(
-                format!(" {}{tail}", truncate(&n.text, room)),
-                app.theme.base(),
-            ));
-            let quota = quota_after(&line);
-            draw(f, compose(Some(line), quota));
-            return;
-        }
-        // The hover row is fitted second: the quota line is the scarcer
-        // news, so it is fitted against what the row needs to name a card
-        // at all, and the card's title takes what is left.
+        // The hover row is fitted second: the chip and the quota line are
+        // the scarcer news, so they are fitted against what the row needs
+        // to name a card at all, and the card's title takes what is left.
+        // A warning no longer takes the row from the card under the cursor
+        // (T-2177): it is the chip, and its words are the dialog's.
         let hover = hover_line(app, width);
         let reserve = if hover.is_some() { HOVER_ROW_FLOOR + 3 } else { 1 };
-        let quota = super::usage::line(app, width.saturating_sub(reserve + 1));
-        let qw: usize = super::spans_width(&quota);
-        let hover = if qw > 0 && hover.is_some() {
-            hover_line(app, width.saturating_sub(qw + 3))
+        let right = right_of(width.saturating_sub(reserve + 1));
+        let rw: usize = super::spans_width(&right);
+        let hover = if rw > 0 && hover.is_some() {
+            hover_line(app, width.saturating_sub(rw + 3))
         } else {
             hover
         };
-        if hover.is_some() || qw > 0 || uw > 0 {
-            draw(f, compose(hover, quota));
+        if hover.is_some() || rw > 0 || uw > 0 {
+            draw(f, compose(hover, right));
         }
         return;
     };
@@ -758,8 +789,9 @@ pub(super) fn draw_advisory(f: &mut Frame, area: Rect, app: &App) {
         ),
         app.theme.dim1(),
     ));
-    let quota = quota_after(&line);
-    draw(f, compose(Some(line), quota));
+    let used: usize = super::spans_width(&line.spans);
+    let right = right_of(width.saturating_sub(used + 3 + 1));
+    draw(f, compose(Some(line), right));
 }
 
 /// `u undo archive` as the footer would have spelled it, for the advisory

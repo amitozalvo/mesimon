@@ -38,6 +38,7 @@ mod transcript;
 pub(crate) use transcript::when as transcript_when;
 pub(crate) mod cost;
 pub(crate) mod usage;
+mod warnings;
 
 pub(crate) use card::{CrownMark, Land};
 pub(crate) use ticket::{
@@ -518,6 +519,9 @@ fn draw_app_dialogs(f: &mut Frame, app: &App) {
     }
     if let Mode::Usage { idx } = &app.mode {
         usage::draw(f, app, *idx);
+    }
+    if let Mode::Warnings { idx, scroll } = &app.mode {
+        warnings::draw(f, app, *idx, *scroll);
     }
     if matches!(app.mode, Mode::Prompts { .. }) {
         menu::draw_prompts(f, app);

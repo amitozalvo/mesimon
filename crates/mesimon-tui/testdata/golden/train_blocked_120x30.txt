@@ -26,5 +26,5 @@
 
 
 
- merge train held for T-5 — uncommitted changes in the main checkout — commit or stash them first
+ T-5 Grapheme truncation ∙ created >1y ago                                                     △ merge on hold: T-5 (i)
  enter ticket ∙ alt+enter ask agent ∙ HJKL move card ∙ tab description                                esc menu ∙ ? keys

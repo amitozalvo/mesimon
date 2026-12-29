@@ -1,0 +1,24 @@
+ TICKET (T-1) - Decay treatments  mesimon › kanban-tui  !1  △ 3 warnings (i)
+
+ TODO for >1y ∙ created >1y ago
+
+  PREVIEW
+
+    no agent yet
+
+    enter start agent            ∙ the title waits in its box, unsent
+    alt+enter start + ask agent  ∙ your words go as its first prompt
+
+    starts in the checkout
+    another agent is already writing in this checkout
+
+
+
+
+
+
+
+   -- alt+enter  start + ask agent ------------------------------------------
+
+
+ s notes, sessions ∙ n describe ∙ enter start agent          esc board ∙ ? keys
