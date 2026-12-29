@@ -693,6 +693,9 @@ enum Msg {
     Duplicate(Box<dyn FnOnce(&mut Daemon) + Send>),
     /// A reply carrying the crown's rules reached its connection (T-930).
     CrownTold(crownrules::Delivery),
+    /// A `daemon.log` line from a thread that is not the writer: what a
+    /// connection's socket refused (T-2184).
+    Journal(String),
     Hook {
         frame: HookFrame,
         agy_automatic: bool,
@@ -2112,7 +2115,9 @@ pub fn run(paths: Paths) -> Result<()> {
         worktrees_barred: Arc::new(std::sync::atomic::AtomicBool::new(worktrees_barred)),
     });
     std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
+        let mut said = None;
+        loop {
+            let Some(stream) = accept_client(&listener, &accept_tx, &mut said) else { continue };
             let tx = accept_tx.clone();
             let ctx = diff_ctx.clone();
             std::thread::spawn(move || client_loop(stream, tx, ctx));
@@ -2412,7 +2417,7 @@ pub fn run(paths: Paths) -> Result<()> {
         let Some(msg) = msg else { break };
         if d.shutting_down {
             match msg {
-                Msg::SessionsSaved(_) | Msg::Duplicate(_) => {}
+                Msg::SessionsSaved(_) | Msg::Duplicate(_) | Msg::Journal(_) => {}
                 Msg::Request(ref env, ..)
                     if matches!(env.command, Command::Hello { .. } | Command::Snapshot) => {}
                 Msg::Request(_, _, reply, _, _) => {
@@ -2469,6 +2474,7 @@ pub fn run(paths: Paths) -> Result<()> {
             Msg::Duplicate(_) => "duplicate ticket".into(),
             Msg::Request(env, ..) => format!("request {}", env.command.wire_name()).into(),
             Msg::CrownTold(..) => "crown told".into(),
+            Msg::Journal(_) => "journal".into(),
             Msg::Provisioned(..) => "provisioned".into(),
             Msg::ProvisionInit(..) => "provision init".into(),
             Msg::ProvisionProgress(..) => "provision progress".into(),
@@ -2673,6 +2679,7 @@ pub fn run(paths: Paths) -> Result<()> {
             Msg::ShelfRead(build, pages) => d.shelf_read(*build, pages),
             Msg::AgentSampled(id, read) => d.sample_landed(id, *read),
             Msg::CrownTold(delivery) => d.crown_rules.acked(delivery, now_ms()),
+            Msg::Journal(line) => d.journal.line(&line),
             Msg::Duplicate(finish) => finish(&mut d),
             Msg::Request(env, protocol, reply, stream, _)
                 if matches!(env.command, Command::AgentMergeTicket { .. })
@@ -4805,10 +4812,56 @@ fn read_note_batches(
     Response::Notes { notes: all }
 }
 
+/// How long the accept loop rests after an accept that failed.
+const ACCEPT_RETRY: Duration = Duration::from_millis(50);
+/// One `daemon.log` line a minute for an accept error that repeats.
+const ACCEPT_SAID_EVERY: Duration = Duration::from_secs(60);
+
+/// The next `orch.sock` connection, or `None` after an accept that failed:
+/// journalled (`said`: its kind and when, so a repeat is one line a minute)
+/// and never spun on. A listener found non-blocking is made blocking again:
+/// `O_NONBLOCK` is on the open file description, which a forked child shares
+/// until its exec, and macOS hands it to every socket accepted (T-2184).
+fn accept_client(
+    listener: &UnixListener,
+    tx: &Sender<Msg>,
+    said: &mut Option<(std::io::ErrorKind, Instant)>,
+) -> Option<UnixStream> {
+    let error = match listener.accept() {
+        Ok((stream, _)) => return Some(stream),
+        Err(e) => e,
+    };
+    let kind = error.kind();
+    let reset = (kind == std::io::ErrorKind::WouldBlock).then(|| listener.set_nonblocking(false));
+    if said.is_none_or(|(k, at)| k != kind || at.elapsed() >= ACCEPT_SAID_EVERY) {
+        *said = Some((kind, Instant::now()));
+        let then = match &reset {
+            Some(Ok(())) => " ∙ the listener was non-blocking and is blocking again".to_string(),
+            Some(Err(e)) => format!(" ∙ the listener is non-blocking and stays so: {e}"),
+            None => String::new(),
+        };
+        let _ = tx.send(Msg::Journal(format!("orch.sock accept failed: {error}{then}")));
+    }
+    if !matches!(reset, Some(Ok(()))) {
+        std::thread::sleep(ACCEPT_RETRY);
+    }
+    None
+}
+
 fn client_loop(stream: UnixStream, tx: Sender<Msg>, diff_ctx: Arc<DiffCtx>) {
+    // Every read and write below waits. macOS hands an accepted socket its
+    // listener's `O_NONBLOCK`, and with it the first read ahead of the
+    // client's write, or the first write past the socket's buffer (8 KiB
+    // there), ended the connection (T-2184).
+    let dropped = |why: &str, e: std::io::Error| {
+        let _ = tx.send(Msg::Journal(format!("orch.sock connection dropped: {why}: {e}")));
+    };
+    if let Err(e) = stream.set_nonblocking(false) {
+        return dropped("not made blocking", e);
+    }
     let writer = Arc::new(Mutex::new(match stream.try_clone() {
         Ok(s) => s,
-        Err(_) => return,
+        Err(e) => return dropped("no second descriptor", e),
     }));
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
@@ -4820,7 +4873,15 @@ fn client_loop(stream: UnixStream, tx: Sender<Msg>, diff_ctx: Arc<DiffCtx>) {
         match std::io::Read::take(&mut reader, ORCH_LINE_MAX_BYTES).read_line(&mut line) {
             Ok(n) if n == 0 || !line.ends_with('\n') => break,
             Ok(_) => {}
-            Err(_) => break,
+            Err(e) => {
+                if !client_left(&e) {
+                    let _ = tx.send(Msg::Journal(format!(
+                        "orch.sock request not read: {e} ∙ {} bytes read",
+                        line.len()
+                    )));
+                }
+                break;
+            }
         }
         if line.trim().is_empty() {
             continue;
@@ -5069,7 +5130,9 @@ fn wait_writable(peer: &UnixStream, deadline: Instant) -> std::io::Result<()> {
 
 /// One reply line on a connection, and only once it is written the crown's
 /// rules it carried count as told (T-930, `Msg::CrownTold`): a write that
-/// fails tells nobody, so the next eligible reply carries them again.
+/// fails tells nobody, so the next eligible reply carries them again. A
+/// failure that is not the client's leaving is journalled with how far the
+/// line got (T-2184).
 fn write_reply(
     writer: &Mutex<UnixStream>,
     json: &str,
@@ -5077,13 +5140,46 @@ fn write_reply(
     tx: &Sender<Msg>,
 ) -> bool {
     let Ok(mut w) = writer.lock() else { return false };
-    if writeln!(w, "{json}").and_then(|()| w.flush()).is_err() {
+    let mut sent = 0;
+    let written = write_counted(&mut *w, json.as_bytes(), &mut sent)
+        .and_then(|()| write_counted(&mut *w, b"\n", &mut sent))
+        .and_then(|()| w.flush());
+    if let Err(e) = written {
+        if !client_left(&e) {
+            let _ = tx.send(Msg::Journal(format!(
+                "orch.sock reply not written: {e} ∙ {sent} of {} bytes sent",
+                json.len() + 1
+            )));
+        }
         return false;
     }
     if let Some(delivery) = told {
         let _ = tx.send(Msg::CrownTold(delivery));
     }
     true
+}
+
+/// Whether `e` says only that the client closed its end. A session that
+/// ends leaves a reply nobody reads and a board that quits leaves events
+/// unread, every day: those are no line in `daemon.log`.
+fn client_left(e: &std::io::Error) -> bool {
+    matches!(e.kind(), std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset)
+}
+
+/// `write_all`, counting into `sent` what went before an error.
+fn write_counted(w: &mut impl Write, mut buf: &[u8], sent: &mut usize) -> std::io::Result<()> {
+    while !buf.is_empty() {
+        match w.write(buf) {
+            Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
+            Ok(n) => {
+                *sent += n;
+                buf = &buf[n..];
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 
 /// What an agent's `create_ticket` asks to file, as the wire carried it.
@@ -32103,6 +32199,80 @@ mod queued_person_push_tests {
         worker.join().unwrap();
     }
 
+    /// T-2184: macOS hands an accepted socket its listener's `O_NONBLOCK`,
+    /// and a daemon whose listener had it closed every connection on the
+    /// first read or write that had to wait: a request not yet written, one
+    /// arriving in two reads, a reply larger than the socket's buffer. The
+    /// stream is made non-blocking here, so the same holds on Linux.
+    #[test]
+    fn a_connection_accepted_non_blocking_is_served_as_a_blocking_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, _, _) = daemon(dir.path());
+        let ctx = Arc::new(DiffCtx {
+            paths: d.paths.clone(),
+            peer_receipts: Default::default(),
+            permits: Default::default(),
+            worktrees_barred: Default::default(),
+        });
+        let (server, mut client) = UnixStream::pair().unwrap();
+        server.set_nonblocking(true).unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        client.set_write_timeout(Some(Duration::from_secs(10))).unwrap();
+        let mut answers = BufReader::new(client.try_clone().unwrap());
+        let (tx, rx) = channel();
+        let worker = std::thread::spawn(move || client_loop(server, tx, ctx));
+        let mut refused = |what: &str| {
+            let mut line = String::new();
+            answers.read_line(&mut line).unwrap();
+            match serde_json::from_str(&line) {
+                Ok(Response::Err { message }) if message.starts_with("bad envelope") => {}
+                other => panic!("{what}: {other:?} from {} bytes", line.len()),
+            }
+        };
+
+        // The daemon reads before the client has written.
+        std::thread::sleep(Duration::from_millis(100));
+        client.write_all(b"not json\n").unwrap();
+        refused("a request written late");
+
+        // A request the daemon cannot read in one go.
+        let long = vec![b'x'; 20 << 10];
+        let (first, rest) = long.split_at(long.len() / 2);
+        client.write_all(first).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        client.write_all(rest).unwrap();
+        client.write_all(b"\n").unwrap();
+        refused("a request in two halves");
+
+        // A reply past the socket's buffer, read by a client that is late.
+        let request = Envelope { principal: Principal::Local, command: Command::Snapshot };
+        writeln!(client, "{}", serde_json::to_string(&request).unwrap()).unwrap();
+        let Msg::Request(_, _, reply, _, _) = rx.recv_timeout(Duration::from_secs(3)).unwrap()
+        else {
+            panic!("expected the request")
+        };
+        let message = "y".repeat(1 << 20);
+        let response = Response::Err { message: message.clone() };
+        reply.send(ClientReply { response, delivered: None, told: None }).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        let mut line = String::new();
+        answers.read_line(&mut line).unwrap();
+        assert!(line.ends_with('\n'), "the reply stopped after {} bytes", line.len());
+        let Ok(Response::Err { message: got }) = serde_json::from_str(&line) else {
+            panic!("the reply was not read whole: {} bytes", line.len())
+        };
+        assert!(got == message, "the whole reply");
+
+        client.shutdown(std::net::Shutdown::Write).unwrap();
+        worker.join().unwrap();
+        let said: Vec<_> = rx.try_iter().collect();
+        assert!(
+            matches!(said[..], [Msg::ClientGone(_)]),
+            "a healthy connection journals nothing: {} messages",
+            said.len()
+        );
+    }
+
     #[test]
     fn a_persons_start_moves_at_running_before_the_codex_turn_id() {
         let dir = tempfile::tempdir().unwrap();
@@ -33894,6 +34064,79 @@ mod crown_rules_write_tests {
         let Msg::CrownTold(written) = rx.try_recv().unwrap() else { panic!("missing ack") };
         rules.acked(written, 7);
         assert_eq!(rules.kept("rules")[&s].told_ms, 7);
+    }
+
+    /// T-2184: what a connection's socket refuses reaches `daemon.log`, with
+    /// how far the line got. Both were closed without a word. A client that
+    /// only left is still no line: `only_a_written_reply_tells_the_crown`
+    /// finds its channel empty after such a write.
+    #[test]
+    fn a_socket_error_on_a_connection_is_journalled() {
+        use super::queued_person_push_tests::daemon;
+        let journalled = |rx: &std::sync::mpsc::Receiver<Msg>| match rx.try_iter().next() {
+            Some(Msg::Journal(line)) => line,
+            _ => panic!("no journal line"),
+        };
+        // A reply cut short: this end cannot wait, and nobody reads.
+        let (tx, rx) = channel();
+        let (ours, _theirs) = UnixStream::pair().unwrap();
+        ours.set_nonblocking(true).unwrap();
+        let reply = "y".repeat(1 << 20);
+        assert!(!write_reply(&Mutex::new(ours), &reply, None, &tx));
+        let line = journalled(&rx);
+        let sent: usize = line
+            .strip_prefix("orch.sock reply not written: ")
+            .and_then(|rest| rest.rsplit_once(" ∙ "))
+            .and_then(|(_, count)| count.strip_suffix(" of 1048577 bytes sent"))
+            .and_then(|sent| sent.parse().ok())
+            .unwrap_or_else(|| panic!("{line}"));
+        assert!(sent > 0 && sent < reply.len(), "part of the line went: {sent}");
+
+        // A request that cannot be read: not UTF-8.
+        let dir = tempfile::tempdir().unwrap();
+        let (d, _, _) = daemon(dir.path());
+        let ctx = Arc::new(DiffCtx {
+            paths: d.paths.clone(),
+            peer_receipts: Default::default(),
+            permits: Default::default(),
+            worktrees_barred: Default::default(),
+        });
+        let (server, mut client) = UnixStream::pair().unwrap();
+        let (tx, rx) = channel();
+        let worker = std::thread::spawn(move || client_loop(server, tx, ctx));
+        client.write_all(b"\xff\n").unwrap();
+        worker.join().unwrap();
+        let line = journalled(&rx);
+        assert!(line.starts_with("orch.sock request not read: "), "{line}");
+    }
+
+    /// T-2184: an accept that fails is journalled and never spun on, and a
+    /// listener found non-blocking is made blocking again, so the sockets
+    /// accepted after it wait as `client_loop` needs.
+    #[test]
+    fn a_non_blocking_listener_is_made_blocking_and_said_once() {
+        use std::os::fd::AsRawFd;
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("s");
+        let listener = UnixListener::bind(&sock).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let (tx, rx) = channel();
+        let mut said = None;
+        assert!(accept_client(&listener, &tx, &mut said).is_none(), "nobody is connecting");
+        let flags = unsafe { libc::fcntl(listener.as_raw_fd(), libc::F_GETFL) };
+        assert!(flags >= 0 && flags & libc::O_NONBLOCK == 0, "blocking again");
+        let Ok(Msg::Journal(line)) = rx.try_recv() else { panic!("no journal line") };
+        assert!(
+            line.starts_with("orch.sock accept failed: ")
+                && line.ends_with("the listener was non-blocking and is blocking again"),
+            "{line}"
+        );
+        // The same failure within the minute rests and adds no line.
+        listener.set_nonblocking(true).unwrap();
+        assert!(accept_client(&listener, &tx, &mut said).is_none());
+        assert!(rx.try_recv().is_err(), "one line a minute");
+        let _client = UnixStream::connect(&sock).unwrap();
+        assert!(accept_client(&listener, &tx, &mut said).is_some());
     }
 }
 

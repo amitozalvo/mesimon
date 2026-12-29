@@ -73765,3 +73765,44 @@ cell's background covers it. **The shin's own greys:** the installer cannot know
 and the lit edge is lost on white. **Bold for the face, as the board has it:** a Terminal
 profile can give bold text its own colour, which reversed would be a patch behind each eye.
 The cheeks are a third tone, so two tones leave them out.
+## An `orch.sock` connection is served blocking whatever its listener's flag, and a socket error is journalled (T-2184, 2026-12-29)
+
+On 29 December a board's daemon closed connections for 50 minutes, until it was restarted:
+every reply past 8,192 bytes stopped at byte 8,192 (`unreadable daemon response: EOF while
+parsing a string at line 1 column 8192`), and shorter requests failed by a race with
+`closed the connection without answering` or `Broken pipe`. The crown and four workers on
+that board saw it, no other board did, and `daemon.log` said nothing.
+
+**The cause was a non-blocking connection, not load.** macOS hands an accepted socket its
+listener's `O_NONBLOCK`, and `client_loop` waits on every read and write. A read ahead of
+the client's write and a write past the socket's buffer (`net.local.stream.sendspace`,
+8,192) each returned `EAGAIN`, and both paths ended the connection silently. A 12 KB reply
+on a socket accepted from a non-blocking listener stops at exactly 8,192 bytes with the
+reader's delay at 0 s or 0.5 s; on a blocking one it arrives whole. Failing calls returned
+in 0.04 to 0.3 s, and a 41 KB reply had arrived whole five minutes before the first one.
+
+**Refuted:** `SO_SNDBUF` or `SO_RCVBUF` sizing, `ENOBUFS`, `EINTR`, a timeout (the only
+write timeout is the subscriber's 5 s) and the shim's `BufReader`, whose 8,192 is a
+coincidence. A non-blocking client changes nothing on the daemon's side. The crown's rules
+made it worse and did not cause it: a reply whose write fails tells nobody (T-930), so
+once the rules were owed every reply passed 8 KiB. That rule stays.
+
+**Not found: what set the flag.** That daemon was gone before it could be read. No code
+here touches the listener's flags. `O_NONBLOCK` is on the open file description, which a
+forked child shares until its exec (T-981's gap; `lsof +fg` showed the listener shared in
+2 of 25 samples). The accept loop's journal line now dates the next one.
+
+**What changed**, all in `server.rs`:
+- `client_loop` makes its stream blocking first, and a connection it cannot serve is
+  journalled.
+- The accept loop is `accept_client`: `incoming().flatten()` discarded every error, so a
+  non-blocking listener or a full descriptor table was retried as fast as the thread ran.
+  A failure is journalled (one line a minute for the same kind) and rested 50 ms, and a
+  listener found non-blocking is made blocking again.
+- `write_reply` and the request read journal what the socket refused, the reply with how
+  many of its bytes went. They reach `daemon.log` as `Msg::Journal`, since the journal is
+  the writer's. A client that only left (`BrokenPipe`, `ConnectionReset`) is still no
+  line: an ended session leaves a reply nobody reads, every day.
+
+A command whose reply was cut had been applied; one that failed before its request was
+read had not.
