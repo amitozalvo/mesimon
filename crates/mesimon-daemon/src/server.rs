@@ -28019,6 +28019,14 @@ impl Daemon {
             self.forge.last_discovery = Some(now);
         }
         let moved = self.forge_errors("minute", &sample);
+        // The repositories this pass has an answer for, for the re-checks
+        // it was begun for (T-2177): one it left out learned nothing.
+        let read: Vec<String> = sample
+            .repos
+            .iter()
+            .filter(|r| !sample.discovery.contains(&r.key))
+            .map(|r| r.key.clone())
+            .collect();
         // The whole board's answers: what a deploy no longer runs goes.
         self.forge.carried = std::mem::take(&mut sample.carried);
         self.absorb_forge(sample);
@@ -28027,7 +28035,7 @@ impl Daemon {
         if moved {
             self.broadcast();
         }
-        self.settle_rechecks(gen);
+        self.settle_rechecks(gen, &read);
     }
 
     /// A read's repositories' errors replace theirs; one the read left out
@@ -33453,6 +33461,41 @@ mod queued_person_push_tests {
         d.on_pane_sampled(sample(gen, &sid, t3, Some(empty)));
         d.tick_warnings(t3);
         assert!(d.box_held_notices(t3 + 600_000).is_empty());
+    }
+
+    /// What the held-draft warning's steps rest on (T-2177, Astra's P1 of
+    /// 2026-12-29): a person who sends what is in the box talks past an
+    /// ordinary waiting ask, and it is dropped, never sent after theirs. A
+    /// box they empty keeps it. So the dialog says to clear, and says what
+    /// a send can cost.
+    #[test]
+    fn a_draft_sent_drops_the_ask_behind_it_and_an_emptied_box_keeps_it() {
+        use mesimon_core::warning::BOX_HELD_AFTER_MS;
+        for sends in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut d, sid, _rx) = daemon(dir.path());
+            let (id, ticket) = (d.board.sessions[0].id, d.board.sessions[0].ticket);
+            d.board.tickets.push(worker_ticket(ticket, "TODO", "a"));
+            let gen = d.pane_gen;
+            let t0 = now_ms();
+            d.on_pane_sampled(sample(gen, &sid, t0, Some(screen(&[RULE, "❯ my own words", RULE]))));
+            d.tick_warnings(t0);
+            assert_eq!(d.box_held_notices(t0 + BOX_HELD_AFTER_MS).len(), 1, "the warning stands");
+            assert_eq!(d.queued.len(), 1);
+            if sends {
+                let road = d.board.sessions[0].road;
+                d.on_hook(prompt_frame(id, road, "my own words"));
+                assert!(d.queued.is_empty(), "the waiting ask is dropped, not sent after it");
+            } else {
+                d.on_pane_sampled(sample(gen, &sid, t0 + 1_000, Some(screen(&[RULE, "❯ ", RULE]))));
+                d.tick_warnings(t0 + 1_000);
+                assert!(d.queued.len() == 1 || d.owed.contains_key(&id), "kept, or on its way in");
+            }
+            d.feed.flush().unwrap();
+            let feed = std::fs::read_to_string(d.paths.activity_log()).unwrap();
+            assert_eq!(feed.contains("queued_ask_dropped_by_hand"), sends, "{feed}");
+            assert!(d.box_held_notices(t0 + 10 * BOX_HELD_AFTER_MS).is_empty(), "and it leaves");
+        }
     }
 
     #[test]

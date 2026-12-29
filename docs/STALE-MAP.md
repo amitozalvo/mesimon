@@ -74026,7 +74026,8 @@ was a word on one card and sat 40 minutes unseen.
 - **One table**, `core/src/warning.rs::ROWS`, by `(Notice.kind, Notice.reason)`: words and one
   `Act`. `Fix` names a verb the Esc menu already has and rides `App::show_failure`
   (`Fixing` then `Failed`) with no failure UI of its own; the list closes under that box, so
-  one dialog is on screen. `Open` opens the named ticket. `x`
+  one dialog is on screen. `Try again` holds the warning's id and its verb
+  (`App::warning_retry`): it runs that fix again, or nothing if the warning has gone. `Open` opens the named ticket. `x`
   hides only a row with nothing to do, until it changes. A kind with no row shows under `OTHER`.
 - **Check again** is `Command::RecheckWarning { id, attempt }` under `Action::RecheckWarning`:
   the person at this machine alone (`Local` + `Board`); a paired browser, an agent and
@@ -74034,8 +74035,17 @@ was a word on one card and sat 40 minutes unseen.
   rate limited, lifts that one target's backoff or probe age, and queues a forge pass behind
   any pass already out. The run is tagged with that pass's `gen` and only that pass settles
   it, so the snapshot's `rechecks` answers a press by its number: `checking`, `failing`,
-  `cleared`. The TUI shows `Checking now…` for at most 25 s (`CHECK_SHOWN_MS`), then says no
-  answer came yet; Esc leaves it running. An unreadable shell environment is checked with the
+  `cleared`, `unread`. An answer needs evidence for its own target: a repository's report in
+  that pass, a host's probe taken since the pass was begun. A target the pass left out (a
+  repository behind a host that is still lost is never listed) is `unread` with why, never
+  "checked just now". Whether a warning may be asked by hand is read again when a queued press
+  is begun: the pass it waited behind can come back 429, and lifting that backoff would extend
+  the limit. A host whose line reads as a rate limit (GitLab's account lookup answers 429) is
+  `rate_limited` like a repository, with no `r` and no sign-in line. The TUI shows `Checking
+  now…` for at most 25 s (`CHECK_SHOWN_MS`), then says no answer came yet; Esc leaves it
+  running. A numbered check is settled by its numbered answer alone: its warning leaving the
+  list is an older read's doing, so the dialog keeps `Checking <name>…` until the answer or
+  until none can come (`CHECK_KEPT`, the daemon's `RECHECK_KEPT`). An unreadable shell environment is checked with the
   existing `ReloadShellEnv`. A cleared check is said by name (`Cleared: github.com sign-in
   lost. It is working again.`): driven on a test board, a host's sign-in cleared and the same
   read raised its repository's own warning, and an unnamed "it is working again" stood over
@@ -74048,7 +74058,9 @@ was a word on one card and sat 40 minutes unseen.
   crown wake held by `after your draft`, per seat and message, once it has stood 60 s without a
   break (`BOX_HELD_AFTER_MS`). Typing, a reserved hand input, a paste of the board's still owed
   its ack and an emptied box all end the clock. Where the board cannot tell the words are the
-  person's (`SessionRecord::unsent`), it says "text in the box". The action is Open only.
+  person's (`SessionRecord::unsent`), it says "text in the box". The action is Open only. Its
+  steps say to clear the box, which keeps the waiting message, and that sending the text may
+  drop it: a person's prompt talks past an ordinary queued ask (`queued_ask_dropped_by_hand`).
 - **Said once.** The header's `ptys` clause, and the header offers for a cut-off server and an
   unreadable shell environment, are warnings now. `shell env changed` stays a header offer.
 - **The colour law is amended, by the person's decision.** `Flavor::warn` is a pale yellow per
@@ -74065,6 +74077,12 @@ was a word on one card and sat 40 minutes unseen.
 - **A Fix for a held merge.** It would run a train merge past the gates that held it. The
   warning opens the ticket; the train tries again by itself.
 - **Sending or clearing the draft from the dialog.** The words are the person's (T-958, T-987).
+- **"Send your text or clear it, the message follows."** Only clearing keeps it (above).
+- **Taking a warning that left the list as the check's answer.** `r` during an older pass that
+  clears the warning said "working again" while the press's own pass was still out, and that
+  pass could then fail under the words.
+- **`Try again` as "open the list and press Enter".** With another fixable warning first, the
+  retry of a refused restart ran the install.
 - **Hiding "changes to a file are not being saved" as already handled.** An unreadable file
   that bars writes (`WRITE_BARRED`) is never hideable; only a file set aside and replaced is.
 - **A second saturated colour.** In 13 of 15 themes needs-you is already amber, gold or

@@ -1,24 +1,24 @@
  BOARD   mesimon › kanban-tui  !1    7 tickets
 
    TODO                           2    IN PROGRESS                   2   2   1
-
-   Deca╭─ △ WARNINGS (3) ───────────────────────────────────────────────╮R   D
-       │                                                                │E   O
-   Keym│   gitlab.com: pull requests not read            r check again  │V   N
-       │ ▸ T-1 is waiting behind your unsent text       enter open T-1  │I   E
-       │   A damaged file was set aside                  nothing to do  │E
-       │                                                                │W
-       │   You started typing to T-1's agent and didn't send it.        │
+       ╭─ △ WARNINGS (3) ───────────────────────────────────────────────╮
+   Deca│                                                                │R   D
+       │   gitlab.com: pull requests not read            r check again  │E   O
+   Keym│ ▸ T-1 is waiting behind your unsent text       enter open T-1  │V   N
+       │   A damaged file was set aside                  nothing to do  │I   E
+       │                                                                │E
+       │   You started typing to T-1's agent and didn't send it.        │W
        │   Mesimon never types over your words, so a message for that   │
        │   agent is waiting behind them. It has waited for 41           │
        │   minutes.                                                     │
        │                                                                │
-       │   Press enter to open T-1, then send your text or clear it.    │
-       │   Mesimon sends the waiting message once the box is empty      │
-       │   and the agent is free.                                       │
+       │   1. Press enter to open T-1 and read what is in the box.      │
+       │   2. Clear the box and the waiting message goes through once   │
+       │      the agent is free.                                        │
+       │   3. If you send your text instead, a waiting message may be   │
+       │      dropped, not sent after it.                               │
        │                                                                │
        ╰──────────────────── jk select ∙ enter open ticket ∙ esc close ─╯
-
 
                                                                △ 3 warnings (i)
  WARNINGS  jk select ∙ enter open ticket ∙ esc close                     ? keys

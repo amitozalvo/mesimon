@@ -3221,7 +3221,11 @@ impl State {
             .iter()
             .filter_map(|(host, p)| {
                 let line = p.lost.as_ref()?;
-                let command = forge::trouble_command(line);
+                // A host that answers 429 (GitLab's account lookup does) is
+                // rate limited like a repository: asked again by the minute
+                // alone, with no sign-in to offer and no check by hand.
+                let limited = rate_limited(line);
+                let command = forge::trouble_command(line).filter(|_| !limited);
                 // The CLI's words without the fix in brackets after them,
                 // which the dialog shows as a line of its own.
                 let why = match line.rfind(" (").filter(|_| command.is_some()) {
@@ -3230,7 +3234,7 @@ impl State {
                 };
                 Some(Trouble {
                     id: format!("forge:host:{host}"),
-                    reason: forge::trouble_reason(line),
+                    reason: if limited { "rate_limited" } else { forge::trouble_reason(line) },
                     target: mesimon_core::text::scrub_text(host),
                     line: line.clone(),
                     why,
@@ -3263,8 +3267,9 @@ impl State {
 
     /// A person asked for this trouble's target to be read now (T-2177):
     /// its host's probe is asked on the next pass whatever its age, its
-    /// repository is taken out of its backoff. A rate-limited repository
-    /// is never one (`warning::rechecks` refuses it before this).
+    /// repository is taken out of its backoff. A rate-limited target is
+    /// never one: `warning::rechecks` refuses it at the press, and again
+    /// when the read is begun (`Daemon::launch_rechecks`).
     pub fn ask_again(&mut self, id: &str) {
         if let Some(host) = id.strip_prefix("forge:host:") {
             self.forced.insert(host.to_string());

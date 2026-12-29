@@ -4,7 +4,7 @@
 //! one press.
 
 use super::*;
-use mesimon_core::command::{Notice, Recheck, RECHECK_CLEARED, RECHECK_FAILING};
+use mesimon_core::command::{Notice, Recheck, RECHECK_CLEARED, RECHECK_FAILING, RECHECK_UNREAD};
 use mesimon_core::warning::{self, Act};
 use unicode_width::UnicodeWidthStr;
 
@@ -13,6 +13,9 @@ use unicode_width::UnicodeWidthStr;
 pub(crate) enum Checked {
     /// The condition still stands, by a read made after the press.
     Failing,
+    /// The read made for the press left this one out, in the daemon's
+    /// words where it has any: nothing was learned either way.
+    Unread(String),
     /// Nothing came inside `warning::CHECK_SHOWN_MS`. The read is not
     /// stopped: its answer is still taken when it lands.
     NoAnswer,
@@ -32,6 +35,10 @@ struct Check {
     at: Instant,
     out: Option<Checked>,
 }
+
+/// How long a numbered check is waited for with no answer at all: as long
+/// as the daemon keeps one (`RECHECK_KEPT`), after which none can come.
+const CHECK_KEPT: Duration = Duration::from_secs(120);
 
 /// One row's check, as the dialog words it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -216,13 +223,11 @@ impl App {
             let ctx = self.ctx();
             return self.dispatch(verb, Key::Enter, Scope::Menu, &ctx);
         };
-        let again: FailureAction = (
-            "Try again",
-            Box::new(|app: &mut App| {
-                app.open_warnings();
-                app.warning_act()
-            }),
-        );
+        // The retry is this warning's and this fix's, by id: the list may
+        // have another fixable row first by then.
+        let id = n.key().to_string();
+        let again: FailureAction =
+            ("Try again", Box::new(move |app: &mut App| app.warning_retry(&id, verb)));
         let command = match verb {
             Verb::RestartServer => Command::RestartServer,
             _ => return Ok(()),
@@ -247,6 +252,33 @@ impl App {
             }
         }
         self.refresh_soon()
+    }
+
+    /// `Try again` on a failed fix: the same warning's same fix, looked up
+    /// again, and nothing else. A warning that has gone since needs none,
+    /// and one whose fix is not offered now says so; neither falls through
+    /// to whatever row is first.
+    fn warning_retry(&mut self, id: &str, verb: Verb) -> Result<()> {
+        let ctx = self.ctx();
+        let Some(n) = self.warnings_in(&ctx).into_iter().find(|n| n.key() == id) else {
+            self.status = "that warning is gone ∙ nothing left to fix".into();
+            return Ok(());
+        };
+        match warning::act(&n, &ctx) {
+            Act::Fix { verb: now, wait, failed } if now == verb => {
+                self.warning_fix(&n, verb, wait, failed)
+            }
+            _ => {
+                let failed = match warning::row(&n).act {
+                    Act::Fix { failed, .. } => failed,
+                    _ => "Couldn’t fix it.",
+                };
+                // One line of the shared box, and no retry to offer.
+                let why = "This fix isn’t offered right now.".to_string();
+                self.show_failure(FailureState::Failed, failed, vec![why], Vec::new());
+                Ok(())
+            }
+        }
     }
 
     /// `r` on a row whose cause is outside mesimon. The press is numbered,
@@ -310,11 +342,26 @@ impl App {
     fn warning_settle(&mut self) {
         let Mode::Warnings { idx, .. } = self.mode else { return };
         let n = self.warnings().len();
-        if n == 0 && self.warnings.cleared.is_none() {
+        if n == 0 && self.warnings.cleared.is_none() && self.warning_checks_out().is_empty() {
             self.mode = Mode::Normal;
         } else if idx >= n {
             self.mode = Mode::Warnings { idx: n.saturating_sub(1), scroll: 0 };
         }
+    }
+
+    /// The numbered checks still owed an answer whose warning is no longer
+    /// listed (an older read cleared it while this one's was out), by name
+    /// and whether the bound passed. The dialog keeps a line for each: the
+    /// read asked for can still fail, so nothing is said cleared yet.
+    pub(crate) fn warning_checks_out(&self) -> Vec<(String, bool)> {
+        let standing = self.warnings();
+        self.warnings
+            .checks
+            .iter()
+            .filter(|c| c.attempt.is_some() && !standing.iter().any(|n| n.key() == c.id))
+            .filter(|c| matches!(c.out, None | Some(Checked::NoAnswer)))
+            .map(|c| (c.name.clone(), c.out.is_some()))
+            .collect()
     }
 
     /// A snapshot landed: take its account of the re-checks, and tidy what
@@ -329,10 +376,13 @@ impl App {
         self.warning_settle();
     }
 
-    /// Settle this window's checks: by the daemon's answer to the same
-    /// press, by the warning having gone, or by the bound. And let go of
-    /// the `Fixing` box once its warning is gone. True where the frame
-    /// would read differently.
+    /// Settle this window's checks. A numbered one (`r` on a forge row) is
+    /// settled by the daemon's answer to that number and by nothing else:
+    /// its warning leaving the list is an older read's doing, and the read
+    /// asked for can still fail. One that goes by a verb has no number, and
+    /// is over when its read is. The bound only changes the words. And let
+    /// go of the `Fixing` box once its warning is gone. True where the
+    /// frame would read differently.
     pub(crate) fn poll_warnings(&mut self) -> bool {
         let mut dirty = false;
         let standing: Vec<String> = self.warnings().iter().map(|n| n.key().to_string()).collect();
@@ -357,19 +407,26 @@ impl App {
             let gone = !standing.contains(&c.id);
             // A check by a verb has no numbered answer: it is over once the
             // read it began is, a moment after the press at the soonest.
-            let by_verb_done =
-                c.attempt.is_none() && !shell_reading && waited >= Duration::from_millis(1500);
-            if answer.is_some_and(|r| r.state == RECHECK_CLEARED) || (gone && c.out.is_none()) {
+            let numbered = c.attempt.is_some();
+            let by_verb_over = !numbered && !shell_reading;
+            let by_verb_done = by_verb_over && waited >= Duration::from_millis(1500);
+            let works = match answer {
+                Some(r) => r.state == RECHECK_CLEARED,
+                None => by_verb_over && gone && c.out.is_none(),
+            };
+            if works {
                 cleared = Some(c.name.clone());
                 dirty = true;
                 return false;
             }
-            let out = if answer.is_some_and(|r| r.state == RECHECK_FAILING) || by_verb_done {
-                Some(Checked::Failing)
-            } else if waited >= Duration::from_millis(warning::CHECK_SHOWN_MS) {
-                Some(Checked::NoAnswer)
-            } else {
-                None
+            let out = match answer.map(|r| r.state.as_str()) {
+                Some(RECHECK_FAILING) => Some(Checked::Failing),
+                Some(RECHECK_UNREAD) => answer.map(|r| Checked::Unread(r.why.clone())),
+                _ if by_verb_done => Some(Checked::Failing),
+                _ if waited >= Duration::from_millis(warning::CHECK_SHOWN_MS) => {
+                    Some(Checked::NoAnswer)
+                }
+                _ => None,
             };
             // An answer outranks the bound's "no answer", whenever it lands.
             if out.is_some() && out != c.out && !matches!(c.out, Some(Checked::Refused(_))) {
@@ -378,13 +435,20 @@ impl App {
                     dirty = true;
                 }
             }
-            // A settled check is kept while its row is, for its line.
-            !(gone && c.out.is_some())
+            // A settled check is kept while its row is, for its line. A
+            // numbered one with no answer yet is kept past its row, until
+            // the answer or until none can come.
+            let owed = numbered && matches!(c.out, None | Some(Checked::NoAnswer));
+            let keep = if owed { waited < CHECK_KEPT } else { !(gone && c.out.is_some()) };
+            dirty |= !keep;
+            keep
         });
         if let Some(name) = cleared {
             // Named: a different warning may be the one selected under it
             // by now (a host signs in again and its repository still fails).
             self.warnings.cleared = Some(format!("Cleared: {name}. It is working again."));
+        }
+        if dirty {
             self.warning_settle();
         }
         dirty
@@ -406,6 +470,16 @@ impl App {
             .iter()
             .filter(|c| c.out.is_none())
             .map(|c| bound.saturating_sub(c.at.elapsed()).min(Duration::from_millis(500)))
+            // One past the bound with no answer is let go by the clock too.
+            .chain(
+                self.warnings
+                    .checks
+                    .iter()
+                    .filter(|c| c.attempt.is_some() && c.out == Some(Checked::NoAnswer))
+                    .map(|c| {
+                        CHECK_KEPT.saturating_sub(c.at.elapsed()).max(Duration::from_millis(500))
+                    }),
+            )
             .min()
     }
 }

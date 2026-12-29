@@ -24858,6 +24858,7 @@ fn check_again_is_answered_only_by_its_own_fresh_result() {
         id: "forge:host:gitlab.com".into(),
         attempt,
         state: state.into(),
+        why: String::new(),
     };
     bed.borrow_mut().1 = vec![answer(7, "cleared"), answer(0, "failing")];
     app.refresh().unwrap();
@@ -24949,6 +24950,131 @@ fn a_fix_rides_the_shared_failure_box() {
     bed.borrow_mut().0.clear();
     app.refresh().unwrap();
     assert!(app.failure.is_none(), "fixed: the box lets go");
+}
+
+/// Astra's P1 (2026-12-29): `r` while an older read is out, and that read
+/// clears the warning. The press's own numbered result is still
+/// `checking`, so nothing says "working again": the read asked for can
+/// still fail, and when it does the row is back with its own line. Only
+/// the numbered answer settles the press, either way.
+#[test]
+fn a_numbered_check_is_never_said_cleared_by_an_older_read() {
+    use mesimon_core::command::Recheck;
+    let (mut app, bed, _) = warned(Flavor::Graphite);
+    let host = bed.borrow().0.iter().find(|n| n.kind == "forge_unreachable").cloned().unwrap();
+    bed.borrow_mut().0 = vec![host.clone()];
+    app.refresh().unwrap();
+    let answer = |attempt: u64, state: &str, why: &str| Recheck {
+        id: "forge:host:gitlab.com".into(),
+        attempt,
+        state: state.into(),
+        why: why.into(),
+    };
+    key(&mut app, 'i');
+    key(&mut app, 'r');
+    // The older read lands first: the warning leaves the list while the
+    // numbered result still says checking.
+    *bed.borrow_mut() = (Vec::new(), vec![answer(1, "checking", "")]);
+    app.refresh().unwrap();
+    let text = render(&app, 80, 24).join("\n");
+    assert!(!text.contains("working again") && !text.contains("Cleared"), "{text}");
+    assert!(text.contains("Checking gitlab.com sign-in lost…"), "{text}");
+    assert!(matches!(app.mode, Mode::Warnings { .. }), "the dialog stays for the answer");
+    // The read that was asked for fails: the warning is back, said so.
+    *bed.borrow_mut() = (vec![host.clone()], vec![answer(1, "failing", "")]);
+    app.refresh().unwrap();
+    let text = render(&app, 80, 24).join("\n");
+    assert!(text.contains("Checked just now: it is still not working."), "{text}");
+    assert!(!text.contains("working again") && !text.contains("Cleared"), "{text}");
+    // The neighbour: the same sequence, and the numbered answer clears it.
+    key(&mut app, 'r');
+    *bed.borrow_mut() = (Vec::new(), vec![answer(2, "checking", "")]);
+    app.refresh().unwrap();
+    assert!(!render(&app, 80, 24).join("\n").contains("Cleared"));
+    bed.borrow_mut().1 = vec![answer(2, "cleared", "")];
+    app.refresh().unwrap();
+    let text = render(&app, 80, 24).join("\n");
+    assert!(text.contains("Cleared: gitlab.com sign-in lost. It is working again."), "{text}");
+    assert!(!text.contains("Checking gitlab.com"), "{text}");
+    // A read that left the target out is neither: said as not checked,
+    // in the daemon's words, with the key live again.
+    *bed.borrow_mut() = (vec![host.clone()], Vec::new());
+    app.refresh().unwrap();
+    key(&mut app, 'r');
+    bed.borrow_mut().1 = vec![answer(3, "unread", "gitlab.com can't be read yet")];
+    app.refresh().unwrap();
+    let text = squash(&render(&app, 80, 24));
+    assert!(text.contains("Not checked: gitlab.com can't be read yet."), "{text}");
+    assert!(!text.contains("still not working") && !text.contains("Cleared"), "{text}");
+    assert!(text.contains("r check again"), "{text}");
+    // No answer at all, and the warning gone: the bound changes the words,
+    // and the dialog lets go once no answer can come.
+    key(&mut app, 'r');
+    *bed.borrow_mut() = (Vec::new(), vec![answer(4, "checking", "")]);
+    app.refresh().unwrap();
+    app.warning_checks_aged(std::time::Duration::from_secs(26));
+    app.pump().unwrap();
+    let text = squash(&render(&app, 80, 24));
+    assert!(text.contains("No answer yet about gitlab.com sign-in lost."), "{text}");
+    assert!(!text.contains("working again"), "{text}");
+    app.warning_checks_aged(std::time::Duration::from_secs(100));
+    app.pump().unwrap();
+    assert_eq!(app.mode, Mode::Normal, "nothing listed and nothing owed");
+}
+
+/// Astra's P1 (2026-12-29): two fixable warnings, an update for a file
+/// from a newer build listed first and the cut-off server second. The
+/// restart is pressed, fails, and `Try again` must run the restart again:
+/// by the warning's id and its own verb, never whatever row is first. A
+/// warning that has gone by then needs no fix and runs none.
+#[test]
+fn try_again_runs_the_same_warnings_fix_and_no_other() {
+    use crate::app::FailureState;
+    use mesimon_core::command::{Notice, SERVER_CUT_OFF};
+    let (mut app, bed, sent) = warned(Flavor::Graphite);
+    app.force_release_available("v0.1.0-alpha.5");
+    let newer = Notice::new("future_version", "costs.json was written by a newer mesimon");
+    bed.borrow_mut().0 =
+        vec![newer.clone(), Notice::new(SERVER_CUT_OFF, "macOS cut the server off")];
+    app.refresh().unwrap();
+    let restarts = |sent: &std::rc::Rc<std::cell::RefCell<Vec<String>>>| {
+        sent.borrow().iter().filter(|c| *c == "RestartServer").count()
+    };
+    let fail = |app: &mut App| {
+        let Some(d) = &mut app.failure else { panic!("the fix waits in the shared box") };
+        let FailureState::Fixing { until, .. } = &mut d.state else { panic!("fixing") };
+        *until = std::time::Instant::now();
+        app.pump().unwrap();
+        assert!(matches!(app.failure.as_ref().unwrap().state, FailureState::Failed));
+    };
+    key(&mut app, 'i');
+    let screen = render(&app, 120, 30).join("\n");
+    let (first, second) = (
+        screen.find("A file was written by a newer Mesimon").expect("the update's row"),
+        screen.find("New agents can't read this folder").expect("the restart's row"),
+    );
+    assert!(first < second, "the other fixable warning is row zero:\n{screen}");
+    key(&mut app, 'j');
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    assert_eq!(restarts(&sent), 1);
+    fail(&mut app);
+    let before = app.status.clone();
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    assert_eq!(restarts(&sent), 2, "the restart again: {:?}", sent.borrow());
+    assert_eq!(app.status, before, "and no install was begun: {:?}", app.status);
+    assert!(matches!(app.failure.as_ref().unwrap().state, FailureState::Fixing { .. }));
+    assert_eq!(app.mode, Mode::Normal, "no list opened on another row");
+    // It fails again, and by the next press the warning has gone (the
+    // restart landed late): nothing is run, and the line says why.
+    fail(&mut app);
+    bed.borrow_mut().0 = vec![newer];
+    app.refresh().unwrap();
+    assert!(app.failure.is_some(), "a Failed box is the person's to close");
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    assert_eq!(restarts(&sent), 2);
+    assert!(app.failure.is_none());
+    assert_eq!(app.status, "that warning is gone ∙ nothing left to fix");
+    assert_eq!(app.mode, Mode::Normal);
 }
 
 /// `x` puts a warning that needs nothing out of the count until its words
@@ -25070,7 +25196,12 @@ fn a_cleared_check_names_its_warning_when_another_takes_its_place() {
         .with_detail("dial tcp: no such host");
     *bed.borrow_mut() = (
         vec![repo],
-        vec![Recheck { id: "forge:host:gitlab.com".into(), attempt: 1, state: "cleared".into() }],
+        vec![Recheck {
+            id: "forge:host:gitlab.com".into(),
+            attempt: 1,
+            state: "cleared".into(),
+            why: String::new(),
+        }],
     );
     app.refresh().unwrap();
     let screen = render(&app, 80, 24);

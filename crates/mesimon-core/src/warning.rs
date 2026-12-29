@@ -129,6 +129,18 @@ fn sign_in_steps(n: &Notice) -> Vec<String> {
     steps
 }
 
+/// What to do about a message held behind text in a box. Clearing the box
+/// is the one way that keeps the message: a prompt a person sends takes an
+/// ordinary waiting ask's place (the daemon drops it as talked past), so no
+/// step promises delivery after a send.
+fn box_steps(n: &Notice, sent: &str) -> Vec<String> {
+    vec![
+        format!("Press enter to open {} and read what is in the box.", keys(n)),
+        "Clear the box and the waiting message goes through once the agent is free.".into(),
+        format!("{sent}, a waiting message may be dropped, not sent after it."),
+    ]
+}
+
 fn minutes(since_ms: u64, now_ms: u64) -> u64 {
     now_ms.saturating_sub(since_ms) / 60_000
 }
@@ -203,7 +215,7 @@ static ROWS: &[Row] = &[
         body: |n| {
             vec![format!(
                 "The forge is limiting how often {} can be read. Mesimon reads it again by \
-                 itself in a few minutes, and asking sooner would only extend the limit.",
+                 itself, and asking sooner would only extend the limit.",
                 target(n)
             )]
         },
@@ -375,13 +387,7 @@ static ROWS: &[Row] = &[
                 keys(n)
             )]
         },
-        steps: |n| {
-            vec![format!(
-                "Press enter to open {} and look. Mesimon sends the waiting message once the \
-                 box is empty and the agent is free.",
-                keys(n)
-            )]
-        },
+        steps: |n| box_steps(n, "If the text is sent instead"),
         act: Act::Open,
         hides: false,
     },
@@ -397,13 +403,7 @@ static ROWS: &[Row] = &[
                 keys(n)
             )]
         },
-        steps: |n| {
-            vec![format!(
-                "Press enter to open {}, then send your text or clear it. Mesimon sends the \
-                 waiting message once the box is empty and the agent is free.",
-                keys(n)
-            )]
-        },
+        steps: |n| box_steps(n, "If you send your text instead"),
         act: Act::Open,
         hides: false,
     },
@@ -692,6 +692,30 @@ mod tests {
         let held = held.with_tickets(vec!["T-12".into()]);
         assert_eq!(act_word(&held, &ctx), "enter open T-12");
         assert_eq!((row(&held).short)(&held), "T-12 waits behind your draft");
+    }
+
+    /// A prompt a person sends takes an ordinary waiting ask's place (the
+    /// daemon drops it as talked past), so neither held-draft row tells
+    /// them to send and expect the message after it. Clearing the box is
+    /// the step that keeps it, and each row says both.
+    #[test]
+    fn a_held_draft_row_never_promises_delivery_after_a_send() {
+        for (reason, sent) in
+            [("", "If you send your text instead"), ("text", "If the text is sent")]
+        {
+            let n = Notice::new(BOX_HELD, "x").with_reason(reason).with_tickets(vec!["T-7".into()]);
+            let steps = (row(&n).steps)(&n);
+            assert_eq!(steps.len(), 3, "{steps:?}");
+            assert_eq!(steps[0], "Press enter to open T-7 and read what is in the box.");
+            assert!(steps[1].starts_with("Clear the box and the waiting message goes through"));
+            assert!(steps[2].starts_with(sent), "{steps:?}");
+            assert!(steps[2].contains("may be dropped, not sent after it"), "{steps:?}");
+            let all = steps.join(" ");
+            for promise in ["send your text or", "sends the waiting message once the box"] {
+                assert!(!all.contains(promise), "{reason}: {all}");
+            }
+            assert_eq!(act(&n, &Ctx::default()), Act::Open, "the ticket is the only action");
+        }
     }
 
     /// Every row is plain words: no code names, and a clause for the chip.

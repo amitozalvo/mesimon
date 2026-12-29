@@ -77,6 +77,17 @@ pub(super) fn draw(f: &mut Frame, app: &App, idx: usize, scroll: u16) {
         para(&mut detail, "", said, theme.base().add_modifier(Modifier::BOLD));
         detail.push(Line::default());
     }
+    // A check whose warning an older read cleared while its own was out:
+    // not yet "working again", which only its own answer says.
+    for (name, late) in app.warning_checks_out() {
+        let words = if late {
+            format!("No answer yet about {name}. The check is still running.")
+        } else {
+            format!("Checking {name}…")
+        };
+        para(&mut detail, "", &words, theme.dim1());
+        detail.push(Line::default());
+    }
     if let Some(n) = all.get(idx) {
         let row = warning::row(n);
         let check = match app.warning_check(n) {
@@ -88,6 +99,13 @@ pub(super) fn draw(f: &mut Frame, app: &App, idx: usize, scroll: u16) {
                 "No answer yet. The check is still running, and this line changes when it \
                  answers."
                     .to_string(),
+                theme.base(),
+            )),
+            Some(CheckWord::Done(Checked::Unread(why))) => Some((
+                match why.trim() {
+                    "" => "Not checked: Mesimon could not read it this time.".to_string(),
+                    why => format!("Not checked: {why}."),
+                },
                 theme.base(),
             )),
             Some(CheckWord::Done(Checked::Refused(why))) => Some((why, theme.base())),

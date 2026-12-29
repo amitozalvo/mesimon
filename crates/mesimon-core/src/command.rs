@@ -83,13 +83,22 @@ pub struct Notice {
 pub struct Recheck {
     pub id: String,
     pub attempt: u64,
-    /// A WORD, as `Notice.kind` is: `checking` | `cleared` | `failing`.
+    /// A WORD, as `Notice.kind` is: `checking` | `cleared` | `failing` |
+    /// `unread`.
     pub state: String,
+    /// For `unread`, why its target was not read, a clause; empty where
+    /// the daemon has no more to say than that.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
 }
 
 pub const RECHECK_CHECKING: &str = "checking";
 pub const RECHECK_CLEARED: &str = "cleared";
 pub const RECHECK_FAILING: &str = "failing";
+/// The pass begun for the press did not read the warning's target (its
+/// host is lost, or it came under a rate limit while the press waited):
+/// nothing was learned, and neither `cleared` nor `failing` is said.
+pub const RECHECK_UNREAD: &str = "unread";
 
 impl Notice {
     pub fn new(kind: &str, text: impl Into<String>) -> Self {
