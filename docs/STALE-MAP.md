@@ -73641,3 +73641,15 @@ Refuted: a higher number, which only fails later. Unchanged: an ask still ends
 a day old, the person's own words still go first, and the ninety-day record of
 an assistant's requests keeps its own bound. When an ask needs an answer, and
 what becomes of old ones, is a separate research ticket.
+
+## Square eyes on the whole-cell mascot (T-2173, 2026-12-29)
+
+On T-2165's round `●` eyes the person said "eyes kinda scary, can it be square but not tall?"
+and picked from four drawn side by side. Where `Theme::block_gaps`, open eyes are now `■`
+(U+25A0) and the smallest shin's are `▪` (U+25AA), as two full squares crowd five columns.
+`■` is square in Meslo, Menlo and SF Mono (14 by 14, 14 by 14, 13 by 13 pixels) and sits
+where `●` sat. Shut, happy and other eyes are as they were, and so is every other terminal.
+
+**Refuted: `▪` for every eye** (beady), **`◼`** (not in SF Mono, and it has an emoji form), and
+**half a cell:** `▄` drops the small face's eyes under its mouth and `▀` is wider than tall. The
+face is written bold, and in Meslo Bold a half block is 17 pixels tall by 14.

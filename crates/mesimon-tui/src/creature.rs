@@ -2708,7 +2708,7 @@ fn face(size: Size, fr: &Frame, jolt: Jolt) -> Vec<Stroke> {
     if fr.shrink {
         let Some(smaller) = size.smaller() else {
             let y = full.h - 1;
-            let ch = if fr.eyes.shut_by_a_click() { '•' } else { '-' };
+            let ch = if fr.eyes.shut_by_a_click() { '▪' } else { '-' };
             let x = (full.w - TINY[0].len() as i16) / 2;
             return [1, 3].map(|dx| Stroke { x: x + dx, y, ch, role: Role::Eye }).to_vec();
         };
@@ -2726,7 +2726,7 @@ fn face(size: Size, fr: &Frame, jolt: Jolt) -> Vec<Stroke> {
         out.push(Stroke { x: x + jolt.jit, y, ch, role });
     };
     let (left, right) = match fr.eyes {
-        Eyes::Open | Eyes::Wide | Eyes::UpRight | Eyes::UpLeft => ('●', '●'),
+        Eyes::Open | Eyes::Wide | Eyes::UpRight | Eyes::UpLeft => ('■', '■'),
         Eyes::Blink | Eyes::Closed | Eyes::Lid => ('–', '–'),
         Eyes::Happy => ('^', '^'),
         Eyes::X => ('×', '×'),
@@ -3605,7 +3605,7 @@ mod tests {
                             let eyes = |c: &&ratatui::buffer::Cell| {
                                 c.fg == ink.eye
                                     && surfaces.contains(&c.bg)
-                                    && matches!(c.symbol(), "●" | "•" | "–" | "-" | "^" | "×")
+                                    && matches!(c.symbol(), "■" | "▪" | "–" | "-" | "^" | "×")
                             };
                             assert!(buf.content.iter().filter(eyes).count() >= 2, "{at}: eyes");
                         }
