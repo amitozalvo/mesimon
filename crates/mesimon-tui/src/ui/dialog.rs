@@ -780,7 +780,7 @@ pub(super) fn draw_drawer(f: &mut Frame, app: &App, idx: usize) {
     list(f, app, &name, true, Scope::Drawer, idx, &rows);
 }
 
-/// Flatten the finished screen to one muted ink and ground before drawing
+/// Dim the finished screen to a muted range before drawing
 /// a modal. This also quiets reversed alerts, tag backgrounds and pane ink.
 /// On mono only the foreground dialog keeps its emphasis.
 pub(super) fn backdrop(f: &mut Frame, area: Rect, theme: &Theme) {
@@ -795,20 +795,38 @@ pub(super) fn backdrop(f: &mut Frame, area: Rect, theme: &Theme) {
     } else {
         theme.rest.dim3
     };
+    // Both colours of a half block are picture pixels. Keep their shading
+    // within the same muted range, including solid blocks with equal colours.
+    let pixel = |colour| {
+        if colour == Color::Reset || Some(colour) == theme.bg || Some(colour) == theme.selected_bg {
+            return ground;
+        }
+        if let Color::Rgb(r, g, b) = colour {
+            let value = (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32) / 255.0;
+            let weight = if theme.flavor.ground() == Ground::Light { 1.0 - value } else { value };
+            return mix(ink, ground, weight);
+        }
+        ink
+    };
     let buf = f.buffer_mut();
     for y in area.y..area.bottom() {
         for x in area.x..area.right() {
             let cell = &mut buf[(x, y)];
+            cell.modifier &= Modifier::HIDDEN;
+            cell.underline_color = Color::Reset;
+            if matches!(cell.symbol(), "▀" | "▄" | "█") {
+                cell.fg = pixel(cell.fg);
+                cell.bg = pixel(cell.bg);
+                continue;
+            }
             // Keep concealed terminal text concealed.
             let concealed = cell.fg != Color::Reset && cell.fg == cell.bg;
             cell.fg = if concealed { ground } else { ink };
             cell.bg = ground;
-            cell.modifier &= Modifier::HIDDEN;
             if concealed && ground == Color::Reset {
                 // Default ink and default paper are different colours.
                 cell.modifier.insert(Modifier::HIDDEN);
             }
-            cell.underline_color = Color::Reset;
         }
     }
 }

@@ -11170,6 +11170,7 @@ fn golden_rename_dialog() {
 fn rename_backdrop_quiets_the_whole_screen_except_the_dialog_and_footer() {
     use crate::live::{contrast, fixed_rgb};
 
+    let ratio = |fg, bg| contrast(fixed_rgb(fg).unwrap(), fixed_rgb(bg).unwrap());
     for flavor in Flavor::ALL {
         for profile in
             [Profile::TrueColor, Profile::Ansi256, Profile::Ansi16, Profile::Ansi8, Profile::Mono]
@@ -11203,7 +11204,6 @@ fn rename_backdrop_quiets_the_whole_screen_except_the_dialog_and_footer() {
                     }
                 }
                 if profile == Profile::TrueColor {
-                    let ratio = |fg, bg| contrast(fixed_rgb(fg).unwrap(), fixed_rgb(bg).unwrap());
                     assert!(ratio(dim.fg, dim.bg) < 3.0, "{flavor:?} backdrop");
                     assert!(ratio(rim.bg, dim.bg) > 1.1, "{flavor:?} surface");
                     assert_ne!(field.bg, rim.bg);
@@ -11224,10 +11224,17 @@ fn rename_backdrop_quiets_the_whole_screen_except_the_dialog_and_footer() {
                             continue;
                         }
                         let c = &buf[(x, y)];
-                        assert_eq!(c.bg, dim.bg, "{flavor:?} {profile:?} at {x},{y}");
-                        assert!(c.fg == dim.fg || c.fg == dim.bg);
                         assert!((c.modifier - Modifier::HIDDEN).is_empty());
                         assert_eq!(c.underline_color, Color::Reset);
+                        let picture = matches!(c.symbol(), "▀" | "▄" | "█");
+                        if picture && profile == Profile::TrueColor {
+                            for pixel in [c.fg, c.bg] {
+                                assert!(ratio(pixel, dim.bg) < 3.0, "{flavor:?} at {x},{y}");
+                            }
+                        } else {
+                            assert!(c.bg == dim.bg || (picture && c.bg == dim.fg));
+                            assert!(c.fg == dim.fg || c.fg == dim.bg);
+                        }
                     }
                 }
                 app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
@@ -11236,6 +11243,36 @@ fn rename_backdrop_quiets_the_whole_screen_except_the_dialog_and_footer() {
                 assert_ne!(restored[(1, 0)], *dim);
             }
         }
+    }
+}
+
+#[test]
+fn rename_keeps_the_mascots_solid_and_half_blocks_visible() {
+    for flavor in [Flavor::Graphite, Flavor::Chalk] {
+        let mut app = App::for_test(fixture(false), Theme::new(flavor, Profile::TrueColor));
+        app.screen = Screen::Ticket { ticket: ulid_n(1), rail_idx: 0 };
+        press(&mut app, 'r');
+        let buf = cells(&app, 120, 30);
+        let stage = app.mascot.borrow().as_ref().unwrap().rect;
+        let paper = buf[(0, 0)].bg;
+        let mut solid = false;
+        let mut shaded = false;
+        for y in stage.y..stage.bottom() {
+            for x in stage.x..stage.right() {
+                let c = &buf[(x, y)];
+                match c.symbol() {
+                    "█" => {
+                        assert_ne!(c.fg, paper);
+                        solid = true;
+                    }
+                    "▀" | "▄" if c.bg != paper && c.fg != paper && c.fg != c.bg => {
+                        shaded = true
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert!(solid && shaded, "{flavor:?} solid={solid}, shaded={shaded}");
     }
 }
 

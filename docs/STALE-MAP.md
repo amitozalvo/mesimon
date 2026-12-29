@@ -73455,3 +73455,7 @@ finished page in one pass and leaves the RENAME chip legible. The frame
 uses a raised surface on dark themes and light paper on light themes.
 Mono drops background emphasis and keeps the field reversed. The cursor
 now measures the displayed title prefix after pasted text is scrubbed.
+
+The first scrim erased pieces of the mascot in the 120×30 captures.
+Both colours of a half block carry pixels, and equal colours on a solid
+block paint a filled cell. Dim both pixels within the same muted range.
