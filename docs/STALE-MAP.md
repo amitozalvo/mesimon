@@ -73749,3 +73749,19 @@ empty seat. Its ordinary status line left the person's words only in
 history. Esc gives back the draft. Switching sends its words and launch
 options through the usual prompt path on the newly saved tier. A refusal
 after the person moves away marks the old card and keeps its draft there.
+
+## The installer's mascot is whole cells in reverse video (T-2182, 2026-12-29)
+
+`install.sh` printed the large shin in half blocks, which Terminal.app draws with a line
+between every two rows. It now prints the resting shin of T-2165 and T-2173, six rows of
+whole cells with `■` eyes, in every UTF-8 terminal. The body is spaces in reverse video:
+the cell's background has no gap, and the two colours are the terminal's own, so it reads on
+a dark ground and a light one without asking which. This ends the installer's "no ANSI
+escapes" for the picture alone; a pipe, `TERM=dumb` and a non-UTF-8 locale still get none.
+`installer_art` in `creature.rs` mints the heredoc, where `#` is a cell of body.
+
+**Refuted: whole `█` cells without an escape.** The gap is above that glyph too, and only the
+cell's background covers it. **The shin's own greys:** the installer cannot know the ground,
+and the lit edge is lost on white. **Bold for the face, as the board has it:** a Terminal
+profile can give bold text its own colour, which reversed would be a patch behind each eye.
+The cheeks are a third tone, so two tones leave them out.

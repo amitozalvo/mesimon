@@ -396,7 +396,9 @@ echo
 echo "installed $("$PREFIX/mesimon" --version) -> $PREFIX/mesimon"
 
 # The picture only after a successful install, on a UTF-8 terminal. Piped
-# output and limited terminals keep the ordinary text; no ANSI escapes.
+# output and limited terminals keep the ordinary text. It is drawn in reverse
+# video, so it wears the terminal's own two colours, dark or light, and has no
+# block glyphs, which Terminal.app draws with lines between the rows (T-2182).
 # The intro belongs to the first board (T-903).
 case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
   *[Uu][Tt][Ff]-8*|*[Uu][Tt][Ff]8*) mascot_utf8=yes ;;
@@ -405,19 +407,14 @@ esac
 if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && [ "$mascot_utf8" = yes ]; then
   echo
 # mascot:start
-  cat <<'MESIMON_SHIN'
-   ████▄  ▄▄▄▄   ████▄
-    ▀███▄█████    ████
-      ██████▀     ████
-   ▄████████████████████▄
-  ████████████████████████
-  █████▀   ██████▀   █████
-  █████  ▄ ██████  ▄ █████
-  ██████████▀██▀██████████
-  ███████████▄▄███████████
-  ████████████████████████
-  ████████████████████████
-   ▀▀██████████████████▀▀
+  esc=$(printf '\033')
+  sed "s/[^ ]\{1,\}/${esc}[7m&${esc}[0m/g; s/#/ /g" <<'MESIMON_SHIN'
+   ####  ###   ####
+     #####      ###
+   ##################
+  #####■#######■######
+  #########ᴗ##########
+   ##################
 MESIMON_SHIN
 # mascot:end
   echo "  Mesimon is ready"

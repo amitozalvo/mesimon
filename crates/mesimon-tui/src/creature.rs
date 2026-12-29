@@ -3877,42 +3877,44 @@ mod tests {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/mascot").join(name)
     }
 
-    /// The installer's welcome: the large shin in two tones, because the
-    /// installer writes no escapes. Every body pixel is ink and the face is
-    /// the terminal's own ground showing through.
+    /// The installer's welcome (T-2182): the resting shin as a terminal that
+    /// leaves gaps draws it, in two tones. `#` is a cell of body. The
+    /// installer reverses each run, so the body and the face are the
+    /// terminal's own two colours on any ground, and no glyph draws the body.
+    /// The cheeks are a third tone, and half cells, so they stay body.
     fn installer_art() -> String {
-        let pic = compose(Size::Large, frame_at(Size::Large, Anim::Seat, 0), 0);
-        let ink = |x: i16, y: i16| pic.at(x, y).is_some_and(|r| r != Role::Eye);
+        let theme = Theme::new(Flavor::Graphite, Profile::TrueColor).with_block_gaps(true);
+        let st = stage_for(Size::Medium, Anim::Seat, 0, false, Crown::Off, &theme).unwrap();
         let mut out = String::new();
-        for r in 0..pic.h / 2 {
-            let row: String = (0..pic.w)
-                .map(|x| match (ink(x, 2 * r), ink(x, 2 * r + 1)) {
-                    (true, true) => '█',
-                    (true, false) => '▀',
-                    (false, true) => '▄',
-                    (false, false) => ' ',
+        for r in 0..st.rows {
+            let row: String = st.row(r)[usize::from(LEFT)..]
+                .iter()
+                .map(|cell| match cell {
+                    Some(('█' | '▄', _)) => '#',
+                    Some((ch, _)) => *ch,
+                    None => ' ',
                 })
                 .collect();
-            out.push_str("  ");
-            out.push_str(row.trim_end());
-            out.push('\n');
+            if !row.trim().is_empty() {
+                out.push_str(&format!("  {}\n", row.trim_end()));
+            }
         }
         out
     }
 
     #[test]
-    fn creature_the_installer_welcomes_with_the_large_shin() {
+    fn creature_the_installer_welcomes_with_the_whole_cell_shin() {
         let art = installer_art();
-        assert_eq!(art.lines().count(), 12);
-        assert!(art.lines().all(|l| l.chars().count() <= 26));
+        assert_eq!(art.lines().count(), 6);
+        assert!(art.lines().all(|l| l.chars().count() <= 22));
+        assert_eq!(art.matches('■').count(), 2, "square eyes");
+        assert!(!art.contains(['█', '▀', '▄']), "no block glyph, whole or half");
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../install.sh");
         let original = std::fs::read_to_string(&path).expect("install.sh");
-        let (start, end) = ("# mascot:start\n", "# mascot:end");
-        let (before, tail) = original.split_once(start).expect("mascot:start");
+        let (start, end) = ("<<'MESIMON_SHIN'\n", "MESIMON_SHIN\n# mascot:end");
+        let (before, tail) = original.split_once(start).expect("the mascot's heredoc");
         let (_, after) = tail.split_once(end).expect("mascot:end");
-        let updated =
-            format!("{before}{start}  cat <<'MESIMON_SHIN'\n{art}MESIMON_SHIN\n{end}{after}");
-        golden(&path, updated.as_bytes());
+        golden(&path, format!("{before}{start}{art}{end}{after}").as_bytes());
     }
 
     /// A notification icon: the medium shin as pixel art on the graphite

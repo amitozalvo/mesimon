@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import pty
+import re
 import select
 import shutil
 import signal
@@ -237,14 +238,19 @@ case "$url" in *.sha256) cp "$FIXTURE_ASSET.sha256" "$out" ;; *) cp "$FIXTURE_AS
     def test_utf8_terminal_gets_the_resting_mascot_after_success(self):
         output = self.install()
         self.assertIn("Mesimon is ready", output)
-        self.assertIn("███████████▄▄███████████", output)
+        # Whole cells of the terminal's own two colours: no block glyph, so no
+        # stripes, and nothing but reverse video, so either ground reads (T-2182).
+        self.assertIn("\x1b[7m     ■       ■      \x1b[0m\r\n", output)
+        self.assertEqual(set(re.findall(r"\x1b\[?[^A-Za-z]*[A-Za-z]?", output)),
+                         {"\x1b[7m", "\x1b[0m"})
+        for glyph in "█▀▄#":
+            self.assertNotIn(glyph, output)
         self.assertLess(output.index("installed mesimon-test"), output.index("Mesimon is ready"))
         self.assertTrue(self.prompt_screen.rstrip().endswith("Press Enter to open Mesimon"))
-        self.assertNotIn("\x1b", output)
 
     def test_pipe_keeps_plain_install_instructions(self):
         output = self.install(tty=False, pipe=True)
-        self.assertNotIn("█", output)
+        self.assertNotIn("\x1b", output)
         self.assertIn("mesimon doctor", output)
         self.assertNotIn("Press Enter", output)
 
@@ -252,12 +258,12 @@ case "$url" in *.sha256) cp "$FIXTURE_ASSET.sha256" "$out" ;; *) cp "$FIXTURE_AS
         for options in [dict(term="dumb"), dict(locale="C")]:
             with self.subTest(options=options):
                 output = self.install(**options)
-                self.assertNotIn("█", output)
+                self.assertNotIn("\x1b", output)
                 self.assertIn("Press Enter to open Mesimon", output)
 
     def test_failed_binary_never_gets_a_welcome(self):
         output = self.install(broken=True)
-        self.assertNotIn("█", output)
+        self.assertNotIn("\x1b", output)
         self.assertNotIn("Mesimon is ready", output)
         self.assertIn("would not run", output)
 
