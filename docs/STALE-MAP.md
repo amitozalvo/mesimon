@@ -73434,3 +73434,15 @@ Reason and receipt links inherit the surrounding text colour and keep
 their underline. The browser's blue measured 4.42:1 on Nord's open hand.
 The `hand-links` flow checks both links across all 15 themes and presses
 a nested label and a bare URL in separate tables.
+## Ticket rename opens a centered dialog on the card and page (T-2159, 2026-12-29)
+
+The inline field in the title bar (T-1729) or card could take every key after an
+unnoticed press of `r`. A footer hint alone was easy to miss. Both `r` and `R`
+now open the same framed field with the ticket key, the current title and
+`enter save ∙ esc cancel`. The saved title stays visible in its usual place.
+Column rename stays inline. The diff screen keeps `R` for refresh.
+
+Esc, a blank title and Enter on the original title send no rename. Comparing
+with the opening title keeps an untouched field from writing over a newer
+title. When a scroll crosses a wide glyph, the edit cursor now accounts for
+both cells it skipped. The guided tour exercises the same dialog.

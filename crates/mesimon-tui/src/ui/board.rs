@@ -247,8 +247,7 @@ struct Group {
     cursor: bool,
     waiting: bool,
     /// Line offset (within the group) and x-offset of a live edit cursor.
-    /// The offset is not always 0: a rename edits the card's first line,
-    /// a prompt edits a row appended under the whole card.
+    /// A new card edits its first line, a prompt a row below the card.
     edit_cursor: Option<(usize, u16)>,
     /// The refusal shake's offset this frame (T-423): the whole card is
     /// drawn this many cells off its place, bar and all. 0 at rest.
@@ -316,22 +315,11 @@ fn column_groups(app: &App, ci: usize, name: &str, width: u16, row: bool) -> (Ve
         }
     };
 
-    // In-place title edit (rename on the card itself; create as a phantom
-    // card at the column tail — where the daemon will append it).
     let editing: Option<(&InputPurpose, &EditBuffer)> = match &app.mode {
         Mode::Input { purpose, buffer } => Some((purpose, buffer)),
         _ => None,
     };
-    let rename_of = |t: &Ticket| -> Option<&EditBuffer> {
-        match editing {
-            Some((InputPurpose::Rename { id }, buf)) if *id == t.id => Some(buf),
-            _ => None,
-        }
-    };
-    // The prompt field (Shift+Enter) hangs UNDER its card instead of taking
-    // the title line the way a rename does: the ticket is not what is being
-    // edited here, it is who the text is going to — so it has to stay whole
-    // and stay on screen while the sentence is typed.
+    // The prompt field hangs under its card so the ticket stays in sight.
     type Prompted<'a> = (&'a AskTarget, &'a EditBuffer, bool, bool, bool, bool, Option<&'a str>);
     let prompt_of = |t: &Ticket| -> Option<Prompted> {
         match editing {
@@ -360,27 +348,6 @@ fn column_groups(app: &App, ci: usize, name: &str, width: u16, row: bool) -> (Ve
         // The registry lives on the board, so colours resolve here rather
         // than inside the card, which never sees it.
         let painted = crate::tags::painted(&app.board, &t.tags);
-        if let Some(buf) = rename_of(t).filter(|_| !left) {
-            let (mut line, x_off) = card::render_edit(&ctx, buf, &painted);
-            // A table row has no row under it for the stripe's end (T-1240).
-            let hang = crate::tags::StripeEnd::new(ctx.theme, &painted, ctx.theme.selected_bg)
-                .filter(|_| !row);
-            if let Some(end) = &hang {
-                end.foot(&mut line);
-            }
-            return Group {
-                next_frame: None,
-                lines: vec![line],
-                cursor: true,
-                waiting,
-                edit_cursor: Some((0, x_off)),
-                shake: 0,
-                id: Some(t.id),
-                trail: false,
-                prs_at: None,
-                hang,
-            };
-        }
         let trail = (left && !glide) || (!held && moving == Some(t.id));
         let mq = if selected { Some(marquee_ms(t)) } else { None };
         // Is this card open? The `p` preference, or a quick-tag digit still

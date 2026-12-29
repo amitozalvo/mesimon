@@ -154,6 +154,12 @@ pub(crate) fn age_created(now_ms: u64, then_ms: u64) -> String {
 /// motion itself says "there is more". `offset == 0` with an overflowing
 /// string is the caller's cue to use `truncate` instead.
 pub(crate) fn marquee_window(s: &str, max: usize, offset: usize) -> String {
+    window_with_offset(s, max, offset).0
+}
+
+/// Scrolling past half of a wide glyph skips all its cells. The cursor
+/// needs the actual offset to stay on the insertion point.
+fn window_with_offset(s: &str, max: usize, offset: usize) -> (String, usize) {
     let mut skipped = 0usize;
     let mut width = 0usize;
     let mut out = String::new();
@@ -169,7 +175,7 @@ pub(crate) fn marquee_window(s: &str, max: usize, offset: usize) -> String {
         width += w;
         out.push_str(g);
     }
-    out
+    (out, skipped)
 }
 
 /// How far a marquee has scrolled at `elapsed_ms`, for a title `overflow`
@@ -583,12 +589,12 @@ fn boundary_at(text: &str, start: usize, end: usize, cells: usize) -> usize {
 /// show their left context. Returns (shown text, cursor x within the window).
 pub(crate) fn edit_window(text: &str, w_before: usize, budget: usize) -> (String, u16) {
     let skip = w_before.saturating_sub(budget);
-    let shown = if skip == 0 && text.width() <= budget {
-        text.to_string()
+    let (shown, skipped) = if skip == 0 && text.width() <= budget {
+        (text.to_string(), 0)
     } else {
-        marquee_window(text, budget, skip)
+        window_with_offset(text, budget, skip)
     };
-    (shown, w_before.saturating_sub(skip) as u16)
+    (shown, w_before.saturating_sub(skipped) as u16)
 }
 
 /// A text field's rows (T-1191, T-2020): its words wrapped at `wrap` as a
@@ -1399,6 +1405,8 @@ mod tests {
         // Overflow with cursor at the start: head shown, no scroll.
         assert_eq!(edit_window("abcdefgh", 0, 4), ("abcd".into(), 0));
         assert_eq!(edit_window("abcdefgh", 2, 4), ("abcd".into(), 2));
+        // Skipping one cell crosses both cells of 資. The cursor precedes x.
+        assert_eq!(edit_window("資料x", 4, 3), ("料x".into(), 2));
     }
 
     #[test]

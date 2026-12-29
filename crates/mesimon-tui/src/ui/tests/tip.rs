@@ -329,7 +329,7 @@ fn a_pointed_key_hangs_its_tip_while_the_ask_field_is_open() {
     assert!(shows_tip(&render(&app, 120, 30)));
     // Another input over the page (a rename) is not the page's field: none.
     app.mode = Mode::Input {
-        purpose: InputPurpose::Rename { id: ulid_n(3) },
+        purpose: InputPurpose::Rename { id: ulid_n(3), original: String::new() },
         buffer: crate::text::EditBuffer::new(200),
     };
     assert!(!shows_tip(&render(&app, 120, 30)), "a rename");

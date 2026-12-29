@@ -3277,6 +3277,18 @@ static BOARD: &[Binding] = &[
         // (`footer_items`): a ticket's rename is rare enough to look up.
         prio: 70,
     },
+    // Uppercase is an alias only on tickets. A column still takes just r.
+    Binding {
+        keys: &[Key::Char('R')],
+        verb: Verb::Rename,
+        show: "R",
+        hint: |_| "",
+        avail: |c| c.has_ticket && !c.col_header,
+        class: Class::Plain,
+        group: Group::Ticket,
+        mutates: true,
+        prio: 0,
+    },
     Binding {
         // The same verb the ticket page's `v` carries, on the screen whose
         // subject is the repository rather than a ticket: the board diffs the
@@ -4332,7 +4344,7 @@ static TICKET: &[Binding] = &[
         prio: 0,
     },
     Binding {
-        keys: &[Key::Char('r')],
+        keys: &[Key::Char('r'), Key::Char('R')],
         verb: Verb::Rename,
         show: "r",
         hint: |_| "rename",

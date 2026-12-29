@@ -31,8 +31,8 @@ use crate::creature::{self, Anim, Size};
 use crate::glyphs;
 use crate::live;
 use crate::text::{
-    age_created, age_in_column, age_slot, created_at_epoch_ms, edit_window, marquee_offset,
-    marquee_window, truncate,
+    age_created, age_in_column, age_slot, created_at_epoch_ms, marquee_offset, marquee_window,
+    truncate,
 };
 use crate::theme::CrownSweep;
 
@@ -455,12 +455,6 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
     let ink = &theme.rest;
     let d1 = Style::default().fg(ink.dim1);
     let d2 = Style::default().fg(ink.dim2);
-    let editing = match &app.mode {
-        Mode::Input { purpose: InputPurpose::Rename { id }, buffer } if *id == ticket_id => {
-            Some(buffer)
-        }
-        _ => None,
-    };
     let title_style = Style::default().fg(ink.base).add_modifier(Modifier::BOLD);
     let pad = (1 + i32::from(app.shake_dx(ticket_id))).clamp(0, 2) as usize;
 
@@ -792,64 +786,44 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
         String::new()
     };
     let lead = pad + mark.width();
-    let title_area = chrome::ticket_header(f, app, header, ticket, editing.is_some(), lead);
-    // The final cell is the resting title's padding or the edit cursor's room.
+    let title_area = chrome::ticket_header(f, app, header, ticket, lead);
     let title_budget = usize::from(title_area.width).saturating_sub(lead + 1);
-    let mut title_row = match editing {
-        Some(buf) => {
-            let (shown, cx) = edit_window(buf.as_str(), buf.width_before_cursor(), title_budget);
-            let x = title_area.x + (lead as u16).min(title_area.width);
-            let field = Rect { x, width: title_area.right() - x, ..title_area };
-            if field.width > 0 {
-                let at = (field.x + cx.min(field.width - 1), field.y);
-                f.set_cursor_position(at);
-                super::field_spot(app, field, at);
-            }
-            Line::from(vec![
-                Span::raw(" ".repeat(pad)),
-                Span::styled(mark, theme.crown_text()),
-                Span::styled(shown, title_style),
-            ])
-        }
-        None => {
-            let title = truncate(&ticket.title, title_budget);
-            let trailing_pad = usize::from(title_area.width).saturating_sub(lead + title.width());
-            let mut spans = vec![Span::raw(" ".repeat(pad))];
-            // The holder's title rests in the crown's tint, as its card's does
-            // (T-442), and `^o` here sweeps it there from the plain ink on the
-            // band's ground. Below TrueColor the tint is the quiet grey, so
-            // the title keeps its ink and only the head walks it.
-            let rest = if crowned && theme.paints_tags() {
-                theme.crown_text().add_modifier(Modifier::BOLD)
-            } else {
-                title_style
-            };
-            let cs = theme.crown_text();
-            match app.crowning_ms(ticket_id) {
-                // One run, mark and title, so the glow crosses the gap.
-                Some(elapsed) if crowned => {
-                    let run = CrownSweep {
-                        elapsed,
-                        cells: mark.width() + title.width(),
-                        before: title_style,
-                        after: rest,
-                        surface: theme.selected_bg.or(theme.bg),
-                    };
-                    let mark_run = CrownSweep { before: cs, after: cs, ..run };
-                    spans.extend(super::card::swept_spans(theme, &mark_run, &mark, 0));
-                    spans.extend(super::card::swept_spans(theme, &run, &title, mark.width()));
-                }
-                _ => {
-                    if crowned {
-                        spans.push(Span::styled(mark, cs));
-                    }
-                    spans.push(Span::styled(title, rest));
-                }
-            }
-            spans.push(Span::raw(" ".repeat(trailing_pad)));
-            Line::from(spans)
-        }
+    let title = truncate(&ticket.title, title_budget);
+    let trailing_pad = usize::from(title_area.width).saturating_sub(lead + title.width());
+    let mut spans = vec![Span::raw(" ".repeat(pad))];
+    // The holder's title rests in the crown's tint, as its card's does
+    // (T-442), and `^o` here sweeps it there from the plain ink on the
+    // band's ground. Below TrueColor the tint is the quiet grey, so
+    // the title keeps its ink and only the head walks it.
+    let rest = if crowned && theme.paints_tags() {
+        theme.crown_text().add_modifier(Modifier::BOLD)
+    } else {
+        title_style
     };
+    let cs = theme.crown_text();
+    match app.crowning_ms(ticket_id) {
+        // One run, mark and title, so the glow crosses the gap.
+        Some(elapsed) if crowned => {
+            let run = CrownSweep {
+                elapsed,
+                cells: mark.width() + title.width(),
+                before: title_style,
+                after: rest,
+                surface: theme.selected_bg.or(theme.bg),
+            };
+            let mark_run = CrownSweep { before: cs, after: cs, ..run };
+            spans.extend(super::card::swept_spans(theme, &mark_run, &mark, 0));
+            spans.extend(super::card::swept_spans(theme, &run, &title, mark.width()));
+        }
+        _ => {
+            if crowned {
+                spans.push(Span::styled(mark, cs));
+            }
+            spans.push(Span::styled(title, rest));
+        }
+    }
+    spans.push(Span::raw(" ".repeat(trailing_pad)));
+    let mut title_row = Line::from(spans);
     for span in &mut title_row.spans {
         span.style = theme.selected_row().patch(span.style);
     }

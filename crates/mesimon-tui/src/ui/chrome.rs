@@ -403,7 +403,6 @@ pub(super) fn ticket_header(
     app: &App,
     area: Rect,
     ticket: &mesimon_core::board::Ticket,
-    editing: bool,
     lead: usize,
 ) -> Rect {
     use crate::mouse::Target;
@@ -418,19 +417,16 @@ pub(super) fn ticket_header(
     f.render_widget(Paragraph::new(prefix), area);
     let marks = [
         (attention_mark(app), Target::NeedsYou),
-        (if editing { Vec::new() } else { awake_mark(app) }, Target::Chip(HeaderChip::Awake)),
-        (if editing { Vec::new() } else { remote_mark(app) }, Target::Chip(HeaderChip::Remote)),
+        (awake_mark(app), Target::Chip(HeaderChip::Awake)),
+        (remote_mark(app), Target::Chip(HeaderChip::Remote)),
     ];
     let marks_w = marks.iter().map(|(spans, _)| super::spans_width(spans)).sum();
     let available = usize::from(area.right() - start).saturating_sub(1);
     let mut room = available.saturating_sub(marks_w);
     if let Some(label) = crate::strike::page_label(app, ticket.id, (app.now)()) {
-        let floor = if editing { 32 + lead } else { 0 };
-        let budget = room.saturating_sub(floor + 2);
+        let budget = room.saturating_sub(2);
         if budget >= 2 {
-            // A title being renamed takes whatever it is given.
-            let title = if editing { budget } else { lead + ticket.title.width() + 1 };
-            let label = label.fit(budget, title);
+            let label = label.fit(budget, lead + ticket.title.width() + 1);
             let at = crate::strike::page_label_at(area, &label);
             app.page_label_at.set(Some(at));
             let (x, _) = at;
@@ -441,32 +437,30 @@ pub(super) fn ticket_header(
             room -= label.width() + 2;
         }
     }
-    let title_w = if editing { room } else { (lead + ticket.title.width() + 1).min(room) };
+    let title_w = (lead + ticket.title.width() + 1).min(room);
     let mut middle = Vec::new();
-    if !editing {
-        if let Some(clause) = app.collected_clause(ticket.id) {
-            let clause = Span::styled(clause, theme.dim2());
-            if title_w + clause.width() <= room {
-                middle.push(clause);
-            }
+    if let Some(clause) = app.collected_clause(ticket.id) {
+        let clause = Span::styled(clause, theme.dim2());
+        if title_w + clause.width() <= room {
+            middle.push(clause);
         }
-        let crumb = location(app, &theme.rest);
-        let gap = if middle.is_empty() { "" } else { "   " };
-        if title_w + super::spans_width(&middle) + gap.len() + super::spans_width(&crumb) <= room {
-            middle.push(Span::raw(gap));
-            middle.extend(crumb);
-        }
-        // Keep the breadcrumb visible when it fits flush on a narrow header.
-        if !middle.is_empty() && title_w + super::spans_width(&middle) < room {
-            middle.insert(0, Span::raw(" "));
-        }
+    }
+    let crumb = location(app, &theme.rest);
+    let gap = if middle.is_empty() { "" } else { "   " };
+    if title_w + super::spans_width(&middle) + gap.len() + super::spans_width(&crumb) <= room {
+        middle.push(Span::raw(gap));
+        middle.extend(crumb);
+    }
+    // Keep the breadcrumb visible when it fits flush on a narrow header.
+    if !middle.is_empty() && title_w + super::spans_width(&middle) < room {
+        middle.insert(0, Span::raw(" "));
     }
     let middle_x = start + title_w as u16;
     let mut x = middle_x + super::spans_width(&middle) as u16;
     for (spans, target) in marks {
         x = x.saturating_add(super::spans_width(&spans) as u16);
         // The last span is the label; any leading span is its separator.
-        if let Some(label) = spans.last().filter(|_| !editing) {
+        if let Some(label) = spans.last() {
             let width = label.width() as u16;
             app.hits
                 .borrow_mut()
@@ -1083,7 +1077,10 @@ fn dialog_open(app: &App) -> bool {
                 | Mode::CrownPlaybook { .. }
                 | Mode::ColumnSettings { .. }
                 | Mode::Search(_)
-                | Mode::Input { purpose: InputPurpose::SetMergeBranch, .. }
+                | Mode::Input {
+                    purpose: InputPurpose::SetMergeBranch | InputPurpose::Rename { .. },
+                    ..
+                }
         )
         || (matches!(app.screen, Screen::Board)
             && matches!(&app.mode, Mode::Editor(ed) if ed.composing()))

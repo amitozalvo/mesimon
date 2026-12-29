@@ -2600,6 +2600,8 @@ pub enum InputPurpose {
     },
     Rename {
         id: ulid::Ulid,
+        // Enter without edits must stay a no-op even if a newer title arrived.
+        original: String,
     },
     /// A column renamed in place in its header row (T-117): `r` on a header.
     /// `name` is the column as it stands, the transaction's key.
@@ -14463,7 +14465,7 @@ impl App {
                     }
                 } else if let Some(t) = self.subject().and_then(|id| self.board.ticket(id)) {
                     self.mode = Mode::Input {
-                        purpose: InputPurpose::Rename { id: t.id },
+                        purpose: InputPurpose::Rename { id: t.id, original: t.title.clone() },
                         buffer: EditBuffer::from_text(
                             t.title.clone(),
                             mesimon_core::board::TITLE_MAX_BYTES,
@@ -22887,8 +22889,10 @@ impl App {
                     tier,
                 )?;
             }
-            InputPurpose::Rename { id } => {
-                self.send_on(id, Command::RenameTicket { id, title })?;
+            InputPurpose::Rename { id, original } => {
+                if title != original.trim() {
+                    self.send_on(id, Command::RenameTicket { id, title })?;
+                }
             }
             InputPurpose::RenameColumn { name } => {
                 if name != title {
@@ -39196,6 +39200,35 @@ mod tests {
         assert!(app.tag_armed.is_none(), "picker closed");
     }
 
+    #[test]
+    fn rename_blank_unchanged_and_cancelled_titles_send_nothing() {
+        let (mut app, sent) = App::for_test_logged(board_three_columns(), theme(), false);
+        let id = app.selected_ticket().unwrap().id;
+        for action in ["blank", "cancel", "unchanged", "updated elsewhere"] {
+            press(&mut app, 'r');
+            match action {
+                "blank" => {
+                    ctrl(&mut app, 'u');
+                    press(&mut app, ' ');
+                }
+                "cancel" => press(&mut app, '!'),
+                "updated elsewhere" => {
+                    app.board_mut().ticket_mut(id).unwrap().title = "New title".into()
+                }
+                _ => {}
+            }
+            let key = if action == "cancel" { KeyCode::Esc } else { KeyCode::Enter };
+            app.handle_key(key, KeyModifiers::NONE).unwrap();
+            assert!(matches!(app.mode, Mode::Normal), "{action}");
+            assert!(!sent_contains(&sent, "RenameTicket"), "{action}");
+        }
+        press(&mut app, 'R');
+        press(&mut app, '!');
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert!(sent_contains(&sent, "RenameTicket"));
+        assert!(sent_contains(&sent, "New title!"));
+    }
+
     /// A rename has nothing to start, so the key stays out of its way.
     #[test]
     fn shift_enter_does_nothing_when_renaming() {
@@ -45411,7 +45444,10 @@ mod tests {
         }
         assert!(!with(&mut app, walk), "a walk through earlier asks");
         assert!(!with(&mut app, InputPurpose::FilePath(Box::new(Mode::Normal))), "a path");
-        assert!(!with(&mut app, InputPurpose::Rename { id: ulid::Ulid(1) }), "a title");
+        assert!(
+            !with(&mut app, InputPurpose::Rename { id: ulid::Ulid(1), original: String::new() }),
+            "a title"
+        );
         assert!(!with(&mut app, InputPurpose::SetMergeBranch), "a branch");
         assert!(with(&mut app, purpose.clone()), "and back on the ask");
         app.screen = Screen::Board;
@@ -45619,7 +45655,10 @@ mod tests {
         assert!(!with(&mut app, review), "plan feedback");
         assert!(!with(&mut app, walk), "a walk through earlier asks");
         assert!(!with(&mut app, InputPurpose::FilePath(Box::new(Mode::Normal))), "a path");
-        assert!(!with(&mut app, InputPurpose::Rename { id: ulid::Ulid(1) }), "a title");
+        assert!(
+            !with(&mut app, InputPurpose::Rename { id: ulid::Ulid(1), original: String::new() }),
+            "a title"
+        );
         assert!(!with(&mut app, InputPurpose::SetMergeBranch), "a branch");
         assert!(with(&mut app, purpose.clone()), "and back on the ask");
         app.screen = Screen::Board;

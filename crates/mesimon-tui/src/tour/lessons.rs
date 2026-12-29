@@ -143,8 +143,7 @@ pub(crate) static LESSONS: &[Lesson] = &[
     Lesson {
         group: "Tickets",
         title: "Rename a ticket",
-        about: "r on a card puts its title in a field: enter keeps the new one, esc keeps \
-                the old.",
+        about: "r opens the Rename ticket dialog. Enter saves the new title. Esc keeps the old one.",
         seed: board,
         show: &[
             Say("r renames the card under the cursor"),

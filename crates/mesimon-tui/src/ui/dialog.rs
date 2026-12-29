@@ -780,6 +780,52 @@ pub(super) fn draw_drawer(f: &mut Frame, app: &App, idx: usize) {
     list(f, app, &name, true, Scope::Drawer, idx, &rows);
 }
 
+/// Both the ticket page and the card keep their saved title behind this field.
+pub(super) fn draw_rename(
+    f: &mut Frame,
+    app: &App,
+    id: ulid::Ulid,
+    buffer: &crate::text::EditBuffer,
+) {
+    let theme = &app.theme;
+    let area = centred(f.area(), 3, MAX_W);
+    let name = match app.board.ticket(id) {
+        Some(t) => format!("RENAME TICKET ∙ {}", t.short_key),
+        None => "RENAME TICKET".into(),
+    };
+    let inner = frame(
+        f,
+        app,
+        area,
+        None,
+        &theme.rest,
+        Edges {
+            title: title(&theme.rest, name),
+            tail: keys(app, Scope::Input, &theme.rest, area.width.saturating_sub(6) as usize),
+        },
+    );
+    let row = Rect { y: inner.y + inner.height / 2, height: 1, ..inner };
+    let lead = "  Title  ";
+    let field = Rect {
+        x: row.x + lead.len() as u16,
+        width: row.width.saturating_sub(lead.len() as u16 + 1),
+        ..row
+    };
+    let (shown, cx) = crate::text::edit_window(
+        &mesimon_core::text::scrub_cells(buffer.as_str(), false),
+        buffer.width_before_cursor(),
+        field.width.saturating_sub(1) as usize,
+    );
+    let line = Line::from(vec![
+        Span::styled(lead, Style::default().fg(theme.sel.dim1)),
+        Span::styled(shown, Style::default().fg(theme.sel.base).add_modifier(Modifier::BOLD)),
+    ]);
+    f.render_widget(Paragraph::new(line).style(theme.selected_row()), row);
+    let at = (field.x + cx, field.y);
+    f.set_cursor_position(at);
+    super::field_spot(app, field, at);
+}
+
 /// The fourth row stays put across edits, failures and the detached write.
 pub(super) fn draw_duplicate(f: &mut Frame, app: &App, d: &crate::app::duplicate::Dialog) {
     use crate::app::duplicate::Row;

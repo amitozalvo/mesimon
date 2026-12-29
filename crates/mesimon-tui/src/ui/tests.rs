@@ -8361,7 +8361,7 @@ fn a_table_header_under_the_cursor_wears_the_thin_bar() {
     assert_eq!(buf[(0, y)].symbol(), "▋", "{:?}", lines[y as usize]);
 }
 
-/// The new ticket's row and a rename in place wear the table's bar shape
+/// The new row and the row behind the rename dialog keep the table's bar shape
 /// too, untagged or with its tags (T-1240, the author: "still when ticket
 /// is in it's creating state the tag block is big").
 #[test]
@@ -8371,9 +8371,13 @@ fn a_table_row_being_typed_wears_the_thin_bar() {
         app.board_prefs.set_board_view(crate::prefs::BoardView::Table);
         app.cursor_col = 1;
         app.cursor_row = Some(0);
+        let before = render(&app, 120, 30);
+        let y = spot_of(&before, "Fix OSC-11").1;
         press(&mut app, 'r');
+        press(&mut app, '!');
         let lines = render(&app, 120, 30);
-        let y = lines.iter().position(|l| l.contains("Fix OSC-11")).expect("the rename") as u16;
+        assert_eq!(lines[y as usize], before[y as usize]);
+        assert!(lines.iter().any(|l| l.contains("Fix OSC-11 detection!")));
         let buf = cells(&app, 120, 30);
         assert_eq!(buf[(0, y)].symbol(), "▋", "rename, tagged {tagged}: {}", lines[y as usize]);
         if tagged {
@@ -8571,7 +8575,11 @@ fn test_attn_provenance_calm() {
         app.git = git_state("main", 2, 1, 3);
         let mut arch = App::for_test(fixture_archived(), Theme::new(flavor, Profile::TrueColor));
         arch.mode = Mode::Archived { idx: 0 };
-        for buf in [cells(&app, 120, 30), cells(&arch, 120, 30)] {
+        for buf in [
+            cells(&app, 120, 30),
+            cells(&arch, 120, 30),
+            cells(&renaming_card(Theme::new(flavor, Profile::TrueColor)), 120, 30),
+        ] {
             for y in 0..30 {
                 for x in 0..120 {
                     let c = &buf[(x, y)];
@@ -11138,6 +11146,42 @@ fn golden_ticket_description_selected_120() {
     golden("ticket_description_selected_120x30", &lines);
 }
 
+fn renaming_card(theme: Theme) -> App {
+    let mut app = App::for_test(fixture(false), theme);
+    app.cursor_col = 1;
+    app.cursor_row = Some(0);
+    press(&mut app, 'R');
+    assert!(matches!(app.mode, Mode::Input { purpose: InputPurpose::Rename { .. }, .. }));
+    app
+}
+
+#[test]
+fn golden_rename_dialog() {
+    let mut app = renaming_card(Theme::new(Flavor::Graphite, Profile::TrueColor));
+    golden("rename_board_120x30", &render(&app, 120, 30));
+    app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+    app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
+    press(&mut app, 'r');
+    press(&mut app, '!');
+    golden("rename_ticket_80x24", &render(&app, 80, 24));
+}
+
+#[test]
+fn rename_clicks_place_the_cursor_and_cancel_without_clicking_through() {
+    let mut app = renaming_card(Theme::new(Flavor::Graphite, Profile::TrueColor));
+    app.prefs.mouse = true;
+    let lines = render(&app, 80, 24);
+    let (x, y) = spot_of(&lines, "Title  Fix");
+    click(&mut app, (x + "Title  Fix ".len() as u16, y));
+    app.on_paste("new\nversion ").unwrap();
+    click(&mut app, (0, 0));
+    let lines = render(&app, 80, 24);
+    assert!(lines[y as usize].contains("Fix new versionOSC-11 detection"), "{lines:?}");
+    click(&mut app, spot_of(&lines, "esc cancel"));
+    assert!(matches!(app.mode, Mode::Normal));
+    assert_eq!(app.selected_ticket().unwrap().title, "Fix OSC-11 detection");
+}
+
 #[test]
 fn rename_keeps_the_cursor_and_mouse_field_clear_of_ticket_indicators() {
     let mut app = app_graphite(fixture(true));
@@ -11160,22 +11204,35 @@ fn rename_keeps_the_cursor_and_mouse_field_clear_of_ticket_indicators() {
         assert!(resting.contains(label), "{label}: {resting}");
     }
     press(&mut app, 'r');
-    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
-    terminal.draw(|f| super::draw(f, &app)).unwrap();
-    let header = &lines_of(terminal.backend().buffer())[0];
-    assert!(header.contains("!1") && header.ends_with("↯ sent ask to relay"), "{header}");
-    assert!(!header.contains("remote offline"));
-    let pos = terminal.backend().cursor_position();
-    assert_eq!(pos.y, 0);
-    let first = " TICKET (T-1729) - ♛ ".width() as u16;
-    for x in [first, first + 31, pos.x] {
-        assert!(matches!(app.hits.borrow().at(x, 0), crate::mouse::Hit::Spot(s)
-            if s.target == crate::mouse::Target::Field { cursor_x: pos.x }));
-    }
-    for width in [60, 61, 62] {
-        let frame = cells(&app, width, 20);
-        assert!(lines_of(&frame)[0].ends_with("!1"));
-        assert_eq!(frame[(width - 4, 0)].symbol(), "!");
+    for (width, height) in [(60, 20), (61, 20), (62, 20), (80, 24), (120, 30)] {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|f| super::draw(f, &app)).unwrap();
+        let lines = lines_of(terminal.backend().buffer());
+        if width == 80 {
+            assert_eq!(lines[0], resting);
+        }
+        let pos = terminal.backend().cursor_position();
+        let frame = app.frames.borrow()[0];
+        assert_eq!(
+            frame,
+            super::dialog::centred(
+                ratatui::layout::Rect::new(0, 0, width, height),
+                3,
+                super::dialog::MAX_W
+            )
+        );
+        assert_eq!(pos.y, frame.y + 2);
+        assert!(pos.x < frame.right() - 1);
+        // Each glyph occupies two cells, with the cursor just past the last.
+        let buf = terminal.backend().buffer();
+        assert_eq!(buf[(pos.x - 4, pos.y)].symbol(), "資");
+        assert_eq!(buf[(pos.x - 2, pos.y)].symbol(), "料");
+        assert!(lines[frame.y as usize].contains("RENAME TICKET ∙ T-1729"));
+        assert!(lines[(frame.bottom() - 1) as usize].contains("enter save ∙ esc cancel"));
+        for x in [pos.x - 32, pos.x] {
+            assert!(matches!(app.hits.borrow().at(x, pos.y), crate::mouse::Hit::Spot(s)
+                if s.target == crate::mouse::Target::Field { cursor_x: pos.x }));
+        }
     }
     app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
     assert_eq!(render(&app, 80, 24)[0], resting);
@@ -11366,6 +11423,7 @@ fn test_no_banned_sgr() {
                 cells(&app, 120, 30)
             },
             cells(&duplicate::checked(Theme::new(flavor, profile)), 60, 20),
+            cells(&renaming_card(Theme::new(flavor, profile)), 60, 20),
             cells(&arch, 120, 30),
             cells(&picker, 120, 30),
             {
@@ -11624,6 +11682,7 @@ fn test_no_drawn_structure() {
     pairing.mode = remote::on(crate::app::remote::Page::Qr);
     let screens: Vec<Vec<String>> = vec![
         sweep(&duplicate::checked(Theme::new(Flavor::Graphite, Profile::TrueColor))),
+        sweep(&renaming_card(Theme::new(Flavor::Graphite, Profile::TrueColor))),
         {
             let lines = sweep(&app);
             assert!(
@@ -17153,6 +17212,28 @@ fn quick_start_lesson_names_the_terminals_start_key() {
 }
 
 #[test]
+fn rename_lesson_shows_the_dialog_and_completes_only_on_save() {
+    let idx = crate::tour::LESSONS.iter().position(|l| l.title == "Rename a ticket").unwrap();
+    let mut app = touring(idx);
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    press(&mut app, 'r');
+    for (w, h) in [(80, 24), (120, 30)] {
+        let frame = render(&app, w, h).join("\n");
+        assert!(
+            frame.contains("RENAME TICKET") && frame.contains("enter save ∙ esc cancel"),
+            "{frame}"
+        );
+    }
+    press(&mut app, '!');
+    app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+    assert!(!app.tour.as_ref().unwrap().is_done(idx));
+    press(&mut app, 'r');
+    press(&mut app, '!');
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    assert!(app.tour.as_ref().unwrap().is_done(idx));
+}
+
+#[test]
 fn golden_tour_140() {
     golden("tour_140x40", &render(&touring(0), 140, 40));
 }
@@ -18575,19 +18656,18 @@ fn the_top_bars_word_is_cut_to_its_row_and_the_bolt_knows_where() {
         let mut app = waiting_page(vec![said_by(name, &["T-12"]); 3]);
         app.control.connected = false;
         app.seed_pref(|p| p.keep_awake = true);
-        for renaming in [false, true] {
-            if renaming {
-                press(&mut app, 'r');
-            }
-            for w in 60..=140 {
-                let row = render(&app, w, 30)[0].trim_end().to_string();
-                assert_eq!(row.width(), usize::from(w) - 1, "right-aligned: {row}");
-                assert!(row.contains(" +3"), "{w}: {row}");
-                let at = row[..row.find('↯').expect("the bolt")].width() as u16;
-                assert_eq!(app.page_label_at.get(), Some((at, 0)), "{w}: {row}");
-                let field = renaming && row.contains("after");
-                assert!(!field, "the reason leaves the field its room: {row}");
-            }
+        for w in 60..=140 {
+            let row = render(&app, w, 30)[0].trim_end().to_string();
+            assert_eq!(row.width(), usize::from(w) - 1, "right-aligned: {row}");
+            assert!(row.contains(" +3"), "{w}: {row}");
+            let at = row[..row.find('↯').expect("the bolt")].width() as u16;
+            assert_eq!(app.page_label_at.get(), Some((at, 0)), "{w}: {row}");
+            press(&mut app, 'r');
+            let dialog = render(&app, w, 30);
+            assert!(dialog.iter().any(|line| line.contains("RENAME TICKET")));
+            assert_eq!(dialog[0].trim_end(), row, "the dialog takes no header space at {w}");
+            assert_eq!(app.page_label_at.get(), Some((at, 0)), "{w}: {row}");
+            app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
         }
     }
     let mut app = waiting_page(Vec::new());

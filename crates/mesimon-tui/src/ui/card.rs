@@ -179,7 +179,7 @@ fn summary_bar(
     spans
 }
 
-/// Render the in-place title editor as a card line (create + rename share it).
+/// Render the new ticket’s title editor as a card line.
 /// Returns the line and the cursor x-offset within the column rect.
 pub(super) fn render_edit(
     ctx: &CardCtx,
