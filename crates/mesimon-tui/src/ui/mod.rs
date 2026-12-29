@@ -154,6 +154,11 @@ pub fn draw(f: &mut Frame, app: &App) {
     app.page_arrive.borrow_mut().next_frame();
     draw_screen(f, app);
     app.page_doc_stale.set(false);
+    if let Some(d) = app.failure.as_ref().filter(|_| !app.too_small.get()) {
+        dialog::draw_failure(f, app, d);
+        crate::rich::finish_block_refs(f.buffer_mut());
+        return;
+    }
     // A picked link's look (T-1192), over whichever surface drew it.
     let marks = pick::paint(f, app);
     if !marks.keys.is_empty()

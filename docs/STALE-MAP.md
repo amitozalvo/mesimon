@@ -73585,3 +73585,21 @@ Removing the phone check alone left the layout behind a media query and missed
 Sent's separate view. The shared rules now cover both. Removing the tag stripe
 also exposed why the insertion bar disappeared above a drop target — the card
 clipped it. The target lets the bar paint into the gap.
+
+## Show repair and failure when opening a session (T-2158, 2026-12-29)
+
+The old footer could leave a person waiting and then report only a child's
+exit status. Local opens now keep the connection loan through T-2157's final
+reply. Progress opens one centred dialog. The UI and worker share a 3 s
+deadline. A dropped connection gets time to redial on Try again. A refusal
+keeps its short feedback. Crown and agent failures stay with their initiator.
+
+An attach grant proves nothing about the child's first second. On a fast
+failure, give the token back asynchronously and ask once for a fresh grant
+with the same target and a new 3 s budget. A later failure reports that the
+session closed. Replaying the old argv could hit the lost address again.
+
+A session ID alone cannot route a preview. The reader resolves the full pane
+key off the UI thread, retries a lost route and checks again before undoing
+its fit. An older daemon with no pane key leaves the live preview blank until
+upgrade. Guessing the primary path could resize a different server's window.

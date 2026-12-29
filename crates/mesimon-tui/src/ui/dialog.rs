@@ -701,6 +701,56 @@ pub(super) fn draw_merge(f: &mut Frame, app: &App, d: &crate::app::MergeDialog) 
     f.render_widget(Paragraph::new(lines), inner);
 }
 
+pub(super) fn draw_failure(f: &mut Frame, app: &App, d: &crate::app::Failure) {
+    use crate::app::FailureState;
+    use mesimon_core::text::scrub_cells;
+    let theme = &app.theme;
+    let (words, hints) = match d.state {
+        FailureState::Fixing { words, .. } => (words, ""),
+        FailureState::Failed => (
+            d.message,
+            match d.actions.len() {
+                0 => "esc close",
+                1 => "enter select   esc close",
+                _ => "tab switch   enter select   esc close",
+            },
+        ),
+    };
+    let area = centred(f.area(), 5, MAX_W);
+    let inner = frame(
+        f,
+        app,
+        area,
+        None,
+        &theme.rest,
+        Edges {
+            title: vec![],
+            tail: if hints.is_empty() { vec![] } else { vec![Span::styled(hints, theme.dim1())] },
+        },
+    );
+    let w = inner.width.saturating_sub(2) as usize;
+    let line = |s: &str| format!("  {}", truncate(&scrub_cells(s, false), w));
+    let mut rows = vec![Line::styled(line(words), theme.base().add_modifier(Modifier::BOLD))];
+    if matches!(d.state, FailureState::Failed) {
+        rows.extend(d.details.iter().take(2).map(|s| Line::styled(line(s), theme.dim2())));
+        let mut x = inner.x + 2;
+        for (i, (label, _)) in d.actions.iter().enumerate() {
+            let text = format!(" {} ", truncate(label, (w / 2).saturating_sub(3)));
+            let rect = Rect::new(x, inner.bottom().saturating_sub(1), text.width() as u16, 1);
+            let style = if i == d.selected {
+                theme.selected_row().fg(theme.sel.base)
+            } else {
+                theme.base()
+            };
+            f.render_widget(Paragraph::new(text).style(style), rect);
+            app.hits.borrow_mut().record(rect, crate::mouse::Target::Row(i));
+            x = rect.right() + 1;
+        }
+    }
+    let offset = if rows.len() == 1 && (d.actions.is_empty() || hints.is_empty()) { 2 } else { 1 };
+    f.render_widget(Paragraph::new(rows), Rect { y: inner.y + offset, height: 3, ..inner });
+}
+
 pub(super) fn draw_delete_note(f: &mut Frame, app: &App, name: &str) {
     let theme = &app.theme;
     let name = mesimon_core::text::scrub_cells(name, false);

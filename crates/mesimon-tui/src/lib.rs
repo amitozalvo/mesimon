@@ -562,9 +562,13 @@ fn event_loop(terminal: &mut Term, app: &mut App, mut veil: Option<loader::Veil>
             tab.sync(&mut std::io::stdout(), &app.tab_frame(true))?;
             restore_terminal()?;
             blank_primary_screen()?;
+            let launched = Instant::now();
+            let mut spawned = false;
             let ho = handover::run_attached(&argv, cwd.as_deref(), |pid| {
+                spawned = true;
                 app.client.presence(false, app.has_input.then_some(app.last_input), Some(pid))
             });
+            let fast = !spawned || launched.elapsed() <= Duration::from_secs(1);
             // Alt screen back up FIRST — the drain's settle sleep must not
             // leave the primary screen (stale logs) on display.
             dirty = true;
@@ -572,8 +576,8 @@ fn event_loop(terminal: &mut Term, app: &mut App, mut veil: Option<loader::Veil>
             mouse = Capture::default();
             app.saw_board(true);
             app.drain_input();
-            if let Err(e) = ho {
-                app.handover_failed(&e);
+            if ho.is_err() {
+                app.handover_failed(fast);
                 break;
             }
             app.after_handover()?; // may queue the post-GATE attach

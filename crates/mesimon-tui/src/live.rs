@@ -1420,6 +1420,7 @@ enum Ask {
 /// that keeps it fresh for as long as this lives.
 pub(crate) struct Live {
     pub session: uuid::Uuid,
+    pub pane_key: Option<String>,
     pub shot: Option<Rc<Shot>>,
     /// The intact picture before an agy redraw, with the time it first
     /// went partial. Only the open ask field's renderer uses this picture.
@@ -1445,6 +1446,7 @@ impl Live {
     pub(crate) fn start(
         sock: PathBuf,
         session: uuid::Uuid,
+        pane_key: Option<String>,
         sid16: String,
         size: Option<(u16, u16)>,
         seed: Option<Rc<Shot>>,
@@ -1454,10 +1456,13 @@ impl Live {
         let (ask_tx, ask_rx) = channel::<Ask>();
         let cancelled = Arc::new(AtomicBool::new(false));
         let stop = Arc::clone(&cancelled);
-        let reader =
-            std::thread::spawn(move || read_loop(&sock, &sid16, &tx, &ask_rx, size, &stop));
+        let key = pane_key.clone();
+        let reader = std::thread::spawn(move || {
+            read_loop(&sock, key.as_deref(), &sid16, &tx, &ask_rx, size, &stop)
+        });
         Live {
             session,
+            pane_key,
             shot: seed,
             redrawing: None,
             started: Instant::now(),
@@ -1497,6 +1502,7 @@ impl Live {
         let (_tx, rx) = channel();
         Live {
             session,
+            pane_key: None,
             shot: None,
             redrawing: None,
             started,
@@ -1596,11 +1602,6 @@ struct Fitting {
 }
 
 impl Fitting {
-    fn to(&mut self, sock: &Path, sid16: &str, cols: u16, rows: u16) {
-        self.fit_with(cols, rows, |c, r| fit(sock, sid16, c, r));
-    }
-
-    /// `to` with the fit itself handed in, so a test can refuse it.
     fn fit_with(&mut self, cols: u16, rows: u16, fit: impl FnOnce(u16, u16) -> bool) {
         if self.want != Some((cols, rows)) {
             self.want = Some((cols, rows));
@@ -1649,12 +1650,6 @@ impl Fitting {
         let sized = self.want.is_none_or(|(c, r)| shot.cols == c && shot.rows.len() == r as usize);
         sized || self.since.elapsed() >= SIZE_WAIT
     }
-
-    fn done(&self, sock: &Path, sid16: &str) {
-        if self.fitted {
-            unfit(sock, sid16);
-        }
-    }
 }
 
 /// The reader: fit to the newest size asked, capture every `EVERY`, send a
@@ -1662,7 +1657,8 @@ impl Fitting {
 /// at most), and never inside a fit's `SETTLE`; undo the fit on the way
 /// out.
 fn read_loop(
-    sock: &Path,
+    board: &Path,
+    key: Option<&str>,
     sid16: &str,
     tx: &Sender<Shot>,
     ask: &Receiver<Ask>,
@@ -1677,53 +1673,67 @@ fn read_loop(
         fitted: false,
         tried: Instant::now(),
     };
-    if let Some((cols, rows)) = first {
-        f.to(sock, sid16, cols, rows);
-    }
-    loop {
-        // Every ask that came while the last capture ran, the newest size
-        // winning; a stop ends the loop at once.
-        let mut size = None;
+    let resolve = || key.and_then(|k| mesimon_backend_tmux::socket_for_pane(board, k));
+    let mut route = None;
+    let mut size = first;
+    'reader: loop {
         loop {
             match ask.try_recv() {
                 Ok(Ask::Size(c, r)) => size = Some((c, r)),
-                Ok(Ask::Stop) | Err(TryRecvError::Disconnected) => return f.done(sock, sid16),
+                Ok(Ask::Stop) | Err(TryRecvError::Disconnected) => break 'reader,
                 Err(TryRecvError::Empty) => break,
             }
         }
-        if let Some((cols, rows)) = size {
-            f.to(sock, sid16, cols, rows);
+        // A repair may move the same server to the alternate path. Keep
+        // the size request while neither path can prove ownership.
+        if route.is_none() {
+            route = resolve();
+            size = size.or(f.want);
         }
-        if f.settle.is_none_or(|t| Instant::now() >= t) {
-            f.settle = None;
-            if let Some((hash, shot)) = capture(sock, sid16, cancelled) {
-                if f.sends(&shot, hash, &mut last, |c, r| fit(sock, sid16, c, r)) {
-                    last = hash;
-                    if tx.send(shot).is_err() {
-                        return f.done(sock, sid16);
+        if let Some(sock) = &route {
+            let mut failed = false;
+            let mut resize = |c, r| {
+                let result = fit(sock, sid16, c, r);
+                failed = result.is_none();
+                result.unwrap_or(false)
+            };
+            if let Some((cols, rows)) = size.take() {
+                f.fit_with(cols, rows, &mut resize);
+            }
+            if f.settle.is_none_or(|t| Instant::now() >= t) {
+                f.settle = None;
+                if let Some((hash, shot)) = capture(sock, sid16, cancelled) {
+                    if f.sends(&shot, hash, &mut last, resize) {
+                        last = hash;
+                        if tx.send(shot).is_err() {
+                            break;
+                        }
                     }
+                } else {
+                    failed = true;
                 }
+            }
+            if failed {
+                route = None;
             }
         }
         let wait =
             f.settle.map_or(EVERY, |t| t.saturating_duration_since(Instant::now()).min(EVERY));
         match ask.recv_timeout(wait) {
-            Ok(Ask::Size(c, r)) => f.to(sock, sid16, c, r),
-            Ok(Ask::Stop) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                return f.done(sock, sid16)
-            }
+            Ok(Ask::Size(c, r)) => size = Some((c, r)),
+            Ok(Ask::Stop) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+        }
+    }
+    if f.fitted {
+        if let Some(sock) = resolve() {
+            unfit(&sock, sid16);
         }
     }
 }
 
 fn tmux(sock: &Path, args: &[&str]) -> Option<String> {
-    let out = std::process::Command::new(mesimon_backend_tmux::tmux_bin())
-        .arg("-S")
-        .arg(sock)
-        .args(args)
-        .output()
-        .ok()?;
+    let out = mesimon_backend_tmux::client_at(sock).args(args).output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
@@ -1735,9 +1745,7 @@ fn capture_output(sock: &Path, args: &[&str], cancelled: &AtomicBool) -> Option<
     use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
     use std::process::Stdio;
-    let mut child = std::process::Command::new(mesimon_backend_tmux::tmux_bin())
-        .arg("-S")
-        .arg(sock)
+    let mut child = mesimon_backend_tmux::client_at(sock)
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -1827,15 +1835,13 @@ fn parse_capture(out: &str) -> Option<Shot> {
 
 /// Size the pane's window to the zone — never while a client is attached
 /// to the session, whose terminal is the size that counts.
-fn fit(sock: &Path, sid16: &str, cols: u16, rows: u16) -> bool {
-    let Some(clients) = tmux(sock, &["list-clients", "-t", sid16, "-F", "#{client_tty}"]) else {
-        return false;
-    };
+fn fit(sock: &Path, sid16: &str, cols: u16, rows: u16) -> Option<bool> {
+    let clients = tmux(sock, &["list-clients", "-t", sid16, "-F", "#{client_tty}"])?;
     if !clients.trim().is_empty() {
-        return false;
+        return Some(false);
     }
-    tmux(sock, &["resize-window", "-t", sid16, "-x", &cols.to_string(), "-y", &rows.to_string()])
-        .is_some()
+    tmux(sock, &["resize-window", "-t", sid16, "-x", &cols.to_string(), "-y", &rows.to_string()])?;
+    Some(true)
 }
 
 /// Back to the server's `window-size` (latest): `resize-window` had marked
@@ -2523,6 +2529,63 @@ mod tests {
         );
     }
 
+    fn pane_key(sock: &Path, target: &str) -> Option<String> {
+        tmux(sock, &["display-message", "-p", "-t", target, "#{pid}:#{pane_id}"])
+            .map(|key| key.trim().to_string())
+    }
+
+    fn start_server(sock: &Path, name: &str, script: &str) {
+        assert!(std::process::Command::new(mesimon_backend_tmux::tmux_bin())
+            .arg("-S")
+            .arg(sock)
+            .args(["new-session", "-d", "-s", name, "-x", "140", "-y", "41", script])
+            .status()
+            .unwrap()
+            .success());
+    }
+
+    #[test]
+    #[ignore = "starts two tmux servers"]
+    fn preview_waits_for_its_server_and_unfits_it_after_a_move() {
+        let dir = PathBuf::from(format!("/tmp/msmn-route-{}", ulid::Ulid::new()));
+        std::fs::create_dir(&dir).unwrap();
+        let main = dir.join("tmux.sock");
+        let alt = dir.join("tmux-alt.sock");
+        let hidden = dir.join("hidden");
+        start_server(&main, "same", "sleep 15");
+        start_server(&hidden, "same", "echo RIGHT; sleep 15");
+        let key = pane_key(&hidden, "same");
+        let mut live = Live::start(
+            main.clone(),
+            uuid::Uuid::nil(),
+            key,
+            "same".into(),
+            Some((60, 20)),
+            None,
+            false,
+        );
+        std::thread::sleep(EVERY * 2);
+        live.poll();
+        assert!(live.shot.is_none());
+        std::fs::rename(&hidden, &alt).unwrap();
+        let until = Instant::now() + Duration::from_secs(4);
+        while live.shot.is_none() && Instant::now() < until {
+            live.poll();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let shot = live.shot.clone().expect("reader survived the missing route");
+        assert!(shot.cols == 60 && shot.rows.iter().any(|r| r.text.contains("RIGHT")));
+        std::fs::rename(&main, &hidden).unwrap();
+        std::fs::rename(&alt, &main).unwrap();
+        drop(live);
+        let mode = tmux(&main, &["show-options", "-wv", "-t", "same", "window-size"]);
+        for sock in [&main, &hidden] {
+            let _ = tmux(sock, &["kill-server"]);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+        assert_eq!(mode.unwrap().trim(), "");
+    }
+
     /// Against a real tmux (ignored in `cargo ut`; run with `--ignored`):
     /// the session killed and made again under its name, as a wake does,
     /// at tmux's default size: the running reader fits the new pane back
@@ -2536,12 +2599,13 @@ mod tests {
                       trap draw WINCH; draw; while :; do sleep 0.02; done";
         let up = |s: &str| tmux(&sock, &["new-session", "-d", "-s", "wakeprobe", s]);
         // A second session keeps the server up across the kill.
-        assert!(tmux(&sock, &["new-session", "-d", "-s", "keep", "sleep 30"]).is_some());
+        start_server(&sock, "keep", "sleep 30");
         assert!(up(script).is_some(), "tmux starts");
         std::thread::sleep(Duration::from_millis(300));
         let mut live = Live::start(
             sock.clone(),
             uuid::Uuid::nil(),
+            pane_key(&sock, "wakeprobe"),
             "wakeprobe".into(),
             Some((60, 20)),
             None,
@@ -2587,13 +2651,12 @@ mod tests {
         // Redraws on a resize only, as an agent does.
         let script = "draw() { clear; printf '%s x %s\\n' $(tput cols) $(tput lines); }; \
                       trap draw WINCH; draw; while :; do sleep 0.02; done";
-        let up =
-            tmux(&sock, &["new-session", "-d", "-s", "fitprobe", "-x", "140", "-y", "41", script]);
-        assert!(up.is_some(), "tmux starts");
+        start_server(&sock, "fitprobe", script);
         std::thread::sleep(Duration::from_millis(300));
         let mut live = Live::start(
             sock.clone(),
             uuid::Uuid::nil(),
+            pane_key(&sock, "fitprobe"),
             "fitprobe".into(),
             Some((60, 20)),
             None,

@@ -49,8 +49,8 @@ use mesimon_core::board::{
 };
 use mesimon_core::channel::Channel;
 use mesimon_core::command::{
-    Command, DiffTarget, ExternalItem, GraceItem, MergeOutcome, NoteRef, Resources, Response,
-    WorktreeItem,
+    Command, DiffTarget, ExternalItem, FocusUnavailableReason, GraceItem, MergeOutcome, NoteRef,
+    Resources, Response, WorktreeItem,
 };
 use mesimon_core::keymap::{self, Ctx, HeaderChip, Key, Scope, Verb};
 use mesimon_core::prefs::PrefKey;
@@ -2560,7 +2560,56 @@ enum FocusOrigin {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum FocusTarget {
     Session(uuid::Uuid, FocusOrigin),
-    Terminal,
+    Terminal(Option<ulid::Ulid>),
+}
+
+pub(crate) type FailureAction = (&'static str, Box<dyn FnOnce(&mut App) -> Result<()>>);
+
+pub(crate) enum FailureState {
+    Fixing { words: &'static str, until: Instant },
+    Failed,
+}
+
+/// The final message and choices are ready even if the repair worker never answers.
+pub(crate) struct Failure {
+    pub state: FailureState,
+    pub message: &'static str,
+    pub details: Vec<String>,
+    pub actions: Vec<FailureAction>,
+    pub selected: usize,
+}
+
+impl App {
+    pub(crate) fn show_failure(
+        &mut self,
+        state: FailureState,
+        message: &'static str,
+        details: Vec<String>,
+        mut actions: Vec<FailureAction>,
+    ) {
+        actions.truncate(2);
+        self.failure = Some(Failure { state, message, details, actions, selected: 0 });
+    }
+
+    fn failure_key(&mut self, code: KeyCode) -> Result<()> {
+        let Some(d) = &mut self.failure else { return Ok(()) };
+        if matches!(d.state, FailureState::Fixing { .. }) {
+            return Ok(());
+        }
+        match code {
+            KeyCode::Esc => self.failure = None,
+            KeyCode::Left | KeyCode::Right | KeyCode::Tab if d.actions.len() == 2 => {
+                d.selected ^= 1
+            }
+            KeyCode::Enter if !d.actions.is_empty() => {
+                let (_, act) = d.actions.remove(d.selected);
+                self.failure = None;
+                act(self)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
 }
 
 struct PendingSpawnFocus {
@@ -3910,6 +3959,8 @@ pub struct App {
     write_recovery: Option<Mode>,
     input_generation: u64,
     focus_ask: Option<background::FocusAsk>,
+    pub(crate) failure: Option<Failure>,
+    focus_retried: bool,
     /// When the ask in flight went (`frame_wait`).
     snapshot_asked_at: Instant,
     snapshot_wanted: bool,
@@ -4296,6 +4347,8 @@ impl App {
             write_recovery: None,
             input_generation: 0,
             focus_ask: None,
+            failure: None,
+            focus_retried: false,
             snapshot_asked_at: Instant::now(),
             snapshot_wanted: false,
             snapshot_sent: 1,
@@ -6329,7 +6382,7 @@ impl App {
             Some(FocusTarget::Session(sid, _)) => {
                 self.board.sessions.iter().find(|s| s.id == sid).map(|s| s.ticket)
             }
-            Some(FocusTarget::Terminal) => self.terminal_ticket(),
+            Some(FocusTarget::Terminal(ticket)) => ticket,
             None => None,
         }
     }
@@ -6965,6 +7018,9 @@ impl App {
         }
         let moving = self.fast_frames();
         let mut wait = self.frame_wait(moving);
+        if let Some(Failure { state: FailureState::Fixing { until, .. }, .. }) = &self.failure {
+            wait = wait.min(until.saturating_duration_since(Instant::now()));
+        }
         if let Some(pr) = self.pr_preview_wait() {
             wait = wait.min(pr);
         }
@@ -7244,6 +7300,12 @@ impl App {
         dirty |= self.poll_cost();
         dirty |= self.poll_cost_period();
         dirty |= self.poll_focus();
+        if let Some(d) = &mut self.failure {
+            if matches!(d.state, FailureState::Fixing { until, .. } if Instant::now() >= until) {
+                d.state = FailureState::Failed;
+                dirty = true;
+            }
+        }
         dirty |= self.poll_acknowledgements()?;
         dirty |= self.poll_submission()?;
         // A transport-level advisory (build skew that would not settle) joins
@@ -7541,6 +7603,7 @@ impl App {
             let idle = now.saturating_duration_since(self.last_input) >= self.idle_after;
             if !(idle
                 && !self.daemon_down
+                && self.failure.is_none()
                 && self.prefs.idle_snake
                 && self.focused
                 && !self.help
@@ -7582,6 +7645,22 @@ impl App {
     }
 
     pub fn on_mouse(&mut self, ev: MouseEvent) -> Result<bool> {
+        if let Some(d) = &mut self.failure {
+            use crate::mouse::{Hit, Spot, Target};
+            if self.prefs.mouse
+                && matches!(d.state, FailureState::Failed)
+                && ev.kind == MouseEventKind::Down(MouseButton::Left)
+            {
+                let hit = self.hits.borrow().at(ev.column, ev.row);
+                if let Hit::Spot(Spot { target: Target::Row(i), .. }) = hit {
+                    if i < d.actions.len() {
+                        d.selected = i;
+                        return self.press(&[Key::Enter]);
+                    }
+                }
+            }
+            return Ok(false);
+        }
         if self.copying() {
             return Ok(false);
         }
@@ -8382,7 +8461,7 @@ impl App {
     /// status line says when the field's limit cut it. Returns whether the
     /// screen changed.
     pub fn on_paste(&mut self, text: &str) -> Result<bool> {
-        if self.copying() {
+        if self.failure.is_some() || self.copying() {
             return Ok(false);
         }
         if self.pending_chord().is_some() {
@@ -9200,15 +9279,19 @@ impl App {
         if !self.live_stopped() || self.focus_ask.is_some() || self.pending_attach.is_some() {
             return false;
         }
-        let want = self.live_row().map(|s| (s.id, s.sid16(), s.kind == SessionKind::Claude));
+        let want = self
+            .live_row()
+            .map(|s| (s.id, s.pane_key.clone(), s.sid16(), s.kind == SessionKind::Claude));
         match (want, &mut self.live) {
             (None, None) => false,
             (None, Some(_)) => {
                 self.park_live();
                 true
             }
-            (Some((id, ..)), Some(live)) if live.session == id => live.poll(),
-            (Some((id, sid16, claude)), _) => {
+            (Some((id, key, ..)), Some(live)) if live.session == id && live.pane_key == key => {
+                live.poll()
+            }
+            (Some((id, key, sid16, claude)), _) => {
                 self.park_live();
                 if !self.live_stopped() {
                     return true;
@@ -9216,7 +9299,8 @@ impl App {
                 let sock = self.tmux_sock.clone().expect("the socket gates the want");
                 let seed = self.live_last.get(&id).map(std::rc::Rc::clone);
                 let size = self.live_size.get();
-                self.live = Some(crate::live::Live::start(sock, id, sid16, size, seed, claude));
+                self.live =
+                    Some(crate::live::Live::start(sock, id, key, sid16, size, seed, claude));
                 true
             }
         }
@@ -13990,6 +14074,9 @@ impl App {
     }
 
     fn handle_key_inner(&mut self, code: KeyCode, mods: KeyModifiers) -> Result<()> {
+        if self.failure.is_some() {
+            return self.failure_key(code);
+        }
         if matches!(self.mode, Mode::Duplicate(_)) {
             return self.duplicate_key(code, mods);
         }
@@ -18486,6 +18573,7 @@ impl App {
         if self.screen == Screen::Board
             && self.pending_attach.is_none()
             && self.focus_ask.is_none()
+            && self.failure.is_none()
             && self.pending_spawn_focus.is_none()
             && self.pending_stage_focus.is_none()
         {
@@ -18764,8 +18852,7 @@ impl App {
     /// (`Command::OpenTerminal`), so the same `!` finds the same shell from
     /// every screen and after a reload.
     fn open_terminal(&mut self) {
-        let grant = Command::OpenTerminal { ticket: self.terminal_ticket() };
-        self.begin_focus(FocusTarget::Terminal, grant);
+        self.begin_focus(FocusTarget::Terminal(self.terminal_ticket()));
     }
 
     /// `x` on the terminal's row (T-2030): the daemon ends the pane the row
@@ -24099,7 +24186,7 @@ impl App {
                 }
             }
         }
-        self.begin_focus(FocusTarget::Session(sid, origin), Command::FocusStart { session: sid });
+        self.begin_focus(FocusTarget::Session(sid, origin));
         Ok(())
     }
 
@@ -24134,15 +24221,11 @@ impl App {
 
     /// Called by the main loop after a handover returns.
     pub fn after_handover(&mut self) -> Result<()> {
-        if let Some(FocusTarget::Terminal) = self.focused_session_hint {
-            // The terminal is nobody's session: give the token back and
-            // stay where the key was pressed.
-            self.focused_session_hint = None;
-            self.send(Command::TerminalEnd)?;
-            return self.refresh_soon();
-        } else if let Some(FocusTarget::Session(sid, origin)) = self.focused_session_hint.take() {
-            self.send(Command::FocusEnd { session: sid })?;
+        if let Some(target) = self.focused_session_hint.take() {
+            self.release_focus(target, false);
+            self.poll_focus();
             self.refresh_soon()?;
+            let FocusTarget::Session(sid, origin) = target else { return Ok(()) };
             // Unfocus returns exactly where the focus started: board Enter
             // comes back to the board (ticket selected), ticket-screen focus
             // comes back to the ticket screen (session selected).
@@ -24157,33 +24240,6 @@ impl App {
             return Ok(());
         }
         self.refresh_soon()
-    }
-
-    /// Called by the main loop when a handover did not come back clean: the
-    /// attach exited non-zero (a pane that died under it, an agent's own
-    /// updater quitting it) or never ran. The daemon granted the token all
-    /// the same, and this board's connection is alive, so nothing else
-    /// would hand it back: every later focus read "another session is
-    /// focused" until the board quit (T-923).
-    ///
-    /// Best effort and never an error: an attach fails most often while the
-    /// daemon restarts or is down, which is when the give-back fails too, and
-    /// a board that quit over it would be worse than the leak. The status
-    /// keeps both errors; a daemon that comes back new holds no token.
-    pub fn handover_failed(&mut self, error: &anyhow::Error) {
-        let give_back = match self.focused_session_hint.take() {
-            Some(FocusTarget::Session(sid, _)) => Some(Command::FocusEnd { session: sid }),
-            Some(FocusTarget::Terminal) => Some(Command::TerminalEnd),
-            None => None,
-        };
-        let mut status = format!("focus failed: {error}");
-        if let Some(Response::Err { message }) = give_back.map(|c| self.req(c)) {
-            status = format!("{status} ∙ focus not handed back: {message}");
-        }
-        if let Err(e) = self.refresh_soon() {
-            status = format!("{status} ∙ {e}");
-        }
-        self.status = status;
     }
 
     // ---- links (T-256) ---------------------------------------------------
@@ -27761,7 +27817,7 @@ mod tests {
     fn attachment_preparation_leaves_navigation_free_and_releases_an_abandoned_grant() {
         let (mut app, sent) = App::for_test_logged(board_three_columns(), theme(), false);
         let hold = hold_background(&mut app);
-        app.begin_focus(FocusTarget::Terminal, Command::OpenTerminal { ticket: None });
+        app.begin_focus(FocusTarget::Terminal(None));
         assert!(app.pending_attach.is_none());
         app.poll_focus();
         assert_eq!(hold.borrow().asks, 1, "the grant is asked at once");
@@ -27862,6 +27918,7 @@ mod tests {
         release(&hold);
         app.poll_focus();
         assert_eq!(app.ticket_page(), Some(ulid::Ulid(1)));
+        assert!(app.failure.is_none());
         assert!(app.pending_attach.is_none());
     }
 
@@ -39554,50 +39611,179 @@ mod tests {
         assert_eq!(app.screen, Screen::Ticket { ticket: ulid::Ulid(1), rail_idx: 0 });
     }
 
-    /// An attach that exits non-zero still held the daemon's token (T-923):
-    /// the failure gives it back, or this board never focuses again.
     #[test]
-    fn a_failed_handover_gives_the_focus_back() {
-        let (mut app, sent, sid) = app_with_claude(SessionState::Running, false);
-        app.seed_pref(|p| p.enter_ticket_page = false);
-        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-        assert!(app.pending_attach.take().is_some());
-        app.handover_failed(&anyhow::anyhow!("exited with exit status: 1"));
-        assert!(
-            sent_contains(&sent, &format!("FocusEnd {{ session: {sid} }}")),
-            "{:?}",
-            sent.borrow()
-        );
-        assert!(app.focused_session_hint.is_none());
-        assert_eq!(app.status, "focus failed: exited with exit status: 1");
-
-        press(&mut app, '!');
-        assert!(app.pending_attach.take().is_some());
-        app.handover_failed(&anyhow::anyhow!("attach child"));
-        assert!(sent_contains(&sent, "TerminalEnd"), "{:?}", sent.borrow());
-        assert!(app.focused_session_hint.is_none());
+    fn focus_failure_releases_before_one_fresh_grant_and_never_replays_a_late_exit() {
+        for (terminal, fast) in [(false, true), (true, true), (false, false)] {
+            let (mut app, sent, sid) = app_with_claude(SessionState::Running, false);
+            let ticket = ulid::Ulid(1);
+            if terminal {
+                app.page_on_session(ticket, sid);
+                app.open_terminal();
+            } else {
+                app.focus_session(sid).unwrap();
+            }
+            assert!(app.pending_attach.take().is_some() && app.failure.is_none());
+            let hold = hold_background(&mut app);
+            app.handover_failed(fast);
+            let grant = if terminal { "OpenTerminal { ticket: Some(" } else { "FocusStart" };
+            let end = if terminal { "TerminalEnd" } else { "FocusEnd" };
+            let count = |needle: &str| sent.borrow().iter().filter(|s| s.contains(needle)).count();
+            assert_eq!((count(grant), count(end)), (1, 1));
+            assert!(app.focused_session_hint.is_none());
+            assert_eq!(draw_page(&app).contains("Reconnecting"), fast);
+            release(&hold);
+            app.poll_focus();
+            if !fast {
+                assert!(draw_page(&app).contains("The session closed unexpectedly."));
+                assert_eq!(count(grant), 1);
+                continue;
+            }
+            assert_eq!(count(grant), 2);
+            release(&hold);
+            app.poll_focus();
+            assert!(app.pending_attach.take().is_some() && app.failure.is_none());
+            app.handover_failed(true);
+            release(&hold);
+            app.poll_focus();
+            assert!(draw_page(&app).contains("Couldn’t open this session."));
+            assert_eq!((count(grant), count(end)), (2, 2));
+        }
     }
 
-    /// The give-back is best effort (T-923): an attach that failed because
-    /// the daemon went away cannot hand the token back either, and the board
-    /// stays up saying both, then reconnects on its own cadence.
     #[test]
-    fn a_failed_give_back_keeps_the_board_up_and_says_both() {
-        let (mut app, _sent, _sid) = app_with_claude(SessionState::Running, false);
-        app.seed_pref(|p| p.enter_ticket_page = false);
-        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    fn focus_failure_during_release_keeps_the_board_up() {
+        let (mut app, _, sid) = app_with_claude(SessionState::Running, false);
+        app.focus_session(sid).unwrap();
         assert!(app.pending_attach.take().is_some());
         app.client = Box::new(Dead);
-        app.handover_failed(&anyhow::anyhow!("exited with exit status: 1"));
-        assert!(app.focused_session_hint.is_none());
-        assert!(app.daemon_down, "the failed send is the outage");
-        assert!(
-            app.status
-                .starts_with("focus failed: exited with exit status: 1 ∙ focus not handed back: "),
-            "status: {}",
-            app.status
-        );
-        app.pump().expect("the board keeps running");
+        app.handover_failed(true);
+        app.pump().unwrap();
+        assert!(app.daemon_down && app.focused_session_hint.is_none());
+        assert!(draw_page(&app).contains("Try again"));
+    }
+
+    #[test]
+    fn focus_failure_progress_keeps_the_receiver_and_obeys_the_current_view() {
+        use FocusUnavailableReason::*;
+        for (reason, leave) in
+            [(Ended, false), (TryAgain, false), (CannotOpen, false), (TryAgain, true)]
+        {
+            let (mut app, _, sid) = app_with_claude(SessionState::Running, false);
+            let hold = hold_background(&mut app);
+            app.focus_session(sid).unwrap();
+            assert!(app.failure.is_none());
+            let (_, tx) = hold.borrow_mut().replies.pop_front().unwrap();
+            tx.send(Ok(Response::FocusRepairing)).unwrap();
+            app.poll_focus();
+            assert!(draw_page(&app).contains("Reconnecting"));
+            if leave {
+                app.page_on_session(ulid::Ulid(1), sid);
+            }
+            tx.send(Ok(Response::FocusUnavailable { reason })).unwrap();
+            app.poll_focus();
+            if leave {
+                assert!(app.failure.is_none() && app.refused.is_some());
+            } else {
+                assert!(draw_page(&app).contains(reason.message()));
+                let retry = reason == TryAgain;
+                assert_eq!(app.failure.as_ref().unwrap().actions.len(), usize::from(retry));
+                app.handle_key(
+                    if retry { KeyCode::Enter } else { KeyCode::Esc },
+                    KeyModifiers::NONE,
+                )
+                .unwrap();
+                assert!(app.failure.is_none());
+                assert_eq!(app.focus_ask.is_some(), retry);
+            }
+        }
+    }
+
+    #[test]
+    fn focus_failure_dialog_never_opens_for_a_crown_wake_or_agent_ask() {
+        use mesimon_core::board::FailReason;
+        for action in ["crown_wake", "ask"] {
+            let (mut app, _, sid) = app_with_claude(SessionState::Running, false);
+            let mut snap = snapshot_of(app.req(Command::Snapshot)).unwrap();
+            snap.pending.push(
+                serde_json::from_value(serde_json::json!({
+                    "ticket": ulid::Ulid(1), "action": action, "by": "T-2", "sends": true
+                }))
+                .unwrap(),
+            );
+            snap.board.sessions[0].set_state(SessionState::Failed { reason: FailReason::Server });
+            app.absorb(snap);
+            app.pump().unwrap();
+            assert!(app.failure.is_none());
+            // The same page does report a failure of the person's own open.
+            app.client = Box::new(Dead);
+            app.begin_focus(FocusTarget::Session(sid, FocusOrigin::Board));
+            assert!(app.failure.is_some());
+        }
+    }
+
+    #[test]
+    fn focus_failure_modal_holds_input_and_expires_without_a_worker() {
+        let (mut app, _, sid) = app_with_claude(SessionState::Running, false);
+        app.seed_pref(|p| p.mouse = true);
+        let click =
+            |column, row, kind| MouseEvent { column, row, kind, modifiers: KeyModifiers::NONE };
+        let down = MouseEventKind::Down(MouseButton::Left);
+        for mode in 0..3 {
+            match mode {
+                1 => app.page_on_session(ulid::Ulid(1), sid),
+                2 => {
+                    app.to_board();
+                    app.open_checkout_diff().unwrap();
+                    assert_eq!(app.screen, Screen::Diff);
+                }
+                _ => {}
+            }
+            let screen = app.screen.clone();
+            app.show_failure(
+                FailureState::Fixing { words: "Working…", until: Instant::now() },
+                "Please choose.",
+                vec!["a".repeat(500), "second".into(), "overflow".into()],
+                vec![
+                    ("First", Box::new(|_| panic!())),
+                    (
+                        "Second",
+                        Box::new(|app| {
+                            app.status = "clicked".into();
+                            Ok(())
+                        }),
+                    ),
+                ],
+            );
+            for key in [KeyCode::Esc, KeyCode::Enter, KeyCode::Char('q'), KeyCode::Char('?')] {
+                app.handle_key(key, KeyModifiers::NONE).unwrap();
+            }
+            for key in ['c', 't'] {
+                app.handle_key(KeyCode::Char(key), KeyModifiers::CONTROL).unwrap();
+            }
+            for kind in [down, MouseEventKind::ScrollDown] {
+                assert!(!app.on_mouse(click(1, 1, kind)).unwrap());
+            }
+            assert!(!app.on_paste("draft").unwrap());
+            assert!(app.screen == screen && !app.quit && !app.help);
+            assert!(draw_page_at(&app, (80, 24)).contains("Working…"));
+            let bounds = app.frames.borrow().last().copied().unwrap();
+            app.pump().unwrap();
+            let page = draw_page_at(&app, (80, 24));
+            assert!(
+                page.contains("Please choose.")
+                    && page.contains("second")
+                    && !page.contains("overflow")
+            );
+            assert_eq!(app.frames.borrow().last(), Some(&bounds));
+            for key in [KeyCode::Right, KeyCode::Tab, KeyCode::Left] {
+                app.handle_key(key, KeyModifiers::NONE).unwrap();
+            }
+            assert_eq!(app.failure.as_ref().unwrap().selected, 1);
+            app.handle_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
+            app.on_mouse(click(bounds.x + 13, bounds.bottom() - 2, down)).unwrap();
+            assert!(app.failure.is_none());
+            assert_eq!(app.status, "clicked");
+        }
     }
 
     /// On a terminal tmux cannot recognise as drawing hyperlinks, every
@@ -39630,7 +39816,7 @@ mod tests {
         press(&mut app, '!');
         assert!(sent_contains(&sent, "OpenTerminal { ticket: None }"), "{:?}", sent.borrow());
         assert_eq!(app.pending_attach, Some(vec!["tmux".to_string()]));
-        assert_eq!(app.focused_session_hint, Some(FocusTarget::Terminal));
+        assert_eq!(app.focused_session_hint, Some(FocusTarget::Terminal(None)));
         app.pending_attach = None;
         app.after_handover().unwrap();
         assert!(sent_contains(&sent, "TerminalEnd"), "{:?}", sent.borrow());
@@ -39834,7 +40020,7 @@ mod tests {
         assert!(app.terminal_busy(t));
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
         assert!(sent_contains(&sent, "OpenTerminal { ticket: Some("), "{:?}", sent.borrow());
-        assert_eq!(app.focused_session_hint, Some(FocusTarget::Terminal));
+        assert_eq!(app.focused_session_hint, Some(FocusTarget::Terminal(Some(t))));
         assert!(app.pending_attach.take().is_some());
         app.after_handover().unwrap();
         assert!(sent_contains(&sent, "TerminalEnd"), "{:?}", sent.borrow());
@@ -43416,7 +43602,7 @@ mod tests {
         app.focused_session_hint = Some(FocusTarget::Session(sid, FocusOrigin::Board));
         assert_eq!(app.watched_session(), Some(sid));
         // The `!` terminal is a place to stand, not the agent's pane.
-        app.focused_session_hint = Some(FocusTarget::Terminal);
+        app.focused_session_hint = Some(FocusTarget::Terminal(None));
         assert_eq!(app.watched_session(), None);
         // A session that is no longer on the board answers nothing rather
         // than silencing a ticket by guess.

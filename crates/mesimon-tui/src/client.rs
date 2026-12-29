@@ -53,6 +53,10 @@ pub trait Transport {
     fn request_async(&mut self, command: Command) -> Receiver<Result<Response>> {
         self.request_detached(command)
     }
+    fn request_until(&mut self, command: Command, _until: Instant) -> Receiver<Result<Response>> {
+        self.request_async(command)
+    }
+    fn abandon_focus(&mut self) {}
     /// The board's snapshot, answered through a channel (T-812): the real
     /// client asks it on a second connection it keeps for snapshots, from
     /// a thread of its own, so the loop that draws never waits out the
@@ -170,6 +174,8 @@ impl std::fmt::Display for Reopening {
 }
 
 impl std::error::Error for Reopening {}
+
+pub(crate) const FOCUS_WAIT: Duration = Duration::from_secs(3);
 
 /// How long one request waits for the writer thread's answer.
 pub const RESPONSE_WAIT: Duration = Duration::from_secs(10);
@@ -371,6 +377,17 @@ impl Transport for Client {
     }
 
     fn request_async(&mut self, command: Command) -> Receiver<Result<Response>> {
+        self.request_until(command, Instant::now() + RESPONSE_WAIT)
+    }
+
+    fn abandon_focus(&mut self) {
+        // An unclaimed grant belongs to this connection, even if the worker
+        // returned it just before the UI deadline.
+        self.loan = None;
+        self.conn = None;
+    }
+
+    fn request_until(&mut self, command: Command, until: Instant) -> Receiver<Result<Response>> {
         self.collect_loan();
         let (tx, rx) = channel();
         if self.loan.is_some() {
@@ -384,7 +401,7 @@ impl Transport for Client {
         let (returned, receive) = channel();
         self.loan = Some(receive);
         std::thread::spawn(move || {
-            let result = conn.request(command);
+            let result = conn.exchange(command, RESPONSE_WAIT, Some((&tx, until)));
             // Return the ownership before exposing the answer: its consumer
             // may immediately send the next step on this same connection.
             let _ = returned.send(result.is_ok().then_some(conn));
@@ -978,14 +995,60 @@ impl Conn {
     }
 
     fn request_within(&mut self, command: Command, wait: Duration) -> Result<Response> {
-        let env = Envelope { principal: Principal::Local, command };
-        let json = serde_json::to_string(&env)?;
-        writeln!(self.write, "{json}").context("write to daemon")?;
-        match self.responses.recv_timeout(wait) {
-            Ok(response) => Ok(response),
-            Err(RecvTimeoutError::Timeout) => Err(ResponseTimeout(wait).into()),
-            Err(RecvTimeoutError::Disconnected) => {
-                Err(anyhow!("the daemon hung up before answering"))
+        self.exchange(command, wait, None)
+    }
+
+    fn exchange(
+        &mut self,
+        command: Command,
+        wait: Duration,
+        progress: Option<(&Sender<Result<Response>>, Instant)>,
+    ) -> Result<Response> {
+        let focus = matches!(
+            command,
+            Command::FocusStart { .. } | Command::OpenTerminal { .. } | Command::GateStatus
+        );
+        let wait = if focus { wait.min(FOCUS_WAIT) } else { wait };
+        let limit = Instant::now() + wait;
+        let until = progress.map_or(limit, |(_, end)| end.min(limit));
+        let envelope = Envelope { principal: Principal::Local, command };
+        let mut json = if focus {
+            serde_json::to_vec(&mesimon_core::command::WireRequest {
+                envelope,
+                mcp_protocol: 0,
+                focus_v1: true,
+            })?
+        } else {
+            serde_json::to_vec(&envelope)?
+        };
+        json.push(b'\n');
+        let remaining = || {
+            until
+                .checked_duration_since(Instant::now())
+                .filter(|d| !d.is_zero())
+                .ok_or(ResponseTimeout(wait))
+        };
+        let bounded = progress.is_some() || focus;
+        if bounded {
+            self.write.set_write_timeout(Some(remaining()?))?;
+        }
+        self.write.write_all(&json).context("write to daemon")?;
+        if bounded {
+            self.write.set_write_timeout(Some(RESPONSE_WAIT))?;
+        }
+        loop {
+            match self.responses.recv_timeout(if bounded { remaining()? } else { wait }) {
+                Ok(Response::FocusRepairing) if focus => {
+                    // Even if the view is gone, drain the final reply before returning the loan.
+                    if let Some((tx, _)) = progress {
+                        let _ = tx.send(Ok(Response::FocusRepairing));
+                    }
+                }
+                Ok(response) => return Ok(response),
+                Err(RecvTimeoutError::Timeout) => return Err(ResponseTimeout(wait).into()),
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(anyhow!("the daemon hung up before answering"))
+                }
             }
         }
     }
@@ -1113,6 +1176,71 @@ mod tests {
 
     fn reply(reader: &mut BufReader<UnixStream>, response: Response) {
         writeln!(reader.get_mut(), "{}", serde_json::to_string(&response).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn focus_failure_timeout_drops_the_loan_and_retry_uses_the_fresh_connection() {
+        let pair = || {
+            let (write, peer) = UnixStream::pair().unwrap();
+            peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let (send, responses) = channel();
+            (
+                Conn { write, responses, events: channel().1, daemon: DaemonIdent::default() },
+                send,
+                BufReader::new(peer),
+            )
+        };
+        let capable = |peer: &mut BufReader<UnixStream>| {
+            let mut line = String::new();
+            peer.read_line(&mut line).unwrap();
+            let req: mesimon_core::command::WireRequest = serde_json::from_str(&line).unwrap();
+            assert!(req.focus_v1 && req.envelope.principal == Principal::Local);
+            req.envelope.command
+        };
+        let mut client = Client::base(Path::new("."));
+        let (conn, send, mut peer) = pair();
+        client.conn = Some(conn);
+        let until = Instant::now() + Duration::from_millis(400);
+        let rx = client.request_until(Command::GateStatus, until);
+        assert!(matches!(capable(&mut peer), Command::GateStatus));
+        std::thread::sleep(Duration::from_millis(200));
+        send.send(Response::FocusRepairing).unwrap();
+        assert!(matches!(rx.recv().unwrap().unwrap(), Response::FocusRepairing));
+        assert_eq!(
+            outage(&rx.recv_timeout(Duration::from_millis(310)).unwrap().unwrap_err()),
+            Outage::Slow
+        );
+        assert!(!client.healthy());
+        assert_eq!(peer.read_line(&mut String::new()).unwrap(), 0);
+
+        let (dial, dialing) = channel();
+        client.reopening = Some(dialing);
+        assert!(!client.redial().unwrap());
+        let (conn, send, mut peer) = pair();
+        dial.send(Ok((conn, None))).unwrap();
+        assert!(client.redial().unwrap());
+        let rx = client.request_async(Command::FocusStart { session: uuid::Uuid::nil() });
+        assert!(matches!(capable(&mut peer), Command::FocusStart { .. }));
+        send.send(Response::FocusRepairing).unwrap();
+        send.send(Response::Attach { argv: vec!["grant".into()] }).unwrap();
+        assert!(matches!(rx.recv().unwrap().unwrap(), Response::FocusRepairing));
+        assert!(matches!(rx.recv().unwrap().unwrap(), Response::Attach { .. }));
+
+        // Losing a consumer must not leave its final reply for the next command.
+        drop(client.request_async(Command::OpenTerminal { ticket: None }));
+        assert!(matches!(capable(&mut peer), Command::OpenTerminal { .. }));
+        send.send(Response::FocusRepairing).unwrap();
+        send.send(Response::FocusUnavailable {
+            reason: mesimon_core::command::FocusUnavailableReason::Ended,
+        })
+        .unwrap();
+        let limit = Instant::now() + Duration::from_secs(1);
+        while !client.redial().unwrap() {
+            assert!(Instant::now() < limit);
+        }
+        send.send(Response::Ok).unwrap();
+        assert!(matches!(client.request(Command::TerminalEnd).unwrap(), Response::Ok));
+        assert!(matches!(read_command(&mut peer), Command::TerminalEnd));
     }
 
     /// Reproduce the old daemon's literal refusal on a socket which stays

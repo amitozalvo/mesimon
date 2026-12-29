@@ -150,14 +150,42 @@ pub(super) struct FocusAsk {
     preview: Option<std::rc::Rc<crate::live::Shot>>,
     subject: Option<ulid::Ulid>,
     scope: Scope,
-    /// What to ask once the preview has let go of the pane.
-    grant: Command,
     phase: Phase,
     rx: Option<Receiver<Result<Response>>>,
 }
 enum Phase {
     Attach,
-    Release,
+    Release { retry: bool },
+}
+
+impl FocusTarget {
+    fn grant(self) -> Command {
+        match self {
+            Self::Session(session, _) => Command::FocusStart { session },
+            Self::Terminal(ticket) => Command::OpenTerminal { ticket },
+        }
+    }
+
+    fn release(self) -> Command {
+        match self {
+            Self::Session(session, _) => Command::FocusEnd { session },
+            Self::Terminal(_) => Command::TerminalEnd,
+        }
+    }
+}
+
+impl FocusAsk {
+    fn until(&self) -> Instant {
+        self.started + crate::client::FOCUS_WAIT
+    }
+
+    fn current(&self, app: &App) -> bool {
+        self.screen == app.screen
+            && self.subject == app.subject()
+            && self.scope == app.scope()
+            && !app.quit
+            && !app.pending_suspend
+    }
 }
 
 impl App {
@@ -513,86 +541,190 @@ impl App {
     /// The focus road every attach takes: the command that grants the attach
     /// argv, parked for the main loop's handover with the target it
     /// holds the token on, so `after_handover` knows what to release.
-    pub(super) fn begin_focus(&mut self, target: FocusTarget, grant: Command) {
+    pub(super) fn begin_focus(&mut self, target: FocusTarget) {
         if self.focus_ask.is_some() {
             return;
         }
+        self.focus_retried = false;
+        self.focus_ask = Some(self.focus_request(target, Phase::Attach));
+        self.poll_focus();
+    }
+
+    fn focus_request(&mut self, target: FocusTarget, phase: Phase) -> FocusAsk {
         let preview = match target {
             FocusTarget::Session(id, FocusOrigin::Ticket) => self.live_shot(id),
             _ => None,
         };
         self.park_live();
-        self.focus_ask = Some(FocusAsk {
+        FocusAsk {
             started: Instant::now(),
             target,
             screen: self.screen.clone(),
             preview,
             subject: self.subject(),
             scope: self.scope(),
-            grant,
-            phase: Phase::Attach,
+            phase,
             rx: None,
-        });
-        self.poll_focus();
+        }
+    }
+
+    fn focus_failure(
+        &mut self,
+        target: FocusTarget,
+        state: FailureState,
+        reason: FocusUnavailableReason,
+    ) {
+        let mut actions: Vec<FailureAction> = Vec::new();
+        if reason == FocusUnavailableReason::TryAgain {
+            actions.push((
+                "Try again",
+                Box::new(move |app| {
+                    app.begin_focus(target);
+                    Ok(())
+                }),
+            ));
+        }
+        self.show_failure(state, reason.message(), vec![], actions);
+    }
+
+    fn fixing(&mut self, target: FocusTarget, until: Instant) {
+        self.focus_failure(
+            target,
+            FailureState::Fixing { words: "Reconnecting to your session…", until },
+            FocusUnavailableReason::TryAgain,
+        );
+    }
+
+    // T-923: even an attach that never started owns a token. Release it
+    // on the loan before asking for one fresh grant, never replay the argv.
+    pub(crate) fn handover_failed(&mut self, fast: bool) {
+        let Some(target) = self.focused_session_hint.take() else {
+            self.status = "Couldn’t open the editor.".into();
+            return;
+        };
+        let retry = fast && !self.focus_retried;
+        self.release_focus(target, retry);
+        if !retry {
+            let words = if fast {
+                "Couldn’t open this session."
+            } else {
+                "The session closed unexpectedly."
+            };
+            self.show_failure(FailureState::Failed, words, vec![], vec![]);
+        }
+        let _ = self.refresh_soon();
+    }
+
+    pub(super) fn release_focus(&mut self, target: FocusTarget, retry: bool) {
+        let mut ask = self.focus_request(target, Phase::Release { retry });
+        if retry {
+            self.focus_retried = true;
+            self.fixing(ask.target, ask.until());
+        }
+        ask.rx = Some(self.client.request_until(target.release(), ask.until()));
+        self.focus_ask = Some(ask);
     }
 
     pub(super) fn poll_focus(&mut self) -> bool {
+        use FocusUnavailableReason::TryAgain;
         let mut changed = false;
-        // At most attachment and cancellation. Immediate fakes retain
-        // the old behavior; a real delayed reply returns to the event loop.
+        // A release and a fresh grant can both finish in one tick.
         for _ in 0..2 {
-            if let Some(grant) =
-                self.focus_ask.as_ref().filter(|ask| ask.rx.is_none()).map(|ask| ask.grant.clone())
-            {
-                if !self.live_stopped() {
+            let Some(mut ask) = self.focus_ask.take() else { break };
+            let current = ask.current(self);
+            let cleanup = matches!(ask.phase, Phase::Release { retry: false });
+            let until = ask.until();
+            if !current && !cleanup && self.failure.take().is_some() {
+                changed = true;
+            }
+            if Instant::now() >= until {
+                if ask.rx.is_some() {
+                    self.client.abandon_focus();
+                }
+                if !cleanup {
+                    if current {
+                        self.focus_failure(ask.target, FailureState::Failed, TryAgain);
+                    } else if let Some(id) = ask.subject {
+                        self.shake(id);
+                    }
+                }
+                return true;
+            }
+            if ask.rx.is_none() {
+                if !current {
+                    return true;
+                }
+                if !self.live_stopped() || !matches!(self.client.redial(), Ok(true)) {
+                    if self.failure.is_none() && self.daemon_down {
+                        self.fixing(ask.target, until);
+                        changed = true;
+                    }
+                    self.focus_ask = Some(ask);
                     break;
                 }
-                let rx = self.client.request_async(grant);
-                self.focus_ask.as_mut().expect("pending above").rx = Some(rx);
+                ask.rx = Some(self.client.request_until(ask.target.grant(), until));
             }
-            let Some(ask) = &self.focus_ask else { break };
             let result = match ask.rx.as_ref().expect("started above").try_recv() {
                 Ok(result) => result,
-                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Empty) => {
+                    self.focus_ask = Some(ask);
+                    break;
+                }
                 Err(TryRecvError::Disconnected) => Err(anyhow::anyhow!("attachment request lost")),
             };
-            let mut ask = self.focus_ask.take().expect("pending above");
             changed = true;
-            let current = self.screen == ask.screen
-                && self.subject() == ask.subject
-                && self.scope() == ask.scope
-                && !self.quit
-                && !self.pending_suspend;
             let response = match result {
                 Ok(response) => response,
                 Err(e) => {
                     self.note_daemon_down(crate::client::outage(&e));
-                    break;
+                    Response::FocusUnavailable { reason: TryAgain }
                 }
             };
+            if cleanup {
+                break;
+            }
+            if !matches!(response, Response::FocusRepairing) {
+                self.failure = None;
+            }
             match (ask.phase, response) {
+                (phase, Response::FocusRepairing) => {
+                    if current {
+                        self.fixing(ask.target, until);
+                    }
+                    self.focus_ask = Some(FocusAsk { phase, ..ask });
+                    break;
+                }
                 (Phase::Attach, Response::Attach { argv }) if current => {
                     self.pending_attach = Some(self.client_argv(argv));
                     self.focused_session_hint = Some(ask.target);
                 }
                 (Phase::Attach, Response::Attach { .. }) => {
-                    let release = match ask.target {
-                        FocusTarget::Session(session, _) => Command::FocusEnd { session },
-                        FocusTarget::Terminal => Command::TerminalEnd,
-                    };
-                    ask.phase = Phase::Release;
-                    ask.rx = Some(self.client.request_async(release));
+                    self.release_focus(ask.target, false);
+                }
+                (Phase::Release { retry: true }, Response::Ok) if current => {
+                    ask.phase = Phase::Attach;
+                    ask.rx = Some(self.client.request_until(ask.target.grant(), until));
+                    self.fixing(ask.target, until);
                     self.focus_ask = Some(ask);
                 }
-                (_, Response::Err { message }) => {
+                (_, Response::FocusUnavailable { reason }) if current => {
+                    self.focus_failure(ask.target, FailureState::Failed, reason);
+                }
+                (_, Response::Err { message }) if current => {
+                    if let Some(id) = ask.subject {
+                        self.shake(id);
+                    }
                     self.status = message;
-                    if current {
-                        if let FocusTarget::Session(sid, FocusOrigin::Board) = ask.target {
-                            if let Some(rec) = self.board.session(sid) {
-                                let ticket = rec.ticket;
-                                self.page_on_session(ticket, sid);
-                            }
+                    if let FocusTarget::Session(sid, FocusOrigin::Board) = ask.target {
+                        if let Some(rec) = self.board.session(sid) {
+                            let ticket = rec.ticket;
+                            self.page_on_session(ticket, sid);
                         }
+                    }
+                }
+                (_, Response::FocusUnavailable { .. } | Response::Err { .. }) => {
+                    if let Some(id) = ask.subject {
+                        self.shake(id);
                     }
                 }
                 _ => {}
