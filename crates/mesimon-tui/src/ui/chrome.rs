@@ -1215,6 +1215,21 @@ pub(super) fn ticket_footer(app: &App, width: u16) -> Line<'static> {
     footer_on(app, width, None)
 }
 
+fn attention_binding(app: &App, ctx: &Ctx) -> Option<&'static Binding> {
+    let ticket = app.selected_ticket()?;
+    let sessions = super::board::ticket_sessions(app, ticket);
+    if !super::card::agent_needs_you(ticket, &sessions, app) {
+        return None;
+    }
+    // Enter can go straight to the primary pane. The ticket page has the
+    // hands and helper sessions as well.
+    let enter_reaches_it = ctx.enter_ticket_page
+        || ctx.content_only
+        || app.board.pane_target(ticket.id).is_some_and(|s| super::card::is_waiting(&[s]));
+    let verb = if enter_reaches_it { keymap::Verb::Act } else { keymap::Verb::TicketScreen };
+    keymap::binding_for(Scope::Board, verb, ctx)
+}
+
 fn footer_on(app: &App, width: u16, surface: Option<ratatui::style::Color>) -> Line<'static> {
     let theme = &app.theme;
     let (band, ink) = match surface {
@@ -1251,7 +1266,10 @@ fn footer_on(app: &App, width: u16, surface: Option<ratatui::style::Color>) -> L
     let scope = if picked { Scope::Link } else { app.scope() };
     let ctx = app.frame_ctx();
     let (own, right) = keymap::footer_split(scope, &ctx);
-    let own: Vec<&Binding> = if dialog_open(app) {
+    let dialog = dialog_open(app);
+    let attention =
+        if scope == Scope::Board && !dialog { attention_binding(app, &ctx) } else { None };
+    let own: Vec<&Binding> = if dialog {
         Vec::new()
     } else {
         // The page's hand keys lead (phase 1): the open asks are the page's
@@ -1263,7 +1281,10 @@ fn footer_on(app: &App, width: u16, surface: Option<ratatui::style::Color>) -> L
             && app.rail_hand().is_some();
         app.hand_hints()
             .into_iter()
-            .chain(own.into_iter().filter(|b| !(narrow_hand && b.verb == keymap::Verb::NoteEdit)))
+            .chain(own.into_iter().filter(|b| {
+                !(narrow_hand && b.verb == keymap::Verb::NoteEdit)
+                    && attention.is_none_or(|a| a.verb != b.verb)
+            }))
             .collect()
     };
 
@@ -1274,6 +1295,12 @@ fn footer_on(app: &App, width: u16, surface: Option<ratatui::style::Color>) -> L
             Style::default().fg(ink.base).add_modifier(Modifier::BOLD),
         ));
         spans.push(Span::raw("  ".to_string()));
+    }
+    if let Some(binding) = attention {
+        spans.push(Span::styled("the agent needs you ∙ ", Style::default().fg(ink.base)));
+        let room = width.saturating_sub(super::spans_width(&spans));
+        spans.extend(hint_spans(&[binding], &ctx, ink, room));
+        spans.push(Span::raw("  "));
     }
     let lead: usize = super::spans_width(&spans);
     // The right cluster is reserved first: it is how everything else is found.

@@ -2361,7 +2361,15 @@ pub(super) fn needs_you(
 ) -> bool {
     (app.board.crown_wake_notice.is_some() && app.board.is_crowned(ticket.id))
         || ticket.is_woke()
-        || ticket.attention_hand_by(&app.board.crown_waits, app.needs_here()).is_some()
+        || agent_needs_you(ticket, sessions, app)
+}
+
+pub(super) fn agent_needs_you(
+    ticket: &Ticket,
+    sessions: &[&SessionRecord],
+    app: &crate::app::App,
+) -> bool {
+    ticket.attention_hand_by(&app.board.crown_waits, app.needs_here()).is_some()
         || is_waiting(sessions)
         || is_unsent(sessions)
         || sessions.iter().any(|s| s.tasks_need_you && s.state.on_tasks())

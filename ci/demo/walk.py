@@ -408,6 +408,58 @@ def answer_selection(output):
     page.keep("11-next", f"▎ {print_run}")
 
 
+def provisioning_footer(output):
+    title = "Review the launch checklist"
+    release = Path(os.environ["TESTBOARD_TMP"], "release-init")
+    Path(release.parent, "agents.json").write_text("{}")
+    Path(os.environ["REPO"], ".mesimon-worktree-init.sh").write_text(
+        f"while [ ! -f {shlex.quote(str(release))} ]; do sleep 0.1; done\n"
+    )
+    page = Page(output, 120, 30)
+    page.keys("o")
+    page.see(" NEW ")
+    page.keys("-l", title)
+    page.keys("-l", "\x1b[Z")  # Shift+Tab, independent of tmux's extended keys.
+    page.see("worktree")
+    page.keys("-l", "\x1b\r")  # The legacy Shift+Enter chord.
+
+    def footer(frame):
+        return SGR.sub("", frame).splitlines()[-1].strip()
+
+    receipt = "provisioning worktree ∙ agent starts when ready"
+    wait(page.frame, lambda frame: footer(frame) == receipt, receipt)
+    print(footer(page.frame()), flush=True)
+
+    # From this point the Board receives no input. The init script and the
+    # agent speak to the daemon, which pushes each state to the Board.
+    release.touch()
+
+    def running():
+        return next(
+            (s for s in board()["sessions"] if s["state"]["state"] == "running"), None
+        )
+
+    session = wait(running, bool, "a running agent")
+    wait(page.frame, lambda frame: "provisioning worktree" not in footer(frame),
+         "the launch receipt to clear")
+    with Wire(os.environ["TESTBOARD_ORCH_SOCK"]) as wire:
+        wire.request_as({"kind": "agent", "session": session["id"]},
+                        {"cmd": "agent_raise_hand", "reason": "Please review the checklist"})
+
+    def lit(frame):
+        return "!1" in SGR.sub("", frame).splitlines()[0]
+
+    frame = wait(page.frame, lit, "the Board's needs-you mark")
+    hint = "the agent needs you ∙ enter ticket"
+    assert footer(frame).startswith(hint), footer(frame)
+    print("First needs-you frame without Board input:", footer(frame), flush=True)
+    (output / "board-120x30.ansi").write_text(frame)
+    page.tmux("resize-window", "-x", "80", "-y", "24")
+    frame = wait(page.frame, lambda frame: len(frame.splitlines()) == 24
+                 and lit(frame) and footer(frame).startswith(hint), "the 80×24 needs-you footer")
+    (output / "board-80x24.ansi").write_text(frame)
+
+
 def scroll(output):
     """Row 12: with the ask draft open at 120x30 (80x24 draws no preview
     beside the rail), wheel from the tail to the top and back, one notch a
@@ -461,7 +513,7 @@ def scroll(output):
 
 if __name__ == "__main__":
     rows = {"1": rounds, "4": forge, "5": background, "6": agy, "8": mesophon, "9": held_wake,
-            "11": answer_selection, "12": scroll}
+            "11": answer_selection, "12": scroll, "provisioning-footer": provisioning_footer}
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("row", choices=rows)
     parser.add_argument("output", type=Path, help="directory outside the disposable board")

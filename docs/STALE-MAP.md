@@ -73806,3 +73806,16 @@ forked child shares until its exec (T-981's gap; `lsof +fg` showed the listener 
 
 A command whose reply was cut had been applied; one that failed before its request was
 read had not.
+
+## The Board footer follows provisioning and attention (T-2179, 2026-12-29)
+
+Provisioning receipts now retire when a fresh snapshot shows their ticket's
+worktree has stopped provisioning. A snapshot requested before the receipt
+cannot retire it. The selected card's agent attention supplies a footer cue
+with the existing key for opening the ticket or agent, using the same signals
+as the marks on the card.
+
+The disposable-board check reproduced the old footer staying on provisioning
+after the agent was running. A gated init script lets the check see the exact
+receipt before releasing the launch. The check reads the needs-you mark and
+footer from the same tmux frame, with no Board input after starting the agent.

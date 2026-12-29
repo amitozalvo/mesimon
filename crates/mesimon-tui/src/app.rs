@@ -3231,6 +3231,8 @@ pub struct App {
     pub pending_switch: Option<std::path::PathBuf>,
     pub mode: Mode,
     pub status: String,
+    /// Provisioning receipt, scoped to its ticket and snapshots asked after it.
+    provisioning_notice: Option<(ulid::Ulid, u64, String)>,
     /// Fresh wake receipt, scoped to the session and the exact status we wrote.
     fresh_notice: Option<(uuid::Uuid, u32, String)>,
     pub quit: bool,
@@ -4073,6 +4075,7 @@ impl App {
             teams: cfg!(debug_assertions),
             mode: Mode::Normal,
             status: String::new(),
+            provisioning_notice: None,
             fresh_notice: None,
             quit: false,
             col_window: Cell::new(0),
@@ -5628,6 +5631,11 @@ impl App {
         Ok(())
     }
 
+    fn refresh_provisioning(&mut self, ticket: ulid::Ulid) -> Result<()> {
+        self.provisioning_notice = Some((ticket, self.snapshot_sent, self.status.clone()));
+        self.refresh_soon()
+    }
+
     /// One ask on the lane, counted.
     fn send_snapshot(&mut self) {
         self.snapshot_sent += 1;
@@ -6115,6 +6123,16 @@ impl App {
         self.external_scanning = external_scanning;
         self.resources = resources;
         self.worktrees = worktrees;
+        if let Some((ticket, since, text)) = &self.provisioning_notice {
+            if self.status != *text {
+                self.provisioning_notice = None;
+            } else if self.landing > *since
+                && !self.wt_item(*ticket).is_some_and(WorktreeItem::making)
+            {
+                self.status.clear();
+                self.provisioning_notice = None;
+            }
+        }
         self.notices = notices;
         self.shell_env = shell_env;
         let was_agy_reading = self.agy_models.reading;
@@ -23402,6 +23420,7 @@ impl App {
                 }
             }
             let refused = matches!(answer, Response::Err { .. });
+            let provisioning = matches!(answer, Response::Provisioning);
             let mut fresh = None;
             app.status = match answer {
                 // Deliberately not "sent to the agent": what is provably
@@ -23490,7 +23509,11 @@ impl App {
             if let Some(id) = fresh {
                 app.fresh_notice = Some((id, before, app.status.clone()));
             }
-            app.refresh_soon()
+            if provisioning {
+                app.refresh_provisioning(ticket)
+            } else {
+                app.refresh_soon()
+            }
         };
         if with_files {
             let (tx, history) = std::sync::mpsc::channel();
@@ -23597,7 +23620,8 @@ impl App {
                 // M4: the worktree is still being cut. The daemon replays the
                 // parked spawn — submit flag and all — when it lands.
                 Response::Provisioning => {
-                    app.status = format!("provisioning worktree ∙ {word} starts when ready")
+                    app.status = format!("provisioning worktree ∙ {word} starts when ready");
+                    return app.refresh_provisioning(ticket);
                 }
                 Response::Err { message } => app.start_refused(ticket, message, move |app| {
                     app.start_composed(ticket, plan);
@@ -24153,7 +24177,7 @@ impl App {
                         helper: Some((helper, tier)),
                     });
                 }
-                self.refresh_soon()?;
+                self.refresh_provisioning(ticket)?;
             }
             Response::Queued { behind, asking, behind_helper: helper, .. } => {
                 let own = self.board.ticket(ticket).map(|t| t.short_key.clone());
@@ -24190,7 +24214,7 @@ impl App {
                     resume: None,
                     helper: None,
                 });
-                self.refresh_soon()?;
+                self.refresh_provisioning(ticket)?;
             }
             Response::Err { message } => self.start_refused(ticket, message, move |app| {
                 app.spawn_and_focus(ticket, app.agent_kind_for(ticket))
@@ -28468,6 +28492,70 @@ mod tests {
         release(&hold);
         app.pump().unwrap();
         assert!(app.pending_spawn_focus.is_none(), "the board asked after the key settles it");
+    }
+
+    #[test]
+    fn provisioning_footer_follows_the_agent_without_input() {
+        struct ParkedLaunch(Box<dyn Transport>);
+        impl Transport for ParkedLaunch {
+            fn request(&mut self, command: Command) -> Result<Response> {
+                if matches!(command, Command::SpawnSession { .. }) {
+                    return Ok(Response::Provisioning);
+                }
+                self.0.request(command)
+            }
+
+            fn poll_event(&mut self) -> bool {
+                false
+            }
+        }
+
+        let ticket = ulid::Ulid(1);
+        let (mut app, _, _) = app_with_claude(SessionState::Running, false);
+        app.board_mut().sessions.clear();
+        let inner = std::mem::replace(&mut app.client, Box::new(Dead));
+        app.client = Box::new(ParkedLaunch(inner));
+        let _hold = slow(&mut app);
+        let since = app.snapshot_sent;
+        let snapshot = |app: &mut App| snapshot_of(app.req(Command::Snapshot)).unwrap();
+        let receipt = "provisioning worktree ∙ agent starts when ready";
+        let footer = |app: &App| crate::ui::footer_text(app, 80);
+
+        app.start_composed(ticket, false);
+        assert_eq!(footer(&app).trim(), receipt);
+        let old = snapshot(&mut app);
+        app.land_snapshot(since, Ok(old)).unwrap();
+        assert_eq!(footer(&app).trim(), receipt, "the older answer has no binding");
+
+        let provision: WorktreeItem = serde_json::from_value(serde_json::json!({
+            "ticket":ticket, "branch":"topic", "status":"provisioning", "merged":false,
+            "conflict":false
+        }))
+        .unwrap();
+        let mut making = snapshot(&mut app);
+        making.worktrees.push(provision.clone());
+        making.board.sessions.clear();
+        app.land_snapshot(since + 1, Ok(making)).unwrap();
+        assert_eq!(footer(&app).trim(), receipt);
+
+        let attached = WorktreeItem { status: "attached".into(), ..provision };
+        let mut running = snapshot(&mut app);
+        running.worktrees.push(attached.clone());
+        app.land_snapshot(since + 2, Ok(running)).unwrap();
+        assert!(app.status.is_empty(), "a live agent retires the receipt");
+        assert!(!footer(&app).contains("the agent needs you"));
+
+        let mut waiting = snapshot(&mut app);
+        waiting.worktrees.push(attached);
+        waiting.board.sessions[0].set_state(SessionState::RequiresAction {
+            reason: mesimon_core::board::Reason::Permission,
+        });
+        app.land_snapshot(since + 3, Ok(waiting)).unwrap();
+        assert!(
+            footer(&app).starts_with(" the agent needs you ∙ enter ticket"),
+            "{}",
+            footer(&app)
+        );
     }
 
     /// A tag's colour and a tag's wearing, pressed twice before the first's

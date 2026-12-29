@@ -192,7 +192,7 @@ pub(super) fn card_peek(
 /// The sessions `ticket`'s card is drawn from: the live ones, one whose
 /// resume failed, and a helper that ended with its hand still up (T-2034),
 /// so the card its hand lights says whose it is.
-fn ticket_sessions<'a>(app: &'a App, t: &Ticket) -> Vec<&'a SessionRecord> {
+pub(super) fn ticket_sessions<'a>(app: &'a App, t: &Ticket) -> Vec<&'a SessionRecord> {
     let (ticket, asked) = (t.id, t.has_open_hand());
     let asks = |s: &SessionRecord| {
         asked && s.role.is_some() && card::asks_here(t, s, &app.proposals.elsewhere)
