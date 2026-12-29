@@ -88,15 +88,26 @@ fn survey(sock: &Path) -> Result<Survey> {
         unseen.next().is_none() && !(known.len() == 2 && known[0] == known[1]),
         "ambiguous private servers"
     );
-    if let Some(pid) = missing {
-        if let Some(named) = known.first() {
+    Ok(Survey { main, other, missing })
+}
+
+impl Survey {
+    // With one missing listener there can be at most one named neighbour.
+    // Its route is usable even when the missing one cannot be recovered.
+    fn neighbour(&self) -> Option<&Server> {
+        self.missing?;
+        self.main.as_ref().or(self.other.as_ref())
+    }
+
+    fn check_order(&self, pid: i32) -> Result<()> {
+        if let Some(named) = self.neighbour() {
             ensure!(
-                birth(pid)? < birth(*named)?,
+                birth(pid)? < birth(named.pid)?,
                 "alternate server lost or busy; refusing reverse recovery"
             );
         }
+        Ok(())
     }
-    Ok(Survey { main, other, missing })
 }
 
 /// Inspect only. Never repair, rename, spawn or retire a server from doctor
@@ -104,13 +115,14 @@ fn survey(sock: &Path) -> Result<Survey> {
 pub fn inspect_servers(sock: &Path, state: &Path) -> Result<Vec<Server>> {
     let s = survey(sock)?;
     if let Some(pid) = s.missing {
+        s.check_order(pid)?;
         rebind::check(pid, sock, &state.join("tmux.conf"), false)
-            .with_context(|| format!("live listener {pid}, cannot verify recovery"))?;
+            .with_context(|| format!("cannot verify live listener {pid}; retry after it exits"))?;
         ensure!(
             s.main.is_some() || entry(sock)?.is_none(),
             "live server {pid} unavailable or busy"
         );
-        bail!("live server {pid} lost its name; open the board to recover it");
+        bail!("live server {pid} lost its name; retry after recovery or server exit");
     }
     let servers: Vec<_> = s.main.into_iter().chain(s.other).collect();
     session_routes(&servers)?;
@@ -132,12 +144,14 @@ pub fn socket_for_pane(sock: &Path, key: &str) -> Option<PathBuf> {
 pub(super) struct Routes {
     servers: Vec<Server>,
     names: HashMap<String, i32>,
-    blocked: bool,
+    // An incomplete inventory forbids starts and all board-wide reads.
+    // Only exact targets on a positively identified neighbour are usable.
+    incomplete: bool,
 }
 
 impl Routes {
     fn unchanged(&self, sock: &Path) -> bool {
-        !self.blocked
+        !self.incomplete
             && self.servers.len() == 1
             && self.servers.iter().all(|s| entry(&s.path).is_ok_and(|id| id == Some(s.file)))
             && (!sock.ends_with("tmux.sock") || {
@@ -155,6 +169,7 @@ impl Routes {
             ensure!(!raw.starts_with('%') || self.servers.len() == 1, "ambiguous physical pane");
             self.names.get(raw.split(':').next().unwrap_or_default()).copied()
         };
+        ensure!(!self.incomplete || pid.is_some(), "unverified session target");
         self.servers
             .iter()
             .find(|s| pid.is_none_or(|p| p == s.pid))
@@ -177,8 +192,7 @@ impl TmuxBackend {
 
     pub(super) fn target_path(&self, target: &str) -> Result<PathBuf> {
         let routes = self.routes();
-        ensure!(!routes.blocked, "private server under inspection");
-        if routes.servers.is_empty() {
+        if routes.servers.is_empty() && !routes.incomplete {
             return Ok(self.sock.clone());
         }
         let route = routes.for_target(target)?;
@@ -188,7 +202,7 @@ impl TmuxBackend {
 
     pub(super) fn paths(&self) -> Result<Vec<PathBuf>> {
         let routes = self.routes();
-        ensure!(!routes.blocked, "private server under inspection");
+        ensure!(!routes.incomplete, "private server under inspection");
         if routes.servers.is_empty() {
             return Ok(vec![self.sock.clone()]);
         }
@@ -207,23 +221,35 @@ impl TmuxBackend {
         if cached.unchanged(&self.sock) && cached.servers.iter().all(|s| answers(&s.path)) {
             return Ok(true);
         }
-        let result = self.discover(&cached);
-        let mut routes = self.routes.write().unwrap_or_else(|e| e.into_inner());
-        match result {
-            Ok(next) => {
-                *routes = next;
-                Ok(!routes.servers.is_empty())
-            }
+        let mut neighbour = None;
+        let result = survey(&self.sock).and_then(|s| {
+            neighbour = s.neighbour().cloned();
+            self.discover(&cached, s)
+        });
+        let next = match result {
+            Ok(next) => next,
             Err(e) => {
-                routes.blocked = true;
-                Err(e)
+                // Never retain stale routes after a failed scan. A single
+                // neighbour from this scan may still serve existing panes.
+                let mut partial = Routes { incomplete: true, ..Routes::default() };
+                if let Some(server) = neighbour {
+                    if let Ok(names) = sessions(&server.path) {
+                        partial.names = names.lines().map(|n| (n.to_owned(), server.pid)).collect();
+                        partial.servers.push(server);
+                    }
+                }
+                *self.routes.write().unwrap_or_else(|e| e.into_inner()) = partial;
+                return Err(e);
             }
-        }
+        };
+        let alive = !next.servers.is_empty();
+        *self.routes.write().unwrap_or_else(|e| e.into_inner()) = next;
+        Ok(alive)
     }
 
-    fn discover(&self, cached: &Routes) -> Result<Routes> {
-        let mut s = survey(&self.sock)?;
+    fn discover(&self, cached: &Routes, mut s: Survey) -> Result<Routes> {
         if let Some(pid) = s.missing {
+            s.check_order(pid)?;
             ensure!(
                 !cached.servers.iter().any(|r| r.pid == pid && r.path != self.sock),
                 "alternate server lost"
@@ -253,7 +279,7 @@ impl TmuxBackend {
         }
         let servers: Vec<_> = s.main.into_iter().chain(s.other).collect();
         let names = session_routes(&servers)?;
-        Ok(Routes { servers, names, blocked: false })
+        Ok(Routes { servers, names, incomplete: false })
     }
 
     fn move_second(&self, second: &Server) -> Result<()> {
@@ -355,7 +381,7 @@ fn a_pane_number_alone_cannot_choose_between_servers() {
             Server { path: ALT.into(), pid: 11, file: (1, 3) },
         ],
         names: HashMap::from([("ticket".to_string(), 11)]),
-        blocked: false,
+        incomplete: false,
     };
     for name in ["=ticket:0.0", "ticket", "11:%0"] {
         assert_eq!(routes.for_target(name).unwrap().pid, 11);

@@ -1202,24 +1202,51 @@ impl TmuxBackend {
         Ok(pairs(&out).filter_map(|(name, t)| Some((name.to_string(), t.parse().ok()?))).collect())
     }
 
+    const FACT_FIELDS: &'static [&'static str] = &[
+        "session_name",
+        "pane_pid",
+        "pane_dead",
+        "pane_dead_status",
+        "pane_dead_signal",
+        "pid",
+        "pane_id",
+        "pane_current_command",
+        "session_attached",
+        "session_activity",
+        "pane_title",
+    ];
+
+    /// Resolve before opening one named session. Only a complete inventory
+    /// may return an empty answer. A verified neighbour can prove presence
+    /// even when another listener has lost its name and cannot be repaired.
+    pub fn panes_for_open(&self, name: &str) -> Result<Vec<PaneFacts>> {
+        let _guard = opening::lock(&self.bootstrap)?;
+        let mut panes = match self.resolve_locked() {
+            Ok(false) => return Ok(Vec::new()),
+            Ok(true) => self
+                .pane_facts()
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::WouldBlock, e))?,
+            Err(error) => {
+                let Ok(path) = self.target_path(name) else { return Err(error) };
+                let out =
+                    self.run_at(&path, &["list-panes", "-a", "-F", &fields(Self::FACT_FIELDS)])?;
+                let panes = parse_facts(&out);
+                if !panes.iter().any(|p| p.session_name == name) {
+                    return Err(error);
+                }
+                panes
+            }
+        };
+        panes.retain(|p| p.session_name == name);
+        Ok(panes)
+    }
+
     /// Every pane's liveness, foreground command, attached count, session
     /// activity and OSC-0 title in one fork (the title: tmux reports the hostname when the app never set one —
     /// callers filter, same rule as `pane_title`). The title is the last
     /// field because it is the one that may contain the separator.
     pub fn pane_facts(&self) -> Result<Vec<PaneFacts>> {
-        let out = self.list_or_absent(&[
-            "session_name",
-            "pane_pid",
-            "pane_dead",
-            "pane_dead_status",
-            "pane_dead_signal",
-            "pid",
-            "pane_id",
-            "pane_current_command",
-            "session_attached",
-            "session_activity",
-            "pane_title",
-        ])?;
+        let out = self.list_or_absent(Self::FACT_FIELDS)?;
         Ok(parse_facts(&out))
     }
 

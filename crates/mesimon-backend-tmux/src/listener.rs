@@ -112,6 +112,43 @@ mod platform {
     }
 }
 
+// /proc/net/unix pads small inodes to width five. Consume just the seven
+// fixed columns, then compare the entire remaining absolute path as bytes.
+#[cfg(any(target_os = "linux", test))]
+fn listening_inode(mut row: &[u8], path: &Path) -> Result<Option<u64>> {
+    let mut field = || {
+        row = row.trim_ascii_start();
+        let end = row.iter().position(u8::is_ascii_whitespace).unwrap_or(row.len());
+        let (value, rest) = row.split_at(end);
+        row = rest;
+        value
+    };
+    // Num, RefCount, Protocol, Flags, Type, St, Inode
+    let [_, _, _, flags, kind, state, inode] = std::array::from_fn(|_| field());
+    if flags == b"00010000"
+        && kind == b"0001"
+        && state == b"01"
+        && row.trim_ascii_start() == path.as_os_str().as_encoded_bytes()
+    {
+        return Ok(Some(std::str::from_utf8(inode)?.parse()?));
+    }
+    Ok(None)
+}
+
+#[test]
+fn linux_listener_inodes_preserve_the_path_after_padding() {
+    let path = Path::new("/tmp/mesimon-501/board/tmux.sock");
+    let padded =
+        b"00000000: 00000002 00000000 00010000 0001 01  4146 /tmp/mesimon-501/board/tmux.sock";
+    assert_eq!(listening_inode(padded, path).unwrap(), Some(4146));
+    let ordinary =
+        b"00000000: 00000002 00000000 00010000 0001 01 123456 /tmp/mesimon-501/board/tmux.sock";
+    assert_eq!(listening_inode(ordinary, path).unwrap(), Some(123456));
+    let spaced = b"00000000: 00000002 00000000 00010000 0001 01  4146 /tmp/a  b/tmux.sock";
+    assert_eq!(listening_inode(spaced, Path::new("/tmp/a  b/tmux.sock")).unwrap(), Some(4146));
+    assert_eq!(listening_inode(spaced, Path::new("/tmp/a b/tmux.sock")).unwrap(), None);
+}
+
 #[cfg(target_os = "linux")]
 mod platform {
     use super::*;
@@ -127,17 +164,7 @@ mod platform {
             if line.is_empty() {
                 continue;
             }
-            let mut fields = line.splitn(8, |c| *c == b' ');
-            let flags = fields.nth(3);
-            let kind = fields.next();
-            let state = fields.next();
-            let inode = fields.next();
-            if fields.next() == Some(path.as_os_str().as_encoded_bytes())
-                && flags == Some(b"00010000")
-                && kind == Some(b"0001")
-                && state == Some(b"01")
-            {
-                let ino = std::str::from_utf8(inode.unwrap())?.parse::<u64>()?;
+            if let Some(ino) = listening_inode(line, path)? {
                 sockets.push(format!("socket:[{ino}]"));
             }
         }

@@ -136,6 +136,44 @@ fn detached_restart_restores_the_same_server() {
 }
 
 #[test]
+fn a_server_outlives_its_removed_keg() {
+    use mesimon_backend_tmux::{running_panes, server_pid, tmux_bin};
+    let Some(h) = Harness::boot_staged("old-keg", None, &[], |f, repo| {
+        init_repo(repo, "a.txt", "hello");
+        let keg = f.dir.join("old-version");
+        std::fs::create_dir(&keg).unwrap();
+        let binary = keg.join("mesimon-tmux");
+        std::fs::copy(tmux_bin(), &binary).unwrap();
+        f.set_env("MESIMON_TMUX_BIN", binary);
+    }) else {
+        return;
+    };
+    let id = shell(&mut h.client("old"));
+    let path = h.paths.tmux_sock();
+    let pid = server_pid(&path).unwrap();
+    let panes = running_panes(&path).unwrap();
+    let rescue = path.with_extension("rescue");
+    h.restart_after(|| {
+        h.set_env("MESIMON_TMUX_BIN", tmux_bin());
+        std::fs::remove_file(h.dir.join("old-version/mesimon-tmux")).unwrap();
+        std::fs::rename(&path, &rescue).unwrap();
+    });
+    let mut c = h.client("upgraded");
+    if !path.exists() {
+        std::fs::rename(rescue, &path).unwrap();
+        panic!("no rebind after upgrade: {:?}", std::fs::read_to_string(h.paths.daemon_log()));
+    }
+    assert_eq!(server_pid(&path), Some(pid));
+    assert_eq!(running_panes(&path).unwrap(), panes);
+    let Response::Attach { argv } = c.request(Command::FocusStart { session: id }) else {
+        panic!("upgraded client could not open the original session")
+    };
+    assert_attaches(&argv);
+    c.request(Command::FocusEnd { session: id });
+    assert!(h.command(&["clean", "--dry-run"]).output().unwrap().status.success());
+}
+
+#[test]
 fn focus_recovers_before_grant() {
     let Some(h) =
         Harness::boot_with_env("focus-repair", None, &[("MESIMON_SERVER_GUARD_TICKS", "6000")])
@@ -234,6 +272,63 @@ fn unrelated_listener_is_never_signalled() {
     assert!(matches!(r, Response::Err { .. }), "{r:?}");
     assert!(!path.exists());
     drop(listener);
+}
+
+#[test]
+fn an_unverifiable_neighbour_cannot_block_a_verified_session_or_permit_a_start() {
+    use mesimon_backend_tmux::{running_panes, server_pid};
+    let Some(h) = Harness::boot_staged("neighbour", None, &[], |_, repo| {
+        init_repo(repo, "a.txt", "hello");
+    }) else {
+        return;
+    };
+    let path = h.paths.tmux_sock();
+    let mut c = h.client("before");
+    let id = shell(&mut c);
+    assert!(matches!(c.request(Command::OpenTerminal { ticket: None }), Response::Attach { .. }));
+    c.request(Command::TerminalEnd);
+    let pid = server_pid(&path).unwrap();
+    let panes = running_panes(&path).unwrap();
+    // This test process predates the server and holds an unrelated listener
+    // bound to the exact address. Only its launch identity distinguishes it.
+    let mut unrelated = None;
+    h.restart_after(|| {
+        let backup = path.with_extension("backup");
+        std::fs::rename(&path, &backup).unwrap();
+        unrelated = Some(std::os::unix::net::UnixListener::bind(&path).unwrap());
+        std::fs::remove_file(&path).unwrap();
+        std::fs::rename(backup, &path).unwrap();
+    });
+    let mut c = h.client("partial");
+    let ticket = c.create_ticket("must wait");
+    let reply = c.request(Command::SpawnSession {
+        ticket,
+        kind: SessionKind::Bash,
+        submit_prompt: false,
+        plan: false,
+    });
+    assert!(matches!(reply, Response::Err { .. }), "{reply:?}");
+    let preview = h.command(&["clean", "--dry-run"]).output().unwrap();
+    assert!(!preview.status.success());
+    assert!(
+        String::from_utf8_lossy(&preview.stderr).contains("cannot verify live listener"),
+        "{preview:?}"
+    );
+    for (open, close) in [
+        (Command::FocusStart { session: id }, Command::FocusEnd { session: id }),
+        (Command::OpenTerminal { ticket: None }, Command::TerminalEnd),
+    ] {
+        let reply = c.request(open);
+        let Response::Attach { argv } = reply else { panic!("{reply:?}") };
+        assert_attaches(&argv);
+        c.request(close);
+    }
+    assert_eq!(server_pid(&path), Some(pid));
+    assert_eq!(running_panes(&path).unwrap(), panes);
+    assert!(!path.with_file_name("tmux-alt.sock").exists());
+    drop(unrelated);
+    assert!(h.command(&["clean", "--dry-run"]).output().unwrap().status.success());
+    shell(&mut c);
 }
 
 #[test]
@@ -342,8 +437,13 @@ fn split(occupied: bool) {
     let hidden = alt.with_extension("hidden");
     std::fs::rename(&alt, &hidden).unwrap();
     let refused = tm.resolve().is_err() && inspect_servers(&path, &h.paths.state_dir).is_err();
+    let partial = tm.pane_facts().is_err()
+        && tm.capture_shell(&original).is_ok()
+        && tm.capture_shell(&key).is_err()
+        && tm.panes_for_open("msmn-term").is_err();
     std::fs::rename(hidden, &alt).unwrap();
     assert!(refused);
+    assert!(partial, "only the verified original remains accessible");
     assert_eq!(server_pid(&path), Some(a));
     assert_eq!(server_pid(&alt), Some(b));
     // Crash after the exclusive move and before the original rebind.

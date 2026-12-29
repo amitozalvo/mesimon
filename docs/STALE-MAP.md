@@ -73481,3 +73481,15 @@ connection deadline. A local `focus_v1` reader can receive one interim
 `FocusRepairing` before the final grant or `FocusUnavailable`. Older readers
 get a single reply with plain errors. T-2158 shows “Reconnecting…” during
 repair and owns the failure dialog, one retry and live preview routing.
+
+## Private servers across upgrades (T-2157 review, 2026-12-29)
+
+An upgrade can unlink the executable of a running server. Its current
+installed path cannot identify it. Check the generation, same-user listener
+and launch arguments, including the older Linux `new-session` launch.
+Linux pads small inodes in `/proc/net/unix`. Parse seven whitespace-delimited
+fields and keep the remaining path intact.
+
+An incomplete inventory can still prove an existing pane on a verified
+server. Allow that target to open. Keep new starts, absence decisions and
+clean blocked until the inventory is complete.

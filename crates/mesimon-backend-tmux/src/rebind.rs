@@ -1,6 +1,6 @@
 //! Only a verified listener of this board may receive SIGUSR1. Acquire a
 //! generation-bound handle *before* checking identity and keep it through send.
-use super::{listener, tmux_bin};
+use super::listener;
 use anyhow::{ensure, Context, Result};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -8,8 +8,9 @@ use std::path::Path;
 pub(super) fn check(pid: i32, sock: &Path, conf: &Path, send: bool) -> Result<()> {
     ensure!(pid > 1, "invalid server PID");
     let handle = os::Handle::open(pid).context("obtain stable process identity")?;
-    let (image, argv) = os::identity(pid)?;
-    ensure!(image == tmux_bin().canonicalize()?, "different server executable");
+    // The running binary can outlive its keg or be unlinked by an upgrade.
+    // The launch arguments and bound listener belong to the running process.
+    let argv = os::arguments(pid)?;
     ensure!(matches_launch(&argv, sock, conf), "unrecognized private server launch");
     ensure!(listener::owners(sock)?.contains(&pid), "listener changed");
     if send {
@@ -24,15 +25,16 @@ pub(super) fn check(pid: i32, sock: &Path, conf: &Path, send: bool) -> Result<()
 
 fn matches_launch(args: &[Vec<u8>], sock: &Path, conf: &Path) -> bool {
     match args {
-        [_, s, path, f, file, d] => {
+        [_, s, path, f, file, command, rest @ ..] => {
             s == b"-S"
                 && path == sock.as_os_str().as_bytes()
                 && f == b"-f"
                 && file == conf.as_os_str().as_bytes()
-                && d == b"-D"
+                // Older Linux builds let the first new-session fork the server.
+                && ((command == b"-D" && rest.is_empty()) || command == b"new-session")
         }
-        // On Linux setproctitle can replace the entire argument vector.
-        // The verified executable and bound listening fd remain mandatory.
+        // Linux setproctitle can replace the entire argument vector. The
+        // same-UID listening fd at the exact board address is still required.
         #[cfg(target_os = "linux")]
         [title] => title == b"tmux: server" || title == b"mesimon-tmux: server",
         _ => false,
@@ -42,8 +44,6 @@ fn matches_launch(args: &[Vec<u8>], sock: &Path, conf: &Path) -> bool {
 #[cfg(target_os = "macos")]
 mod os {
     use super::*;
-    use std::ffi::OsStr;
-    use std::path::PathBuf;
     type Token = [u32; 8];
     extern "C" {
         fn mesimon_token(pid: i32, token: *mut Token) -> i32;
@@ -75,15 +75,11 @@ mod os {
         }
     }
 
-    pub fn identity(pid: i32) -> Result<(PathBuf, Vec<Vec<u8>>)> {
-        let mut buf = vec![0u8; 4096];
-        // SAFETY: both calls receive writable buffers of their stated sizes.
-        let n = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
-        ensure!(n > 0, "cannot inspect executable");
-        let image = PathBuf::from(OsStr::from_bytes(&buf[..n as usize]));
+    pub fn arguments(pid: i32) -> Result<Vec<Vec<u8>>> {
+        let mut buf = vec![0u8; 1024 * 1024];
         let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
-        buf.resize(1024 * 1024, 0);
         let mut len = buf.len();
+        // SAFETY: buf is writable through len and mib contains three words.
         let rc = unsafe {
             libc::sysctl(
                 mib.as_mut_ptr(),
@@ -96,10 +92,10 @@ mod os {
         };
         ensure!(rc == 0 && len >= 4, "cannot inspect server arguments");
         let argc = u32::from_ne_bytes(buf[..4].try_into()?);
-        ensure!(argc == 6, "unexpected server arguments");
+        ensure!(argc >= 6, "unexpected server arguments");
         let mut words = buf[4..len].split(|c| *c == 0).skip(1).skip_while(|s| s.is_empty());
         let args = words.by_ref().take(argc as usize).map(<[u8]>::to_vec).collect();
-        Ok((image, args))
+        Ok(args)
     }
 }
 
@@ -107,7 +103,6 @@ mod os {
 mod os {
     use super::*;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-    use std::path::PathBuf;
     pub struct Handle(OwnedFd);
     impl Handle {
         pub fn open(pid: i32) -> Result<Self> {
@@ -137,14 +132,13 @@ mod os {
         }
     }
 
-    pub fn identity(pid: i32) -> Result<(PathBuf, Vec<Vec<u8>>)> {
-        let image = std::fs::read_link(format!("/proc/{pid}/exe"))?;
+    pub fn arguments(pid: i32) -> Result<Vec<Vec<u8>>> {
         let raw = std::fs::read(format!("/proc/{pid}/cmdline"))?;
         let mut argv: Vec<_> = raw.split(|&b| b == 0).map(<[u8]>::to_vec).collect();
         while argv.last().is_some_and(Vec::is_empty) {
             argv.pop();
         }
-        Ok((image, argv))
+        Ok(argv)
     }
 }
 
@@ -164,5 +158,13 @@ mod tests {
             argv[i].pop();
         }
         assert!(!matches_launch(&argv[..5], sock, conf));
+        let mut legacy = argv.to_vec();
+        legacy.push(b"-d".to_vec());
+        assert!(!matches_launch(&legacy, sock, conf));
+        legacy[5] = b"new-session".to_vec();
+        legacy.extend([b"-s".to_vec(), b"ticket".to_vec()]);
+        assert!(matches_launch(&legacy, sock, conf));
+        legacy[4].push(b'x');
+        assert!(!matches_launch(&legacy, sock, conf));
     }
 }

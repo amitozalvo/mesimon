@@ -119,8 +119,8 @@ impl Daemon {
         let argv = vec![self.self_exe.display().to_string(), "detach-guide".into()];
         self.open_worker(move || {
             let open = || -> anyhow::Result<Vec<String>> {
-                let panes = backend.snapshot()?;
-                if !panes.iter().any(|p| p.session_name == GATE_SESSION && !p.pane_dead) {
+                let panes = backend.panes_for_open(GATE_SESSION)?;
+                if !panes.iter().any(|p| !p.pane_dead) {
                     backend.spawn(GATE_SESSION, &repo, &argv)?;
                 }
                 let argv = backend.attach_argv(GATE_SESSION);
@@ -166,7 +166,7 @@ impl Daemon {
         self.open_worker(move || {
             let result = (|| {
                 let peer = by.try_lock().ok().and_then(|s| s.try_clone().ok()).ok_or(TryAgain)?;
-                if !backend.resolve().map_err(|e| {
+                let panes = backend.panes_for_open(&name).map_err(|e| {
                     if e.downcast_ref::<std::io::Error>()
                         .is_some_and(|e| e.kind() == std::io::ErrorKind::WouldBlock)
                     {
@@ -174,14 +174,8 @@ impl Daemon {
                     } else {
                         CannotOpen
                     }
-                })? {
-                    return Err(Ended);
-                }
-                let mut panes = backend
-                    .pane_facts()
-                    .map_err(|_| TryAgain)?
-                    .into_iter()
-                    .filter(|p| p.session_name == name);
+                })?;
+                let mut panes = panes.into_iter();
                 let pane = panes.next().ok_or(Ended)?;
                 if panes.next().is_some() || key.is_some_and(|k| k != pane.pane_key()) {
                     return Err(CannotOpen);
@@ -348,10 +342,9 @@ impl Daemon {
                     .ok_or("terminal client disconnected")?;
                 let began = Instant::now();
                 // An inspection failure is not permission to destroy a live shell.
-                backend.resolve().map_err(|e| e.to_string())?;
-                let facts = backend.pane_facts().map_err(|e| e.to_string());
+                let facts = backend.panes_for_open(&name).map_err(|e| e.to_string());
                 timings.push(("inspect", began.elapsed()));
-                let alive = facts?.into_iter().find(|p| p.session_name == name && !p.pane_dead);
+                let alive = facts?.into_iter().find(|p| !p.pane_dead);
                 let key = if let Some(pane) = alive {
                     Some(pane.pane_key())
                 } else {
