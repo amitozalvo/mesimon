@@ -370,8 +370,18 @@ impl TestClient {
     }
 
     fn send_result(&mut self, principal: Principal, command: Command) -> std::io::Result<Response> {
+        self.send_capable(principal, command, false)
+    }
+
+    pub fn send_capable(
+        &mut self,
+        principal: Principal,
+        command: Command,
+        focus_v1: bool,
+    ) -> std::io::Result<Response> {
         let env = Envelope { principal, command };
         let wire = mesimon_core::command::WireRequest {
+            focus_v1,
             envelope: env,
             mcp_protocol: mesimon_core::command::MCP_PROTOCOL,
         };

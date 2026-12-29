@@ -739,7 +739,11 @@ fn focus_lowers_the_mark_of_the_agent_stepped_into() {
         let stream = Arc::new(Mutex::new(UnixStream::pair().unwrap().0));
         for command in [Command::FocusStart { session }, Command::FocusEnd { session }] {
             raise(&mut b);
-            let answer = b.d.handle(Envelope { principal: Principal::Local, command }, &stream);
+            let answer = if matches!(command, Command::FocusStart { .. }) {
+                b.d.grant_focus(session, Arc::downgrade(&stream), vec![], String::new())
+            } else {
+                b.d.handle(Envelope { principal: Principal::Local, command }, &stream)
+            };
             assert!(matches!(answer, Response::Attach { .. } | Response::Ok), "{answer:?}");
             assert!(!up(&b, mine) && up(&b, theirs), "{session} read, the other still asks");
         }

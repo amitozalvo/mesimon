@@ -8,6 +8,8 @@ pub(super) struct Jobs {
     pub reaping: HashMap<String, Instant>,
     pub resumes: std::collections::HashSet<uuid::Uuid>,
     pub shell_wakes: std::collections::HashSet<uuid::Uuid>,
+    pub gate: Option<Option<Sender<ClientReply>>>,
+    pub focusing: Option<Focusing>,
     pub opening: Option<Opening>,
     /// The terminals a worker is closing (T-2030), each with its caller's reply.
     pub closing: HashMap<ulid::Ulid, Option<Sender<ClientReply>>>,
@@ -17,6 +19,8 @@ pub(super) struct Jobs {
 }
 
 pub(super) enum Parked {
+    Gate,
+    Focusing,
     Opening,
     Closing(ulid::Ulid),
 }
@@ -27,7 +31,124 @@ pub(super) struct Opening {
     pub reply: Option<Sender<ClientReply>>,
 }
 
+pub(super) struct Focusing {
+    session: uuid::Uuid,
+    key: Option<String>,
+    by: Weak<Mutex<UnixStream>>,
+    reply: Option<Sender<ClientReply>>,
+}
+
+pub(super) type CheckedFocus = Result<(UnixStream, Vec<String>, String), FocusUnavailableReason>;
+
 impl Daemon {
+    pub(super) fn check_gate(&mut self) -> Response {
+        if self.responsive.gate.is_some() {
+            return Response::FocusUnavailable { reason: FocusUnavailableReason::TryAgain };
+        }
+        self.responsive.gate = Some(None);
+        self.responsive.parked = Some(Parked::Gate);
+        let backend = self.backend.clone();
+        let tx = self.tx.clone();
+        let repo = self.paths.repo_root.clone();
+        let argv = vec![self.self_exe.display().to_string(), "detach-guide".into()];
+        std::thread::spawn(move || {
+            let open = || -> anyhow::Result<Vec<String>> {
+                let panes = backend.snapshot()?;
+                if !panes.iter().any(|p| p.session_name == GATE_SESSION && !p.pane_dead) {
+                    backend.spawn(GATE_SESSION, &repo, &argv)?;
+                }
+                let argv = backend.attach_argv(GATE_SESSION);
+                anyhow::ensure!(!argv.is_empty(), "guide unavailable");
+                Ok(argv)
+            };
+            let _ = tx.send(Msg::GateChecked(open().map_err(|e| e.to_string())));
+        });
+        Response::Ok
+    }
+
+    pub(super) fn gate_checked(&mut self, result: Result<Vec<String>, String>) {
+        let response = match result {
+            _ if self.paths.gate_file().is_file() => {
+                Response::Gate { passed: true, attach_argv: None }
+            }
+            Ok(argv) => Response::Gate { passed: false, attach_argv: Some(argv) },
+            Err(e) => {
+                self.journal.line(&format!("guide unavailable: {e}"));
+                Response::FocusUnavailable { reason: FocusUnavailableReason::CannotOpen }
+            }
+        };
+        if let Some(Some(reply)) = self.responsive.gate.take() {
+            let _ = reply.send(ClientReply { response, delivered: None, told: None });
+        }
+    }
+
+    pub(super) fn check_focus(
+        &mut self,
+        session: uuid::Uuid,
+        name: String,
+        key: Option<String>,
+        by: &Arc<Mutex<UnixStream>>,
+    ) -> Response {
+        use FocusUnavailableReason::*;
+        if self.responsive.focusing.is_some() || self.responsive.opening.is_some() {
+            return Response::FocusUnavailable { reason: TryAgain };
+        }
+        self.responsive.focusing =
+            Some(Focusing { session, key: key.clone(), by: Arc::downgrade(by), reply: None });
+        self.responsive.parked = Some(Parked::Focusing);
+        let (backend, tx, by) = (self.backend.clone(), self.tx.clone(), by.clone());
+        std::thread::spawn(move || {
+            let result = (|| {
+                let peer = by.lock().ok().and_then(|s| s.try_clone().ok()).ok_or(TryAgain)?;
+                if !backend.resolve().map_err(|_| CannotOpen)? {
+                    return Err(Ended);
+                }
+                let mut panes = backend
+                    .pane_facts()
+                    .map_err(|_| TryAgain)?
+                    .into_iter()
+                    .filter(|p| p.session_name == name);
+                let pane = panes.next().ok_or(Ended)?;
+                if panes.next().is_some() || key.is_some_and(|k| k != pane.pane_key()) {
+                    return Err(CannotOpen);
+                }
+                if pane.pane_dead {
+                    return Err(Ended);
+                }
+                let argv = backend.attach_argv(&name);
+                if argv.is_empty() {
+                    return Err(TryAgain);
+                }
+                Ok((peer, argv, pane.title))
+            })();
+            let _ = tx.send(Msg::FocusChecked(result));
+        });
+        Response::Ok
+    }
+
+    pub(super) fn focus_checked(&mut self, result: CheckedFocus) {
+        let Some(job) = self.responsive.focusing.take() else { return };
+        let response = match result {
+            Ok((peer, argv, title))
+                if !mesophon::permission_peer_closed(&peer)
+                    && self.board.session(job.session).is_some_and(|s| {
+                        s.pane_key == job.key
+                            && s.state.has_pane()
+                            && !s.observe_only()
+                            && !s.agy_starting()
+                    })
+                    && self.focus_held().is_none_or(|f| f == Focus::Session(job.session)) =>
+            {
+                self.grant_focus(job.session, job.by, argv, title)
+            }
+            Ok(_) => Response::FocusUnavailable { reason: FocusUnavailableReason::TryAgain },
+            Err(reason) => Response::FocusUnavailable { reason },
+        };
+        if let Some(reply) = job.reply {
+            let _ = reply.send(ClientReply { response, delivered: None, told: None });
+        }
+    }
+
     pub(super) fn sweep_reaping(&mut self) {
         if !self.responsive.reaping.is_empty() {
             return;
@@ -113,6 +234,8 @@ impl Daemon {
     ) -> Option<Sender<ClientReply>> {
         let slot = match self.responsive.parked.take() {
             None => return reply,
+            Some(Parked::Gate) => self.responsive.gate.as_mut(),
+            Some(Parked::Focusing) => self.responsive.focusing.as_mut().map(|o| &mut o.reply),
             Some(Parked::Opening) => self.responsive.opening.as_mut().map(|o| &mut o.reply),
             Some(Parked::Closing(ticket)) => self.responsive.closing.get_mut(&ticket),
         };
@@ -152,17 +275,13 @@ impl Daemon {
                     .ok_or("terminal client disconnected")?;
                 let began = Instant::now();
                 // An inspection failure is not permission to destroy a live shell.
+                backend.resolve().map_err(|e| e.to_string())?;
                 let facts = backend.pane_facts().map_err(|e| e.to_string());
                 timings.push(("inspect", began.elapsed()));
                 let alive = facts?.into_iter().find(|p| p.session_name == name && !p.pane_dead);
                 let key = if let Some(pane) = alive {
                     Some(pane.pane_key())
                 } else {
-                    let began = Instant::now();
-                    // Exact: the checkout's `msmn-term` is a prefix of every
-                    // ticket's, and a bare name would end one of those.
-                    let _ = backend.kill_session(&format!("={name}"));
-                    timings.push(("remove old pane", began.elapsed()));
                     let began = Instant::now();
                     let spawned = backend.spawn(&name, &cwd, &launch).map_err(|e| e.to_string());
                     timings.push(("spawn", began.elapsed()));
@@ -192,16 +311,22 @@ impl Daemon {
                 if owns && !mesophon::permission_peer_closed(&peer) {
                     self.focus_label = "terminal".into();
                     self.refresh_status_line();
-                    Response::Attach {
-                        argv: self.backend.attach_argv(&terminal_name(opening.ticket)),
+                    let argv = self.backend.attach_argv(&terminal_name(opening.ticket));
+                    if argv.is_empty() {
+                        Response::FocusUnavailable { reason: FocusUnavailableReason::TryAgain }
+                    } else {
+                        Response::Attach { argv }
                     }
                 } else {
                     Response::Err { message: "terminal opening cancelled".into() }
                 }
             }
-            Err(message) => Response::Err { message: format!("terminal open failed: {message}") },
+            Err(message) => {
+                eprintln!("mesimon: terminal open failed: {message}");
+                Response::FocusUnavailable { reason: FocusUnavailableReason::CannotOpen }
+            }
         };
-        if owns && matches!(response, Response::Err { .. }) {
+        if owns && !matches!(response, Response::Attach { .. }) {
             self.focus = None;
         }
         if let Some(reply) = opening.reply {

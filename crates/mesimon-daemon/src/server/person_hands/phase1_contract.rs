@@ -315,7 +315,10 @@ retains!(opening_the_ticket, |d, t, _s| {
 });
 retains!(focus_starts, |d, t, s| {
     let (stream, _peer) = UnixStream::pair().unwrap();
-    assert!(matches!(d.focus_start(s, &Arc::new(Mutex::new(stream))), Response::Attach { .. }));
+    assert!(matches!(
+        d.grant_focus(s, Arc::downgrade(&Arc::new(Mutex::new(stream))), vec![], String::new()),
+        Response::Attach { .. }
+    ));
 });
 retains!(codex_reports_a_new_person_turn, |d, t, s| {
     let rec = &mut d.board.sessions[0];

@@ -193,6 +193,7 @@ pub struct Sample {
 pub fn take(backend: &TmuxBackend, repo: &Path, q: Query, gen: u64, at: u64) -> Sample {
     let started = Instant::now();
     let forks = q.forks();
+    let alive = q.alive.then(|| backend.guard_alive()).flatten();
     let facts =
         (q.facts || q.rss.is_some() || q.directories).then(|| backend.pane_facts().ok()).flatten();
     let directories = q.directories.then(|| backend.live_directories().map_err(|_| ()));
@@ -241,7 +242,7 @@ pub fn take(backend: &TmuxBackend, repo: &Path, q: Query, gen: u64, at: u64) -> 
             agy_thoughts.push((target, crate::agents::agy::spinner::thought(screen)));
         }
     }
-    let alive = q.alive.then(|| backend.guard_alive()).flatten();
+
     let access = q.access.then(|| backend.folder_access(repo));
     let presence = q.presence.map(|target| PresenceSample {
         activity: backend.client_presence(&target.sid, target.pid),

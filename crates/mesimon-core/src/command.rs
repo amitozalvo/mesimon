@@ -121,6 +121,9 @@ pub struct WireRequest<T = Envelope> {
     pub envelope: T,
     #[serde(default)]
     pub mcp_protocol: u32,
+    /// A local reader that understands FocusUnavailable. Per request.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub focus_v1: bool,
 }
 
 /// One note named across the wire: the ticket it is on and its id.
@@ -2695,6 +2698,26 @@ mod meta_tests {
     }
 }
 
+/// What the person can do after a failed attempt to open a session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FocusUnavailableReason {
+    Ended,
+    TryAgain,
+    #[serde(other)]
+    CannotOpen,
+}
+
+impl FocusUnavailableReason {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Ended => "This session has ended.",
+            Self::TryAgain => "Couldn’t open this session yet. Try again in a moment.",
+            Self::CannotOpen => "This session can’t be opened here.",
+        }
+    }
+}
+
 // `Board` is the snapshot — the whole board, its bindings and what the
 // daemon owes — and it is the one variant a client holds; every other reply
 // is a receipt. Boxing it to please the lint would put a heap hop on the road
@@ -2703,6 +2726,9 @@ mod meta_tests {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "resp", rename_all = "snake_case")]
 pub enum Response {
+    FocusUnavailable {
+        reason: FocusUnavailableReason,
+    },
     ShellOutput {
         output: ShellOutput,
     },
@@ -6495,5 +6521,24 @@ mod preview_wire {
         assert_eq!(request.meta().action, crate::authorize::Action::Read);
         assert!(!request.meta().logged);
         assert!(!crate::mcp::agent_allows(&request));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn focus_capability_is_optional_and_reasons_are_extensible() {
+    use FocusUnavailableReason::*;
+    let request: WireRequest<serde_json::Value> = serde_json::from_str("{}").unwrap();
+    assert!(!request.focus_v1);
+    for (wire, expected) in [
+        ("ended", Ended),
+        ("try_again", TryAgain),
+        ("cannot_open", CannotOpen),
+        ("future", CannotOpen),
+    ] {
+        let response: Response =
+            serde_json::from_value(serde_json::json!({"resp":"focus_unavailable", "reason":wire}))
+                .unwrap();
+        assert!(matches!(response, Response::FocusUnavailable {reason} if reason == expected));
     }
 }

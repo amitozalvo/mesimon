@@ -22,3 +22,27 @@ int mesimon_listener(pid_t pid, int fd, const char *path) {
     return addr->sun_family == AF_UNIX &&
         strncmp(addr->sun_path, path, sizeof addr->sun_path) == 0;
 }
+
+// Use task names, never task control ports. A PID alone cannot identify a
+// process across exec/exit and reuse. Resolve the signal entry point lazily
+// so a system without it can still launch Mesimon.
+#include <dlfcn.h>
+#include <mach/mach.h>
+#include <signal.h>
+
+int mesimon_token(pid_t pid, audit_token_t *token) {
+    mach_port_t name = MACH_PORT_NULL;
+    if (task_name_for_pid(mach_task_self(), pid, &name) != KERN_SUCCESS)
+        return EPERM;
+    mach_msg_type_number_t n = TASK_AUDIT_TOKEN_COUNT;
+    kern_return_t kr = task_info(name, TASK_AUDIT_TOKEN, (task_info_t)token, &n);
+    mach_port_deallocate(mach_task_self(), name);
+    return kr == KERN_SUCCESS && n == TASK_AUDIT_TOKEN_COUNT ? 0 : EPERM;
+}
+
+int mesimon_rebind(audit_token_t *token, int send_signal) {
+    int (*send)(audit_token_t *, int) =
+        dlsym(RTLD_DEFAULT, "proc_signal_with_audittoken");
+    if (!send) return ENOTSUP;
+    return send_signal ? send(token, SIGUSR1) : 0;
+}

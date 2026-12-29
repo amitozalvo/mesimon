@@ -169,6 +169,7 @@ mod presence;
 mod proposals;
 mod recut;
 mod responsive;
+use mesimon_core::command::FocusUnavailableReason;
 #[cfg(test)]
 mod same_column_move_tests;
 mod seat_facts;
@@ -682,6 +683,8 @@ enum Msg {
     PeerAnswered(ulid::Ulid, Box<Result<Response, peer::PeerFault>>),
     Reaped(Vec<(String, Instant, bool)>, Duration),
     /// The peer that asked, and the key of the pane it opened.
+    GateChecked(Result<Vec<String>, String>),
+    FocusChecked(responsive::CheckedFocus),
     TerminalOpened(Result<(UnixStream, Option<String>), String>, Vec<(&'static str, Duration)>),
     TerminalClosed(ulid::Ulid, Result<(), String>, Duration),
     StatusWritten(String, bool),
@@ -1832,7 +1835,7 @@ pub fn run(paths: Paths) -> Result<()> {
         &paths.hook_sock().display().to_string(),
     );
     let backend = TmuxBackend::new(paths.tmux_sock(), &paths.state_dir, Some(&pane_died))?;
-    if backend.server_alive() {
+    if backend.resolve().unwrap_or(false) {
         let _ = backend.install_pane_died_hook(&pane_died);
         let _ = backend.install_copy_bindings();
         let _ = backend.install_scroll_bindings();
@@ -2444,6 +2447,8 @@ pub fn run(paths: Paths) -> Result<()> {
             Msg::TeardownChecked(..) => "teardown checked".into(),
             Msg::PeerAnswered(..) => "peer answered".into(),
             Msg::Reaped(..) => "reaped".into(),
+            Msg::GateChecked(_) => "gate checked".into(),
+            Msg::FocusChecked(_) => "focus checked".into(),
             Msg::TerminalOpened(..) => "terminal opened".into(),
             Msg::TerminalClosed(..) => "terminal closed".into(),
             Msg::StatusWritten(..) => "status written".into(),
@@ -2538,6 +2543,8 @@ pub fn run(paths: Paths) -> Result<()> {
             Msg::TeardownChecked(job, query, reads) => d.teardown_checked(job, query, reads),
             Msg::PeerAnswered(id, answer) => d.peer_answered(id, *answer),
             Msg::Reaped(done, took) => d.reaped(done, took),
+            Msg::GateChecked(result) => d.gate_checked(result),
+            Msg::FocusChecked(result) => d.focus_checked(result),
             Msg::TerminalOpened(result, timings) => d.terminal_opened(result, timings),
             Msg::TerminalClosed(ticket, result, took) => d.terminal_closed(ticket, result, took),
             Msg::SessionsSaved(result) => d.sessions_saved(result),
@@ -2810,6 +2817,9 @@ pub fn run(paths: Paths) -> Result<()> {
             d.shutting_down = false;
         }
         let slowest = d.tick_slowest;
+        if let Some(reason) = d.backend.take_refusal() {
+            d.journal.line(&reason);
+        }
         d.journal.slow_turn(started, &what, Some((slowest.0, slowest.1)));
     }
     // The crown's ledger on the way down (T-602): whatever the shutdown's
@@ -4789,10 +4799,12 @@ fn client_loop(stream: UnixStream, tx: Sender<Msg>, diff_ctx: Arc<DiffCtx>) {
         }
         let mut delivered = None;
         let mut told = None;
+        let mut focus_v1 = false;
         let mut client_protocol = mesimon_core::command::MCP_PROTOCOL;
         let resp = match serde_json::from_str::<mesimon_core::command::WireRequest>(&line) {
             Ok(request) => {
                 let mut env = request.envelope;
+                focus_v1 = request.focus_v1 && matches!(env.principal, Principal::Local);
                 // Another board's structure (T-1532) is read here, off the
                 // writer, and only for the person at this machine: the
                 // command carries what was read in a field no client sends.
@@ -4869,6 +4881,12 @@ fn client_loop(stream: UnixStream, tx: Sender<Msg>, diff_ctx: Arc<DiffCtx>) {
         // Deferred replies take this path too. Older MCP readers downgrade
         // variants introduced in newer contracts; stripping rules on protocol 0
         // must not mark them told.
+        let resp = match resp {
+            Response::FocusUnavailable { reason } if !focus_v1 => {
+                Response::Err { message: reason.message().into() }
+            }
+            other => other,
+        };
         let (resp, told) = mcpcompat::wire_reply(resp, told, client_protocol);
         // Serialize before taking the socket lock shared with notifications.
         let Ok(json) = serde_json::to_string(&resp) else { break };
@@ -29530,7 +29548,6 @@ impl Daemon {
             return Response::Err { message };
         }
         self.reaping.remove(&sid); // a fresh pane must not meet a stale reap
-        let _ = self.backend.kill_session(&sid); // clear any dead remain-on-exit pane
         let tools = self.tools_of(ticket, rec.role.is_some());
         let launch =
             self.launch(&argv, &self.launch_vars(ticket, &cwd, id, rec.kind, tools, &pick));
@@ -30192,7 +30209,6 @@ impl Daemon {
                     return Response::Err { message };
                 }
                 self.reaping.remove(&sid);
-                let _ = self.backend.kill_session(&sid);
                 let launch = self.launch(&argv, &self.session_vars(ticket, &cwd));
                 let pane = match self.backend.spawn(&sid, &cwd, &launch) {
                     Ok(pane) => pane,
@@ -30450,9 +30466,21 @@ impl Daemon {
             // Observe-only: no pane, no hooks, no input (19 §4 tier 2).
             return Response::Err { message: "external session — resume it to take over".into() };
         }
-        self.focus = Some(FocusHold { what: Focus::Session(session), by: Arc::downgrade(by) });
-        let sid16 = rec.sid16();
+        self.check_focus(session, rec.sid16(), rec.pane_key.clone(), by)
+    }
+
+    fn grant_focus(
+        &mut self,
+        session: uuid::Uuid,
+        by: Weak<Mutex<UnixStream>>,
+        argv: Vec<String>,
+        title: String,
+    ) -> Response {
+        let Some(rec) = self.board.session(session) else {
+            return Response::FocusUnavailable { reason: FocusUnavailableReason::Ended };
+        };
         let kind = rec.kind;
+        self.focus = Some(FocusHold { what: Focus::Session(session), by });
         // From here its box is the person's to edit (T-2079).
         if let Some(rec) = self
             .board
@@ -30464,21 +30492,15 @@ impl Daemon {
             self.persist_sessions();
             self.broadcast();
         }
-        let argv = self.backend.attach_argv(&sid16);
         // Breadcrumb leaf: the session's own name when the agent set one
         // (OSC-0 pane title; tmux reports the hostname when it never did),
         // else the kind word.
         let kind_word = kind.word();
-        self.focus_label = match self.backend.pane_title(&sid16) {
-            Ok(t) => {
-                let t = t.trim();
-                if t.is_empty() || t == self.hostname {
-                    kind_word.to_string()
-                } else {
-                    tmux_text(t, 24)
-                }
-            }
-            Err(_) => kind_word.to_string(),
+        let t = title.trim();
+        self.focus_label = if t.is_empty() || t == self.hostname {
+            kind_word.to_string()
+        } else {
+            tmux_text(t, 24)
         };
         // Stepping into the pane is the person taking the question up
         // (T-861): the mark pointed here, and `!N` keeps counting a card
@@ -30565,7 +30587,7 @@ impl Daemon {
         ticket: Option<ulid::Ulid>,
         by: &Arc<Mutex<UnixStream>>,
     ) -> Response {
-        if self.responsive.opening.is_some() {
+        if self.responsive.opening.is_some() || self.responsive.focusing.is_some() {
             return Response::Err { message: "a terminal is already opening".into() };
         }
         // One that comes after the ticket left the board would open a shell
@@ -30610,19 +30632,7 @@ impl Daemon {
         if self.paths.gate_file().is_file() {
             return Response::Gate { passed: true, attach_argv: None };
         }
-        // Create (idempotently) the gate session the first-run ceremony attaches to (D20).
-        let argv = vec![self.self_exe.display().to_string(), "detach-guide".into()];
-        let Ok(panes) = self.backend.snapshot() else {
-            return Response::Err { message: "Couldn’t open the guide. Try again.".into() };
-        };
-        let alive = panes.iter().any(|p| p.session_name == GATE_SESSION && !p.pane_dead);
-        if !alive {
-            let _ = self.backend.kill_session(GATE_SESSION);
-            if let Err(e) = self.backend.spawn(GATE_SESSION, &self.paths.repo_root, &argv) {
-                return Response::Err { message: format!("gate spawn failed: {e}") };
-            }
-        }
-        Response::Gate { passed: false, attach_argv: Some(self.backend.attach_argv(GATE_SESSION)) }
+        self.check_gate()
     }
 }
 

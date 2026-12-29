@@ -70,7 +70,7 @@ fn one_shot_at(
     read: Option<Duration>,
     mcp_protocol: u32,
 ) -> Result<Response, Fault> {
-    exchange(sock, &WireRequest { envelope: env, mcp_protocol }, None, read)
+    exchange(sock, &WireRequest { focus_v1: false, envelope: env, mcp_protocol }, None, read)
 }
 
 /// The build the daemon at `sock` runs, as `list_board` tells the agent

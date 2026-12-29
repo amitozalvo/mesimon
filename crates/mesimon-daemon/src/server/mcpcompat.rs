@@ -243,6 +243,7 @@ mod tests {
         ] {
             assert_eq!(prepare(0, &mut command), Err(REFRESH));
             let wire = WireRequest {
+                focus_v1: false,
                 envelope: Envelope {
                     principal: Principal::Agent { session: uuid::Uuid::nil() },
                     command,

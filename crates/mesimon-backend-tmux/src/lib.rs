@@ -5,6 +5,7 @@
 pub mod agy_stage;
 pub mod conf;
 mod listener;
+mod rebind;
 
 /// A missing name (or a refused connect when the accept queue fills) says
 /// nothing about an existing listener. This includes Codex's other endpoints.
@@ -295,6 +296,7 @@ pub fn nudge_reaper(server_pid: i32) -> bool {
 /// `set_path` on the writer's copy after the clone reaches the next sample's.
 #[derive(Clone)]
 pub struct TmuxBackend {
+    refusal: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     bootstrap: std::sync::Arc<std::sync::Mutex<()>>,
     sock: PathBuf,
     conf: PathBuf,
@@ -339,6 +341,7 @@ impl TmuxBackend {
         let conf = conf_dir.join("tmux.conf");
         std::fs::write(&conf, conf::render(pane_died_cmd, false))?;
         Ok(Self {
+            refusal: Default::default(),
             bootstrap: Default::default(),
             sock,
             conf,
@@ -483,10 +486,65 @@ impl TmuxBackend {
         c
     }
 
+    pub fn resolve(&self) -> Result<bool> {
+        let _guard = self.bootstrap.lock().unwrap_or_else(|e| e.into_inner());
+        self.resolve_locked()
+    }
+
+    /// The daemon drains worker diagnostics into its journal on the writer.
+    pub fn take_refusal(&self) -> Option<String> {
+        self.refusal.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    fn resolve_locked(&self) -> Result<bool> {
+        self.recover().inspect_err(|e| {
+            let message = format!("private server recovery refused: {e:#}");
+            *self.refusal.lock().unwrap_or_else(|e| e.into_inner()) = Some(message);
+        })
+    }
+
+    fn recover(&self) -> Result<bool> {
+        if self.server_alive() {
+            return Ok(true);
+        }
+        if self.endpoint_absent() {
+            return Ok(false);
+        }
+        let owners = listener::owners(&self.sock)?;
+        let [pid] = owners.as_slice() else { anyhow::bail!("ambiguous listener ownership") };
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+        let dir = self.sock.parent().context("missing runtime directory")?;
+        for path in [dir.parent().context("missing runtime root")?, dir] {
+            if !path.try_exists()? {
+                std::fs::DirBuilder::new().mode(0o700).create(path)?;
+            }
+            let meta = path.symlink_metadata()?;
+            anyhow::ensure!(
+                meta.is_dir()
+                    && meta.uid() == unsafe { libc::getuid() }
+                    && meta.mode() & 0o777 == 0o700,
+                "unsafe runtime directory"
+            );
+        }
+        rebind::check(*pid, &self.sock, &self.conf, true)?;
+        let deadline = std::time::Instant::now() + SERVER_START_WAIT;
+        while std::time::Instant::now() < deadline {
+            if self.server_alive() {
+                anyhow::ensure!(
+                    server_pid(&self.sock) == Some(*pid as u32),
+                    "server changed during recovery"
+                );
+                return Ok(true);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        anyhow::bail!("server recovery timed out")
+    }
+
     /// Called under bootstrap through the first new-session. A failed probe
     /// is not permission to start, even if connect() refused.
     fn ensure_server(&self) -> Result<bool> {
-        if self.server_alive() {
+        if self.resolve_locked()? {
             return Ok(false);
         }
         anyhow::ensure!(self.endpoint_absent(), "private server unavailable, refusing replacement");
@@ -645,6 +703,16 @@ impl TmuxBackend {
     ) -> Result<String> {
         let _owner = self.bootstrap.lock().unwrap_or_else(|p| p.into_inner());
         let fresh = self.ensure_server()?;
+        // A lost name may have hidden a live pane. Clear only a verified
+        // remain-on-exit pane, under the same gate as the launch.
+        if !fresh {
+            if let Some(p) = self.pane_facts()?.into_iter().find(|p| p.session_name == sid16) {
+                anyhow::ensure!(
+                    p.pane_dead && self.kill_session_if(sid16, &p.pane_key())?,
+                    "session already exists"
+                );
+            }
+        }
         let mut args: Vec<String> = vec![
             "new-session".into(),
             "-d".into(),
@@ -1010,8 +1078,7 @@ impl TmuxBackend {
     /// must not take the second for it — and a `-D` server lives on between
     /// its sessions (T-690), so an empty answer is now an everyday one.
     pub fn panes(&self) -> Result<Option<Vec<PaneSnapshot>>> {
-        if !self.server_alive() {
-            anyhow::ensure!(self.endpoint_absent(), "private server did not answer");
+        if !self.resolve()? {
             return Ok(None);
         }
         let out = self.list_panes(&[
@@ -1047,13 +1114,7 @@ impl TmuxBackend {
     }
 
     pub fn guard_alive(&self) -> Option<bool> {
-        if self.server_alive() {
-            Some(true)
-        } else if self.endpoint_absent() {
-            Some(false)
-        } else {
-            None
-        }
+        self.resolve().ok()
     }
 
     /// Live pane directories, including terminals without session records.
