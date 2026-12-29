@@ -53,7 +53,7 @@
 //! and the switch as they stand when it is made.
 use super::*;
 use crate::server::peer::{AssistantBind, AssistantRide, FromBoard};
-use mesimon_core::assistant::{CROWN_ANSWER_KEPT_MS, CROWN_ANSWER_MAX_BYTES, CROWN_ASKS_MAX};
+use mesimon_core::assistant::{CROWN_ANSWER_KEPT_MS, CROWN_ANSWER_MAX_BYTES};
 use mesimon_core::command::AgentAssistantAsk;
 use mesimon_core::crownact::{ANSWERED_ASSISTANT, ASSISTANT_ASKED};
 use mesimon_core::prompts::AgentPrompt;
@@ -72,8 +72,6 @@ const ASLEEP_KEYBOARD: &str = "the crown's agent is asleep or has exited, and it
                                for the person at the keyboard";
 const SHELL_LINE: &str = "a line that begins with ! runs as a shell command, which only the \
                           person sends";
-const TOO_MANY: &str = "the crown already holds as many unanswered asks from this assistant as \
-                        the board takes; another is taken once one is answered or a day old";
 const NOT_TAKEN: &str = "the crown's card did not take the words, and nothing was sent";
 
 /// Why an ask ended unsent or unanswered, as the assistant reads it.
@@ -123,7 +121,7 @@ pub(super) enum AskStand {
 }
 
 impl AskStand {
-    /// Still the crown's to answer, and counted against its assistant's cap.
+    /// Not ended: still the crown's to answer.
     fn open(self) -> bool {
         matches!(self, Self::Queued | Self::Handed | Self::Delivered | Self::Unsure)
     }
@@ -237,11 +235,8 @@ impl Daemon {
             Ok(found) => found,
             Err((reason, message)) => return self.assistant_op_refuse(g.id, id, reason, message),
         };
-        // Each assistant's own: one that fills its share holds no other out.
-        let held = self.asks().iter().filter(|a| a.grant == g.id && a.stand.open()).count();
-        if held >= CROWN_ASKS_MAX {
-            return self.assistant_op_refuse(g.id, id, Refusal::Limit, TOO_MANY);
-        }
+        // Asks still unanswered are never counted here: none holds the next
+        // one out (T-2171).
         let handle = loop {
             let made = format!("a{}", &Uuid::new_v4().simple().to_string()[..8]);
             if !self.asks().iter().any(|a| a.handle == made) {

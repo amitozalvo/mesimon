@@ -43,9 +43,6 @@ pub const STARTS_MAX: usize = 3;
 /// How long a ticket an assistant filed answers an identical filing under a
 /// new operation: a model that timed out may ask again with a new id.
 pub const SAME_TICKET_MS: u64 = 24 * 60 * 60 * 1000;
-/// The most asks one assistant holds with the crown at a time (T-2062):
-/// queued for it, or handed to it and not yet answered.
-pub const CROWN_ASKS_MAX: usize = 3;
 /// The longest answer the crown gives an assistant. One past it is refused
 /// to the crown in words, never cut.
 pub const CROWN_ANSWER_MAX_BYTES: usize = 8 * 1024;

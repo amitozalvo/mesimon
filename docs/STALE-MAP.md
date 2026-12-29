@@ -73630,3 +73630,14 @@ columns are wide. Six rows are not.
 
 The two tests on whole cells in `creature.rs` hold it. The comparison export now has every
 pose in both sizes, the egg and the crown.
+
+## Unanswered asks never hold the next one out (T-2171, 2026-12-29)
+
+T-2062 held each assistant to three unanswered asks of the crown
+(`CROWN_ASKS_MAX`). A crown may read an ask and never call `answer_assistant`,
+so three such asks refused every later one for up to a day, with the crown idle
+and the person told nothing. The cap is gone and no other count replaces it.
+Refuted: a higher number, which only fails later. Unchanged: an ask still ends
+a day old, the person's own words still go first, and the ninety-day record of
+an assistant's requests keeps its own bound. When an ask needs an answer, and
+what becomes of old ones, is a separate research ticket.

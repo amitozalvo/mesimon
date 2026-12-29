@@ -687,32 +687,37 @@ fn an_idle_crowns_helper_holds_no_assistants_words() {
     }
 }
 
-/// Three unanswered asks for each assistant: its fourth is refused, another
-/// assistant's is still taken, and an answer makes room.
+/// Unanswered asks never hold the next one out (T-2171): each reaches the
+/// crown's session with none before it answered, more wait on the card in
+/// order, and the first is still the crown's to answer.
 #[test]
-fn the_crown_holds_three_unanswered_asks_of_each_assistant() {
+fn unanswered_asks_never_hold_the_next_one_out() {
     let mut b = bed();
     let (crown, sid) = b.crowned();
     let mut claude = b.connect_assistant("Claude", crown_on());
     let mut other = b.connect_assistant("ChatGPT", crown_on());
-    let first = uuid::Uuid::new_v4();
-    let handle = b.delivered(&mut claude, sid, first, "one");
+    let ids: Vec<_> = (0..6).map(|_| uuid::Uuid::new_v4()).collect();
+    let handles: Vec<_> = ids
+        .iter()
+        .enumerate()
+        .map(|(n, id)| b.delivered(&mut claude, sid, *id, &format!("ask {n}")))
+        .collect();
+    assert_eq!(b.listed(sid), handles, "every one is the crown's to answer");
+
     // Words of the board's are going in; the next wait on the card in
-    // order.
+    // order, another assistant's among them.
     b.hold_flight(crown, sid);
-    assert_eq!(b.asked(&mut claude, uuid::Uuid::new_v4(), "two").status, OpStatus::Queued);
-    assert_eq!(b.asked(&mut claude, uuid::Uuid::new_v4(), "three").status, OpStatus::Queued);
-    let fourth = b.asked(&mut claude, uuid::Uuid::new_v4(), "four");
-    assert!(turned_away(&fourth, Refusal::Limit), "{fourth:?}");
-    assert!(fourth.message.contains("from this assistant"), "{fourth:?}");
-    // One assistant's full share holds no other out.
+    for n in 6..10 {
+        let taken = b.asked(&mut claude, uuid::Uuid::new_v4(), &format!("ask {n}"));
+        assert_eq!(taken.status, OpStatus::Queued, "{taken:?}");
+    }
     let theirs = b.asked(&mut other, uuid::Uuid::new_v4(), "from another");
     assert_eq!(theirs.status, OpStatus::Queued, "{theirs:?}");
-    assert_eq!(b.card(), ["two", "three", "from another"], "in the order they were asked");
+    assert_eq!(b.card(), ["ask 6", "ask 7", "ask 8", "ask 9", "from another"]);
 
-    assert!(Bed::answered(&b.crown_answers(sid, &handle, "done")));
-    assert_eq!(b.asked(&mut claude, uuid::Uuid::new_v4(), "five").status, OpStatus::Queued);
-    assert_eq!(b.d.queued.len(), 4);
+    assert!(Bed::answered(&b.crown_answers(sid, &handles[0], "done")));
+    assert_eq!(b.stands(&mut claude, ids[0]).answer.as_deref(), Some("done"));
+    assert_eq!(b.stands(&mut claude, ids[5]).status, OpStatus::Delivered);
 }
 
 /// Two assistants may mint the same operation id: each ask is its own, with
