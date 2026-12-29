@@ -1149,13 +1149,6 @@ select {
 .mark-attn {
   background: var(--attn);
 }
-.mark-idle {
-  background: var(--ink4);
-}
-.mark-icon {
-  flex-shrink: 0;
-  color: var(--ink2);
-}
 .attn-ink {
   color: var(--attn);
 }
@@ -1856,9 +1849,6 @@ select {
   font-size: 0.75rem;
   line-height: 1.5;
 }
-.ticket-key {
-  color: var(--ink2);
-}
 /* What the agent is on, or last said (T-497): one line, the step in mono. */
 .headline {
   overflow: hidden;
@@ -1909,10 +1899,6 @@ select {
   padding: 12px 14px 14px;
   border-radius: 16px;
   background: var(--s1);
-  box-shadow: inset 0 0 0 1px var(--attn-line);
-}
-.need:has(.need-open[aria-pressed="true"]) {
-  box-shadow: inset 0 0 0 1.5px var(--attn);
 }
 .need-open {
   min-height: 44px;
@@ -2155,9 +2141,6 @@ select {
   border-radius: 16px;
   background: var(--s1);
 }
-.card-attn {
-  box-shadow: inset 0 0 0 1px var(--attn-line);
-}
 /* A card dragged to a column (T-530): the column is outlined and a bar
    marks where the card lands, between cards or at the column's end. */
 .ticket.card[draggable="true"] {
@@ -2170,6 +2153,7 @@ select {
 }
 .ticket.card.drop-before {
   position: relative;
+  overflow: visible; /* The insertion bar sits above the card. */
 }
 .ticket.card.drop-before::before,
 .cards.drop-end::after {
@@ -2188,39 +2172,28 @@ select {
 .cards.drop-end::after {
   bottom: -7px;
 }
-/* A card's face in the TUI card's order (T-855): the title, and the
-   worktree mark and the agent's age in the corner; every line under them
-   starts at the card's edge, glyph or none. A word is never broken: a line
-   too narrow moves a whole one down. */
+/* The mark leads the whole card. Only the title shares its row with the corner. */
 .face {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  row-gap: 6px;
-  width: 100%;
-}
-/* The ticket's state glyphs (T-948), inline at the title's start: no
-   taller than the text, so the title's line keeps its height with one or
-   with none, and no width where there is none. */
-.title-glyph {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 1em;
-  margin-inline-end: 6px;
-  vertical-align: middle;
+  flex: 1;
+  min-width: 0;
 }
 .face > .ticket-title {
   grid-column: 1;
   grid-row: 1;
+  -webkit-line-clamp: 3;
+  line-height: 1.3529;
+  text-align: start;
 }
 .card-corner {
   grid-column: 2;
   grid-row: 1;
   align-self: start;
+  justify-self: end;
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 1.3125rem;
   margin-inline-start: 10px;
   color: var(--ink3);
   font-family: var(--mono);
@@ -2230,42 +2203,28 @@ select {
 .card-corner:empty {
   display: none;
 }
-/* A narrow card (T-1476) gives its title the whole width: the corner goes
-   under it, where it no longer squeezes the title to a word. */
+/* Narrow desktop columns give the title its own row (T-1476).
+   The phone keeps the corner beside the title. */
 .ticket.card,
 .need-open {
   container-type: inline-size;
 }
-@container (max-width: 300px) {
-  .face {
+@container (max-width: 230px) {
+  .kanban .face {
     grid-template-columns: minmax(0, 1fr);
   }
-  .face > .card-corner {
+  .kanban .face > .card-corner {
     grid-column: 1;
     grid-row: 2;
     justify-self: start;
     margin-inline-start: 0;
   }
-  .face > .ticket-title {
-    -webkit-line-clamp: 3;
-  }
-}
-.face > .card-line,
-.face > .card-hand,
-.face > .headline {
-  grid-column: 1 / -1;
-}
-/* A card's line (T-510): the tags at the left, the key at the right, as
-   the ticket page's line; on a narrow card the key goes under the tags. */
-.card-line {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 8px;
 }
 .work-notice,
 .repeated-asks {
   display: block;
+  grid-column: 1 / -1;
+  margin-top: 4px;
   color: var(--ink3);
   font-size: var(--small, 12px);
   white-space: nowrap;
@@ -2276,12 +2235,6 @@ select {
 }
 @container (max-width: 105px) {
   .repeated-asks .ask-span { display: none; }
-}
-.card-line .ticket-meta {
-  margin-inline-start: auto;
-  flex-wrap: nowrap;
-  white-space: nowrap;
-  overflow-wrap: normal;
 }
 /* The crown (T-623), in the TUI's crown ink (its tag tint 5): never the
    needs-you colour, since the crown is status. */
@@ -3629,29 +3582,6 @@ button.chat-prompt {
   align-self: flex-end;
 }
 
-/* A ticket's oldest open hand for the person on its card (phase 1). */
-.card-hand {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  color: var(--attn);
-  font-size: 0.8125rem;
-  overflow-wrap: anywhere;
-}
-.card-hand-text {
-  flex: 1 1 auto;
-  min-width: 0;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
-}
-.card-hand-more {
-  flex: none;
-  font-family: var(--mono);
-  font-size: 0.75rem;
-  white-space: nowrap;
-}
 .chat-said-err {
   color: var(--err);
 }
@@ -4304,8 +4234,6 @@ button.chat-prompt {
   gap: 1px;
   color: var(--ink3);
 }
-/* A shell open on a card (T-948): the terminal glyph, quiet as the
-   worktree's; a running command is the state mark's spinner. */
 .wt-dormant {
   color: var(--ink4);
 }
@@ -5200,21 +5128,21 @@ button.sent-bubble:hover {
 }
 
 /* ==== T-1208: the compact page ===============================================
-   Tighter type and rows, the tag bar on a card's edge, a five-tab bar, the
+   Tighter type and rows, a five-tab bar, the
    ticket page's tabs and the terminal's keys, and the theme picker. Written
    last so it wins over the rules above it at equal specificity. */
 
 /* ---- density: compact by default, comfortable a Settings choice ---------------- */
 :root {
   --row-gap: 8px;
-  --card-pad: 10px 12px 10px 15px;
+  --card-pad: 10px 12px;
   --title-size: 0.90625rem;
   --pill: 32px;
   --send: 36px;
 }
 :root[data-density="comfortable"] {
   --row-gap: 12px;
-  --card-pad: 13px 14px 13px 17px;
+  --card-pad: 13px 14px;
   --title-size: 0.9375rem;
   --pill: 38px;
   --send: 42px;
@@ -5331,30 +5259,12 @@ button.sent-bubble:hover {
   gap: 4px;
   padding: var(--card-pad);
 }
-/* The ticket's first tag on the card's edge, as the TUI's tag bar (T-1208). */
-.ticket.card[data-tint]::after,
-.need[data-tint]::after {
-  content: "";
-  position: absolute;
-  inset: 0 auto 0 0;
-  width: 3px;
-}
-.ticket.card[data-tint="0"]::after, .need[data-tint="0"]::after { background: var(--tag-0); }
-.ticket.card[data-tint="1"]::after, .need[data-tint="1"]::after { background: var(--tag-1); }
-.ticket.card[data-tint="2"]::after, .need[data-tint="2"]::after { background: var(--tag-2); }
-.ticket.card[data-tint="3"]::after, .need[data-tint="3"]::after { background: var(--tag-3); }
-.ticket.card[data-tint="4"]::after, .need[data-tint="4"]::after { background: var(--tag-4); }
-.ticket.card[data-tint="5"]::after, .need[data-tint="5"]::after { background: var(--tag-5); }
-.ticket.card[data-tint="6"]::after, .need[data-tint="6"]::after { background: var(--tag-6); }
-.ticket.card[data-tint="7"]::after, .need[data-tint="7"]::after { background: var(--tag-7); }
-.ticket.card[data-tint="8"]::after, .need[data-tint="8"]::after { background: var(--tag-8); }
-.ticket.card[data-tint="9"]::after, .need[data-tint="9"]::after { background: var(--tag-9); }
 .ticket-title {
   font-size: var(--title-size);
   line-height: 1.35;
 }
-/* Inbox reads like a list of conversations: one line a title. */
-#shell:is([data-mode="agents"], [data-mode="find"]) #tickets .ticket-title {
+/* Pending submissions have no ticket face yet. */
+#shell:is([data-mode="agents"], [data-mode="find"]) #tickets :is(.ghost, .stuck) .ticket-title {
   -webkit-line-clamp: 1;
 }
 .ticket-meta {
@@ -5366,8 +5276,8 @@ button.sent-bubble:hover {
 .headline-step {
   font-size: 0.71875rem;
 }
-/* A tag in a list is its tint's square and its name, small (T-1208), the
-   name in its tint (T-1987). Every tint clears 4.5:1 on --s1, --s2 and --bg
+/* A card shows the tag name in its tint (T-1987).
+   Every tint clears 4.5:1 on --s1, --s2 and --bg
    in all fifteen themes; on --s3 (a selected Board or Sent card, a hovered
    Sent bubble) it takes --tint-s3, the theme's tint or --ink per pair. */
 #tickets .tag,
@@ -5382,20 +5292,18 @@ button.sent-bubble:hover {
 #tickets :is(.ticket.card[aria-pressed="true"], button.sent-bubble:hover) .tag { color: var(--tint-s3, var(--ink)); }
 /* A selected card in Inbox and Find stays --s1 (--s2 on a wide layout). */
 #shell:is([data-mode="agents"], [data-mode="find"]) #tickets .ticket.card[aria-pressed="true"] .tag { color: var(--tint, var(--ink3)); }
-#tickets .tag::before,
-.sent-meta .tag::before {
-  content: "";
-  width: 6px;
-  height: 6px;
-  border-radius: 2px;
-  background: var(--tint, var(--ink4));
-}
-#tickets .tags {
-  gap: 2px 8px;
-}
-.need {
-  gap: 10px;
-  padding: 11px 12px 12px 15px;
+/* A pending submission in Sent is still a message bubble. */
+@media (min-width: 701px) {
+  .sent-meta .tag::before {
+    content: "";
+    display: inline-block;
+    margin-inline-end: 4px;
+    vertical-align: 0.05em;
+    width: 6px;
+    height: 6px;
+    border-radius: 2px;
+    background: var(--tint, var(--ink4));
+  }
 }
 .need-code {
   max-height: 3.4em;
@@ -5428,15 +5336,9 @@ button.sent-bubble:hover {
 .need-actions {
   justify-content: space-between;
 }
-.need.stopped {
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--err) 45%, transparent);
-}
 .mark-stopped {
   border-radius: 2px;
   background: var(--err);
-}
-.mark-asleep {
-  box-shadow: inset 0 0 0 1.5px var(--ink4);
 }
 
 /* ---- the board's columns: an underlined rail ------------------------------------ */
@@ -5971,15 +5873,6 @@ input[type="checkbox"][role="switch"]:checked::after {
   }
 }
 
-/* ---- cards: the key rides the title's line when there are no tags -------------- */
-.card-corner .ticket-meta {
-  flex-wrap: nowrap;
-  white-space: nowrap;
-  overflow-wrap: normal;
-}
-.card-corner .ticket-meta + * {
-  margin-inline-start: 2px;
-}
 /* A one-line card is still a 44 px press. */
 .ticket.card {
   min-height: 44px;
@@ -6017,17 +5910,6 @@ input[type="checkbox"][role="switch"]:checked::after {
 }
 .icon.flip {
   rotate: 180deg;
-}
-/* A needs-you card's face is its 44 px press, reaching into the card's own
-   padding, so a one-line title leaves no band above what the card asks. */
-.need-open {
-  justify-content: flex-start;
-  margin: -11px -12px 0 -15px;
-  padding: 11px 12px 0 15px;
-  border-radius: 12px 12px 0 0;
-}
-.need-open:has(.face-one) {
-  margin-bottom: -10px;
 }
 
 /* ---- the ticket page's header: whole tags, "+N", and the line opened ------------ */
@@ -6292,11 +6174,6 @@ input[type="checkbox"][role="switch"]:checked::before {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-#tickets .tag::before {
-  display: inline-block;
-  margin-inline-end: 4px;
-  vertical-align: 0.05em;
-}
 @media (max-width: 280px) {
   .ticket-tabs {
     padding: 0 4px;
@@ -6308,10 +6185,6 @@ input[type="checkbox"][role="switch"]:checked::before {
 .list-tools > *,
 .search {
   min-width: 0;
-}
-.card-line .tags {
-  min-width: 0;
-  max-width: 100%;
 }
 .ticket-tabs button,
 .pill-button {
@@ -6365,16 +6238,7 @@ input[type="checkbox"][role="switch"]:checked::before {
   font-size: 0.8125rem;
   text-align: start;
 }
-/* The column word and its dot, one piece: on a narrow Inbox it leaves a
-   tagless card's title line first, so the title keeps its room (the key and
-   the age stay). */
-.ticket-meta [data-part="column"] {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
 @container (max-width: 400px) {
-  .card-corner [data-part="column"],
   .crown-word-age {
     display: none;
   }
@@ -6513,72 +6377,6 @@ input[type="checkbox"][role="switch"]:checked::before {
   justify-content: flex-start;
 }
 
-/* The Inbox is a list of rows: no box around a ticket, a hairline between
-   two, the first tag's bar on the row's edge, the rows edge to edge. */
-#shell:is([data-mode="agents"], [data-mode="find"]) #tickets {
-  gap: 4px;
-  padding-inline: 0;
-}
-#shell:is([data-mode="agents"], [data-mode="find"]) #tickets > :not(.group) {
-  margin-inline: 16px;
-}
-#shell:is([data-mode="agents"], [data-mode="find"]) #tickets .group {
-  gap: 0;
-}
-#shell:is([data-mode="agents"], [data-mode="find"]) #tickets .group-label {
-  padding: 10px 16px 4px;
-}
-#shell:is([data-mode="agents"], [data-mode="find"]) #tickets .cards,
-#shell:is([data-mode="agents"], [data-mode="find"]) #tickets .needs {
-  gap: 0;
-}
-#shell:is([data-mode="agents"], [data-mode="find"]) #tickets .ticket.card,
-#shell:is([data-mode="agents"], [data-mode="find"]) #tickets .need {
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
-}
-#shell:is([data-mode="agents"], [data-mode="find"]) #tickets .ticket.card {
-  padding: 9px 16px 10px;
-}
-#shell:is([data-mode="agents"], [data-mode="find"]) #tickets .need {
-  gap: 8px;
-  padding: 9px 16px 12px;
-}
-#shell:is([data-mode="agents"], [data-mode="find"]) #tickets .cards > * + *,
-#shell:is([data-mode="agents"], [data-mode="find"]) #tickets .needs > * + * {
-  border-top: 1px solid var(--line);
-}
-#shell:is([data-mode="agents"], [data-mode="find"]) #tickets .ticket.card:hover {
-  background: var(--s1);
-}
-/* The open ticket is marked where the list stays beside it, not on a phone,
-   where a row left behind would stay lit. */
-#shell:is([data-mode="agents"], [data-mode="find"]) #tickets .ticket.card[aria-pressed="true"] {
-  background: transparent;
-}
-@media (min-width: 701px) {
-  #shell:is([data-mode="agents"], [data-mode="find"]) #tickets .ticket.card[aria-pressed="true"],
-  #shell:is([data-mode="agents"], [data-mode="find"]) #tickets .need:has(.need-open[aria-pressed="true"]) {
-    background: var(--s2);
-  }
-}
-#shell:is([data-mode="agents"], [data-mode="find"]) #tickets .ticket.card[data-tint]::after,
-#shell:is([data-mode="agents"], [data-mode="find"]) #tickets .need[data-tint]::after {
-  inset: 10px auto 10px 0;
-  border-radius: 0 3px 3px 0;
-}
-#shell:is([data-mode="agents"], [data-mode="find"]) #tickets .need-open {
-  margin: -9px -16px 0;
-  padding: 9px 16px 0;
-  border-radius: 0;
-}
-#shell:is([data-mode="agents"], [data-mode="find"]) #tickets .need-open:has(.face-one) {
-  margin-bottom: -8px;
-}
-#shell:is([data-mode="agents"], [data-mode="find"]) #tickets .need.stopped {
-  box-shadow: none;
-}
 /* A question's choices on its row: outlined, sized to their words, wrapping. */
 #shell:is([data-mode="agents"], [data-mode="find"]) #tickets .options {
   flex-direction: row;
@@ -7656,24 +7454,15 @@ code, kbd { direction: ltr; unicode-bidi: isolate; }
 #shell:is([data-mode="agents"], [data-mode="find"]) #tickets :is(.group, .cards, .needs) { gap: var(--row-gap); }
 #shell:is([data-mode="agents"], [data-mode="find"]) #tickets .group-label { padding: 4px 4px 0; }
 #shell:is([data-mode="agents"], [data-mode="find"]) #tickets :is(.ticket.card, .need) { border-radius: var(--r-card); background: var(--s1); }
-#shell:is([data-mode="agents"], [data-mode="find"]) #tickets .ticket.card { padding: var(--card-pad); }
-#shell:is([data-mode="agents"], [data-mode="find"]) #tickets .need { gap: 10px; padding: 12px 14px 13px 16px; }
-#shell:is([data-mode="agents"], [data-mode="find"]) #tickets :is(.cards, .needs) > * + * { border-top: 0; }
 #shell:is([data-mode="agents"], [data-mode="find"]) #tickets .ticket.card:hover { background: var(--s2); }
 #shell:is([data-mode="agents"], [data-mode="find"]) #tickets .ticket.card[aria-pressed="true"] { background: var(--s1); }
 @media (min-width: 701px) {
   #shell:is([data-mode="agents"], [data-mode="find"]) #tickets .ticket.card[aria-pressed="true"],
   #shell:is([data-mode="agents"], [data-mode="find"]) #tickets .need:has(.need-open[aria-pressed="true"]) { background: var(--s2); }
 }
-#shell:is([data-mode="agents"], [data-mode="find"]) #tickets :is(.ticket.card, .need)[data-tint]::after { inset: 0 auto 0 0; border-radius: 0; }
-#shell:is([data-mode="agents"], [data-mode="find"]) #tickets .need-open {
-  margin: -12px -14px 0 -16px; padding: 12px 14px 0 16px; border-radius: var(--r-card) var(--r-card) 0 0;
-}
-#tickets :is(.ticket.card:hover, .need:has(.need-open:hover)) .ticket-meta,
 #shell:is([data-mode="agents"], [data-mode="find"]) #tickets :is(.ticket.card[aria-pressed="true"], .need:has(.need-open[aria-pressed="true"])) .ticket-meta,
 .note-row:hover :is(.note-row-by, .note-row-pics),
 button.set-row:hover :is(.set-value, .set-label small) { color: var(--ink2); }
-#shell[data-mode="board"] #tickets .ticket.card[aria-pressed="true"] :is(.ticket-meta, .ticket-key, .headline),
 .option:is(:hover:not(:disabled), .option-picked) .option-desc { color: var(--ink); }
 
 .column-tabs { gap: 6px; padding-bottom: 4px; border-bottom: 0; }
@@ -7764,7 +7553,7 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
 
 /* Phone: one density, larger type, and 320-wide fit. */
 @media (max-width: 700px) {
-  :root, :root[data-density="comfortable"] { --row-gap: 8px; --card-pad: 13px 14px 13px 16px; --title-size: 1.0625rem; --pill: 44px; --send: 44px; }
+  :root, :root[data-density="comfortable"] { --row-gap: 8px; --card-pad: 13px 12px; --title-size: 1.0625rem; --pill: 44px; --send: 44px; }
   body { font-size: 1.0625rem; line-height: 1.47; }
   #list-title { font-size: 1.5rem; line-height: 1.25; }
   #selection { font-size: 1.0625rem; line-height: 1.3; }
@@ -7805,9 +7594,6 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
 /* ---- end slice 1 ---------------------------------------------------------- */
 
 /* ==== T-1890 slice 2: Phone Inbox: a sentence and surface cards ============ */
-.need, .card-attn { box-shadow: none; }
-.need[data-tint]::after,
-#shell:is([data-mode="agents"], [data-mode="find"]) #tickets .need[data-tint]::after { content: none; }
 /* Every control that waits wears data-wait (app.js); the buttons show it. */
 :is(.btn, .option, .send, #deny-why, .deny-why, .chat-hand-lower)[data-wait]:not(:disabled) { animation: tap-ready 0.5s linear both; }
 @media (prefers-reduced-motion: reduce) {
@@ -7828,67 +7614,80 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
   #shell[data-mode="agents"] #tickets .group { margin-top: 22px; gap: 8px; }
   #shell[data-mode="agents"] #tickets > :is(.inbox-sentence + .group, .group:first-child) { margin-top: 4px; }
   #shell[data-mode="agents"] #tickets .group-label { padding: 0 4px; }
-  #shell:is([data-mode="agents"], [data-mode="board"], [data-mode="find"]) #tickets :is(.ticket.card, .need)[data-tint]::after { content: none; }
   #shell[data-mode="agents"] #tickets .inbox-brief { gap: 0; padding: 6px; border-radius: 22px; background: var(--s1); }
   #shell[data-mode="agents"] #tickets .inbox-brief > .need { border-radius: 0; background: transparent; overflow: visible; }
   #shell[data-mode="agents"] #tickets .inbox-brief > .need + .need { border-top: 1px solid var(--line); }
   #shell[data-mode="agents"] #tickets .group > :is(.cards, .needs) { gap: 8px; }
-  #shell:is([data-mode="agents"], [data-mode="board"], [data-mode="find"]) #tickets .ticket.card:not(.ghost):not(.stuck) { flex-direction: row; align-items: flex-start; gap: 12px; padding: 13px 12px; }
-  #shell[data-mode="agents"] #tickets .need { gap: 0; padding: 0; }
-  #shell[data-mode="agents"] #tickets .need.need-rich { padding: 13px 12px; transition: transform 0.12s; }
-  #shell[data-mode="agents"] #tickets .need-open,
-  #shell[data-mode="agents"] #tickets .need-open:has(.face-one) {
-    flex-direction: row; align-items: flex-start; gap: 12px; margin: 0; padding: 13px 12px; border-radius: var(--r-card);
-  }
-  #shell[data-mode="agents"] #tickets .need.need-rich > .need-open {
-    container-type: normal; min-height: 44px; margin: -13px -12px 0; padding: 13px 12px 2px; border-radius: var(--r-card) var(--r-card) 0 0;
-  }
-  #shell[data-mode="agents"] #tickets .need.need-rich > .need-open:active:not(:disabled) { transform: none; }
-  #shell[data-mode="agents"] #tickets .need.need-rich:has(> .need-open:active:not(:disabled)) { transform: scale(0.985); }
-  #shell[data-mode="agents"] #tickets .need.need-rich > .need-open::after { content: ""; position: absolute; inset: 0; border-radius: var(--r-card); }
-  #shell[data-mode="agents"] #tickets .need.need-rich > :not(.need-open) { margin-inline-start: 40px; margin-top: 10px; pointer-events: none; }
-  #shell[data-mode="agents"] #tickets .need.need-rich :is(.need-body, .need-actions) :is(button, a, input, textarea, select, pre, code, .need-code) {
-    position: relative; z-index: 1; pointer-events: auto;
-  }
-  #shell[data-mode="agents"] #tickets .need.need-rich > .need-open + .need-body { margin-top: 0; }
-  #shell[data-mode="agents"] #tickets .need.need-rich > .need-meta { margin-top: 6px; }
+  .ticket.card:is(.ghost, .stuck) { padding: 13px 14px 13px 16px; }
+  .ticket.card:is(.ghost, .stuck) .ticket-meta > * { white-space: nowrap; }
+}
+
+/* Shared by Now, Board, Find and landed tickets in Sent. */
+.ticket.card:not(.ghost):not(.stuck) { flex-direction: row; align-items: flex-start; gap: 12px; }
+#shell[data-mode="agents"] #tickets .need { gap: 0; padding: 0; }
+#shell[data-mode="agents"] #tickets .need.need-rich { padding: 13px 12px; transition: transform 0.12s; }
+#shell[data-mode="agents"] #tickets .need-open {
+  flex-direction: row; align-items: flex-start; gap: 12px; margin: 0; padding: 13px 12px; border-radius: var(--r-card);
+}
+#shell[data-mode="agents"] #tickets .need.need-rich > .need-open {
+  container-type: normal; min-height: 44px; margin: -13px -12px 0; padding: 13px 12px 2px; border-radius: var(--r-card) var(--r-card) 0 0;
+}
+#shell[data-mode="agents"] #tickets .need.need-rich > .need-open:active:not(:disabled) { transform: none; }
+#shell[data-mode="agents"] #tickets .need.need-rich:has(> .need-open:active:not(:disabled)) { transform: scale(0.985); }
+#shell[data-mode="agents"] #tickets .need.need-rich > .need-open::after { content: ""; position: absolute; inset: 0; border-radius: var(--r-card); }
+#shell[data-mode="agents"] #tickets .need.need-rich > :not(.need-open) { margin-inline-start: 40px; margin-top: 10px; pointer-events: none; }
+#shell[data-mode="agents"] #tickets .need.need-rich :is(.need-body, .need-actions) :is(button, a, input, textarea, select, pre, code, .need-code) {
+  position: relative; z-index: 1; pointer-events: auto;
+}
+#shell[data-mode="agents"] #tickets .need.need-rich > .need-open + .need-body { margin-top: 0; }
+#shell[data-mode="agents"] #tickets .need.need-rich > .need-meta { margin-top: 6px; }
+@media (max-width: 700px) {
   /* The card pads 6px itself, so its rows pad that much less: their marks,
      words and right edge stand where the other rows' do (T-2118). */
   #shell[data-mode="agents"] #tickets .inbox-brief > .need.need-rich,
   #shell[data-mode="agents"] #tickets .inbox-brief > .need > .need-open { padding-inline: 6px; }
   #shell[data-mode="agents"] #tickets .inbox-brief > .need.need-rich > .need-open { margin-inline: -6px; }
-  .inbox-mark, .inbox-mark:is(.mark-idle, .mark-stopped, .mark-asleep) {
-    width: 28px; height: 28px; margin-top: 1px; border-radius: 50%; display: grid; place-items: center; flex: none;
-    background: var(--s2); color: var(--ink2); box-shadow: none;
+}
+.inbox-mark {
+  width: 28px; height: 28px; margin-top: 1px; border-radius: 50%; display: grid; place-items: center; flex: none;
+  background: var(--s2); color: var(--ink2); box-shadow: none;
+}
+.inbox-mark.mark-attn { background: var(--attn); color: var(--attn-ink); }
+.inbox-mark.mark-work { color: var(--calm); }
+.card-kind { margin-top: 2px; font-family: var(--sans); font-size: 0.875rem; line-height: 1.25rem; white-space: nowrap; }
+#tickets :is(.card-hand, .headline, .inbox-sub) {
+  grid-column: 1 / -1; display: block; color: var(--ink2); font-size: 0.9375rem; line-height: 1.3125rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+#shell[data-mode="agents"] #tickets .need-line {
+  display: block; margin: 0; color: var(--ink2); font-size: 0.9375rem; line-height: 1.3125rem; overflow-wrap: anywhere;
+}
+#tickets .headline-step { font-size: 0.8125rem; }
+#tickets .face > .ticket-meta,
+#tickets .need-meta {
+  grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; margin-top: 5px;
+  color: var(--ink3); font-size: 0.71875rem; line-height: 1rem; letter-spacing: 0.07em; text-transform: uppercase;
+}
+#tickets :is(.face, .need) .ticket-meta > * { white-space: nowrap; }
+#tickets .ticket-meta [data-part="column"] { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+#tickets .ticket-meta .tag { font-size: inherit; letter-spacing: inherit; }
+#shell[data-mode="agents"] #tickets .need.stopped .need-actions .btn { flex: 0 0 auto; }
+/* Use --ink2 for muted text on --s2 and --ink on the selected --s3 face
+   to clear AA in every theme. */
+#tickets :is(.ticket.card:hover, .need:has(.need-open:hover)) { --ink3: var(--ink2); }
+.face .wt-dormant { color: var(--ink3); }
+@media (min-width: 701px) {
+  #tickets :is(.card-hand, .headline, .inbox-sub) { font-size: 0.8125rem; line-height: 1.1875rem; }
+  #tickets .headline-step { font-size: 0.71875rem; }
+  #tickets .face > .ticket-meta, #tickets .need-meta { font-size: 0.6875rem; letter-spacing: 0.04em; }
+  #shell[data-mode="agents"] #tickets .need:has(.need-open:hover) { background: var(--s2); }
+  #tickets :is(.ticket.card[aria-pressed="true"], .need:has(.need-open[aria-pressed="true"])) { --ink3: var(--ink2); }
+  #shell:is([data-mode="board"], [data-mode="sent"]) #tickets .ticket.card[aria-pressed="true"] .face {
+    --ink2: var(--ink);
+    --ink3: var(--ink);
+    --tag-5: var(--tag-5-s3);
   }
-  .inbox-mark.mark-attn { background: var(--attn); color: var(--attn-ink); }
-  .inbox-mark.mark-work { color: var(--calm); }
-  #shell:is([data-mode="agents"], [data-mode="board"], [data-mode="find"]) #tickets .face { flex: 1; min-width: 0; grid-template-columns: minmax(0, 1fr) auto; row-gap: 0; }
-  #shell:is([data-mode="agents"], [data-mode="board"], [data-mode="find"]) #tickets .face > .ticket-title { -webkit-line-clamp: 3; line-height: 1.3529; text-align: start; }
-  #shell:is([data-mode="agents"], [data-mode="board"], [data-mode="find"]) #tickets .face > .card-corner { grid-column: 2; grid-row: 1; justify-self: end; height: auto; margin-inline-start: 10px; }
-  #shell:is([data-mode="agents"], [data-mode="board"], [data-mode="find"]) #tickets .face > .card-corner:empty { display: none; }
-  .card-kind { margin-top: 2px; color: var(--ink3); font-family: var(--sans); font-size: 0.875rem; line-height: 1.25rem; white-space: nowrap; }
-  #shell:is([data-mode="agents"], [data-mode="board"], [data-mode="find"]) #tickets :is(.card-hand, .headline, .inbox-sub) {
-    grid-column: 1 / -1; display: block; color: var(--ink2); font-size: 0.9375rem; line-height: 1.3125rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  }
-  #shell[data-mode="agents"] #tickets .need-line {
-    display: block; margin: 0; color: var(--ink2); font-size: 0.9375rem; line-height: 1.3125rem; overflow-wrap: anywhere;
-  }
-  #shell:is([data-mode="agents"], [data-mode="board"], [data-mode="find"]) #tickets .headline-step { font-size: 0.8125rem; }
-  #shell:is([data-mode="agents"], [data-mode="board"], [data-mode="find"]) #tickets .card-hand-text { display: inline; -webkit-line-clamp: unset; overflow: visible; }
-  #shell:is([data-mode="agents"], [data-mode="board"], [data-mode="find"]) #tickets .face > .ticket-meta,
-  #shell[data-mode="agents"] #tickets .need-meta {
-    grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; margin-top: 5px;
-    color: var(--ink3); font-size: 0.71875rem; line-height: 1rem; letter-spacing: 0.07em; text-transform: uppercase;
-  }
-  #shell:is([data-mode="agents"], [data-mode="board"], [data-mode="find"]) #tickets .ticket-meta > * { white-space: nowrap; }
-  #shell:is([data-mode="agents"], [data-mode="board"], [data-mode="find"]) #tickets .ticket-key { color: inherit; }
-  #shell:is([data-mode="agents"], [data-mode="board"], [data-mode="find"]) #tickets :is(.ticket-key, .tag) { font-size: inherit; letter-spacing: inherit; }
-  #shell:is([data-mode="agents"], [data-mode="board"], [data-mode="find"]) #tickets .tag::before { content: none; }
-  #shell[data-mode="agents"] #tickets .need.stopped .need-actions .btn { flex: 0 0 auto; }
-  #shell:is([data-mode="agents"], [data-mode="board"], [data-mode="find"]) #tickets :is(.ticket.card:hover, .need:has(.need-open:hover)) :is(.ticket-meta, .card-kind, .card-corner) {
-    color: var(--ink2);
-  }
+  #shell:is([data-mode="board"], [data-mode="sent"]) #tickets .ticket.card[aria-pressed="true"]
+    :is(.wt-mark, .card-helper-attn, .card-helper-mark) { color: var(--ink); }
 }
 /* ---- end slice 2 ---------------------------------------------------------- */
 
@@ -8085,9 +7884,6 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
   color: var(--ink3);
   font-size: 0.8125rem;
   white-space: nowrap;
-}
-.headline-quiet {
-  color: var(--ink3);
 }
 .card-helpers {
   grid-column: 1 / -1;
@@ -8905,6 +8701,7 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
   #shell[data-mode="find"] .sent-meta {
     justify-content: flex-start;
   }
+  #shell[data-mode="find"] .sent-meta .tag { font-size: inherit; letter-spacing: inherit; }
   #shell[data-mode="find"] .sent-sys {
     min-height: 0;
     padding: 0 4px;
@@ -9022,12 +8819,9 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
 /* ==== T-1890 slice 13: Phone Board: one card shape and the column rail ===== */
 /* The card is slice 2's, on the Board, in Find and in Sent under it too. */
 @media (max-width: 700px) {
-  #shell:is([data-mode="board"], [data-mode="find"]) #tickets .face > :is(.work-notice, .repeated-asks) { grid-column: 1 / -1; margin-top: 4px; }
   /* A card left behind stays unlit, as the Inbox's. */
   #shell[data-mode="board"] #tickets .ticket.card[aria-pressed="true"] { background: var(--s1); }
   #shell[data-mode="board"] #tickets .ticket.card[aria-pressed="true"] .tag { color: var(--tint, var(--ink3)); }
-  #shell[data-mode="board"] #tickets .ticket.card[aria-pressed="true"] :is(.ticket-meta, .ticket-key) { color: var(--ink3); }
-  #shell[data-mode="board"] #tickets .ticket.card[aria-pressed="true"] .headline { color: var(--ink2); }
 }
 
 /* ---- end slice 13 --------------------------------------------------------- */

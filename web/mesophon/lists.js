@@ -201,26 +201,6 @@ function FromHere({ store, ticket }) {
     : null;
 }
 
-// The ticket's state at its title's start (T-948): the agent's mark. A
-// ticket's shells are the terminal's alone (T-1208): the phone draws none.
-function StateMark({ ticket, board }) {
-  const helpers = ticket.helpers || [];
-  const state = ticket.agent?.state;
-  const helperNeeds = helpers.some((h) => h.state === "needs attention");
-  const helperWorks = helpers.some((h) => ["starting", "working", "stopping"].includes(h.state));
-  const helperFailed = helpers.some((h) => helperCardState(h, ticket, board.columns, board.now) === "failed");
-  if (state === "needs attention" || helperNeeds) return html`<span class="title-glyph"><span class="mark mark-attn" aria-hidden="true"></span></span>`;
-  if (state === "starting" || state === "working" || state === "stopping" || helperWorks)
-    return html`<span class="title-glyph"><${Icon} name="spinner" size=${15} width=${2.4} cls="spin mark-icon" /></span>`;
-  if (board.stoppedNow(ticket) || (!ticket.agent && helperFailed))
-    return html`<span class="title-glyph"><span class="mark mark-stopped" aria-hidden="true"></span><span class="sr-only" dir="ltr">stopped: </span></span>`;
-  if (!ticket.agent && !helpers.length) return null;
-  const asleep = ticket.agent
-    ? state === "sleeping" || state === "exited"
-    : helpers.every((h) => h.state === "sleeping" || h.state === "exited");
-  return html`<span class="title-glyph"><span class=${`mark ${asleep ? "mark-asleep" : "mark-idle"}`} aria-hidden="true"></span></span>`;
-}
-
 function InboxMark({ ticket, board }) {
   const agent = ticket.agent;
   const helpers = ticket.helpers || [];
@@ -269,25 +249,11 @@ export function stoppedWhen(board, agent) {
 // the phone cannot log in for it, so Resume is not its main way on.
 export const loggedOut = (agent) => agent?.exit?.reason === "logged_out";
 
-// The ticket's first tag tints the card's edge, as the TUI's tag bar does.
-const tintOf = (ticket) => ticket.tags?.[0]?.tint;
-
-// A ticket, drawn the same wherever it is listed (T-533), in the TUI card's
-// order (T-855): the title, led on its first line by the agent's mark and
-// an open shell's glyph (T-948: a glyph takes width there alone, so no line
-// under it moves from card to card), and at the right its worktree mark and
-// the agent's age; the tags, with the key at the right (after
-// what the crown last did, and the column, where the list around it is not
-// that column); and, live, what it is on. A card with no tags has no line
-// for the key alone (T-1219): it rides the title's line, before the age.
-// The agent's state is its mark and the card's ink, never words, and the
-// crown's word has no line of its own (T-886). Each word keeps to one line:
-// a line too narrow sends a whole word to the next. An archived ticket
-// (T-665) says so where its column would be.
-function InboxMeta({ store, ticket, board, column, archived, cls = "" }) {
+// The same quiet last line in every list. An archived ticket has no current column.
+function InboxMeta({ store, ticket, board, archived, cls = "" }) {
   const tags = ticket.tags || [];
   const showCrown = !ticket.crown && crownTouch(board, ticket);
-  return html`<span class=${`ticket-meta${cls ? ` ${cls}` : ""}`}><span class="ticket-key">${ticket.key}</span><${FromHere} store=${store} ticket=${ticket} />${(column || archived) && html`<span aria-hidden="true">·</span><span class=${archived ? "archived-word" : undefined} data-part="column">${archived ? "Archived" : ticket.column}</span>`}${showCrown && html`<span aria-hidden="true">·</span><${CrownWord} board=${board} ticket=${ticket} />`}${tags.map((t) => html`<span aria-hidden="true">·</span><span class=${`tag tint-${t.tint}`} key=${`${t.group}:${t.name}`}>${t.name}</span>`)}</span>`;
+  return html`<span class=${`ticket-meta${cls ? ` ${cls}` : ""}`}><span class="ticket-key">${ticket.key}</span><${FromHere} store=${store} ticket=${ticket} /><span aria-hidden="true">·</span><span class=${archived ? "archived-word" : undefined} data-part="column">${archived ? "Archived" : ticket.column}</span>${showCrown && html`<span aria-hidden="true">·</span><${CrownWord} board=${board} ticket=${ticket} />`}${tags.map((t) => html`<span aria-hidden="true">·</span><span class=${`tag tint-${t.tint}`} key=${`${t.group}:${t.name}`}>${t.name}</span>`)}</span>`;
 }
 
 function helperCardName(helper, helpers) {
@@ -333,72 +299,57 @@ function askLine(agent) {
 
 // `sub` is a card whose body says these things under the face; `foot` is what
 // a card adds under its bottom line.
-function Face({ store, ticket, board, column, archived, inbox = false, showMeta = true, sub = false, foot }) {
+function Face({ store, ticket, board, archived, showMeta = true, sub = false, foot }) {
   const agent = ticket.agent;
   const helpers = ticket.helpers || [];
   const primaryOrFirst = agent || helpers[0];
   const since = stateAge(board, primaryOrFirst);
-  if (inbox) {
-    const kind = inboxHandKind(ticket);
-    const state = agent?.state;
-    // A dialog or a stop outranks what the agent last said.
-    const news = sub || !agent ? "" : askLine(agent) || (board.stoppedNow(ticket) ? stoppedWhen(board, agent) : "");
-    const hasHeadline = !!(state === "stopping" || agent?.startup_notice || agent?.said || agent?.doing);
-    const hasNotableHelpers = helpers.some((h) => helperCardState(h, ticket, board.columns, board.now));
-    const quietSub = !agent
-      ? helpers.length
-        ? "No main agent"
-        : "No agent yet"
-      : !hasHeadline && !needsYou(ticket) && !hasNotableHelpers
-        ? state === "sleeping"
-          ? "Asleep"
-          : state === "idle"
-            ? "Idle"
-            : state === "exited"
-              ? exitWords(agent)
-              : ""
-        : "";
-    return html`<span class="face">
-      <span class=${`ticket-title${ticket.crown ? " crowned" : ""}`} dir="auto"><${CrownMark} ticket=${ticket} size=${15} />${ticket.title}</span>
-      <span class="card-corner">${kind
-        ? html`<span class=${`card-kind${kind.many ? " card-hand-more" : ""}`}>${kind.text}</span>`
-        : html`<${WorktreeMark} ticket=${ticket} />${!sub && since && html`<span class="card-age">${since}</span>`}`}</span>
-      ${ticket.hand?.reason && html`<span class="card-hand" dir="auto"><span class="card-hand-text">${ticket.hand.reason}</span></span>`}
-      ${!ticket.hand && ticket.crown_wake_notice && html`<span class="card-hand"><span class="card-hand-text">${ticket.crown_wake_notice}</span></span>`}
-      ${!ticket.hand && !ticket.crown_wake_notice && (!sub || (!agent && helpers.length)) && (news
-        ? html`<span class="inbox-sub" dir="auto">${news}</span>`
-        : hasHeadline ? html`<${Headline} agent=${agent} />` : quietSub && html`<span class="inbox-sub">${quietSub}</span>`)}
-      <${CardHelpers} ticket=${ticket} board=${board} omitWaiting=${sub} />
-      ${showMeta && html`<${InboxMeta} store=${store} ticket=${ticket} board=${board} column=${column} archived=${archived} />`}
-      ${foot}
-    </span>`;
-  }
-  const tagged = ticket.tags?.length > 0;
-  const showCrown = !ticket.crown && crownTouch(board, ticket);
-  const meta = html`<span class="ticket-meta">${showCrown && html`<${CrownWord} board=${board} ticket=${ticket} /><span aria-hidden="true">·</span>`}${(column || archived) && html`<span class=${archived ? "archived-word" : undefined} data-part="column">${archived ? "Archived" : ticket.column}<span aria-hidden="true">·</span></span>`}<span class="ticket-key">${ticket.key}</span><${FromHere} store=${store} ticket=${ticket} /></span>`;
-  return html`<span class=${`face${tagged ? "" : " face-one"}`}>
-    <span class=${`ticket-title${ticket.crown ? " crowned" : ""}`} dir="auto"><${StateMark} ticket=${ticket} board=${board} /><${CrownMark} ticket=${ticket} size=${15} />${ticket.title}</span>
-    <span class="card-corner">${!tagged && meta}<${WorktreeMark} ticket=${ticket} />${since && html`<span class="card-age">${since}</span>`}</span>
-    ${tagged && html`<span class="card-line"><${Tags} ticket=${ticket} />${meta}</span>`}
-    ${ticket.hand?.reason && html`<span class="card-hand" dir="auto"><span class="card-hand-text">${ticket.hand.reason}</span>${ticket.hand.more > 0 && html`<span class="card-hand-more"> +${ticket.hand.more}</span>`}</span>`}
+  const kind = inboxHandKind(ticket);
+  const state = agent?.state;
+  // A dialog or a stop outranks what the agent last said.
+  const news = sub || !agent ? "" : askLine(agent) || (board.stoppedNow(ticket) ? stoppedWhen(board, agent) : "");
+  const hasHeadline = !!(state === "stopping" || agent?.startup_notice || agent?.said || agent?.doing);
+  const hasNotableHelpers = helpers.some((h) => helperCardState(h, ticket, board.columns, board.now));
+  const quietSub = !agent
+    ? helpers.length
+      ? "No main agent"
+      : "No agent yet"
+    : !hasHeadline && !needsYou(ticket) && !hasNotableHelpers
+      ? state === "sleeping"
+        ? "Asleep"
+        : state === "idle"
+          ? "Idle"
+          : state === "exited"
+            ? exitWords(agent)
+            : ""
+      : "";
+  return html`<${InboxMark} ticket=${ticket} board=${board} />
+  <span class="face">
+    <span class=${`ticket-title${ticket.crown ? " crowned" : ""}`} dir="auto"><${CrownMark} ticket=${ticket} size=${15} />${ticket.title}</span>
+    <span class="card-corner">${kind
+      ? html`<span class=${`card-kind${kind.many ? " card-hand-more" : ""}`}>${kind.text}</span>`
+      : html`<${WorktreeMark} ticket=${ticket} />${!sub && since && html`<span class="card-age">${since}</span>`}`}</span>
+    ${ticket.hand?.reason && html`<span class="card-hand" dir="auto"><span class="card-hand-text">${ticket.hand.reason}</span></span>`}
     ${!ticket.hand && ticket.crown_wake_notice && html`<span class="card-hand"><span class="card-hand-text">${ticket.crown_wake_notice}</span></span>`}
-    ${!agent && helpers.length > 0 && html`<span class="headline headline-quiet">No main agent</span>`}
-    <${Headline} agent=${agent} />
-    <${CardHelpers} ticket=${ticket} board=${board} />
+    ${!ticket.hand && !ticket.crown_wake_notice && (!sub || (!agent && helpers.length)) && (news
+      ? html`<span class="inbox-sub" dir="auto">${news}</span>`
+      : hasHeadline ? html`<${Headline} agent=${agent} />` : quietSub && html`<span class="inbox-sub">${quietSub}</span>`)}
+    <${CardHelpers} ticket=${ticket} board=${board} omitWaiting=${sub} />
+    ${showMeta && html`<${InboxMeta} store=${store} ticket=${ticket} board=${board} archived=${archived} />`}
+    ${foot}
   </span>`;
 }
 
 // On a desktop's Board a card drags (T-530): `drag` is its column's drop
 // state, absent where nothing drags.
-function Card({ store, ticket, board, column, drag, onBoard, inbox = false }) {
-  const needs = needsYou(ticket);
-  const cls = `ticket card${needs ? " card-attn" : ""}${drag?.before === ticket.id ? " drop-before" : ""}`;
+function Card({ store, ticket, board, drag, onBoard }) {
+  const cls = `ticket card${drag?.before === ticket.id ? " drop-before" : ""}`;
   const live = onBoard && store.steady && !board.cached;
   const notice = live && (ticket.work_notice
     ? html`<span class="work-notice">${ticket.work_notice}</span>`
     : ticket.repeated_asks && html`
       <span class="repeated-asks">${ticket.repeated_asks.count} asks<span class="ask-span"> · ${Math.floor(ticket.repeated_asks.minutes / 60)}h</span>${ticket.repeated_asks.cost && html`<span class="ask-cost"> · ~${ticket.repeated_asks.cost}</span>`}</span>`);
-  return html`<button data-acts-on=${JSON.stringify(["ticket", ticket.id])} data-press="open" type="button" class=${cls} data-id=${ticket.id} data-tint=${tintOf(ticket)}
+  return html`<button data-acts-on=${JSON.stringify(["ticket", ticket.id])} data-press="open" type="button" class=${cls} data-id=${ticket.id}
     aria-pressed=${String(ticket.id === board.selected)} onClick=${() => store.select(ticket.id)}
     draggable=${drag ? "true" : undefined}
     onDragStart=${drag && ((e) => {
@@ -410,9 +361,7 @@ function Card({ store, ticket, board, column, drag, onBoard, inbox = false }) {
       dragged = undefined;
       drag.end();
     })}>
-    ${inbox && html`<${InboxMark} ticket=${ticket} board=${board} />`}
-    <${Face} store=${store} ticket=${ticket} board=${board} column=${column} inbox=${inbox} foot=${inbox && notice} />
-    ${!inbox && notice}
+    <${Face} store=${store} ticket=${ticket} board=${board} foot=${notice} />
   </button>`;
 }
 
@@ -457,7 +406,7 @@ function HelperNeed({ store, ticket, h, live }) {
 
 // A needs-you card is a card that answers what it can in place; the rest
 // opens the ticket.
-function NeedCard({ store, ticket, board, live, inbox = false }) {
+function NeedCard({ store, ticket, board, live }) {
   const pressed = ticket.id === board.selected;
   // A ticket can need you for its hand alone (T-1598), with no agent at all.
   const agent = ticket.agent || {};
@@ -485,15 +434,14 @@ function NeedCard({ store, ticket, board, live, inbox = false }) {
   const hasActions = !drawn
     ? !wakeOnly
     : !!(permission || trust || dialog?.kind === "plan" || (dialog && !question) || agent.dialog_omitted || agent.permission_omitted);
-  const rich = inbox && (hasBody || hasActions || !!entry?.delivery);
-  return html`<article class=${`need${rich ? " need-rich" : ""}`} data-acts-on=${JSON.stringify(["ticket", ticket.id])} data-tint=${tintOf(ticket)}>
+  const rich = hasBody || hasActions || !!entry?.delivery;
+  return html`<article class=${`need${rich ? " need-rich" : ""}`} data-acts-on=${JSON.stringify(["ticket", ticket.id])}>
     <button data-press="open" type="button" class="ticket need-open" data-id=${ticket.id} aria-pressed=${String(pressed)}
       onClick=${() => store.select(ticket.id)}>
-      ${inbox && html`<${InboxMark} ticket=${ticket} board=${board} />`}
-      <${Face} store=${store} ticket=${ticket} board=${board} column=${true} inbox=${inbox} showMeta=${!rich} sub=${inbox && hasBody} />
+      <${Face} store=${store} ticket=${ticket} board=${board} showMeta=${!rich} sub=${hasBody} />
     </button>
     ${permission && html`<div class="need-body" data-acts-on=${actsOn("permission", ticket, permission)}>
-      <p class="need-line">${!inbox && html`<${Icon} name="shield" size=${15} cls="attn-ink" />`}<span>${inbox ? `Permission · wants to use ${permission.tool}` : `Wants to use ${permission.tool}`}</span></p>
+      <p class="need-line"><span>Permission · wants to use ${permission.tool}</span></p>
       ${whole
         ? html`<${RequestFields} permission=${permission} cls="need-code" />`
         : html`${asked.command !== undefined && html`<${CodeBox} key=${`${cardKey(permission)}:command`} cls="need-code" text=${asked.command} what="command" />`}
@@ -502,7 +450,7 @@ function NeedCard({ store, ticket, board, live, inbox = false }) {
       <${SandboxNote} permission=${permission} cls="need-note" />
     </div>`}
     ${trust && html`<div class="need-body" data-acts-on=${actsOn("trust", ticket, trust)}>
-      <p class="need-line">${!inbox && html`<${Icon} name="shield" size=${15} cls="attn-ink" />`}<span>Asks to trust this folder before it starts</span></p>
+      <p class="need-line"><span>Asks to trust this folder before it starts</span></p>
       ${trust.folder && html`<${CodeBox} key=${cardKey(trust)} cls="need-code" text=${trust.folder} what="folder" />`}
     </div>`}
     ${question && html`<div class="need-body" data-acts-on=${actsOn("dialog", ticket, dialog)}>
@@ -538,34 +486,33 @@ function NeedCard({ store, ticket, board, live, inbox = false }) {
           ? html`<div class="need-actions"><button data-press="review" type="button" class="btn btn-attn" onClick=${() => store.select(ticket.id)}>${held ? "Open ticket" : dialog?.kind === "plan" ? "Review plan" : dialog ? "Answer in the ticket" : "Open ticket"}</button></div>`
           : null}
     ${entry?.delivery && html`<p class="need-delivery" role="status">${tick && html`<${Tick} state=${tick} />`}<span>${entry.delivery}</span></p>`}
-    ${rich && html`<${InboxMeta} store=${store} ticket=${ticket} board=${board} column=${true} cls="need-meta" />`}
+    ${rich && html`<${InboxMeta} store=${store} ticket=${ticket} board=${board} cls="need-meta" />`}
   </article>`;
 }
 
 // An agent whose process ended unasked (T-1208): its conversation is kept,
 // and Resume takes it up again from here. Start fresh begins a new one.
-function StoppedCard({ store, ticket, board, live, inbox = false }) {
+function StoppedCard({ store, ticket, board, live, showFresh }) {
   const waiting = startWaiting(store.startOf(ticket));
   const out = loggedOut(ticket.agent);
   const status = store.toast?.inline === ticket.id ? store.toast.text : "";
   const session = ticket.agent?.session;
-  return html`<article class=${`need stopped${inbox ? " need-rich" : ""}`} data-acts-on=${JSON.stringify(["stopped", ticket.id, session])} data-tint=${tintOf(ticket)}>
+  return html`<article class="need stopped need-rich" data-acts-on=${JSON.stringify(["stopped", ticket.id, session])}>
     <button data-press="open" type="button" class="ticket need-open" data-id=${ticket.id} aria-pressed=${String(ticket.id === board.selected)}
       onClick=${() => store.select(ticket.id)}>
-      ${inbox && html`<${InboxMark} ticket=${ticket} board=${board} />`}
-      <${Face} store=${store} ticket=${ticket} board=${board} column=${true} inbox=${inbox} showMeta=${!inbox} sub=${inbox} />
+      <${Face} store=${store} ticket=${ticket} board=${board} showMeta=${false} sub=${true} />
     </button>
     <div class="need-body"><p class="need-line stopped-message">
       <span aria-hidden=${!!status}>${stoppedWhen(board, ticket.agent)} · ${out ? "log in at your terminal first, then Resume" : "its conversation is kept"}</span>
       <span role="status" title=${status}>${status}</span>
     </p></div>
     <div class="need-actions">
-      <button data-press="resume" type="button" class=${`btn${inbox || out ? "" : " btn-pri"} resume-agent`} disabled=${!live || !store.canResume || waiting}
-        onClick=${() => store.resumeAgent(ticket.id, "", "", [], undefined, session)}><${Icon} name="play" size=${inbox ? 16 : 14} /><span>Resume</span></button>
-      ${!inbox && html`<button data-press="fresh" type="button" class="btn fresh-agent" disabled=${!live || !store.canStart || waiting}
+      <button data-press="resume" type="button" class=${`btn${!showFresh || out ? "" : " btn-pri"} resume-agent`} disabled=${!live || !store.canResume || waiting}
+        onClick=${() => store.resumeAgent(ticket.id, "", "", [], undefined, session)}><${Icon} name="play" size=${16} /><span>Resume</span></button>
+      ${showFresh && html`<button data-press="fresh" type="button" class="btn fresh-agent" disabled=${!live || !store.canStart || waiting}
         onClick=${() => store.openStart(ticket.id)}>Start fresh</button>`}
     </div>
-    ${inbox && html`<${InboxMeta} store=${store} ticket=${ticket} board=${board} column=${true} cls="need-meta" />`}
+    <${InboxMeta} store=${store} ticket=${ticket} board=${board} cls="need-meta" />
   </article>`;
 }
 
@@ -621,9 +568,9 @@ export function NowList({ store, board, live, phone }) {
   const { needs, stopped, working, idle, created } = board.sections();
   const empty = !needs.length && !stopped.length && !working.length && !idle.length && !created.length;
   const sentence = phone && needsSentence(needs.length, board);
-  const card = (t) => html`<${Card} key=${t.id} store=${store} ticket=${t} board=${board} column=${true} inbox=${phone} />`;
-  const need = (t) => html`<${NeedCard} key=${t.id} store=${store} ticket=${t} board=${board} live=${live} inbox=${phone} />`;
-  const stop = (t) => html`<${StoppedCard} key=${t.id} store=${store} ticket=${t} board=${board} live=${live} inbox=${phone} />`;
+  const card = (t) => html`<${Card} key=${t.id} store=${store} ticket=${t} board=${board} />`;
+  const need = (t) => html`<${NeedCard} key=${t.id} store=${store} ticket=${t} board=${board} live=${live} />`;
+  const stop = (t) => html`<${StoppedCard} key=${t.id} store=${store} ticket=${t} board=${board} live=${live} showFresh=${!phone} />`;
   const group = (label, tickets, draw, cls = "cards", attn = undefined) => tickets.length > 0 &&
     html`<${Group} label=${label} count=${tickets.length} attn=${attn}><div class=${cls}>${tickets.map(draw)}</div></${Group}>`;
   const ended = group("Stopped", stopped, stop, "needs");
@@ -663,7 +610,6 @@ const dropBefore = (column, y) => {
 export function BoardList({ store, board, bp, motion }) {
   const [drop, setDrop] = useState(null);
   const drags = bp === "desktop" && store.canEdit("move");
-  // A phone's Board card is its Inbox card, column and all (T-2130).
   const phone = bp === "phone";
   const tickets = board.visible();
   const columns = board.columns;
@@ -709,7 +655,7 @@ export function BoardList({ store, board, bp, motion }) {
       ${bp === "phone" && about && html`<p class="column-note" dir="auto">${about}</p>`}
       <div class=${`cards${here && here.before === null ? " drop-end" : ""}`}>
         ${ghosts.map((item) => html`<${Ghost} key=${item.id} store=${store} item=${item} />`)}
-        ${group.map((t) => html`<${Card} key=${t.id} store=${store} ticket=${t} board=${board} drag=${drag} onBoard=${true} column=${phone} inbox=${phone} />`)}
+        ${group.map((t) => html`<${Card} key=${t.id} store=${store} ticket=${t} board=${board} drag=${drag} onBoard=${true} />`)}
       </div>
       ${store.filesHere && !board.closedColumns.includes(column) && html`<button data-press=${"add:" + column} type="button" class="add-to-column" data-column=${column}
         onClick=${() => store.openComposer(column)}><${Icon} name="plus" size=${16} /><span>${bp === "phone" ? `New ticket in ${column}` : `Add to ${column}`}</span></button>`}
@@ -748,7 +694,7 @@ const saidOf = {
   withdrawn: "Unsent",
 };
 
-function SentItem({ store, board, item, phone }) {
+function SentItem({ store, board, item }) {
   const said = saidOf[item.status];
   if (item.status === "withdrawn")
     return html`<p class="sent-gone" data-id=${item.id}>You unsent “<span dir="auto">${item.title}</span>”</p>`;
@@ -774,9 +720,9 @@ function SentItem({ store, board, item, phone }) {
     data-where=${landed ? (where.archived ? "archived" : where.ticket ? "board" : "gone") : undefined}
     aria-label=${`${item.title}, ${item.picked ? "picked up" : said}`}>
     ${where.archived
-      ? html`<div class="ticket card card-archived" data-id=${where.ticket.id}>${phone && html`<${InboxMark} ticket=${where.ticket} board=${board} />`}<${Face} store=${store} ticket=${where.ticket} board=${board} archived=${true} inbox=${phone} /></div>`
+      ? html`<div class="ticket card card-archived" data-id=${where.ticket.id}><${Face} store=${store} ticket=${where.ticket} board=${board} archived=${true} /></div>`
       : where.ticket
-        ? html`<${Card} store=${store} ticket=${where.ticket} board=${board} column=${true} inbox=${phone} />`
+        ? html`<${Card} store=${store} ticket=${where.ticket} board=${board} />`
         : html`<div class="sent-bubble">${bubble}</div>`}
     ${waiting && html`<div class="sent-waiting" role="group" aria-label=${said}>
       <p>${item.status === "local"
@@ -809,23 +755,23 @@ function SentItem({ store, board, item, phone }) {
 export function FindList({ store, board, phone = false }) {
   const query = board.search.trim();
   const hits = board.found();
+  const results = html`
+    ${hits.length > 0 && html`<${Group} label=${query ? "Tickets" : "Recent"} count=${hits.length}>
+      <div class="cards">${hits.map((t) => html`<${Card} key=${t.id} store=${store} ticket=${t} board=${board} />`)}</div>
+    </${Group}>`}
+    ${query && !hits.length && html`<p class="empty">No tickets match your search.</p>`}
+  `;
   if (!phone) {
     const unsettled = store.unsettledCount ?? (store.sent?.unsettled?.(store.active?.pin.board) || 0);
     return html`
-      ${hits.length > 0 && html`<${Group} label=${query ? "Tickets" : "Recent"} count=${hits.length}>
-        <div class="cards">${hits.map((t) => html`<${Card} key=${t.id} store=${store} ticket=${t} board=${board} column=${true} />`)}</div>
-      </${Group}>`}
-      ${query && !hits.length && html`<p class="empty">No tickets match your search.</p>`}
+      ${results}
       <button id="find-sent" type="button" class="btn btn-quiet find-sent" onClick=${() => store.setMode("sent")}>
         <${Icon} name="send" size=${16} /><span>Sent</span>${unsettled > 0 && html`<span class="badge badge-quiet" aria-label=${`${unsettled} not landed yet`}>${unsettled}</span>`}</button>
     `;
   }
   const sentCount = store.sentCount ?? (store.sent?.forBoard?.(store.active?.pin.board)?.length || 0);
   return html`
-    ${hits.length > 0 && html`<${Group} label=${query ? "Tickets" : "Recent"} count=${hits.length}>
-      <div class="cards">${hits.map((t) => html`<${Card} key=${t.id} store=${store} ticket=${t} board=${board} column=${true} inbox=${true} />`)}</div>
-    </${Group}>`}
-    ${query && !hits.length && html`<p class="empty">No tickets match your search.</p>`}
+    ${results}
     <section id="find-sent" class="group find-sent-section" aria-labelledby="find-sent-heading">
       <h3 id="find-sent-heading" class="group-label"><span>Sent from this phone</span>${sentCount > 0 && html`<span class="group-count">${sentCount}</span>`}</h3>
       <${SentList} store=${store} board=${board} phone=${true} />
@@ -875,7 +821,7 @@ export function SentList({ store, board, phone = false }) {
       const heading = !phone && label !== day && html`<h3 class="sent-day" key=${`day-${label}`}>${label}</h3>`;
       day = label;
       if (store.promptMail.get(item.id) === item) return [heading, html`<${SentLetter} key=${item.id} store=${store} item=${item} />`];
-      return [heading, html`<${SentItem} key=${item.id} store=${store} board=${board} item=${item} phone=${phone} />`];
+      return [heading, html`<${SentItem} key=${item.id} store=${store} board=${board} item=${item} />`];
     })}
   </div>`;
 }

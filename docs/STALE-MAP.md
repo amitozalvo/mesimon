@@ -73572,3 +73572,16 @@ The practice screen before a first focus is gone, with its worker and its
 `gate-passed` file. Boards ask for the attach directly. `GateStatus` still
 answers `Gate { passed: true }` and `GatePassed` `Ok`: a bare `Ok` to the first
 would leave an older board waiting for ever.
+
+## One Remote Control ticket card at every width (T-2166, 2026-12-29)
+
+Inbox, Board, Find and landed or archived Sent tickets use the same state circle,
+three-line title and helper row above the key, column and tag names. This supersedes
+T-2130's phone-only split. Desktop keeps drag and drop within and between columns.
+Wide screens keep selection and Start fresh. The narrowest columns give the title
+its own row.
+
+Removing the phone check alone left the layout behind a media query and missed
+Sent's separate view. The shared rules now cover both. Removing the tag stripe
+also exposed why the insertion bar disappeared above a drop target — the card
+clipped it. The target lets the bar paint into the gap.
