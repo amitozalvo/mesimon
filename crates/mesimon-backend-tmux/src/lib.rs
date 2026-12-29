@@ -318,8 +318,36 @@ pub struct TmuxBackend {
     status_top: bool,
 }
 
-/// Visible physical rows and the application's active text cursor. A hidden
-/// cursor, dead pane or tmux copy mode has no application input cursor.
+/// Client evidence fixed before the empty-box read. tmux timestamps
+/// have second resolution: a tie with the start second is unsafe.
+#[derive(Clone, Debug)]
+pub enum InputClients {
+    DetachedSince(u64),
+    IdleSince { since: u64, activity: Vec<Option<u64>> },
+}
+
+impl InputClients {
+    fn guard(&self) -> String {
+        let (since, count) = match self {
+            Self::DetachedSince(t) => (t, 0),
+            Self::IdleSince { since, activity } => (since, activity.len()),
+        };
+        let unchanged = format!("#{{==:#{{session_attached}},{count}}}");
+        let away =
+            format!("#{{?session_last_attached,#{{<:#{{session_last_attached}},{since}}},1}}");
+        // session_activity advances with client input, even if the
+        // active client then leaves. Close the gap after list-clients.
+        let quiet = if count == 0 {
+            away
+        } else {
+            format!("#{{&&:{away},#{{<:#{{session_activity}},{since}}}}}")
+        };
+        format!("#{{&&:{unchanged},{quiet}}}")
+    }
+}
+
+/// Visible rows and the application's active text cursor. A dead pane or
+/// tmux copy mode has none. Claude paints its own caret at a hidden cursor.
 #[derive(Debug, Clone)]
 pub struct InputScreen {
     pub lines: Vec<String>,
@@ -821,6 +849,12 @@ impl TmuxBackend {
     /// negative test, reconfirmed 2026-08-31 against a fresh Claude pane).
     /// The caller owns the timing — see `Daemon::arm_owed` and `settle_owed`.
     pub fn send_enter(&self, sid16: &str) -> Result<()> {
+        Self::check_enter()?;
+        self.run(&["send-keys", "-t", sid16, "Enter"])?;
+        Ok(())
+    }
+
+    fn check_enter() -> Result<()> {
         // A test seam (T-938): while the file it names exists, the Enter
         // fails after whatever went before it, as a pane gone between a
         // paste and its Enter does.
@@ -829,7 +863,6 @@ impl TmuxBackend {
         {
             bail!("send-keys Enter failed (MESIMON_TEST_FAIL_ENTER)");
         }
-        self.run(&["send-keys", "-t", sid16, "Enter"])?;
         Ok(())
     }
 
@@ -970,23 +1003,14 @@ impl TmuxBackend {
         Ok(())
     }
 
-    /// Deliver a full prompt and submit it (spike T-5 / 19 §6): `load-buffer -`
-    /// from stdin → `paste-buffer -p` (bracketed paste) → a SEPARATE
-    /// `send-keys Enter`. A single send-keys call truncated 3696→630 bytes and
-    /// ate the Enter; `;`-joined tmux commands split — three forks is the shape.
-    pub fn paste_text(&self, sid16: &str, text: &str) -> Result<()> {
-        self.paste_input(sid16, text)?;
-        self.send_enter(sid16)
-    }
-
-    /// Submit a reply only on this tmux server's original, unattached physical pane.
-    /// Recheck the writer's session and the provider's composer at both input edges.
-    pub fn reply_to_pane(
+    /// Check the original pane and absence of clients in the same tmux
+    /// command queue as each write. Only internal command builders call this.
+    fn guarded_input(
         &self,
         sid: &str,
         key: &str,
-        text: &str,
-        mut permit: impl FnMut(&str, bool) -> Result<()>,
+        clients: &InputClients,
+        build: impl FnOnce(&str) -> String,
     ) -> Result<()> {
         let (pid, pane) = key.split_once(':').ok_or_else(|| anyhow::anyhow!("unknown pane"))?;
         anyhow::ensure!(
@@ -998,30 +1022,72 @@ impl TmuxBackend {
         );
         let original = format!("#{{==:{},{key}}}", conf::PANE_KEY);
         let session = format!("#{{==:#{{session_name}},{sid}}}");
-        let free = "#{&&:#{==:#{session_attached},0},#{==:#{pane_in_mode},0}}";
-        let guard = format!("#{{&&:{original},#{{&&:{session},{free}}}}}");
-        let send = |command: String| -> Result<()> {
-            let result = self.run(&[
-                "if-shell",
-                "-F",
-                "-t",
-                key,
-                &guard,
-                &command,
-                "display-message -p unavailable",
-            ])?;
-            anyhow::ensure!(result.trim().is_empty(), "original pane is attached or unavailable");
-            Ok(())
-        };
-        let buf = self.load_paste_buffer(key, text)?;
-        if let Err(e) =
-            permit(key, false).and_then(|()| send(format!("paste-buffer -p -d -b {buf} -t {pane}")))
-        {
-            self.drop_paste_buffer(&buf);
-            return Err(e);
+        if let InputClients::IdleSince { activity, .. } = clients {
+            anyhow::ensure!(
+                self.client_activities(&format!("={sid}"))? == *activity,
+                "client activity changed"
+            );
         }
-        permit(key, true)?;
-        send(format!("send-keys -t {pane} Enter"))
+        let permitted = clients.guard();
+        let free = format!("#{{&&:{permitted},#{{==:#{{pane_in_mode}},0}}}}");
+        let guard = format!("#{{&&:{original},#{{&&:{session},{free}}}}}");
+        let result = self.run(&[
+            "if-shell",
+            "-F",
+            "-t",
+            key,
+            &guard,
+            &build(pane),
+            "display-message -p unavailable",
+        ])?;
+        anyhow::ensure!(result.trim().is_empty(), "original pane is attached or unavailable");
+        Ok(())
+    }
+
+    pub fn paste_to_pane(
+        &self,
+        sid: &str,
+        key: &str,
+        text: &str,
+        shell: bool,
+        permit: impl FnOnce() -> Result<InputClients>,
+    ) -> Result<()> {
+        let buf = self.load_paste_buffer(key, text)?;
+        let result = permit().and_then(|clients| {
+            self.guarded_input(sid, key, &clients, |pane| {
+                let prefix =
+                    if shell { format!("send-keys -t {pane} -l -- ! ; ") } else { String::new() };
+                format!("{prefix}paste-buffer -p -d -b {buf} -t {pane}")
+            })
+        });
+        if result.is_err() {
+            self.drop_paste_buffer(&buf);
+        }
+        result
+    }
+
+    pub fn type_plan(&self, sid: &str, key: &str, clients: &InputClients) -> Result<()> {
+        self.guarded_input(sid, key, clients, |pane| format!("send-keys -t {pane} -l -- /plan"))
+    }
+
+    pub fn submit_to_pane(
+        &self,
+        sid: &str,
+        key: &str,
+        clients: &InputClients,
+        now: Option<mesimon_core::board::SessionKind>,
+    ) -> Result<()> {
+        let keys = match now {
+            Some(mesimon_core::board::SessionKind::Agy) => {
+                mesimon_core::road::AGY_SEND_NOW_KEY.to_string()
+            }
+            Some(_) => mesimon_core::road::SEND_NOW_KEYS.join(" "),
+            None => {
+                Self::check_enter()?;
+                "Enter".to_owned()
+            }
+        };
+        self.guarded_input(sid, key, clients, |pane| format!("send-keys -t {pane} {keys}"))
     }
 
     /// Bracketed input without submission. The provider owns readiness and
@@ -1038,12 +1104,6 @@ impl TmuxBackend {
         }
         let buffer = self.load_paste_buffer(sid16, text)?;
         self.paste_loaded(sid16, prefix, &buffer)
-    }
-
-    /// `paste_text`'s keys for words `load_paste_buffer` holds already.
-    pub fn submit_loaded(&self, sid16: &str, buffer: &str) -> Result<()> {
-        self.paste_loaded(sid16, "", buffer)?;
-        self.send_enter(sid16)
     }
 
     pub fn drop_paste_buffer(&self, buffer: &str) {
@@ -1486,27 +1546,37 @@ impl TmuxBackend {
         Ok(client_activities(&out))
     }
 
+    /// Preserve physical cells, including trailing spaces. Claude draws
+    /// its own caret but still positions the hidden terminal cursor.
+    pub fn capture_editor(&self, pane: &str, hidden_caret: bool) -> Result<InputScreen> {
+        self.capture_input_screen_state(pane, Some(hidden_caret)).map(|(s, _, _)| s)
+    }
+
     pub fn capture_input_screen(&self, sid16: &str) -> Result<InputScreen> {
         self.capture_input_screen_with_mode(sid16).map(|(screen, _)| screen)
     }
 
     pub(crate) fn capture_live_input_screen(&self, sid16: &str) -> Result<InputScreen> {
-        let (screen, _, dead) = self.capture_input_screen_state(sid16)?;
+        let (screen, _, dead) = self.capture_input_screen_state(sid16, None)?;
         anyhow::ensure!(!dead, "pane exited");
         Ok(screen)
     }
 
     pub fn capture_input_screen_with_mode(&self, sid16: &str) -> Result<(InputScreen, bool)> {
-        self.capture_input_screen_state(sid16).map(|(screen, in_mode, _)| (screen, in_mode))
+        self.capture_input_screen_state(sid16, None).map(|(screen, in_mode, _)| (screen, in_mode))
     }
 
-    fn capture_input_screen_state(&self, sid16: &str) -> Result<(InputScreen, bool, bool)> {
+    fn capture_input_screen_state(
+        &self,
+        sid16: &str,
+        editor: Option<bool>,
+    ) -> Result<(InputScreen, bool, bool)> {
         // Keep physical rows (no -J and no blank-line filtering): cursor_y
         // indexes this screen. Read screen and cursor in one tmux command queue.
         let format = fields(&["cursor_flag", "cursor_x", "cursor_y", "pane_in_mode", "pane_dead"]);
         let out = self.run(&[
             "capture-pane",
-            "-p",
+            if editor.is_some() { "-pN" } else { "-p" },
             "-t",
             sid16,
             ";",
@@ -1520,7 +1590,9 @@ impl TmuxBackend {
         let metadata = lines.pop().context("missing input cursor metadata")?;
         let parts: Vec<_> = metadata.split(SEP).collect();
         let cursor = match parts.as_slice() {
-            ["1", x, y, "0", "0"] => {
+            [visible, x, y, "0", "0"]
+                if *visible == "1" || (*visible == "0" && editor == Some(true)) =>
+            {
                 let x = x.parse::<usize>().context("invalid input cursor column")?;
                 let y = y.parse::<usize>().context("invalid input cursor row")?;
                 (y < lines.len()).then_some((x, y))
@@ -1968,6 +2040,52 @@ mod tests {
     }
 
     #[test]
+    fn an_idle_clients_original_activity_guards_every_write() {
+        use std::process::Stdio;
+        use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+        let f = fixture("input-activity", "t.sock");
+        let tm = TmuxBackend::new(f.dir.join("t.sock"), &f.dir, None).unwrap();
+        let sid = "1234567890abcdef";
+        let pane = tm.spawn(sid, &f.dir, &["sleep".into(), "30".into()]).unwrap();
+        let mut client = tm
+            .tmux_at(&tm.sock)
+            .args(["-C", "attach", "-t", sid])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        let activity = loop {
+            let a = tm.client_activities(sid).unwrap();
+            if !a.is_empty() {
+                break a;
+            }
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let seconds = || SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        while seconds() <= activity[0].unwrap() {
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let since = seconds();
+        let check =
+            |clients| tm.guarded_input(sid, &pane, &clients, |_| "display-message -p ''".into());
+        let idle = InputClients::IdleSince { since, activity };
+        assert!(check(InputClients::DetachedSince(since)).is_err());
+        assert!(check(idle.clone()).is_ok());
+        // A bound key advances activity without changing the box.
+        tm.run(&["bind-key", "-n", "F12", "set-option", "-g", "@test", "1"]).unwrap();
+        let name = tm.run(&["list-clients", "-t", sid, "-F", "#{client_name}"]).unwrap();
+        tm.run(&["send-keys", "-K", "-c", name.trim(), "F12"]).unwrap();
+        assert!(check(idle.clone()).is_err());
+        drop(client.stdin.take());
+        client.wait().unwrap();
+        assert!(check(idle).is_err());
+        tm.kill_server().unwrap();
+    }
+
+    #[test]
     fn an_unlinked_listener_still_owns_the_address() {
         let f = fixture("unlinked", "t.sock");
         let path = f.dir.join("t.sock");
@@ -2365,6 +2483,33 @@ while True:
     }
 
     #[test]
+    fn an_ejected_private_client_blocks_only_through_its_attachment_second() {
+        let f = fixture("agy-private-clock", "t.sock");
+        let tm = TmuxBackend::new(f.dir.join("t.sock"), &f.dir, None).unwrap();
+        let token = "0123456789abcdef0123456789abcdef";
+        let stage = agy_stage::AgyStage::new(token, "abc1234567890123");
+        stage.spawn(&tm, &f.dir, &["sleep".into(), "30".into()]).unwrap();
+        let target = format!("=msmn-init-{token}");
+        let client = tm.tmux_at(&tm.sock).args(["-C", "attach", "-t", &target]).output().unwrap();
+        assert!(client.status.success(), "{client:?}");
+        let last: u64 = tm
+            .run(&[
+                "display-message",
+                "-p",
+                "-t",
+                &format!("{target}:"),
+                "#{session_last_attached}",
+            ])
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(!stage.private_detached_since(&tm, last));
+        assert!(stage.private_detached_since(&tm, last + 1));
+        tm.kill_server().unwrap();
+    }
+
+    #[test]
     fn staged_recovery_and_delivery_require_the_original_physical_pane() {
         let f = fixture("agy-stage-identity", "t.sock");
         let be = TmuxBackend::new(f.dir.join("t.sock"), &f.dir, None).unwrap();
@@ -2378,7 +2523,7 @@ while True:
 
         be.run(&["split-window", "-t", public, "sleep 60"]).unwrap();
         assert!(!stage.published(&be));
-        assert!(stage.deliver(&be, "original launch", true).is_err());
+        assert!(stage.paste_checked(&be, "original launch", || Ok(1)).is_err());
         stage.discard(&be);
         assert_eq!(be.snapshot().unwrap().len(), 2);
         be.kill_session(public).unwrap();

@@ -60,6 +60,9 @@ if initial.get('history_owner'):
     Path(history).write_text('{}\n')
     history_owner=subprocess.Popen([config['executable'],'-f',history],stdout=subprocess.DEVNULL)
 render(initial.get('screen','Synthetic provider fixture\r\n› \r\nanything the user wants'),initial.get('cursor',[2,1]))
+def paint_input(data):
+    text=data.decode().replace("\r","\n").replace("\n","\r\n  ")
+    print("\x1b[2J\x1b[H› "+text+"\x1b7\r\n\r\n  synthetic-model · /repo\x1b8\x1b[?25h",end="",flush=True)
 def plan_option(key,default):
     return instruction.get(key,initial.get(key,default))
 instruction={}
@@ -81,6 +84,10 @@ while not stopping:
             reveal=(time.monotonic()+instruction['hide_ms']/1000,instruction['screen'],instruction.get('cursor',[2,1]))
             (root/(config['session']+'.hidden')).write_text('1')
         elif 'screen' in instruction: render(instruction['screen'],instruction.get('cursor',[2,1]))
+        elif "editor" in instruction:
+            paint_input(instruction["editor"].encode())
+        elif "state" in instruction:
+            render(*shown)
         if 'barrier' in instruction:
             paint_log.write_text(instruction['barrier'])
         sequence+=1; prior=instruction
@@ -157,6 +164,8 @@ while not stopping:
                 elif instruction.get('local_slash') and pasted_text.startswith(b'/'):
                     new_step='local'
                     render('Synthetic provider fixture\r\n› '+pasted_text.decode()+'\r\n\r\n  synthetic-model · /repo',[len(pasted_text)+2,1])
+                elif not instruction.get("side_focused") and not instruction.get("manual_paint"):
+                    paint_input(pasted_text)
                 continue
             if initial.get('hook_review') and shown[0]==initial['hook_review'] and pending.startswith(b'\x1b[B'):
                 pending=pending[3:]
@@ -204,10 +213,6 @@ while not stopping:
                 (root/(config['session']+'.trusted')).write_text('1')
                 render('Synthetic provider fixture\r\n› \r\nanything the user wants',[2,1])
                 continue
-            # Mid-turn the composer echoes what is pasted, so its cursor
-            # leaves the prompt's start: what a steer's Enter is gated on.
-            if pasted and state.get('state')=='running':
-                print(byte.decode('latin-1'),end='');sys.stdout.flush()
             if byte in (b'\n',b'\r') and not pasted and state.get('state')=='running':
                 # Codex 0.163 sends an Enter mid-turn as a turn/steer; the
                 # turn goes on and the box empties.
@@ -218,8 +223,10 @@ while not stopping:
                 continue
             if not pasted and byte not in (b'\n',b'\r'):
                 typed+=byte
+                if typed==b"/plan": paint_input(typed)
             if byte in (b'\n',b'\r') and not pasted and typed.strip()==b'/plan':
                 typed=b''; plans+=1
+                render(*shown)
                 (root/(config['session']+'.plans')).write_text(str(plans))
                 if plan_option('plan_ack',True):
                     mode='plan'; sequence+=1
@@ -228,6 +235,7 @@ while not stopping:
                 continue
             if byte in (b'\n',b'\r') and not pasted:
                 typed=b''
+                render(*shown)
                 submits+=1
                 if instruction.get('ack',True):
                     turn='synthetic-turn-'+str(submits);state={'state':'running'};sequence+=1

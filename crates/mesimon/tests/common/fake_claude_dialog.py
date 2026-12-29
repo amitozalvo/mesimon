@@ -368,18 +368,26 @@ def tokens(data):
 
 def main():
     fd = sys.stdin.fileno()
-    tty.setcbreak(fd)
+    tty.setraw(fd, termios.TCSANOW)
     attrs = termios.tcgetattr(fd)
     attrs[0] &= ~termios.ICRNL
     termios.tcsetattr(fd, termios.TCSANOW, attrs)
     # Claude asks for bracketed paste, so tmux brackets what it pastes.
     sys.stdout.write("\x1b[?2004h")
     dialog, source, typed, drawn, record = None, None, "", None, None
+    # A synthetic UserPromptSubmit consumes the launch title just as Enter does.
+    turn = None
+    if "--session-id" in sys.argv and os.environ.get("TMUX"):
+        session = sys.argv[sys.argv.index("--session-id") + 1]
+        turn = os.path.join(os.path.dirname(os.environ["TMUX"].split(",")[0]), "turn-" + session)
     while True:
+        if turn and os.path.exists(turn) and not select.select([fd], [], [], 0)[0]:
+            turn, typed = None, ""
         questions = load()
         if questions is None:
             dialog, source = None, None
         elif json.dumps(questions) != source:
+            typed = ""
             shape = Plan if isinstance(questions, dict) else Dialog
             dialog, source = shape(questions), json.dumps(questions)
             record = transcribed()
@@ -396,8 +404,8 @@ def main():
         if dialog:
             screen = top + "\r\n".join(dialog.draw())
         else:
-            screen = top + "\x1b[999;1H\x1b[3A" + "\r\n".join(
-                [RULE, "❯ " + typed, RULE, "  ? for shortcuts"])
+            screen = top + "\r\n".join(
+                [RULE, "❯ " + typed.replace("\n", "\r\n  ") + "\x1b7", RULE, "  ? for shortcuts\x1b8"])
         if screen != drawn:
             sys.stdout.write(screen)
             sys.stdout.flush()
@@ -412,9 +420,10 @@ def main():
                     append("got.txt", typed + "\n")
                     typed = ""
                 elif kind == "paste":
-                    *whole, typed = (typed + text).replace("\r", "\n").split("\n")
-                    for line in whole:
-                        append("got.txt", line + "\n")
+                    turn = None
+                    typed += text.replace("\r", "\n")
+                elif kind == "char" and text in ("\x03", "\x15"):
+                    typed = ""
                 elif kind in ("char", "space"):
                     typed += text or " "
                 continue

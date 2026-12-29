@@ -302,6 +302,12 @@ fn earlier_crown_hand_reaches_the_cleared_claude_and_renews_by_id() {
 
 fn clear_crown(h: &Harness, c: &mut TestClient, sid: uuid::Uuid) -> uuid::Uuid {
     let target = c.record(sid).sid16();
+    // The two long questions below occupy over 100 physical rows.
+    assert!(tmux(&h.paths.tmux_sock())
+        .args(["resize-window", "-t", &target, "-x", "160", "-y", "150"])
+        .status()
+        .unwrap()
+        .success());
     assert!(tmux(&h.paths.tmux_sock())
         .args(["send-keys", "-t", &target, "Enter"])
         .status()

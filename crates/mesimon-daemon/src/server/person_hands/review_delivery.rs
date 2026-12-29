@@ -483,7 +483,7 @@ fn delivery_runs_no_forge_cli() {
 }
 
 #[test]
-fn paste_and_enter_use_the_probed_pane_even_if_another_pane_is_selected() {
+fn paste_uses_the_probed_pane_but_a_frozen_sample_cannot_authorize_enter() {
     use std::process::Command as Process;
     let tmux = mesimon_backend_tmux::tmux_bin();
     if Process::new(&tmux).arg("-V").output().is_err() {
@@ -506,7 +506,7 @@ fn paste_and_enter_use_the_probed_pane_even_if_another_pane_is_selected() {
         assert!(got.status.success(), "tmux {args:?}: {}", String::from_utf8_lossy(&got.stderr));
         String::from_utf8(got.stdout).unwrap().trim().to_owned()
     };
-    let sink = "stty raw -echo && exec cat > \"$1\"";
+    let sink = r#"stty raw -echo && printf '› ' && exec cat > "$1""#;
     let original_path = dir.path().join("original");
     let other_path = dir.path().join("other");
     let pane = tm(&[
@@ -621,7 +621,10 @@ fn paste_and_enter_use_the_probed_pane_even_if_another_pane_is_selected() {
     sample(&mut d, words);
     tm(&["select-pane", "-t", &other]);
     assert!(d.drive_codex_inputs(now_ms() + 1000));
-    contents(format!("{pasted}\r").as_bytes());
+    // The real pane is a raw sink. The frozen matching sample above
+    // cannot authorize an Enter, even into the correct physical pane.
+    std::thread::sleep(Duration::from_millis(700));
+    contents(pasted.as_bytes());
 }
 
 /// T-1606: a Codex seat on the original thread, idle on its pane.
@@ -2265,4 +2268,29 @@ fn the_crowns_reads_count_an_answer_still_waiting() {
     let b = d.batch(ticket, op).unwrap();
     assert!(d.set_batch(&b, HandStatus::Queued, HandStatus::DeliveryUnknown, None));
     assert_eq!((row(&d), d.seat_before(key).unwrap().queued), (None, 0));
+}
+
+#[test]
+fn a_late_exact_receipt_retires_the_original_paste_and_cancels_recovery() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let (mut d, ticket, sid, _rx) = busy_seat(dir.path(), "hooks");
+    let hand =
+        open_ask(&mut d, sid, ticket, "Which stock?", json!({"kind":"question","why":"Quote."}));
+    let op = Uuid::new_v4();
+    d.send_hand_answers(ticket, op, vec![answer(&hand, "answer", "Matte", None)]);
+    let batch = d.batch(ticket, op).unwrap();
+    d.answer_probed(batch, d.pane_of(sid), Probe::Pane("%1".into()));
+    let p = d.hand_prompts.iter_mut().find(|p| p.batch.operation == op).unwrap();
+    p.pasted = Some(submission::Target::new(d.board.session(sid).unwrap()));
+    p.sent = Instant::now() - ANSWER_WINDOW - Duration::from_millis(1);
+    let b = p.batch.clone();
+    d.answer_pasted(b.clone(), false);
+    let mut frame =
+        crate::server::queued_person_push_tests::prompt_frame(sid, Road::Hooks, &b.words);
+    frame.pane = d.pane_of(sid);
+    assert!(!d.hand_input_allowed(ticket, op));
+    assert!(d.take_hand_prompt(sid, &frame));
+    assert_eq!(closed_status(&d, ticket, &hand).as_deref(), Some("delivered"));
+    assert!(!d.take_hand_prompt(sid, &frame));
+    assert!(matches!(d.retry_hand_delivery(ticket, op), Response::Err { .. }));
 }

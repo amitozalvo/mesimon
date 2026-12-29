@@ -154,6 +154,12 @@ fn a_prompt_typed_on_the_board_reaches_the_agent_and_is_submitted() {
     let rec = c.board().sessions.into_iter().find(|s| s.id == sid).expect("record");
     assert!(rec.pending_submit, "the owed Enter is on the record — the card shows the launch");
     assert!(rec.state.has_pane(), "woken: {:?}", rec.state);
+    // Keep the full 2.5 KiB paste visible to the pre-Enter check.
+    assert!(tmux(&tmux_sock)
+        .args(["resize-window", "-t", &rec.sid16(), "-x", "160", "-y", "40"])
+        .status()
+        .unwrap()
+        .success());
 
     // Nothing may reach the pane before its `SessionStart`: the pane is
     // being born, and the words wait on the edge the way the composer's
@@ -394,25 +400,17 @@ fn a_blank_ask_at_a_seat_that_never_took_a_prompt_sends_the_brief() {
     assert!(matches!(c.request(Command::Shutdown), Response::Ok));
 }
 
-/// T-987's stub: Claude's composer with the cursor in its `❯ ` row, so keys
-/// typed into the pane echo there as a draft, on a canonical tty, so a
-/// draft's backspaces erase it from the screen and from the line the stub
-/// reads; every line it reads goes to `got.txt`. While `nopaint` exists
-/// beside it, the composer is not painted yet: a pane past its
-/// `SessionStart` with no box on screen.
+/// The recorder paints its editable box only when the fixture permits it.
 fn draft_stub() -> String {
     format!(
-        "#!/bin/sh\nwhile [ -e \"$(dirname \"$0\")/nopaint\" ]; do sleep 0.05; done\n{COMPOSER}\
-         printf '\\033[999;3H\\033[2A'\n\
-         cat | while IFS= read -r line; do \
-         printf '%s\\n' \"$line\" >> \"$(dirname \"$0\")/got.txt\"; done\n"
+        "#!/bin/sh\nwhile [ -e \"$(dirname \"$0\")/nopaint\" ]; do sleep 0.05; done\n{}",
+        RECORDING_STUB.trim_start_matches("#!/bin/sh\n")
     )
 }
 
 /// T-987. A launch's parked words never join a person's draft. The stub's
-/// cursor sits in its composer's `❯ ` row, so keys typed into the pane echo
-/// there as a draft in Claude's box, and its tty is canonical, so a draft's
-/// backspaces erase it from both the screen and the line the stub reads.
+/// cursor sits in its composer's `❯ ` row. Keys paint a draft and backspaces
+/// erase it from both the screen and the line the stub reads.
 /// Measured before the change (and on Claude Code 2.1.310 with Sonnet): the
 /// words were pasted under the draft and one Enter sent both as one prompt.
 /// Now a box holding anything but the board's own text holds the words, with
@@ -1034,11 +1032,13 @@ fn a_person_s_prompt_waits_for_a_box_not_yet_drawn() {
     ack(&mut c, 4);
     assert!(record(&mut c, sid).unsent.is_none(), "the ack clears the mark");
 
-    // A seat past the composer's wait: the words go at once, as before.
+    // Even an older seat must paint the composer before any key.
     fresh_pane(&mut c);
     std::thread::sleep(Duration::from_millis(10_500));
-    assert!(matches!(prompt(&mut c, "mesimon-probe-961e the words"), Response::Ok));
+    assert!(matches!(prompt(&mut c, "mesimon-probe-961e the words"), Response::Err { .. }));
     draw();
+    first("");
+    assert!(matches!(prompt(&mut c, "mesimon-probe-961e the words"), Response::Ok));
     line("mesimon-probe-961e");
     assert_eq!(waits(), 4, "an older seat does not wait");
     ack(&mut c, 5);
@@ -1075,8 +1075,7 @@ fn a_person_s_prompt_waits_for_a_box_not_yet_drawn() {
     assert_eq!(line("mesimon-probe-961f"), "mesimon-probe-961f the words\n", "alone, once");
     ack(&mut c, 6);
 
-    // An old pane, past the wait when the daemon restarts: the words go at
-    // once, as before.
+    // Recovery cannot authorize writing into an unseen composer either.
     fresh_pane(&mut c);
     std::thread::sleep(Duration::from_millis(10_500));
     quiet_tail();
@@ -1084,8 +1083,10 @@ fn a_person_s_prompt_waits_for_a_box_not_yet_drawn() {
     h.restart();
     let mut c = h.client("prompt-early-3");
     c.await_state(sid, "recovered", unknown);
-    assert!(matches!(prompt(&mut c, "mesimon-probe-961g the words"), Response::Ok));
+    assert!(matches!(prompt(&mut c, "mesimon-probe-961g the words"), Response::Err { .. }));
     draw();
+    first("");
+    assert!(matches!(prompt(&mut c, "mesimon-probe-961g the words"), Response::Ok));
     line("mesimon-probe-961g");
     assert_eq!(waits(), 5, "an old recovered pane does not wait");
 

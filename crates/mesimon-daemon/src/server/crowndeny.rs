@@ -446,6 +446,16 @@ impl Daemon {
         }
     }
 
+    // The refusal has already closed the permission screen. The state
+    // machine can still be waiting for the follow-up to resume the turn.
+    pub(super) fn redirecting_after_denial(&self, id: uuid::Uuid) -> bool {
+        self.crown_denials.get(&id).is_some_and(|denial| {
+            matches!(denial.step, Step::Redirecting)
+                && self.crown_may_redirect(denial)
+                && self.permission_call(id).is_none()
+        })
+    }
+
     /// Whether the crown that denied may still speak to that agent.
     fn crown_may_redirect(&self, denial: &CrownDenial) -> bool {
         let by = Principal::Agent { session: denial.session };

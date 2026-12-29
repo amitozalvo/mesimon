@@ -78,6 +78,8 @@ pub(in crate::server) enum AssistantMove {
 }
 
 pub(in crate::server) struct HandPrompt {
+    // Volatile proof of a paste. A restart may never mint a new retry.
+    pasted: Option<submission::Target>,
     batch: Batch,
     sent: Instant,
     frame: Option<String>,
@@ -139,6 +141,14 @@ pub(in crate::server) fn answer_worker(
         report.1 = Some(message);
         drop(report);
     });
+}
+
+fn key_permit(tx: &Sender<Msg>, ticket: Ulid, op: Uuid) -> Result<()> {
+    let (permit, result) = std::sync::mpsc::sync_channel(1);
+    tx.send(Msg::HandInputPermit(ticket, op, permit))
+        .map_err(|_| anyhow::anyhow!("daemon unavailable"))?;
+    anyhow::ensure!(result.recv_timeout(Duration::from_secs(2))?, "hand delivery refused");
+    Ok(())
 }
 
 impl Daemon {
@@ -251,9 +261,17 @@ impl Daemon {
             self.mod_unqueue(b.dest.session, &id);
         }
         if saved && from == HandStatus::Sending && to != Some(HandStatus::Sending) {
+            self.journal.line(&format!(
+                "hand {} delivery {:?}",
+                b.operation,
+                to.as_ref().unwrap_or(&HandStatus::Delivered)
+            ));
             self.awaiting_hand_input.remove(&b.operation);
             if to.is_some() {
-                self.hand_prompts.retain(|p| p.batch.operation != b.operation);
+                self.hand_prompts.retain(|p| {
+                    p.batch.operation != b.operation
+                        || (to == Some(HandStatus::DeliveryUnknown) && p.pasted.is_some())
+                });
             }
         }
         // The assistant's own record follows the hand (T-2066).
@@ -479,7 +497,8 @@ impl Daemon {
 
     pub(in crate::server) fn hand_input_allowed(&self, ticket: Ulid, op: Uuid) -> bool {
         let Some(b) = self.batch(ticket, op) else { return false };
-        if !self.answer_in_window(op)
+        if self.pane_waits_on_you(b.dest.session)
+            || !self.answer_in_window(op)
             || self.control_dialog_request(b.dest.session).is_some()
             || self.fill_pending(b.dest.session)
         {
@@ -626,8 +645,11 @@ impl Daemon {
     }
 
     pub(in crate::server) fn drain_hand_answers(&mut self) {
+        if self.shutting_down {
+            return;
+        }
         self.hand_prompts.retain(|p| {
-            p.sent.elapsed() < ANSWER_WINDOW
+            p.sent.elapsed() < if p.pasted.is_some() { ANSWER_WINDOW * 2 } else { ANSWER_WINDOW }
                 && self
                     .board
                     .session(p.batch.dest.session)
@@ -876,6 +898,9 @@ impl Daemon {
             return;
         }
         self.hand_workers.remove(&id);
+        if self.shutting_down {
+            return;
+        }
         // A bridge can appear, refuse Submit or be interrupted while probing,
         // and a turn can begin or end.
         if matches!(probe, Probe::Native) == self.answers_by_submit(id) {
@@ -1006,6 +1031,7 @@ impl Daemon {
                 self.mod_unqueue(id, &frame);
             } else {
                 self.hand_prompts.push(HandPrompt {
+                    pasted: None,
                     batch: b,
                     sent,
                     frame: Some(frame),
@@ -1020,14 +1046,18 @@ impl Daemon {
             } else {
                 self.set_batch(&b, HandStatus::Sending, HandStatus::DeliveryUnknown, None);
             }
-        } else if let Probe::Pane(pane) = probe {
+        } else if let Probe::Pane(_) = probe {
             let backend = self.backend.clone();
             let tx = self.tx.clone();
-            let guarded = b.origin.is_some() || b.assistant.is_some();
-            let sid = rec.sid16();
-            let kind = rec.kind;
-            let prompt =
-                HandPrompt { batch: b.clone(), sent, frame: None, awaited: Arc::default() };
+            let target = submission::Target::new(rec);
+            self.hand_prompts.retain(|p| p.batch.dest.session != id || p.pasted.is_none());
+            let prompt = HandPrompt {
+                pasted: None,
+                batch: b.clone(),
+                sent,
+                frame: None,
+                awaited: Arc::default(),
+            };
             let receipt = Arc::downgrade(&prompt.awaited);
             // The native road says nothing of words a running turn takes
             // (T-2077): there the transcript's queue is their receipt. The
@@ -1045,29 +1075,33 @@ impl Daemon {
                         .or_else(|| crate::agents::claude::locate_transcript(identity))
                         .map(crate::agents::claude::tail::Enqueued::from_end)
                 });
-                let result = if guarded {
-                    key.as_deref()
-                        .ok_or_else(|| anyhow::anyhow!("original pane unavailable"))
-                        .and_then(|key| {
-                            backend.reply_to_pane(&sid, key, &b.words, |pane, pasted| {
-                                let screen = backend.capture_input_screen(pane)?;
-                                anyhow::ensure!(
-                                    reply_box_ready(kind, &screen, &b.words, pasted),
-                                    "original composer unavailable"
-                                );
-                                let (permit, result) = std::sync::mpsc::sync_channel(1);
-                                tx.send(Msg::HandInputPermit(b.ticket, b.operation, permit))
-                                    .map_err(|_| anyhow::anyhow!("daemon unavailable"))?;
-                                anyhow::ensure!(
-                                    result.recv_timeout(Duration::from_secs(2)).unwrap_or(false),
-                                    "hand delivery refused"
-                                );
-                                Ok(())
-                            })
-                        })
-                } else {
-                    backend.paste_text(&pane, &b.words)
-                };
+                let permit = || key_permit(&tx, b.ticket, b.operation);
+                let result = target.paste(&backend, &b.words, permit).and_then(|()| {
+                    let op = b.operation;
+                    let pasted = target.clone();
+                    let _ = tx.send(Msg::Submission(Box::new(move |d| {
+                        d.journal.line(&format!("hand {op} pasted"));
+                        if let Some(p) = d.hand_prompts.iter_mut().find(|p| p.batch.operation == op)
+                        {
+                            p.pasted = Some(pasted);
+                        }
+                    })));
+                    target.submit(
+                        &backend,
+                        &b.words,
+                        false,
+                        |retry, sent| submission::record_key(&tx, id, retry, sent),
+                        |retry| {
+                            let op = b.operation;
+                            let _ = tx.send(Msg::Submission(Box::new(move |d| {
+                                d.journal.line(&format!(
+                                    "hand {op} paste visible, submit retry={retry}"
+                                ));
+                            })));
+                            permit()
+                        },
+                    )
+                });
                 if let Some(queue) = queue.filter(|_| result.is_ok()) {
                     follow_enqueue(queue, b.clone(), receipt, tx);
                 }
@@ -1076,13 +1110,67 @@ impl Daemon {
         }
     }
 
+    /// The initiating client may spend the unused recovery key. Neither a
+    /// restart nor an ambiguous receipt gives it a new paste or a new budget.
+    pub(in crate::server) fn retry_hand_delivery(&mut self, ticket: Ulid, op: Uuid) -> Response {
+        let unavailable = || Response::Err {
+            message: "Open the agent’s pane to check the message. No keys were sent.".into(),
+        };
+        let Some(b) = self.batch(ticket, op) else { return unavailable() };
+        let id = b.dest.session;
+        let Some(target) = self
+            .hand_prompts
+            .iter()
+            .find(|p| {
+                p.sent.elapsed() < ANSWER_WINDOW
+                    && p.batch.operation == op
+                    && p.batch.dest == b.dest
+                    && p.batch.pane == b.pane
+                    && p.batch.words == b.words
+            })
+            .and_then(|p| p.pasted.clone())
+            .filter(|t| t.can_retry())
+        else {
+            return unavailable();
+        };
+        if !self.batch_at(ticket, op, HandStatus::DeliveryUnknown)
+            || self.batch_authority(&b) != HandAuthority::Allowed
+            || b.assistant.is_some()
+            || !self.ready_for_answer(&b)
+            || self.pane_of(id) != b.pane
+            || !self.set_batch(&b, HandStatus::DeliveryUnknown, HandStatus::Sending, None)
+        {
+            return unavailable();
+        }
+        let sent = Instant::now();
+        self.answer_attempts.insert(op, sent);
+        self.hand_workers.insert(id, HandWorker::Paste(op));
+        let tx = self.tx.clone();
+        let tm = self.backend.clone();
+        self.journal.line(&format!("hand {op} manual recovery requested"));
+        answer_worker(tx.clone(), Msg::AnswerPasted(b.clone(), false), move || {
+            let result = target.submit(
+                &tm,
+                &b.words,
+                false,
+                |retry, sent| submission::record_key(&tx, id, retry, sent),
+                |_| key_permit(&tx, ticket, op),
+            );
+            Msg::AnswerPasted(b, result.is_ok())
+        });
+        Response::Ok
+    }
+
     pub(in crate::server) fn answer_pasted(&mut self, b: Batch, sent: bool) {
         if self.hand_workers.get(&b.dest.session) == Some(&HandWorker::Paste(b.operation)) {
             self.hand_workers.remove(&b.dest.session);
+            self.journal
+                .line(&format!("hand {} submission finished, left box={sent}", b.operation));
             if self.board.crown == Some(b.ticket) {
                 self.crown_hand_sample = Some((b.dest.session, self.pane_gen));
             }
             if !sent {
+                self.answer_attempts.remove(&b.operation);
                 self.answer_unknown(b);
             }
         }
@@ -1280,7 +1368,8 @@ impl Daemon {
             let b = &p.batch;
             b.dest.session == id
                 && b.pane == frame.pane
-                && p.sent.elapsed() < ANSWER_WINDOW
+                && (p.sent.elapsed() < ANSWER_WINDOW
+                    || (p.pasted.is_some() && p.sent.elapsed() < ANSWER_WINDOW * 2))
                 && (words == b.words || pasted == Some(b.words.as_str()))
                 && self.asker_available(b)
                 && !self.awaiting_hand_input.contains(&b.operation)
@@ -1288,7 +1377,14 @@ impl Daemon {
         }) else {
             return false;
         };
-        let b = self.hand_prompts.remove(i).batch;
+        let prompt = self.hand_prompts.remove(i);
+        let b = prompt.batch;
+        if prompt.pasted.is_some()
+            && self.batch_at(b.ticket, b.operation, HandStatus::DeliveryUnknown)
+        {
+            self.journal.line(&format!("hand {} late receipt", b.operation));
+            return self.move_batch(&b, HandStatus::DeliveryUnknown, None, None);
+        }
         if self.batch_at(b.ticket, b.operation, HandStatus::Sending) && self.batch_received(&b) {
             self.answer_attempts.remove(&b.operation);
         }
@@ -1603,25 +1699,6 @@ pub(in crate::server) enum Probe {
     Pane(String),
 }
 
-pub(in crate::server) fn reply_box_ready(
-    kind: SessionKind,
-    screen: &mesimon_backend_tmux::InputScreen,
-    words: &str,
-    pasted: bool,
-) -> bool {
-    if !pasted {
-        return answer_box_empty(kind, screen);
-    }
-    match kind {
-        SessionKind::Agy => crate::agents::claude::composer::agy_input_active(screen),
-        SessionKind::Codex => crate::agents::codex::steer_holds(screen, Some(words)),
-        _ => {
-            crate::agents::read_box(kind, screen)
-                != crate::agents::claude::composer::Composer::Absent
-        }
-    }
-}
-
 pub(in crate::server) fn answer_box_empty(
     kind: SessionKind,
     screen: &mesimon_backend_tmux::InputScreen,
@@ -1629,13 +1706,30 @@ pub(in crate::server) fn answer_box_empty(
     match kind {
         SessionKind::Codex => {
             crate::agents::codex::input_ready(screen)
-                && !crate::agents::codex::composer_holds_text(screen)
+                && screen.cursor.is_some_and(|(x, y)| {
+                    x == 2
+                        && screen.lines.get(y).is_some_and(|row| {
+                            matches!(row.trim_end(), "›" | "› Ask Codex to do anything")
+                        })
+                        && !screen.lines.get(y + 1).is_some_and(|r| r.starts_with("  "))
+                })
         }
         // agy's idle box, as the reply road reads it (`steer.rs`).
-        SessionKind::Agy => crate::agents::claude::composer::empty_agy_input(screen),
+        SessionKind::Agy => {
+            use crate::agents::claude::composer;
+            composer::empty_agy_input(screen)
+                && composer::agy_composer_bounds(screen)
+                    .is_some_and(|(top, bottom)| bottom == top + 2)
+        }
         _ => {
             crate::agents::read_box(kind, screen)
                 == crate::agents::claude::composer::Composer::Empty
+                && screen.lines.iter().rev().find(|r| r.trim_start().starts_with('❯')).is_some_and(
+                    |row| {
+                        let row = row.trim();
+                        row == "❯" || (row.starts_with("❯ Try \"") && row.ends_with('"'))
+                    },
+                )
         }
     }
 }
@@ -1657,6 +1751,7 @@ mod review {
         );
         assert!(answer_box_empty(SessionKind::Codex, &idle));
         assert!(!answer_box_empty(SessionKind::Codex, &screen("› my draft", 10)));
+        assert!(!answer_box_empty(SessionKind::Codex, &screen("› my draft", 2)));
         assert!(!answer_box_empty(SessionKind::Codex, &screen("Allow this command?", 2)));
     }
 }

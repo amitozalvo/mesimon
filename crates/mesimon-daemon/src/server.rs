@@ -182,6 +182,7 @@ mod shells;
 mod start_guard;
 mod steer;
 mod structure;
+mod submission;
 mod subtasks;
 mod teamglue;
 mod ticked;
@@ -396,10 +397,8 @@ const BOX_NOT_DRAWN: &str = "the prompt box is not drawn yet";
 const SUBSCRIBER_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Why a crown ask still parked is dropped by a person's prompt (T-984).
 const PROMPT_AHEAD_OF_ASK: &str = "a person's prompt arrived before these words were pasted";
-/// Gap between presses of an owed, unacknowledged Enter, and how many presses
-/// to spend before giving up. T-5 measured the `UserPromptSubmit` ack at
-/// ~94 ms, so 500 ms is a wide margin, and 10 attempts covers ~5 s of Claude
-/// startup — well past the ~1 s at which a fresh pane starts reading.
+/// Wait for an editor repaint after a key. The outer clock counts
+/// receipt checks. Only submission::Proof::submit can issue a recovery key.
 const SUBMIT_RETRY_MS: u64 = 500;
 const SUBMIT_ATTEMPTS: u8 = 10;
 /// How long after a shell line's Enter a sample of the pane is believed
@@ -663,6 +662,7 @@ struct WorktreeSample {
 }
 
 enum Msg {
+    Submission(Box<dyn FnOnce(&mut Daemon) + Send>),
     AnswerLocated(ulid::Ulid, String, u64, mesimon_core::person_hand::Occurrence),
     AgySurveySkipped(uuid::Uuid, String, bool),
     AnswerProbed(person_hands::delivery::Batch, Option<String>, person_hands::delivery::Probe),
@@ -679,7 +679,6 @@ enum Msg {
         (mesimon_core::person_hand::Recipient, String),
         Result<(), String>,
     ),
-    SteerPressed(uuid::Uuid, ulid::Ulid),
     TicketGates(Box<gate_reads::ViewRead>),
     TeardownChecked(Teardown, gate_reads::BranchQuery, Vec<gate_reads::LegRead>),
     PeerAnswered(ulid::Ulid, Box<Result<Response, peer::PeerFault>>),
@@ -1367,6 +1366,7 @@ pub struct Daemon {
     /// is idle. Kept in `crown.json` (T-602), so a restart loses none.
     /// Uncrowning drops them.
     crown_wakes: Tracked<Vec<CrownWake>>,
+    submissions: std::collections::HashSet<ulid::Ulid>,
     hand_workers: HashMap<uuid::Uuid, person_hands::delivery::HandWorker>,
     /// While an eligible physical wake waits for a fresh sample, a hand cannot start a probe.
     wake_sample: Option<uuid::Uuid>,
@@ -2427,7 +2427,16 @@ pub fn run(paths: Paths) -> Result<()> {
         let Some(msg) = msg else { break };
         if d.shutting_down {
             match msg {
-                Msg::SessionsSaved(_) | Msg::Duplicate(_) | Msg::Journal(_) => {}
+                Msg::SessionsSaved(_)
+                | Msg::Duplicate(_)
+                | Msg::Journal(_)
+                | Msg::Submission(_)
+                | Msg::AnswerProbed(..)
+                | Msg::AnswerPasted(..)
+                | Msg::AnswerEnqueued(..)
+                | Msg::HandInputPermit(..)
+                | Msg::Hook { .. }
+                | Msg::ModHook(_) => {}
                 Msg::Request(ref env, ..)
                     if matches!(env.command, Command::Hello { .. } | Command::Snapshot) => {}
                 Msg::Request(_, _, reply, _, _) => {
@@ -2453,6 +2462,7 @@ pub fn run(paths: Paths) -> Result<()> {
             matches!(&msg, Msg::Hook { frame, .. } if frame.event == "UserPromptSubmit"),
         );
         let what: std::borrow::Cow<'static, str> = match &msg {
+            Msg::Submission(_) => "composer submission".into(),
             Msg::AnswerLocated(..)
             | Msg::AgySurveySkipped(..)
             | Msg::AnswerProbed(..)
@@ -2460,9 +2470,7 @@ pub fn run(paths: Paths) -> Result<()> {
             | Msg::AnswerPasted(..)
             | Msg::AnswerEnqueued(..) => "ticket answer".into(),
             Msg::AskerReplied(..) => "reply to asking session".into(),
-            Msg::SteerCheck(..) | Msg::SteerPasted(..) | Msg::SteerPressed(..) => {
-                "codex steer".into()
-            }
+            Msg::SteerCheck(..) | Msg::SteerPasted(..) => "codex steer".into(),
             Msg::TicketGates(_) => "ticket gates read".into(),
             Msg::TeardownChecked(..) => "teardown checked".into(),
             Msg::PeerAnswered(..) => "peer answered".into(),
@@ -2540,13 +2548,16 @@ pub fn run(paths: Paths) -> Result<()> {
             }
         }
         match msg {
+            Msg::Submission(step) => step(&mut d),
             Msg::AnswerLocated(ticket, id, ms, location) => {
                 d.record_answer_location(ticket, &id, ms, location)
             }
             Msg::AgySurveySkipped(id, pane, sent) => d.agy_survey_skipped(id, pane, sent),
             Msg::AnswerProbed(batch, key, probe) => d.finish_answer_probe(batch, key, probe),
             Msg::HandInputPermit(t, op, reply) => {
-                let _ = reply.send(d.permit_hand_input(t, op));
+                let allowed = d.permit_hand_input(t, op);
+                d.journal.line(&format!("hand {op} input allowed={allowed}"));
+                let _ = reply.send(allowed);
             }
             Msg::AnswerPasted(batch, sent) => d.answer_pasted(batch, sent),
             Msg::AnswerEnqueued(batch) => d.answer_enqueued(&batch),
@@ -2557,7 +2568,6 @@ pub fn run(paths: Paths) -> Result<()> {
                 d.asker_replied(job, seat, asker, result)
             }
             Msg::SteerPasted(job, result) => d.steer_pasted(job, result),
-            Msg::SteerPressed(id, receipt) => d.steer_pressed(id, receipt),
             Msg::TicketGates(read) => d.ticket_gates_read(*read),
             Msg::TeardownChecked(job, query, reads) => d.teardown_checked(job, query, reads),
             Msg::PeerAnswered(id, answer) => d.peer_answered(id, *answer),
@@ -2733,7 +2743,8 @@ pub fn run(paths: Paths) -> Result<()> {
                     matches!(env.command, Command::Shutdown | Command::ShutdownParking { .. });
                 d.steer_calls = matches!(
                     env.command,
-                    Command::PromptSession { .. }
+                    Command::RetryPromptDelivery { .. }
+                        | Command::PromptSession { .. }
                         | Command::PromptSessionBound { .. }
                         | Command::StartHelper { .. }
                         | Command::PromptColumn { .. }
@@ -2828,7 +2839,7 @@ pub fn run(paths: Paths) -> Result<()> {
         if let Some(result) = d.finish_parking_shutdown() {
             shutdown_result = Some(result);
         }
-        if d.shutting_down && d.session_saves.idle() && !d.duplicate_busy {
+        if d.shutting_down && d.input_drained() && d.session_saves.idle() && !d.duplicate_busy {
             let error = d.session_saves.last_error().map(str::to_owned);
             let result = shutdown_result.take().unwrap_or(Response::Ok);
             if let Some(reply) = shutdown_reply.take() {
@@ -3204,6 +3215,7 @@ impl Daemon {
             peer_receipts: Default::default(),
             peer_wait: None,
             crown_wakes: Default::default(),
+            submissions: Default::default(),
             hand_workers: Default::default(),
             wake_sample: None,
             crown_hand_sample: None,
@@ -3683,7 +3695,6 @@ enum PlanStep {
 /// Gap between `/plan` and its Enter, and how long the mode may take after.
 const PLAN_KEY_MS: u64 = 400;
 const PLAN_TAKE_MS: u64 = 5_000;
-const PLAN_TRIES: u8 = 2;
 
 /// The feed line an owed paste earns on its ack: who is credited, and the
 /// word. A launch road's ack is the user's prompt landing; a road of the
@@ -3784,12 +3795,11 @@ struct AgyUnready {
 
 /// One paste of mesimon's own, waiting for the pane's `UserPromptSubmit`
 /// (or a Codex pane's new turn). One entry per session (`Daemon::owed`).
-/// The two shapes are one struct because their difference is a COUNT, not a
-/// kind (T-244): a LAUNCH entry parks its words for the first tick after
-/// `SessionStart` and presses Enter `SUBMIT_ATTEMPTS` times on a cadence
-/// until the ack; a PASTED entry went in with its own Enter and only waits,
-/// `INFLIGHT_MS`, before the checkout stops counting it as busy.
+/// A launch parks words until SessionStart. A live paste waits for a
+/// receipt immediately. Neither clock can authorize an extra Enter.
 struct Owed {
+    recovery: Option<submission::Recovery>,
+    input_target: Option<(submission::Target, String)>,
     /// The launch words of a seat a crown started (T-2140): should they never
     /// go in, that crown is told.
     crown_launch: bool,
@@ -3815,13 +3825,9 @@ struct Owed {
     /// on its own clock); `None` once pasted, and from birth for a Claude
     /// live-pane paste.
     parked: Option<Parked>,
-    /// Enter presses left. `SUBMIT_ATTEMPTS` on the launch road; 0 when the
-    /// paste carried its own Enter.
+    /// Receipt checks remaining on the launch and steer paths.
     presses: u8,
-    /// The next press, epoch ms. `None` until the `SessionStart` edge arms
-    /// it (`arm_owed`): the edge is a race Claude's startup can lose, and a
-    /// lost Enter is re-pressed for free where a lost paste is the user's
-    /// words gone.
+    /// The next check, epoch ms. SessionStart arms a launch.
     next_press: Option<u64>,
     /// The give-up clock, epoch ms: `INFLIGHT_MS` after a Claude live-pane
     /// paste. `None` on the launch roads (the attempts are their clock) and
@@ -3922,10 +3928,6 @@ struct Owed {
     cleared: bool,
     /// The board answered Codex's worktree choice for its own /new.
     codex_new_chosen: bool,
-    /// A person's own resend (T-570: their Shift+Enter, their blank ask):
-    /// its one Ctrl+C clears whatever the box holds. A recovery's clears
-    /// only the board's typed title (T-987).
-    clears_draft: bool,
 }
 
 enum AgyCommand {
@@ -4113,6 +4115,8 @@ impl Owed {
     fn pasted(seat: impl Into<SeatKey>, ack: Ack, now: u64) -> Self {
         let seat = seat.into();
         Owed {
+            recovery: None,
+            input_target: None,
             crown_launch: false,
             phone_grants: Vec::new(),
             receipt_id: ulid::Ulid::new(),
@@ -4153,7 +4157,6 @@ impl Owed {
             typed: None,
             held: false,
             cleared: false,
-            clears_draft: false,
             codex_new_chosen: false,
         }
     }
@@ -5295,7 +5298,7 @@ impl Daemon {
             | Command::CloseTerminal { ticket, .. }
             | Command::SetPrAside { ticket, .. }
             // A hand lowered is one ticket's (phase 1).
-            | Command::SendHandAnswers {ticket,..} | Command::CancelUndeliveredHandAnswers {ticket,..} | Command::ResendHandAnswers {ticket,..} | Command::LowerHandById { ticket, .. } => Resource::Ticket { id: *ticket },
+            | Command::RetryPromptDelivery {ticket,..} | Command::RetryHandDelivery {ticket,..} | Command::SendHandAnswers {ticket,..} | Command::CancelUndeliveredHandAnswers {ticket,..} | Command::ResendHandAnswers {ticket,..} | Command::LowerHandById { ticket, .. } => Resource::Ticket { id: *ticket },
             // Queued words are one ticket's (T-1952). Only the person at
             // this machine reaches this table (`handle` answers every other
             // principal first), which is what keeps the name safe: under
@@ -5682,6 +5685,8 @@ impl Daemon {
                 self.snooze_ticket(id, until, needs_you)
             }
             Command::SeenTicket { id } => self.seen_ticket(id),
+            Command::RetryPromptDelivery {ticket,session,text} if matches!(env.principal,Principal::Local) => self.retry_prompt_delivery(ticket,session,text),
+            Command::RetryHandDelivery {ticket,operation} if matches!(env.principal,Principal::Local) => self.retry_hand_delivery(ticket,operation),
             Command::SendHandAnswers {ticket,operation,answers,uploads} if matches!(env.principal,Principal::Local) => {
                 let owner = crate::attachments::Owner::stream(stream);
                 let result = self.send_pictured_hand_answers(ticket, operation, answers, &owner, &uploads);
@@ -5690,7 +5695,7 @@ impl Daemon {
             }
             Command::ResendHandAnswers{ticket,operation,previous_operation,accept_duplicate} if matches!(env.principal,Principal::Local)=>self.resend_answers(ticket,previous_operation,operation,accept_duplicate),
             Command::CancelUndeliveredHandAnswers {ticket, operation} if matches!(env.principal,Principal::Local) => self.cancel_undelivered_answers(ticket,operation),
-            Command::CancelUndeliveredHandAnswers {..} | Command::ResendHandAnswers {..} | Command::SendHandAnswers {..} => Response::Err{message:"answer unavailable".into()},
+            Command::RetryPromptDelivery {..} | Command::RetryHandDelivery {..} | Command::CancelUndeliveredHandAnswers {..} | Command::ResendHandAnswers {..} | Command::SendHandAnswers {..} => Response::Err{message:"answer unavailable".into()},
             // A crown's proposal (T-1573): `authorize` already held these
             // to the person at this machine; the match says it again.
             Command::ReadProposal { ticket, hand } if matches!(env.principal, Principal::Local) => {
@@ -6417,6 +6422,10 @@ impl Daemon {
         Some(response)
     }
 
+    fn input_drained(&self) -> bool {
+        self.hand_workers.is_empty() && self.submissions.is_empty()
+    }
+
     /// The one shutdown road, for `Command::Shutdown` and SIGTERM alike.
     ///
     /// A pending settle is a frame the session already sent — a `Stop` one
@@ -6427,6 +6436,8 @@ impl Daemon {
     /// runs the ordinary `apply_change` path, so the automove fires and the
     /// records are persisted before the socket goes.
     fn begin_shutdown(&mut self, why: &str) {
+        // Keep servicing the existing workers' permits, receipts and final
+        // reports in the writer loop. A probe has typed nothing and can wait.
         self.control.remote_awake_shutdown();
         self.journal.line(&format!("stopping: {why}"));
         self.stop_started = Some(Instant::now());
@@ -6708,6 +6719,14 @@ impl Daemon {
                 let ticket = self.board.session(id).map(|s| s.ticket);
                 self.feed.board("automation", "tail_interrupt_before_prompt", ticket);
                 continue;
+            }
+            // The exact call's result closes the projection even when
+            // the state machine postpones the transition to its next tick.
+            if matches!(observation.signal, Signal::DialogEnded { .. })
+                && observation.dialog.is_some()
+                && observation.dialog == held_call
+            {
+                self.retire_lead_dialog(id);
             }
             if let Some(change) =
                 self.observe_signal(id, &observation.signal, now, observation.source)
@@ -8163,7 +8182,10 @@ impl Daemon {
             }
             // A phone's words wait while the seat holds Remote Control
             // (T-1669, Carbon R3), parked as they are.
-            if self.owed_held(id) || self.notice_typing(id) {
+            if self.owed_held(id)
+                || self.notice_typing(id)
+                || self.owed.get(&id).is_some_and(|o| self.submissions.contains(&o.receipt_id))
+            {
                 continue;
             }
             if !self.owed_allowed(id) {
@@ -8268,33 +8290,15 @@ impl Daemon {
                 }
             }
             if let Some(due) = self.codex_input_due.get(&id).copied() {
-                // A legacy paste recovered after handover still owns only
-                // its visible draft. Do not replace it with a second send.
                 if !local {
                     self.want_person(&sid);
-                    continue;
-                }
-                if bound_send
-                    && !self.owed.get(&id).is_some_and(|o| {
-                        o.sent.as_ref().is_some_and(|w| {
-                            crate::agents::codex::composer_shows(&screen, &w.text)
-                                || crate::agents::codex::shell_box_shows(&screen, &w.text)
-                        })
-                    })
-                {
                     continue;
                 }
                 if now < due {
                     continue;
                 }
-                // The crown's wake pasted into a Codex crown (T-918): its
-                // Enter sends the whole box, so it goes only on a sample from
-                // after the paste with nobody in the pane and the box holding
-                // the wake's words. A person who came in meanwhile is waited
-                // out; a box they changed is theirs, and nothing is pressed
-                // or typed into it: the wake is owed again, told nothing, and
-                // waits on their draft as any wake would.
-                let wake = submit && self.crown_wake_owed(id);
+                // Only schedule the worker when the paste is visible.
+                // Its live ownership and editor checks decide both keys.
                 if submit && board_words {
                     match self.codex_wake_box(id, &sid) {
                         WakeBox::Ours => {}
@@ -8312,9 +8316,7 @@ impl Daemon {
                                 self.control_cancel(id);
                             }
                             self.drop_owed(id);
-                            if wake {
-                                self.wake_not_entered(id);
-                            } else {
+                            if !self.wake_not_entered(id) {
                                 self.feed.board_outcome(
                                     "daemon",
                                     "prompt_not_sent",
@@ -8327,14 +8329,10 @@ impl Daemon {
                         }
                     }
                 }
-                if submit && self.backend.send_enter(input).is_ok() {
-                    if wake {
-                        self.wake_entered(id);
+                if submit && self.submit_pending_box(id, false).is_ok() {
+                    if !self.crown_wake_owed(id) {
+                        self.codex_entered(id, now);
                     }
-                    if self.control_owns(id) {
-                        self.control_submitted(id);
-                    }
-                    self.codex_entered(id, now);
                     dirty = true;
                 } else if submit && self.fail_parked_answer(id) {
                     dirty = true;
@@ -8452,25 +8450,15 @@ impl Daemon {
                 dirty = true;
                 continue;
             }
-            if shell {
-                if crate::agents::codex::composer_holds_text(&screen)
-                    || self.backend.paste_after_literal(&sid, "!", &text[1..]).is_err()
-                {
-                    self.release_codex_paste(id, ticket);
-                    dirty = true;
-                    continue;
-                }
-            } else if road::is_command(&text) && crate::agents::codex::composer_holds_text(&screen)
-            {
-                // A `/` command runs only from an empty box (T-1623): onto a
-                // person's draft it would be their words' tail. It waits.
-                continue;
-            } else if !text.is_empty() && self.backend.paste_input(input, &text).is_err() {
+            let target = submission::Target::new(self.board.session(id).expect("live Codex seat"))
+                .for_ack(self.owed.get(&id).map_or(Ack::PROMPT, |o| o.ack));
+            if !text.is_empty() && target.paste(&self.backend, &text, || Ok(())).is_err() {
                 dirty |= self.fail_parked_answer(id);
                 continue;
             }
             let wake = self.crown_wake_owed(id);
             if let Some(owed) = self.owed.get_mut(&id) {
+                owed.input_target = Some((target, text.clone()));
                 if let Some((op, _)) = &owed.hand_answer {
                     self.awaiting_hand_input.remove(op);
                 }
@@ -8693,15 +8681,21 @@ impl Daemon {
         use crate::agents::codex::{composer_holds_text, plan_mode_shown};
         let Some(typed) = self.codex_plan_typed.get(&id).copied() else {
             // The box is the person's while it holds their words.
-            if composer_holds_text(screen) || self.backend.send_text(sid, "/plan").is_err() {
+            let Some(target) = self.board.session(id).map(submission::Target::new) else {
                 return PlanStep::Wait;
+            };
+            if composer_holds_text(screen) || target.plan(&self.backend).is_err() {
+                return PlanStep::Wait;
+            }
+            if let Some(o) = self.owed.get_mut(&id) {
+                o.input_target = Some((target, "/plan".into()));
             }
             let typed = PlanTyped { enter_at: Some(now + PLAN_KEY_MS), due: 0, tries: 1 };
             self.codex_plan_typed.insert(id, typed);
             return PlanStep::Wait;
         };
         if let Some(at) = typed.enter_at {
-            if now >= at && self.backend.send_enter(sid).is_ok() {
+            if now >= at && self.submit_pending_box(id, false).is_ok() {
                 let pressed = PlanTyped { enter_at: None, due: now + PLAN_TAKE_MS, ..typed };
                 self.codex_plan_typed.insert(id, pressed);
             }
@@ -8710,20 +8704,6 @@ impl Daemon {
         let taken =
             self.codex_modes.get(&id).is_some_and(|mode| mode == "plan") || plan_mode_shown(screen);
         if !taken && now < typed.due {
-            return PlanStep::Wait;
-        }
-        if !taken && typed.tries < PLAN_TRIES {
-            // The line still in the box took no Enter; an empty box, a
-            // `/plan` that went and did not take. Either is pressed again.
-            let enter_at = if composer_holds_text(screen) {
-                Some(now)
-            } else if self.backend.send_text(sid, "/plan").is_ok() {
-                Some(now + PLAN_KEY_MS)
-            } else {
-                return PlanStep::Wait;
-            };
-            let again = PlanTyped { enter_at, due: 0, tries: typed.tries + 1 };
-            self.codex_plan_typed.insert(id, again);
             return PlanStep::Wait;
         }
         self.codex_plan_typed.remove(&id);
@@ -9728,7 +9708,7 @@ impl Daemon {
         owed.next_press = Some(now);
         owed.ready_by = Some(now + composer_wait_ms());
         owed.clear_first = true;
-        owed.clears_draft = true;
+        owed.typed = self.board.session(id).and_then(|r| r.typed_title.clone());
         self.owed.insert(id, owed);
         if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
             rec.pending_submit = true;
@@ -9931,9 +9911,15 @@ impl Daemon {
         if text.is_empty() {
             return false;
         }
+        let target = self.board.session(id).map(|s| submission::Target::new(s).for_ack(ack));
+        let input = target.and_then(|t| {
+            t.before_fill(&self.backend, &text).ok()?;
+            Some((t, text.clone()))
+        });
         let frame = self.mod_enqueue(id, ModCommand::Fill { text });
         let mut owed = Owed::submitted(self.seat_key_of(id, ticket), words, frame, ack, now_ms());
         owed.fill = Some(key);
+        owed.input_target = input;
         self.owed.insert(id, owed);
         self.control_mark_handed(id);
         self.feed.board_outcome("daemon", "prompt_by_mod_fill", Some(ticket), key.word());
@@ -10035,19 +10021,11 @@ impl Daemon {
             } else {
                 self.person_at_pane(&sid)
             };
-            let sent = if held {
-                Err(None)
-            } else if enter {
-                self.backend.send_enter(&sid).map_err(Some)
-            } else {
-                self.backend.send_now(&sid).map_err(Some)
-            };
+            let sent =
+                if held { Err(None) } else { self.submit_pending_box(id, !enter).map_err(Some) };
             let (sent_word, failed_word, key_name) = key.words();
-            if phone {
-                match sent {
-                    Ok(()) => self.control_submitted(id),
-                    Err(_) => self.control_unconfirmed(id),
-                }
+            if phone && sent.is_err() {
+                self.control_unconfirmed(id);
             }
             match sent {
                 Ok(()) => {
@@ -10613,19 +10591,19 @@ impl Daemon {
                         .capture_input_screen(sid)
                         .is_ok_and(|screen| composer::read(&screen) == Composer::Empty)
             });
-            if let (Some(sid), Some(words), true) = (pane, owed.sent.clone(), free) {
+            if let (Some(_), Some(words), true) = (pane, owed.sent.clone(), free) {
                 let text = self.launch_words(ticket, &words);
                 self.supersede_claude_command(id);
-                let pasted = self.backend.paste_text(&sid, &text);
-                if owned {
-                    match pasted {
-                        Ok(()) => self.control_submitted(id),
-                        Err(_) => self.control_unconfirmed(id),
-                    }
+                let target = submission::Target::new(self.board.session(id).expect("live seat"))
+                    .for_ack(owed.ack);
+                let pasted = target.paste(&self.backend, &text, || Ok(()));
+                if owned && pasted.is_err() {
+                    self.control_unconfirmed(id);
                 }
                 match pasted {
                     Ok(()) => {
                         self.paste_entered(id, ticket, &text, owed.ack, Some(words), true);
+                        let _ = self.submit_box(target, text.clone(), false);
                         if let Some(o) = self.owed.get_mut(&id) {
                             o.resend_words = owed.resend_words;
                             o.phone_grants = owed.phone_grants.clone();
@@ -10655,8 +10633,7 @@ impl Daemon {
                     Err(e) => {
                         dropped = false;
                         self.journal.line(&format!("session {id}: the paste failed: {e}"));
-                        // `paste_text` is the paste and then its Enter: an
-                        // error may follow words that went in. The crown's
+                        // A paste error can follow words that went in. The crown's
                         // ask is unknown, never dropped (round 3), and is
                         // not tried again.
                         if let Some(ask) = owed.ask {
@@ -11112,11 +11089,6 @@ impl Daemon {
         }
         owed.next_press = Some(now + SUBMIT_RETRY_MS);
         owed.ready_by = Some(now + composer_wait_ms());
-        if owed.parked.is_none() {
-            if let Some(rec) = self.board.session(id).filter(|s| s.agy_review_count == 0) {
-                let _ = self.backend.send_enter(&rec.sid16());
-            }
-        }
         // A mod session whose bridge already polled takes its words now
         // (T-575); otherwise its first poll sends them.
         self.mod_deliver_parked(id)
@@ -11752,22 +11724,14 @@ impl Daemon {
                 // The composer's wait runs from the edge that armed it and is
                 // never renewed by a hold (T-987).
                 let ready_by = *owed.ready_by.get_or_insert(now + composer_wait_ms());
-                // The resend's one Ctrl+C (T-570), into a box holding text: a
-                // person's own resend clears whatever is there, and a box that
-                // still reads as holding is then pasted into as it is, never a
-                // second press, which exits Claude. A recovery (the restart's
-                // resend, T-722) clears only the board's own typed title.
-                let clear = composer == Composer::Holding
-                    && owed.clear_first
-                    && !owed.cleared
-                    && (owed.clears_draft || ours);
-                let as_is = owed.clears_draft && owed.cleared;
-                let explicit = owed.clears_draft;
+                // A resend may only clear our original unedited title.
+                let clear =
+                    composer == Composer::Holding && owed.clear_first && !owed.cleared && ours;
                 // A box holding anything else is no composer for the words
                 // (T-987): pasted under that text, they are one prompt with
                 // it at the next Enter, and a person at the pane owns the
                 // box (T-958). They wait with no key, inside the wait.
-                let draft = composer == Composer::Holding && !ours && !as_is && !clear;
+                let draft = composer == Composer::Holding && !ours && !clear;
                 if composer == Composer::Absent && ready_by > now {
                     owed.next_press = Some(now + SUBMIT_RETRY_MS);
                     continue;
@@ -11783,8 +11747,6 @@ impl Daemon {
                     Some(BOX_NOT_READY)
                 } else if draft {
                     Some(COMPOSER_NOT_OURS)
-                } else if clear && explicit {
-                    (self.clients_at_pane(&sid16) == PaneClients::Here).then_some(A_PERSON_ATTACHED)
                 } else if clear {
                     launch_barrier();
                     match self.recovery_clear(kind, &sid16, typed.as_deref()) {
@@ -11796,7 +11758,7 @@ impl Daemon {
                     }
                 } else {
                     launch_barrier();
-                    self.launch_refusal(kind, &sid16, typed.as_deref(), as_is)
+                    self.recovery_clear(kind, &sid16, typed.as_deref()).err()
                 };
                 let Some(owed) = self.owed.get_mut(&id) else { continue };
                 match held {
@@ -11845,8 +11807,7 @@ impl Daemon {
             // The parked words, delivered: the pane has been up a cadence
             // past its `SessionStart` and, for Claude, shows its composer, so
             // they go in the way a live pane takes them — bracketed paste,
-            // then a separate Enter (`paste_text`, the T-5 shape). The presses
-            // that follow are the ordinary retries; a paste is made once.
+            // followed by submission only after the complete editor is visible.
             if let Some(parked) = &owed.parked {
                 owed.sent = Some(parked.clone());
             }
@@ -11861,11 +11822,16 @@ impl Daemon {
                         self.control_pasted(id);
                     }
                     self.supersede_claude_command(id);
-                    let pasted = if text.is_empty() {
-                        self.backend.send_enter(&sid16).is_ok()
-                    } else {
-                        self.backend.paste_text(&sid16, &text).is_ok()
-                    };
+                    let title = self.owed[&id].typed.as_deref().filter(|_| !self.owed[&id].cleared);
+                    let expected = self.board.session(id).and_then(|rec| {
+                        let target = submission::Target::new(rec).for_ack(self.owed[&id].ack);
+                        target
+                            .append(&self.backend, &text, title, || Ok(()))
+                            .ok()
+                            .map(|w| (target, w))
+                    });
+                    let pasted = expected
+                        .is_some_and(|(target, w)| self.submit_box(target, w, false).is_ok());
                     if let Some(delivery) = board_delivery.filter(|_| pasted) {
                         self.remember_board_prompt(
                             id,
@@ -11947,9 +11913,9 @@ impl Daemon {
                         }
                     }
                 }
-                None => {
-                    let _ = self.backend.send_enter(&sid16);
-                }
+                // The submit worker owns both keys. Remaining ticks only
+                // keep the existing launch receipt deadline.
+                None => {}
             }
             if left <= 1 {
                 let owed = self.drop_owed(id);
@@ -15154,29 +15120,6 @@ impl Daemon {
         PaneClients::of(&clients, now_ms(), crownwake::person_idle_ms())
     }
 
-    /// Why a launch's parked words are not typed into `sid`'s pane now
-    /// (T-987): `paste_at`'s rule at this edge, read now (T-958, T-966). Any
-    /// client that holds is a person at the box. Past clients idle or none,
-    /// the box is read from a fresh screen: empty takes the keys, and so does
-    /// a box holding exactly the title the board typed (`typed`) or, after a
-    /// person's resend spent its clear, whatever it holds (`as_is`, T-570).
-    /// Anything else, a screen unread included, holds them. `None` to type.
-    fn launch_refusal(
-        &self,
-        kind: SessionKind,
-        sid: &str,
-        typed: Option<&str>,
-        as_is: bool,
-    ) -> Option<&'static str> {
-        // The recovery's read of the same edge; only other text in the box
-        // is taken as it is.
-        match self.recovery_clear(kind, sid, typed) {
-            Ok(_) => None,
-            Err(COMPOSER_NOT_OURS) if as_is => None,
-            Err(why) => Some(why),
-        }
-    }
-
     /// A recovery's one Ctrl+C at `sid` (T-987 round 2), read now beside the
     /// clients: `Ok(true)` when the box holds exactly the title the board
     /// typed (`typed`), the only text a recovery clears; `Ok(false)` when it
@@ -15192,13 +15135,13 @@ impl Daemon {
         if self.clients_at_pane(sid) == PaneClients::Here {
             return Err(A_PERSON_ATTACHED);
         }
-        let Ok(screen) = self.backend.capture_input_screen(sid) else {
+        let Ok(screen) = self.backend.capture_editor(sid, kind == SessionKind::Claude) else {
             return Err(COMPOSER_UNREAD);
         };
         match crate::agents::read_box(kind, &screen) {
             Composer::Empty => Ok(false),
             Composer::Holding
-                if typed.is_some_and(|t| crate::agents::box_holds_only(kind, &screen, t)) =>
+                if typed.is_some_and(|t| submission::exact(kind, &screen, &format!("{t} "))) =>
             {
                 Ok(true)
             }
@@ -15291,22 +15234,10 @@ impl Daemon {
         self.owed.get(&id).is_some_and(|o| o.ack.is_crown_wake())
     }
 
-    /// What a Codex crown's box says about the wake pasted into it, at its
-    /// Enter (T-918), off the sampler alone. `Wait` until a sample from
-    /// after the paste read the clients and the box together, while a
-    /// client holds the wake (T-945, `active_clients`), while the box is
-    /// not the composer, while it is empty (Codex has yet to draw the
-    /// paste) for at most the composer's wait, and when the entry says
-    /// nothing of a paste. `Ours` is the box holding the wake as pasted, or
-    /// holding anything while no sample since the paste found a client
-    /// attached, idle or not (`person_came`): nobody else wrote it, and
-    /// a box that reads otherwise is Codex's drawing of the words (a long
-    /// box's top scrolled away). An edit after a person came, or the words
-    /// gone, is `Theirs`.
+    /// A fresh sample schedules a worker. Scrolling and folding can hide
+    /// the original words, so the sampler only looks for a nonempty input.
     fn codex_wake_box(&self, id: uuid::Uuid, sid: &str) -> WakeBox {
-        let Some((pasted_at, ours)) =
-            self.owed.get(&id).and_then(|o| Some((o.sent_at?, o.sent.as_ref()?.text.clone())))
-        else {
+        let Some(pasted_at) = self.owed.get(&id).and_then(|o| o.sent_at) else {
             return WakeBox::Wait;
         };
         let input = self
@@ -15321,32 +15252,8 @@ impl Daemon {
             return WakeBox::Wait;
         }
         let Some((_, screen)) = self.screens.get(input) else { return WakeBox::Wait };
-        use crate::agents::codex::{composer_holds_text, composer_shows, input_ready};
-        if road::is_shell(&ours) && crate::agents::codex::shell_box_shows(screen, &ours) {
+        if crate::agents::codex::composer_holds_text(screen) {
             return WakeBox::Ours;
-        }
-        if !input_ready(screen) {
-            return WakeBox::Wait;
-        }
-        if composer_shows(screen, &ours) {
-            return WakeBox::Ours;
-        }
-        if composer_holds_text(screen) {
-            let came =
-                self.crown_wake_entering.as_ref().is_none_or(|e| e.session != id || e.person_came);
-            // A clipped multiline wake can show an earlier prompt above its tail.
-            // A different single-line draft is never evidence of our paste.
-            let tail = screen
-                .cursor
-                .and_then(|(_, y)| screen.lines.get(y))
-                .and_then(|line| line.strip_prefix("  "))
-                .map(str::trim)
-                .filter(|line| !line.is_empty());
-            return if !came && tail.is_some_and(|line| ours.ends_with(line)) {
-                WakeBox::Ours
-            } else {
-                WakeBox::Theirs
-            };
         }
         if at.saturating_sub(pasted_at) < composer_wait_ms() {
             return WakeBox::Wait;
@@ -15655,16 +15562,8 @@ impl Daemon {
         true
     }
 
-    /// The wake the last daemon left in a Codex crown's box unentered
-    /// (T-918, `crown.json`): the entry that holds its Enter is rebuilt, so
-    /// the box's words read as the board's own and never as a person's
-    /// draft, and the Enter goes on the terms it had: nobody in the pane,
-    /// the box still the wake. Words handed over before their paste are
-    /// parked again as the wake they are. An Enter the last daemon pressed
-    /// was the wake entered; a seat that cannot take it has it owed again,
-    /// `after a restart`. Nobody watched the pane while no daemon ran, so
-    /// a person may have come and gone (`person_came`): a box that no
-    /// longer reads as the wake is theirs, and it is owed again.
+    /// Only a wake handed over before its paste can be parked again.
+    /// A restart loses the attachment history and the editor snapshot.
     fn resume_crown_entering(&mut self) {
         let Some((id, crown, text)) = self.crown_wake_entering.as_mut().map(|e| {
             e.person_came = true;
@@ -15721,20 +15620,15 @@ impl Daemon {
             .filter(|s| s.unsent_handed_over)
             .and_then(|s| s.unsent.as_ref())
             .is_some_and(|u| u.text == text);
-        let now = now_ms();
-        let words = Parked { text, brief: false, title: false };
-        let mut owed = Owed::launch(SeatKey::primary(crown), words.clone(), Ack::CROWN_WAKE);
         if !handed {
-            owed.parked = None;
-            owed.sent = Some(words);
-            owed.mark_sent(now);
-            self.codex_input_due.insert(id, now + 500);
+            self.wake_not_entered(id);
+            self.release_codex_paste(id, crown);
+            return;
         }
-        self.owed.insert(id, owed);
+        let words = Parked { text, brief: false, title: false };
+        self.owed.insert(id, Owed::launch(SeatKey::primary(crown), words, Ack::CROWN_WAKE));
         if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
-            if handed {
-                rec.unsent = None;
-            }
+            rec.unsent = None;
             rec.pending_submit = true;
             rec.observation_hold = true;
         }
@@ -20497,32 +20391,17 @@ impl Daemon {
         self.supersede_claude_command(id);
         // agy's send-now is its own key (`road::AGY_SEND_NOW_KEY`, T-1233).
         let agy = kind == SessionKind::Agy;
-        if immediately {
-            // The paste, then the send-now in its own call, as an Enter
-            // goes in its own (`paste_text`): keys in the paste's burst are
-            // read as pasted text.
-            self.backend
-                .paste_input(&sid, text)
-                .and_then(|()| {
-                    if agy {
-                        self.backend.press_key(&sid, road::AGY_SEND_NOW_KEY)
-                    } else {
-                        self.backend.send_now(&sid)
-                    }
-                })
-                .map_err(|e| format!("could not deliver: {e}"))?;
-            self.feed.board("daemon", "prompt_sent_immediately", Some(ticket));
-        } else if agy && ack.is_crown_wake() {
-            self.backend.paste_input(&sid, text).map_err(|e| format!("could not deliver: {e}"))?;
-            // Once the paste has reached tmux, even an Enter error leaves
-            // ambiguous input behind. Keep the wake for a real receipt.
-            if let Err(e) = self.backend.send_enter(&sid) {
-                eprintln!("mesimon: agy crown wake Enter failed: {e}");
-            }
-        } else {
-            self.backend.paste_text(&sid, text).map_err(|e| format!("could not deliver: {e}"))?;
-        }
+        let rec = self.board.session(id).expect("live pane");
+        let title = rec.typed_title.as_deref().filter(|_| !command && !rec.title_opened);
+        let target = submission::Target::new(rec).for_ack(ack);
+        let expected = target
+            .append(&self.backend, text, title, || Ok(()))
+            .map_err(|_| format!("{COMPOSER_NOT_OURS}{NOT_SENT}"))?;
         self.paste_entered(id, ticket, text, ack, None, !(agy && immediately));
+        self.submit_box(target, expected, immediately).map_err(|e| e.to_string())?;
+        if immediately {
+            self.feed.board("daemon", "prompt_sent_immediately", Some(ticket));
+        }
         self.agy_entered(id, foreground_idle, command, immediately);
         Ok(())
     }
@@ -20892,46 +20771,8 @@ impl Daemon {
         {
             return false;
         }
-        let expected = owed
-            .sent
-            .as_ref()
-            .map(|p| p.text.as_str())
-            .filter(|words| owed.ack.board_authored || road::is_shell(words));
-        if rec.state.has_pane()
-            && !matches!(rec.state, SessionState::RequiresAction { .. })
-            && self
-                .screen_since(&sid, owed.screen_after)
-                .is_none_or(|s| crate::agents::codex::steer_holds(s, expected))
-        {
-            let key = rec.pane_key.clone();
-            let expected = expected.map(str::to_owned);
-            let owed = self.owed.get_mut(&id).expect("due steer");
-            let receipt = owed.receipt_id;
-            owed.next_press = None;
-            let backend = self.backend.clone();
-            let tx = self.tx.clone();
-            std::thread::spawn(move || {
-                if let Ok(target) = steer::target(&backend, &sid, key.as_deref()) {
-                    if crate::agents::codex::steer_presses(expected.as_deref(), None, || {
-                        let screen = backend.capture_input_screen(&target).ok()?;
-                        if has_side_chats {
-                            let activities = backend.client_activities(&format!("={sid}")).ok()?;
-                            if PaneClients::of(&activities, now_ms(), crownwake::person_idle_ms())
-                                == PaneClients::Here
-                            {
-                                return None;
-                            }
-                        }
-                        crate::agents::codex::selected_view(&screen, has_side_chats)
-                            .map(std::borrow::Cow::into_owned)
-                    }) && steer::check(&tx, id, receipt, steer::Look::After).is_ok()
-                    {
-                        let _ = backend.send_enter(&target);
-                    }
-                }
-                let _ = tx.send(Msg::SteerPressed(id, receipt));
-            });
-            return false;
+        if owed.presses == SUBMIT_ATTEMPTS {
+            let _ = self.submit_pending_box(id, false);
         }
         self.finish_steer_press(id, now)
     }
@@ -36764,12 +36605,13 @@ mod crown_checkout_tests {
             [("paste", "/clear"), ("paste", "/compact"), ("submit", "/clear"), ("fill", "/clear")]
         {
             let dir = tempfile::tempdir().unwrap();
-            let (mut d, sid, _rx) = queued_person_push_tests::daemon(dir.path());
+            let (mut d, _sid, rx) = queued_person_push_tests::daemon(dir.path());
             let (id, ticket) = dispatch_maintenance(&mut d, command);
             let words = Parked { text: "follow up".into(), brief: false, title: false };
             match delivery {
                 "paste" => {
-                    d.backend.spawn(&sid, dir.path(), &["/bin/cat".into()]).unwrap();
+                    submission::tests::editor(&mut d, dir.path(), "❯");
+                    d.steer_calls = Some(vec![]);
                     let response = d.prompt_session(
                         SeatKey::primary(ticket),
                         command.into(),
@@ -36780,6 +36622,7 @@ mod crown_checkout_tests {
                         None,
                     );
                     assert!(matches!(response, Response::Ok), "{response:?}");
+                    submission::tests::drain(&mut d, &rx).unwrap();
                 }
                 "submit" => assert!(d.mod_submit(id, ticket, words, Ack::PROMPT)),
                 _ => assert!(d.mod_fill(id, ticket, words, Ack::PROMPT, FillKey::Enter)),

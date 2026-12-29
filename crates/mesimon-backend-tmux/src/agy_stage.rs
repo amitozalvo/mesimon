@@ -73,6 +73,16 @@ impl AgyStage {
         result
     }
 
+    pub fn private_detached_since(&self, tm: &TmuxBackend, since: u64) -> bool {
+        self.guarded(
+            tm,
+            &self.name,
+            &InputClients::DetachedSince(since).guard(),
+            "display-message -p ''",
+        )
+        .is_ok()
+    }
+
     pub fn publish(&self, tm: &TmuxBackend) -> Result<()> {
         let t = format!("={}:", self.public);
         let name = &self.name;
@@ -109,37 +119,37 @@ impl AgyStage {
     }
 
     pub fn public_screen(&self, tm: &TmuxBackend) -> Result<InputScreen> {
-        tm.capture_input_screen(&format!("={}:", self.public))
+        tm.capture_editor(&format!("={}:", self.public), false)
+    }
+
+    fn input_guard(since: u64) -> String {
+        let clients = InputClients::DetachedSince(since).guard();
+        format!("#{{&&:{clients},#{{&&:#{{==:#{{pane_in_mode}},0}},#{{==:#{{pane_dead}},0}}}}}}")
     }
 
     /// Both writes bind to the originally marked pane. An attach or a pane
     /// switch between them revokes Enter. Words reach tmux only on stdin.
-    pub fn deliver(&self, tm: &TmuxBackend, words: &str, submit: bool) -> Result<()> {
-        self.deliver_checked(tm, words, submit, || Ok(()))
-    }
-
-    pub fn deliver_checked(
+    pub fn paste_checked(
         &self,
         tm: &TmuxBackend,
         words: &str,
-        submit: bool,
-        mut permitted: impl FnMut() -> Result<()>,
+        permitted: impl FnOnce() -> Result<u64>,
     ) -> Result<()> {
         let buf = tm.load_paste_buffer(&self.public, words)?;
         let t = format!("={}:", self.public);
-        let free =
-            "#{&&:#{==:#{session_attached},0},#{&&:#{==:#{pane_in_mode},0},#{==:#{pane_dead},0}}}";
         let paste = format!("paste-buffer -p -d -b {buf} -t {t}");
-        if let Err(error) = permitted().and_then(|()| self.guarded(tm, &self.public, free, &paste))
+        if let Err(error) = permitted()
+            .and_then(|since| self.guarded(tm, &self.public, &Self::input_guard(since), &paste))
         {
             let _ = tm.run(&["delete-buffer", "-b", &buf]);
             return Err(error);
         }
-        if submit {
-            permitted()?;
-            self.guarded(tm, &self.public, free, &format!("send-keys -t {t} Enter"))?;
-        }
         Ok(())
+    }
+
+    pub fn enter(&self, tm: &TmuxBackend, since: u64) -> Result<()> {
+        let free = Self::input_guard(since);
+        self.guarded(tm, &self.public, &free, &format!("send-keys -t ={}: Enter", self.public))
     }
 
     pub fn published(&self, tm: &TmuxBackend) -> bool {

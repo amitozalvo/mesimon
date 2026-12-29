@@ -5774,6 +5774,7 @@ impl App {
         self.reconcile_usage_wants();
         self.reconcile_worn_theme();
         self.settle_setup();
+        self.settle_deliveries();
         self.settle_pending_spawn_focus()
     }
 
@@ -7592,6 +7593,7 @@ impl App {
         let was_on = self.on_crown_card();
         let result = act(self);
         self.leave_setup();
+        self.leave_deliveries();
         self.met_crown_card(was_on);
         self.open_new_crown_page();
         // Dispatch with the saving card still under the cursor. Opening a
@@ -7724,6 +7726,7 @@ impl App {
         }
         let acted = self.on_mouse_event(ev);
         self.leave_setup();
+        self.leave_deliveries();
         // A click that moved the cursor off an open hand folds it (T-1884).
         self.fold_off_cursor();
         self.mark_full_motion();
@@ -23434,6 +23437,9 @@ impl App {
         };
         let on_tier = tier.as_deref().map(|t| format!(" ∙ on {}", self.tier_name(t)));
         let immediately = immediately && !queued && !accept_plan;
+        let delivery = seat.map(|s| {
+            (s.id, s.kind.word(), text.clone(), self.screen.clone(), self.input_generation)
+        });
         let synchronous = !uploads.is_empty();
         let command = match &target {
             AskTarget::Offer { helper, .. } => {
@@ -23475,6 +23481,48 @@ impl App {
                 if Self::uninstalled_provider(message).is_some() {
                     return app.start_prompt_refused(ticket, view, message.clone(), recovery);
                 }
+            }
+            if matches!(&answer, Response::Err{message} if message==mesimon_core::command::PROMPT_UNCONFIRMED)
+            {
+                if let Some((session, kind, text, _, _)) =
+                    delivery.filter(|(_, _, _, view, generation)| {
+                        app.subject() == Some(ticket)
+                            && view == &app.screen
+                            && *generation == app.input_generation
+                            && app.failure.is_none()
+                            && !app.help
+                            && matches!(app.mode, Mode::Normal)
+                    })
+                {
+                    let words = mesimon_core::text::scrub_cells(&text, false);
+                    app.show_failure(
+                        FailureState::Failed,
+                        mesimon_core::command::PROMPT_UNCONFIRMED,
+                        vec![
+                            format!("To {kind} on {own}"),
+                            format!("“{}”", crate::text::one_line(&words)),
+                        ],
+                        vec![(
+                            "Try again",
+                            Box::new(move |app| {
+                                if let Response::Err { message } =
+                                    app.req(Command::RetryPromptDelivery { ticket, session, text })
+                                {
+                                    app.show_failure(
+                                        FailureState::Failed,
+                                        "We couldn’t safely send your message.",
+                                        vec![message],
+                                        vec![],
+                                    );
+                                }
+                                Ok(())
+                            }),
+                        )],
+                    );
+                } else {
+                    app.refuse(ticket, mesimon_core::command::PROMPT_UNCONFIRMED);
+                }
+                return app.refresh_soon();
             }
             let refused = matches!(answer, Response::Err { .. });
             let provisioning = matches!(answer, Response::Provisioning);

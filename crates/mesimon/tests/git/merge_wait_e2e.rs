@@ -21,15 +21,7 @@ const STUB: &str =
     "#!/bin/sh\nstty -icanon 2>/dev/null\ncat | while IFS= read -r line; do :; done\n";
 
 /// One that keeps what is typed into it, by its ticket.
-const LOGGING_STUB: &str = r#"#!/usr/bin/env python3
-import os, sys, tty
-from pathlib import Path
-tty.setcbreak(sys.stdin.fileno())
-got = Path(__file__).with_name('got-' + os.environ['MESIMON_TICKET'] + '.txt')
-while data := os.read(sys.stdin.fileno(), 4096):
-    with got.open('ab') as output:
-        output.write(data)
-"#;
+const LOGGING_STUB: &str = RECORDING_STUB_PER_TICKET;
 
 struct Bed {
     h: Harness,

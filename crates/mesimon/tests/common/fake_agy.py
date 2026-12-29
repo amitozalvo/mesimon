@@ -629,6 +629,15 @@ def main():
         words = st["box"]
         if not words.strip():
             return
+        # A lost Enter leaves the entire paste on screen. An edit made
+        # between the two keys must stop the second key.
+        lost = os.path.join(HERE, "drop-next-enter")
+        if os.path.exists(lost):
+            with open(lost) as f:
+                st["box"] += f.read()
+            os.unlink(lost)
+            log("agy-dropped.jsonl", words)
+            return
         st["box"] = ""
         ignore = os.path.join(HERE, "ignore-next-submit")
         if os.path.exists(ignore):

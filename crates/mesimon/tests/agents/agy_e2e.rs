@@ -3186,6 +3186,58 @@ fn a_crown_survey_takes_separate_turns_when_the_worker_wakes_first() {
     crown_review_delivery("sticky-survey", &[Wake, HandAnswer]);
 }
 
+#[test]
+fn a_lost_hand_enter_recovers_once_without_repeating_the_paste() {
+    let Some(bed) = Bed::boot("agy-lost-enter", true) else { return };
+    let (mut c, crown, id) = start_review_crown(&bed);
+    std::fs::write(bed.h.dir.join("drop-next-enter"), "").unwrap();
+    let expected = answer_print_hand(&mut c, crown, id);
+    bed.cue("stop");
+    bed.await_prompt(1, "turn", &expected);
+    assert_eq!(bed.jsonl::<String>("agy-dropped.jsonl"), [expected]);
+    wait_until(Duration::from_secs(5), "receipt closes the hand", || {
+        c.board().ticket(crown).unwrap().open_hands.is_empty()
+    });
+    assert_eq!(bed.prompts().len(), 2);
+}
+
+#[test]
+fn an_edit_after_a_lost_hand_enter_stays_in_the_box() {
+    let Some(bed) = Bed::boot("agy-edited-enter", true) else { return };
+    let (mut c, crown, id) = start_review_crown(&bed);
+    std::fs::write(bed.h.dir.join("drop-next-enter"), " my draft").unwrap();
+    let expected = answer_print_hand(&mut c, crown, id);
+    bed.cue("stop");
+    wait_until(Duration::from_secs(10), "the edited paste", || {
+        bed.jsonl::<String>("agy-dropped.jsonl") == [expected.as_str()]
+    });
+    std::thread::sleep(Duration::from_millis(1400));
+    assert_eq!(
+        std::fs::read_to_string(bed.h.dir.join("agy-box.txt")).unwrap(),
+        format!("{expected} my draft")
+    );
+    assert_eq!(bed.prompts().len(), 1);
+}
+
+#[test]
+fn handover_drains_a_lost_hand_enter_before_restarting() {
+    let Some(bed) = Bed::boot("agy-handover-enter", true) else { return };
+    let (mut c, crown, id) = start_review_crown(&bed);
+    std::fs::write(bed.h.dir.join("drop-next-enter"), "").unwrap();
+    let expected = answer_print_hand(&mut c, crown, id);
+    bed.cue("stop");
+    wait_until(Duration::from_secs(10), "first Enter dropped", || {
+        !bed.jsonl::<String>("agy-dropped.jsonl").is_empty()
+    });
+    bed.h.restart();
+    bed.await_prompt(1, "turn", &expected);
+    let mut c = bed.h.client("after-handover");
+    wait_until(Duration::from_secs(5), "receipt survives handover", || {
+        c.board().ticket(crown).unwrap().open_hands.is_empty()
+    });
+    assert_eq!(bed.prompts().len(), 2);
+}
+
 fn wake_behind_sending_answer(received: bool) {
     let Some(bed) = Bed::boot("agy-crown-sending-answer", true) else { return };
     let (mut c, crown, id) = start_review_crown(&bed);

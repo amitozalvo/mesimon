@@ -1241,7 +1241,7 @@ impl Daemon {
     pub(super) fn type_notices(&mut self) {
         for job in self.merges.take_notices() {
             let (id, receipt) = job.names();
-            let end = job.run(|read| self.notice_seen(id, receipt, read));
+            let end = job.run(None, |read| self.notice_seen(id, receipt, read));
             if let Some(end) = end {
                 self.notice_pasted(id, receipt, end);
             }

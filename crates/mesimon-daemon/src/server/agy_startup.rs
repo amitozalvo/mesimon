@@ -104,7 +104,7 @@ fn drive_initialize(
                 deadline = now() + registry_wait;
                 view = View::Command;
             }
-            View::Command if !panel && composer::holds_only_as(composer::AGY, &screen, "/mcp") => {
+            View::Command if !panel && submission::exact(SessionKind::Agy, &screen, "/mcp") => {
                 send_key(RegistryKey::Enter)?;
                 view = View::Registry;
             }
@@ -142,27 +142,52 @@ fn drive_initialize(
 fn deliver_from_composer(
     tm: &TmuxBackend,
     seat: &AgyStage,
+    log: (&Sender<Msg>, Uuid),
     words: &str,
     submit: bool,
-    mut permit: impl FnMut(&mesimon_backend_tmux::InputScreen) -> Result<()>,
+    mut permit: impl FnMut(&mesimon_backend_tmux::InputScreen, Option<bool>) -> Result<()>,
 ) -> Result<()> {
-    let mut pasted = false;
-    seat.deliver_checked(tm, words, submit, || {
+    let kind = SessionKind::Agy;
+    let mut proof = None;
+    seat.paste_checked(tm, words, || {
         let screen = seat.public_screen(tm)?;
-        if pasted {
-            anyhow::ensure!(
-                composer::agy_input_active(&screen),
-                "the original composer changed after paste ∙ check the pane before resending"
-            );
-        } else {
-            anyhow::ensure!(
-                composer::empty_agy_input(&screen),
-                "open the original empty composer, then send again"
-            );
-            pasted = true;
-        }
-        permit(&screen)
-    })
+        anyhow::ensure!(
+            person_hands::delivery::answer_box_empty(kind, &screen),
+            "open the original empty composer, then send again"
+        );
+        permit(&screen, None)?;
+        // Queue admission can wait for the idle footer and a checkpoint.
+        let since = now_ms() / 1000;
+        anyhow::ensure!(
+            !tm.has_clients(&log.1.simple().to_string()[..16])?,
+            "the original pane is attached"
+        );
+        proof = Some((
+            since,
+            submission::Proof::begin(
+                kind,
+                mesimon_backend_tmux::InputClients::DetachedSince(since),
+                &seat.public_screen(tm)?,
+                None,
+            )?,
+        ));
+        Ok(since)
+    })?;
+    if submit {
+        let (since, proof) = proof.context("no paste")?;
+        proof.submit(
+            kind,
+            || seat.public_screen(tm),
+            |screen, retry| permit(screen, Some(retry)),
+            |retry| {
+                let write = seat.enter(tm, since);
+                submission::record_key(log.0, log.1, retry, write.is_ok());
+                write
+            },
+            std::thread::sleep,
+        )?;
+    }
+    Ok(())
 }
 
 /// Where a launch input's worker found the seat holding Remote Control
@@ -253,6 +278,7 @@ impl Daemon {
                 message: "original pane unavailable ∙ the words stay queued".into(),
             };
         };
+        let target = submission::Target::new(rec);
         let text = q.text.clone();
         let sid = rec.sid16();
         let mut owed = Owed::pasted(seat, q.ack(Ack::QUEUED), now_ms());
@@ -298,9 +324,10 @@ impl Daemon {
         std::thread::spawn(move || {
             let send = || -> Result<()> {
                 let seat = AgyStage::from_public(&tm, &sid, &pane)?;
-                let mut before_paste = true;
-                deliver_from_composer(&tm, &seat, &text, true, |screen| {
-                    if before_paste {
+                deliver_from_composer(&tm, &seat, (&tx, id), &text, true, |screen, key| {
+                    if let Some(retry) = key {
+                        target.permit(&tx, receipt, retry)
+                    } else {
                         wait_for_idle_footer(&tm, &seat, screen)?;
                         // Stop can identify an interrupted first turn while the
                         // worker waits for its idle footer. Read its history now.
@@ -320,12 +347,7 @@ impl Daemon {
                         // The checkpoint asked the seat (`steer_allowed`)
                         // before saving the dispatch: a hold there leaves the
                         // words queued to retry (T-1672, Carbon R4).
-                        permit.recv()?.map_err(anyhow::Error::msg)?;
-                        before_paste = false;
-                        Ok(())
-                    } else {
-                        steer::check(&tx, id, receipt, steer::Look::After)
-                            .map_err(anyhow::Error::msg)
+                        permit.recv()?.map_err(anyhow::Error::msg)
                     }
                 })
             };
@@ -605,6 +627,16 @@ impl Daemon {
                         }
                         (outcome, _) => outcome,
                     };
+                    // tmux dates even a client ejected by the private
+                    // stage's hook. Let that second end before publication
+                    // so the fresh baseline cannot mistake it for a visit
+                    // to the public pane. Never move t0 after the paste.
+                    if outcome == Publication::Ready {
+                        let now = now_ms();
+                        if !seat.private_detached_since(&tm, now / 1000) {
+                            std::thread::sleep(Duration::from_millis(1000 - now % 1000));
+                        }
+                    }
                     seat.publish(&tm)?;
                     Ok((pane, outcome))
                 };
@@ -640,6 +672,7 @@ impl Daemon {
         let tm = self.backend.clone();
         let tx = self.tx.clone();
         let receipt = self.owed.get(&id).map(|o| o.receipt_id);
+        let target = self.board.session(id).map(submission::Target::new);
         let (result, wait) = channel();
         if let Some(calls) = &mut self.steer_calls {
             calls.push(wait);
@@ -648,27 +681,33 @@ impl Daemon {
             let seat = stage(id, token);
             // `after_paste`: the first look let the paste go (T-1672, Carbon
             // B1), so whatever fails from here may have left words in the box.
-            let (mut looks, mut held, mut after_paste) = (0u8, None, false);
-            let sent = deliver_from_composer(&tm, &seat, &words, title.is_none(), |_| {
-                looks += 1;
-                if let Some(receipt) = receipt {
-                    // Look 1 lets the paste go; any later one is before Enter.
-                    let look = if looks > 1 { steer::Look::After } else { steer::Look::Paste };
-                    if let Err(e) = steer::check(&tx, id, receipt, look) {
-                        if e == super::REMOTE_CONTROL_HELD {
-                            held = Some(if looks == 1 {
+            let (mut held, mut after_paste) = (None, false);
+            let sent =
+                deliver_from_composer(&tm, &seat, (&tx, id), &words, title.is_none(), |_, key| {
+                    let check = match (receipt, key) {
+                        (Some(op), Some(retry)) => target
+                            .as_ref()
+                            .context("original agent unavailable")?
+                            .permit(&tx, op, retry),
+                        (Some(op), None) => steer::check(&tx, id, op, steer::Look::Paste)
+                            .map_err(anyhow::Error::msg),
+                        (None, None) if title.is_some() => Ok(()),
+                        _ => anyhow::bail!("the message is no longer pending"),
+                    };
+                    if let Err(e) = check {
+                        if e.to_string() == super::REMOTE_CONTROL_HELD {
+                            held = Some(if key.is_none() {
                                 HeldAt::BeforePaste
                             } else {
                                 HeldAt::BeforeEnter
                             });
                         }
-                        return Err(anyhow::Error::msg(e));
+                        return Err(e);
                     }
-                }
-                after_paste = true;
-                Ok(())
-            })
-            .map_err(|e| e.to_string());
+                    after_paste = true;
+                    Ok(())
+                })
+                .map_err(|e| e.to_string());
             let _ = tx.send(Msg::AgyLaunchInput(
                 id,
                 token,
@@ -925,6 +964,76 @@ mod tests {
     use super::*;
 
     const REGISTRY_WAIT: Duration = Duration::from_millis(REGISTRY_WAIT_MS);
+
+    #[test]
+    fn staged_submission_of_a_long_agy_brief_loses_ownership_on_attachment() {
+        use std::io::Write;
+        use std::process::Stdio;
+        let long = format!("{}\n{}", "a".repeat(1001), "b".repeat(498));
+        let brief = format!("{}\n\n{}End", mesimon_core::brief::TEXT, "ticket line\n".repeat(11));
+        for (words, attach) in [
+            (&long, "never"),
+            (&long, "between"),
+            (&brief, "never"),
+            (&brief, "between"),
+            (&brief, "attached"),
+        ] {
+            let dir = tempfile::tempdir_in("/tmp").unwrap();
+            let socket = dir.path().join("t.sock");
+            let tm = TmuxBackend::new(socket.clone(), dir.path(), None).unwrap();
+            let id = Uuid::new_v4();
+            let seat = stage(id, Uuid::new_v4());
+            let argv = [
+                "/bin/sh".into(),
+                "-c".into(),
+                r#"exec python3 -u -c "$1" '>' --fold >received"#.into(),
+                "sh".into(),
+                include_str!("../../../mesimon/tests/common/editor.py").into(),
+            ];
+            seat.spawn(&tm, dir.path(), &argv).unwrap();
+            seat.publish(&tm).unwrap();
+            let until = Instant::now() + Duration::from_secs(5);
+            while !composer::empty_agy_input(&seat.public_screen(&tm).unwrap()) {
+                assert!(Instant::now() < until);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let (tx, _rx) = channel();
+            let sid = &id.simple().to_string()[..16];
+            let mut active = None;
+            let result = deliver_from_composer(&tm, &seat, (&tx, id), words, true, |_, key| {
+                if key.is_some() && attach != "never" {
+                    let mut client = mesimon_backend_tmux::client_at(&socket)
+                        .args(["-C", "attach-session", "-t", sid])
+                        .stdin(Stdio::piped())
+                        .stdout(Stdio::null())
+                        .spawn()?;
+                    if attach == "between" {
+                        // Checking only current clients would submit these words.
+                        client.stdin.take().unwrap().write_all(b"detach-client\n")?;
+                        assert!(client.wait()?.success());
+                    } else {
+                        while !tm.has_clients(sid)? {
+                            assert!(Instant::now() < until);
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        active = Some(client);
+                    }
+                }
+                Ok(())
+            });
+            if let Some(mut client) = active {
+                client.stdin.take().unwrap().write_all(b"detach-client\n").unwrap();
+                assert!(client.wait().unwrap().success());
+            }
+            let received = std::fs::read_to_string(dir.path().join("received")).unwrap();
+            tm.kill_server().unwrap();
+            assert_eq!(result.is_ok(), attach == "never", "{result:?}");
+            assert_eq!(
+                received,
+                if attach != "never" { String::new() } else { format!("{words}\n") }
+            );
+        }
+    }
 
     #[test]
     fn late_receipt_checks_its_durable_dispatch_after_the_owed_window_or_restart() {

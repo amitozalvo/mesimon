@@ -721,6 +721,12 @@ pub fn hook_send_from_pane(
     pane: Option<&str>,
     body: &str,
 ) {
+    // A synthetic first prompt consumes the stub's launch title.
+    if event == "UserPromptSubmit" && pane.is_none() {
+        if let Ok(id) = uuid::Uuid::parse_str(session) {
+            let _ = std::fs::write(sock.with_file_name(format!("turn-{id}")), []);
+        }
+    }
     // The mod sees every hook-set event before the command hook does, and
     // relays it: the stand-in engine's relay half (T-574). Both are sent on
     // both passes, and the daemon takes one (T-577): the mod's for a pane
@@ -1035,9 +1041,23 @@ while os.path.exists(os.path.join(d, "nopaint")):
     time.sleep(0.05)
 # TCSANOW: keys typed before the box stay for it (the default flushes them).
 tty.setraw(fd, termios.TCSANOW)
-box, esc = "", False
+box, esc, pasted = "", False, False
+print("\x1b[?2004h",end="",flush=True)
 def take(data):
-    global box, esc
+    global box, esc, pasted
+    if b"\x1b[200~" in data:
+        first, body = data.split(b"\x1b[200~",1)
+        take(first)
+        pasted = True
+        take(body)
+        return
+    if pasted:
+        body, end, rest = data.partition(b"\x1b[201~")
+        box += body.decode().replace("\r","\n")
+        if end:
+            pasted = False
+            take(rest)
+        return
     for ch in data.decode("utf-8", "replace"):
         if esc:
             esc = not (ch.isalpha() or ch == "~")
@@ -1057,8 +1077,8 @@ def take(data):
             box += ch
 def draw():
     rule = "─" * 20
-    sys.stdout.write("\x1b[2J\x1b[999;1H\x1b[3A" + rule + "\r\n❯ " + box + "\r\n" + rule
-                     + "\r\n  ? for shortcuts\x1b[999;1H\x1b[2A\x1b[%dG" % (3 + len(box)))
+    sys.stdout.write("\x1b[2J\x1b[H" + rule + "\r\n❯ " + box.replace("\n","\r\n  ") +
+                     "\x1b7\r\n" + rule + "\r\n  ? for shortcuts\x1b8")
     sys.stdout.flush()
 while select.select([fd], [], [], 0.1)[0]:
     data = os.read(fd, 4096)
@@ -1108,13 +1128,32 @@ pub const RECORDING_STUB_PER_TICKET: &str =
                               printf '%s\\n' \"$line\" \
                               >> \"$(dirname \"$0\")/got-${MESIMON_TICKET:-none}.txt\"; done\n";
 
+// Give stdin recorders a composer. Scripts drawing their own dialog keep it.
+fn line_recorder(body: &str) -> bool {
+    body.split_once("cat | while").is_some_and(|(before, _)| {
+        before.lines().all(|line| {
+            line.starts_with("#!")
+                || line.starts_with("stty ")
+                || line.starts_with("sleep ")
+                || line.starts_with("[ -e ")
+                || line.starts_with("while [ -e ")
+                || line.starts_with("printf '\\033]0;")
+                || line.is_empty()
+        })
+    })
+}
+
 /// A shell stub for Claude that paints [`COMPOSER`] before its own body.
 /// A stub in another language is left as written: it paints its own, or
 /// takes no launch road that needs one.
 pub fn claude_stub(body: &str) -> String {
     match body.split_once('\n') {
         Some((shebang, rest)) if shebang.starts_with("#!") && shebang.ends_with("sh") => {
-            format!("{shebang}\n{COMPOSER}{rest}")
+            if line_recorder(rest) {
+                format!("{shebang}\nprintf '\\033]0;✳ Claude Code\\007'\n{rest}")
+            } else {
+                format!("{shebang}\n{COMPOSER}{rest}")
+            }
         }
         _ => body.to_string(),
     }
@@ -1181,7 +1220,14 @@ impl Harness {
         }
         let stub = stub.map(|body| {
             let p = dir.join("claude-stub.sh");
-            std::fs::write(&p, body).unwrap();
+            // Shell line recorders need a real editor in front of the pipe.
+            let editor = format!("python3 -u -c '{}' ❯ \"$@\" | while", include_str!("editor.py"));
+            let script = if line_recorder(body) {
+                body.replace("cat | while", &editor)
+            } else {
+                body.to_string()
+            };
+            std::fs::write(&p, script).unwrap();
             std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755))
                 .unwrap();
             fixture.set_env("MESIMON_CLAUDE_BIN", &p);

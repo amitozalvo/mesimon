@@ -23,6 +23,7 @@ pub(in crate::server) struct NoticeJob {
     /// What a Codex box is typed ahead of the paste, `!` for a shell line.
     codex: Option<&'static str>,
     backend: TmuxBackend,
+    target: submission::Target,
 }
 
 /// What the writer says to a worker's reading of the pane.
@@ -57,7 +58,7 @@ impl NoticeJob {
             let (session, receipt) = (self.session, self.receipt);
             // A worker that died without a word would hold its ticket for good.
             let end = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                self.run(|read| {
+                self.run(Some(&tx), |read| {
                     let (ask, permit) = channel();
                     match tx.send(Msg::NoticeSeen(session, receipt, Box::new(read), ask)) {
                         Ok(()) => permit.recv().unwrap_or(Permit::Leave),
@@ -72,19 +73,17 @@ impl NoticeJob {
         });
     }
 
-    pub(in crate::server) fn run(self, mut permit: impl FnMut(PaneRead) -> Permit) -> NoticeEnd {
+    pub(in crate::server) fn run(
+        self,
+        tx: Option<&Sender<Msg>>,
+        mut permit: impl FnMut(PaneRead) -> Permit,
+    ) -> NoticeEnd {
         // The pane itself, not the session's name, which a wake reuses.
         let pane = match steer::target(&self.backend, &self.sid, self.key.as_deref()) {
             Ok(pane) => pane,
             Err(why) => return Some(Err(why)),
         };
         let undelivered = |e| format!("could not deliver: {e}");
-        // Ahead of the reading, so the keys follow the writer's word at once
-        // and a daemon killed in a slow load has typed nothing.
-        let buffer = match self.backend.load_paste_buffer(&pane, &self.text) {
-            Ok(buffer) => buffer,
-            Err(e) => return Some(Err(undelivered(e))),
-        };
         let look = || {
             let clients = match self.backend.client_activities(&format!("={}", self.sid)) {
                 Ok(clients) => PaneClients::of(&clients, now_ms(), crownwake::person_idle_ms()),
@@ -92,31 +91,45 @@ impl NoticeJob {
             };
             PaneRead { clients, screen: self.backend.capture_input_screen(&pane).ok() }
         };
-        loop {
+        let words = format!("{}{}", self.codex.unwrap_or_default(), self.text);
+        let mut held = false;
+        let pasted = self.target.paste(&self.backend, &words, || loop {
             match permit(look()) {
-                Permit::Type => break,
+                Permit::Type => return Ok(()),
                 Permit::ReadAgain => std::thread::sleep(READ_AGAIN),
                 Permit::Leave => {
-                    self.backend.drop_paste_buffer(&buffer);
-                    return None;
+                    held = true;
+                    anyhow::bail!("notice held");
                 }
             }
+        });
+        if held {
+            return None;
         }
-        let Some(prefix) = self.codex else {
-            return Some(self.backend.submit_loaded(&pane, &buffer).map_err(undelivered));
-        };
-        if let Err(e) = self.backend.paste_loaded(&pane, prefix, &buffer) {
+        if let Err(e) = pasted {
             return Some(Err(undelivered(e)));
         }
-        // Codex reads an Enter in the paste's burst as pasted text.
-        loop {
-            std::thread::sleep(READ_AGAIN);
-            match permit(look()) {
-                Permit::Type => return Some(self.backend.send_enter(&pane).map_err(undelivered)),
-                Permit::ReadAgain => {}
-                Permit::Leave => return None,
-            }
-        }
+        let result = self.target.submit(
+            &self.backend,
+            &words,
+            false,
+            |retry, sent| {
+                if let Some(tx) = tx {
+                    submission::record_key(tx, self.session, retry, sent);
+                }
+            },
+            |retry| {
+                if self.codex.is_some() && !retry {
+                    anyhow::ensure!(permit(look()) == Permit::Type, "notice held");
+                }
+                // The synchronous test driver already owns the writer.
+                if let Some(tx) = tx {
+                    self.target.permit(tx, self.receipt, retry)?;
+                }
+                Ok(())
+            },
+        );
+        Some(result.map_err(undelivered))
     }
 }
 
@@ -132,6 +145,7 @@ impl Daemon {
     ) -> Result<(), String> {
         let rec = self.board.session(id).ok_or("no live agent session on this ticket")?;
         let (sid, pane) = (rec.sid16(), rec.pane_key.clone());
+        let target = submission::Target::new(rec);
         let owed = Owed {
             asked: Some(TurnAsk::Merge),
             notice: true,
@@ -158,6 +172,7 @@ impl Daemon {
             text: text.to_owned(),
             codex: None,
             backend: self.backend.clone(),
+            target,
         });
         Ok(())
     }
@@ -184,6 +199,7 @@ impl Daemon {
             text,
             codex: Some(prefix),
             backend: self.backend.clone(),
+            target: submission::Target::new(rec),
         });
         self.merges.typing.insert(receipt, Typing { ticket, since: now_ms(), asker: None });
     }
@@ -202,28 +218,15 @@ impl Daemon {
         let view = screen.as_ref().and_then(|s| self.codex_view(id, s)).map(|v| v.into_owned());
         let owed = &self.owed[&id];
         let Some(words) = owed.parked.clone() else {
-            let ours = owed.sent.as_ref().map(|p| p.text.clone()).unwrap_or_default();
-            let Some(view) = view else { return Permit::ReadAgain };
-            return match codex_box(&view, &ours) {
-                Some(true) => {
-                    self.codex_input_due.remove(&id);
-                    self.codex_entered(id, now_ms());
-                    self.persist_and_notify();
-                    Permit::Type
-                }
-                // Nothing drawn yet, until the entry expires (`settle_owed`).
-                None => Permit::ReadAgain,
-                Some(false) => {
-                    let ticket = owed.ticket;
-                    self.codex_input_due.remove(&id);
-                    self.drop_owed(id);
-                    let why = Some(ticket);
-                    self.feed.board_outcome("daemon", "prompt_not_sent", why, COMPOSER_NOT_OURS);
-                    self.notice_told(receipt, false);
-                    self.persist_and_notify();
-                    Permit::Leave
-                }
-            };
+            // The worker has the post-paste snapshot and compares it
+            // again after this permit. The writer checks the destination.
+            if view.is_none() {
+                return Permit::Leave;
+            }
+            self.codex_input_due.remove(&id);
+            self.codex_entered(id, now_ms());
+            self.persist_and_notify();
+            return Permit::Type;
         };
         if !view.is_some_and(|v| input_ready(&v) && !composer_holds_text(&v)) {
             // They stay parked for the next sample that reads ready.
@@ -395,14 +398,4 @@ impl Daemon {
         self.notice_told(receipt, result.is_ok());
         self.broadcast();
     }
-}
-
-/// Whether a Codex box holds `ours`, as pasted: `None` while it is not drawn
-/// or still empty, `false` where it holds other words.
-fn codex_box(view: &mesimon_backend_tmux::InputScreen, ours: &str) -> Option<bool> {
-    use crate::agents::codex::{composer_holds_text, composer_shows, shell_box_shows};
-    if shell_box_shows(view, ours) || composer_shows(view, ours) {
-        return Some(true);
-    }
-    composer_holds_text(view).then_some(false)
 }

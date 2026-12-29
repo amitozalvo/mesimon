@@ -4197,8 +4197,27 @@ impl Daemon {
                     self.mark_turn(seat, TurnAsk::Crown(crown));
                 }
             }
-            let status = if result.is_ok() { ok_status } else { "unknown" };
-            self.control_settle_dialog(id, pending, status, result.err(), "");
+            // The rejection already started a turn. Settle the feedback
+            // with its own key, never with the earlier rejection hook.
+            if result.is_ok() {
+                if let Some(owed) = self.owed.get(&id) {
+                    self.steer_effects.entry(owed.receipt_id).or_default().push(Box::new(
+                        move |d, sent| {
+                            let why = (!sent)
+                                .then(|| "feedback delivery could not be confirmed".to_owned());
+                            d.control_settle_dialog(
+                                id,
+                                pending,
+                                if sent { ok_status } else { "unknown" },
+                                why,
+                                "",
+                            );
+                        },
+                    ));
+                    return;
+                }
+            }
+            self.control_settle_dialog(id, pending, "unknown", result.err(), "");
         } else if Instant::now() >= until {
             self.control_settle_dialog(
                 id,
@@ -10171,7 +10190,8 @@ impl Daemon {
     /// fill its mod has not reported (T-1674, Carbon B4), whose key goes
     /// only while the phone may.
     pub(super) fn control_input_waits(&self, id: uuid::Uuid) -> bool {
-        self.parked(id)
+        self.owed.get(&id).is_some_and(|o| self.submissions.contains(&o.receipt_id))
+            || self.parked(id)
             || self.steering(id)
             || self.mod_words_owed(id)
             || self.control_owns_resume(id)
@@ -29640,7 +29660,7 @@ exit 1
             let (mut b, desk_board, id, frame) = phone_submit(&desk);
             assert!(take(&mut b.d, &current(&desk, desk_board)));
             answer_until_live(&mut b);
-            paint_empty_claude_composer(&mut b);
+            crate::server::submission::tests::editor(&mut b.d, b._dir.path(), "❯");
             if fail_enter {
                 // A real paste writes its bytes, then loses the pane before Enter.
                 let status = std::process::Command::new(mesimon_backend_tmux::tmux_bin())
@@ -29653,7 +29673,12 @@ exit 1
             }
             assert_eq!(polled(&mut b, id), vec![frame.clone()]);
             polled_after(&mut b, id, Some(&frame));
+            b.d.steer_calls = Some(vec![]);
             submit_report(&mut b, id, &frame, "dropped", AFTER_STOP);
+            assert_eq!(
+                crate::server::submission::tests::drain(&mut b.d, &b.rx).is_err(),
+                fail_enter
+            );
             assert_eq!(b.d.board.sessions[0].unsent.is_some(), fail_enter);
             assert_eq!(b.d.owed.contains_key(&id), !fail_enter);
             assert_eq!(heard(&b, b.grant, 11).as_deref(), Some("submitted"));
@@ -29907,7 +29932,10 @@ exit 1
         assert!(!b.d.press_steer(id, now));
         let owed = &b.d.owed[&id];
         assert!(owed.next_press.is_some_and(|t| t > now) && owed.presses == 1);
-        b.d.steer_pressed(id, receipt);
+        assert_eq!(
+            b.d.steer_check(id, receipt, super::super::steer::Look::After),
+            Err(super::super::REMOTE_CONTROL_HELD.into())
+        );
         assert!(b.d.owed.get(&id).is_some_and(|o| o.presses == 1), "no press spent");
         assert!(b.d.control.pending.contains_key(&id));
         // Live again: the last look lets it through.

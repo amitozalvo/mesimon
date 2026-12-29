@@ -2757,7 +2757,7 @@ pub fn agent_allows(cmd: &Command) -> bool {
         | Command::LowerHand { .. }
         // The person's lower of one selected hand (phase 1): an asker
         // withdraws through `AgentLowerHand`, never this.
-        | Command::SendHandAnswers { .. } | Command::CancelUndeliveredHandAnswers { .. } | Command::ResendHandAnswers { .. } | Command::LowerHandById { .. }
+        | Command::RetryPromptDelivery {..} | Command::RetryHandDelivery { .. } | Command::SendHandAnswers { .. } | Command::CancelUndeliveredHandAnswers { .. } | Command::ResendHandAnswers { .. } | Command::LowerHandById { .. }
         // A crown's proposal is the person's to skip, apply or reject, at
         // this machine (T-1573): a crown that could apply its own proposal
         // would be writing its own instructions. The switch is the person's

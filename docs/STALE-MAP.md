@@ -74090,3 +74090,33 @@ was a word on one card and sat 40 minutes unseen.
 
 **Not changed:** the Sharing page's "couldn't connect" row (T-2160), the `remote offline`
 word, and the phone, which draws no warnings spot.
+
+## Protect the editor between paste and Enter (T-2174, 2026-12-29)
+
+An answer reached agy history almost 39 minutes after the board tried
+to send it. The old journal cannot distinguish a withheld key from a
+failed write or a dropped Enter. An occupied editor blocks later wakes.
+Record permission and key results separately, without logging the answer.
+
+At 80×24 all three real editors hid part of ordinary input before they
+folded long pastes. Claude hid four rows at 800 characters, agy hid two
+at 950 and Codex clipped the start at 958. Predicting line breaks, labels
+or height limits strands legitimate messages. Instead, check the empty
+editor before paste and wait for two matching nonempty paints. Keep only
+editor cells and the relative caret. A private launch can complete the
+board’s own unchanged, single-line title (T-603, T-987).
+
+Bind the original pane and attachment history before reading the box.
+Check ownership in tmux on every write, including staged agy launches.
+Even an attach followed by detach disqualifies the paste. T-945 allows
+an already idle viewer only with unchanged activity and an empty box.
+A timestamp tied with the start second fails closed.
+tmux even dates an early client ejected from a private agy stage.
+When that second is still current, let it end before publishing the
+ready seat. The public paste still takes its own fresh baseline.
+
+One recovery Enter shares the original snapshot and key budget with
+Try again. Never reconstruct either from a pane after restart. The
+initiating view uses the shared failure dialog. Paired answers still
+require the original grant and session. Handover services outstanding
+permits and receipts until hand and tracked submission workers finish.

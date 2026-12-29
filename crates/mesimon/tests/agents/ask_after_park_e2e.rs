@@ -22,8 +22,6 @@ use std::time::Duration;
 use mesimon_core::board::{SessionKind, SessionState};
 use mesimon_core::command::{Command, Response};
 
-const STUB: &str = "#!/bin/sh\ntrap 'exit 0' TERM\nwhile true; do sleep 1; done\n";
-
 fn wait_for_column(c: &mut TestClient, ticket: ulid::Ulid, want: &str, what: &str) {
     wait_until(Duration::from_secs(6), what, || c.board().ticket(ticket).unwrap().column == want);
 }
@@ -33,7 +31,7 @@ fn asking_again_after_parking_by_hand_moves_the_card_to_in_progress() {
     // The window, widened past the test's wall clock: the guard is certainly
     // armed at the moment that matters, so a pass means the rule yielded.
     let Some(h) =
-        Harness::boot_with_env("askpark", Some(STUB), &[("MESIMON_PINGPONG_MS", "600000")])
+        Harness::boot_with_env("askpark", Some(SILENT_STUB), &[("MESIMON_PINGPONG_MS", "600000")])
     else {
         return;
     };

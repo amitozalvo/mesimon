@@ -937,6 +937,16 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         uploads: Vec<ulid::Ulid>,
     },
+    /// Recheck a failed local hand submission. Never pastes or changes seats.
+    RetryHandDelivery {
+        ticket: ulid::Ulid,
+        operation: uuid::Uuid,
+    },
+    RetryPromptDelivery {
+        ticket: ulid::Ulid,
+        session: uuid::Uuid,
+        text: String,
+    },
     CancelUndeliveredHandAnswers {
         ticket: ulid::Ulid,
         operation: uuid::Uuid,
@@ -2287,6 +2297,7 @@ pub fn too_long_words(what: &str, bytes: usize) -> String {
     )
 }
 
+pub const PROMPT_UNCONFIRMED: &str = "We couldn’t confirm your message was sent.";
 /// A new direct send was refused before writing to the occupied input.
 pub const PROMPT_WAITING: &str = "a prompt is already waiting for this session";
 
@@ -2479,7 +2490,7 @@ impl Command {
             SeenTicket { id } | LowerHand { id } | OpenedTicket { id } => {
                 m(Mutate, false, Some(*id))
             }
-            SendHandAnswers { ticket,.. } | ResendHandAnswers {ticket,..} | CancelUndeliveredHandAnswers {ticket,..} => m(Mutate,false,Some(*ticket)),
+            SendHandAnswers { ticket,.. } | RetryPromptDelivery {ticket,..} | RetryHandDelivery {ticket,..} | ResendHandAnswers {ticket,..} | CancelUndeliveredHandAnswers {ticket,..} => m(Mutate,false,Some(*ticket)),
             // A crown's proposal (T-1573): the person's at this machine.
             // A skip is a toggle, no news; Apply and Reject answer a receipt
             // and write their own feed lines.

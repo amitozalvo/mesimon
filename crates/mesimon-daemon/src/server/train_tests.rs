@@ -166,6 +166,7 @@ mod merge_delivery {
     use Input::*;
 
     struct Fixture {
+        rx: std::sync::mpsc::Receiver<Msg>,
         d: Daemon,
         _dir: tempfile::TempDir,
         _arm: Option<Arc<Mutex<UnixStream>>>,
@@ -181,7 +182,7 @@ mod merge_delivery {
     impl Fixture {
         fn new(input: Input, train: bool) -> Self {
             let dir = tempfile::tempdir().unwrap();
-            let (mut d, sid, _rx) = daemon(dir.path());
+            let (mut d, _sid, rx) = daemon(dir.path());
             let repo = d.paths.repo_root.clone();
             crate::testrepo::init(&repo, "a", "initial");
             let base = worktree::branch_tip(&repo, "main");
@@ -200,21 +201,10 @@ mod merge_delivery {
             crown_seat.ticket = owner;
             let crown = crown_seat.id;
             match input {
-                Hooks => {
-                    d.backend
-                        .spawn(
-                            &sid,
-                            &repo,
-                            &["/bin/sh".into(), "-c".into(), "exec cat > received".into()],
-                        )
-                        .unwrap();
-                }
+                Hooks => submission::tests::editor(&mut d, &repo, "❯"),
                 Agy => {
                     seat.kind = SessionKind::Agy;
-                    let shell = r#"printf '────────────────────\n> \n────────────────────\n? for shortcuts\033[2;3H'; exec cat > received"#;
-                    d.backend
-                        .spawn(&sid, &repo, &["/bin/sh".into(), "-c".into(), shell.into()])
-                        .unwrap();
+                    submission::tests::editor(&mut d, &repo, ">");
                 }
                 Mod => {
                     seat.road = Road::Mod;
@@ -258,6 +248,7 @@ mod merge_delivery {
                 client
             });
             Self {
+                rx,
                 d,
                 _dir: dir,
                 _arm: arm,
@@ -272,7 +263,10 @@ mod merge_delivery {
         }
 
         fn direct(&mut self, ask: bool) -> Response {
-            if ask {
+            if self.input == Hooks {
+                self.d.steer_calls = Some(vec![]);
+            }
+            let reply = if ask {
                 let seen = Some(self.d.seen_token(self.id));
                 self.d.handle_agent(
                     self.crown,
@@ -295,7 +289,11 @@ mod merge_delivery {
                     false,
                     None,
                 )
+            };
+            if self.input == Hooks && !matches!(reply, Response::Err { .. }) {
+                submission::tests::drain(&mut self.d, &self.rx).unwrap();
             }
+            reply
         }
 
         fn merge(&mut self, ask: bool, busy: bool) {
@@ -618,7 +616,8 @@ mod merge_delivery {
 
     fn manual_notice_fill(f: &mut Fixture) -> HookFrame {
         let sid = f.d.board.sessions[0].sid16();
-        f.d.backend.spawn(&sid, &f.d.paths.repo_root, &["/bin/cat".into()]).unwrap();
+        let repo = f.d.paths.repo_root.clone();
+        submission::tests::editor(&mut f.d, &repo, "❯");
         // A manual notice may steer a running worker after the person's merge.
         f.d.board.sessions[0].state = SessionState::Running;
         let pane = f.d.board.sessions[0].pane_key.clone();
@@ -629,6 +628,7 @@ mod merge_delivery {
         let frame = f.d.owed[&f.worker].frame.clone().unwrap();
         assert!(f.d.owed[&f.worker].fill == Some(FillKey::Enter));
         f.take_frame();
+        f.d.backend.send_text(&sid, f.frames.last().unwrap()).unwrap();
         HookFrame {
             session: f.worker.to_string(),
             pane,
@@ -705,15 +705,7 @@ mod merge_delivery {
     fn parked_codex_notice() -> Fixture {
         let mut f = Fixture::new(Codex, false);
         let repo = f.d.paths.repo_root.clone();
-        let sid = f.d.board.session(f.worker).unwrap().sid16();
-        let script = r"printf '\033[2J\033[H› '; exec cat > received";
-        let pane = f.d.backend.spawn(&sid, &repo, &["/bin/sh".into(), "-c".into(), script.into()]);
-        f.d.board.sessions[0].pane_key = Some(pane.unwrap());
-        let until = Instant::now() + Duration::from_secs(10);
-        while !crate::agents::codex::input_ready(&drawn(&f)) {
-            assert!(Instant::now() < until, "{:?}", drawn(&f));
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        submission::tests::editor(&mut f.d, &repo, "›");
         f.merge(false, false);
         assert!(f.d.owed[&f.worker].parked.is_some() && f.d.merges.take_notices().is_empty());
         f.d.codex_ready.insert(f.worker);
@@ -728,7 +720,7 @@ mod merge_delivery {
     fn a_codex_notice_outlives_a_plan_mode_that_never_came() {
         let mut f = parked_codex_notice();
         f.d.board.sessions[0].codex_plan_owed = true;
-        let spent = PlanTyped { enter_at: None, due: 0, tries: PLAN_TRIES };
+        let spent = PlanTyped { enter_at: None, due: 0, tries: 1 };
         f.d.codex_plan_typed.insert(f.worker, spent);
         f.d.drive_codex_inputs(now_ms());
         assert_eq!(f.rows("codex_plan_unconfirmed"), 1);
@@ -771,7 +763,7 @@ mod merge_delivery {
         f.d.backend.send_text(&sid, "draft").unwrap();
         for job in jobs {
             let (id, receipt) = job.names();
-            assert!(job.run(|read| f.d.notice_seen(id, receipt, read)).is_none());
+            assert!(job.run(None, |read| f.d.notice_seen(id, receipt, read)).is_none());
         }
         assert!(f.d.owed[&f.worker].parked.is_some() && !f.d.notice_typing(f.worker));
         f.d.backend.press_key(&sid, "C-u").unwrap();
@@ -819,7 +811,9 @@ mod merge_delivery {
     fn post_fill_held_ask_and_manual_notice_wait() {
         let mut f = Fixture::new(Mod, false);
         let report = manual_notice_fill(&mut f);
+        f.d.steer_calls = Some(vec![]);
         f.d.on_mod_fill(f.worker, &report);
+        submission::tests::drain(&mut f.d, &f.rx).unwrap();
         assert!(f.d.owed[&f.worker].filled);
         assert!(!f.d.mod_words_owed(f.worker));
         let queue = |d: &mut Daemon, deliver| {

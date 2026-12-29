@@ -254,6 +254,8 @@ impl Spliced {
 
 #[derive(Default)]
 pub(crate) struct Answers {
+    // A snapshot is shared by every client. Only the sender owns a dialog.
+    deliveries: Vec<(Ulid, uuid::Uuid, Screen, u64)>,
     /// The hand open on the page.
     pub sheet: Option<Sheet>,
     /// Hands folded with Esc, one per hand: Enter on the same hand opens it
@@ -999,13 +1001,96 @@ impl App {
         self.hand_restore.set(None);
     }
 
+    pub(super) fn leave_deliveries(&mut self) {
+        let subject = self.subject();
+        self.answers
+            .deliveries
+            .retain(|(ticket, _, view, _)| subject == Some(*ticket) && view == &self.screen);
+    }
+
+    pub(super) fn settle_deliveries(&mut self) {
+        self.leave_deliveries();
+        let mut show = None;
+        let free = matches!(self.mode, Mode::Normal)
+            && !self.help
+            && self.failure.is_none()
+            && self.focus_ask.is_none()
+            && self.pending_attach.is_none()
+            && !self.copying();
+        self.answers.deliveries.retain(|&(ticket, operation, _, since)| {
+            if self.landing <= since {
+                return true;
+            }
+            let Some(t) = self.board.ticket(ticket) else { return false };
+            let Some((h, r)) = t.open_hands.iter().find_map(|h| {
+                h.responses.last().filter(|r| r.operation == operation).map(|r| (h, r))
+            }) else {
+                return false;
+            };
+            if h.status != HandStatus::DeliveryUnknown {
+                return matches!(h.status, HandStatus::Queued | HandStatus::Sending);
+            }
+            if !free || show.is_some() {
+                return true;
+            }
+            let agent = r
+                .recipient
+                .as_ref()
+                .and_then(|dest| self.board.session(dest.session))
+                .map_or("the agent", |s| s.kind.word());
+            let answer = mesimon_core::text::scrub_cells(&r.text, false);
+            show = Some((
+                ticket,
+                operation,
+                vec![
+                    format!("To {agent} on {}", t.short_key),
+                    format!("“{}”", crate::text::one_line(&answer)),
+                ],
+            ));
+            false
+        });
+        if let Some((ticket, operation, details)) = show {
+            self.show_failure(
+                FailureState::Failed,
+                "We couldn’t confirm your answer was sent.",
+                details,
+                vec![(
+                    "Try again",
+                    Box::new(move |app| {
+                        if !app.answer_write(Command::RetryHandDelivery { ticket, operation }) {
+                            let message = std::mem::take(&mut app.answers.error);
+                            app.show_failure(
+                                FailureState::Failed,
+                                "We couldn’t safely send your answer.",
+                                vec![message],
+                                vec![],
+                            );
+                        }
+                        Ok(())
+                    }),
+                )],
+            );
+        }
+    }
+
     pub(super) fn answer_write(&mut self, cmd: Command) -> bool {
+        let watch = match &cmd {
+            Command::SendHandAnswers { ticket, operation, .. }
+            | Command::ResendHandAnswers { ticket, operation, .. }
+            | Command::RetryHandDelivery { ticket, operation } => {
+                Some((*ticket, *operation, self.screen.clone(), self.snapshot_sent))
+            }
+            _ => None,
+        };
         match self.req(cmd) {
             Response::Err { message } => {
                 self.answers.error = message;
                 false
             }
             _ => {
+                if let Some(watch) = watch {
+                    self.answers.deliveries.push(watch);
+                }
                 self.answers.error.clear();
                 true
             }

@@ -631,6 +631,54 @@ fn answer_hand(ticket: ulid::Ulid, id: &str, kind: &str, text: &str) -> Value {
         "input":{"id":id,"revision":1,"kind":kind,"text":text}})
 }
 #[test]
+fn paired_retry_rechecks_the_grant_and_spends_only_the_original_paste() {
+    use crate::server::person_hands::delivery::Probe;
+    let (dir, mut d, rx, ticket, sid) = bed(true);
+    d.board.sessions[0].confidence = mesimon_core::board::Confidence::High;
+    crate::server::submission::tests::editor(&mut d, dir.path(), "❯");
+    let hand = ordinary_hand(&d, sid, "lane", "question");
+    seed(&mut d, ticket, json!([hand]));
+    let mut phone = Phone::connect(&mut d);
+    let request = answer_hand(ticket, "lane", "answer", "Matte");
+    let op = serde_json::from_value(request["operation"].clone()).unwrap();
+    assert_eq!(phone.send(&mut d, request)["summary"]["status"], "queued");
+    let batch = d.batch(ticket, op).unwrap();
+    let words = batch.words.clone();
+    let pane = d.pane_of(sid).unwrap();
+    d.answer_probed(batch, Some(pane.clone()), Probe::Pane(pane));
+    // Permit the paste, refuse the original Enter, then permit a manual retry.
+    let mut permits = 0;
+    for retry in [false, true] {
+        loop {
+            match rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap() {
+                Msg::HandInputPermit(t, o, tx) => {
+                    assert_eq!((t, o), (ticket, op));
+                    permits += 1;
+                    tx.send(d.permit_hand_input(t, o) && permits != 2).unwrap();
+                }
+                Msg::Submission(step) => step(&mut d),
+                Msg::AnswerPasted(b, sent) => {
+                    d.answer_pasted(b, sent);
+                    assert_eq!(sent, retry);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        if !retry {
+            let grants = std::mem::take(&mut d.control.stored.as_mut().unwrap().grants);
+            assert!(matches!(d.retry_hand_delivery(ticket, op), Response::Err { .. }));
+            d.control.stored.as_mut().unwrap().grants = grants;
+            assert!(matches!(d.retry_hand_delivery(ticket, op), Response::Ok));
+        }
+    }
+    assert_eq!(permits, 3);
+    assert_eq!(std::fs::read_to_string(dir.path().join("received")).unwrap(), format!("{words}\n"));
+    assert!(matches!(d.retry_hand_delivery(ticket, op), Response::Err { .. }));
+    d.backend.kill_server().unwrap();
+}
+
+#[test]
 fn answer_note_limit_on_paired_decision_step_and_reviewed_reply() {
     for note in ["a".repeat(2048), "ש".repeat(1024)] {
         for kind in ["legacy", "decision", "step", "edit"] {

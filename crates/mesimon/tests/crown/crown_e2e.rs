@@ -2105,11 +2105,7 @@ fn the_board_wakes_the_crown_when_a_started_worker_delivers() {
 /// Code's does: what a person types there is a draft the screen shows
 /// (`composer::read` reads it `Holding`), and each line read is recorded,
 /// then the box painted empty again.
-const PAINTED_BOX_STUB: &str =
-    "#!/bin/sh\nstty -icanon 2>/dev/null\npaint() { printf '\\033[2J\\033[999;1H\\033[3A\
-                        ────────────────────\\n❯ \\n────────────────────\\n  ? for shortcuts\
-                        \\033[999;1H\\033[2A\\033[3G'; }\npaint\ncat | while IFS= read -r line; do \
-                        printf '%s\\n' \"$line\" >> \"$(dirname \"$0\")/got.txt\"; paint; done\n";
+const PAINTED_BOX_STUB: &str = RECORDING_STUB;
 
 /// The crown's wake row while a client attached to its pane holds it, at
 /// the default bound (T-945): ten minutes after tmux last recorded activity.
@@ -2156,18 +2152,7 @@ fn the_crown_wake_waits_for_a_person_at_the_crown_s_box() {
     let ws1 = c.board().live_agent(w1).expect("W1 holds a seat").id;
     settle_for(500);
 
-    // The spawn left the title in the crown's box, unsent: that is a draft
-    // too, and it goes first, so the box is empty when the person comes.
-    let crown = c.board().sessions.iter().find(|s| s.id == sa).unwrap().sid16();
-    assert!(tmux(&tmux_sock)
-        .args(["send-keys", "-t", &crown, "Enter"])
-        .status()
-        .unwrap()
-        .success());
-    wait_until(std::time::Duration::from_secs(10), "the title out of the box", || {
-        std::fs::read_to_string(&got).is_ok_and(|g| g.lines().any(|l| l.trim() == "coordinate"))
-    });
-
+    let crown = c.record(sa).sid16();
     // A person comes into the crown's pane: a tmux client on its session.
     let mut client = person_attaches(&tmux_sock, &crown);
 
@@ -2346,15 +2331,13 @@ fn an_attached_client_holds_the_crown_wake_only_while_active() {
     }
     let ws1 = c.board().live_agent(w1).expect("W1 holds a seat").id;
     settle_for(500);
-    // The spawn's title, left in the crown's box, goes first.
-    let crown = c.board().sessions.iter().find(|s| s.id == sa).unwrap().sid16();
-    assert!(tmux(&tmux_sock)
-        .args(["send-keys", "-t", &crown, "Enter"])
-        .status()
-        .unwrap()
-        .success());
+    // The synthetic first turn has consumed the title.
+    let crown = c.record(sa).sid16();
     wait_until(std::time::Duration::from_secs(10), "the title out of the box", || {
-        read_got().lines().any(|l| l.trim() == "coordinate")
+        tmux(&tmux_sock)
+            .args(["capture-pane", "-p", "-t", &crown])
+            .output()
+            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).lines().any(|l| l.trim() == "❯"))
     });
 
     // Two clients on the crown's session; W1 delivers while they are fresh.
@@ -2476,13 +2459,9 @@ fn an_attached_client_holds_the_crown_wake_only_while_active() {
 /// line, which paints the box again.
 const BOX_AT_STUB: &str = r#"#!/bin/sh
 stty -icanon 2>/dev/null
-paint() { printf '\033[2J\033[999;1H\033[3A────────────────────\n❯ \n────────────────────\n  ? for shortcuts\033[999;1H\033[2A\033[3G'; }
-gone() { printf '\033[2J\033[1;1HDo you want to proceed?\n  1. Yes\n  2. No\n'; }
-paint
 cat | while IFS= read -r line; do
   printf '%s\n' "$line" >> "$(dirname "$0")/got.txt"
   printf '%s %s\n' "$(perl -MTime::HiRes=time -e 'printf "%d", time*1000')" "$line" >> "$(dirname "$0")/got-at.txt"
-  case "$line" in @absent) gone ;; *) paint ;; esac
 done
 "#;
 
@@ -2948,15 +2927,13 @@ fn a_refused_mod_wake_goes_past_an_idle_client_only_into_an_empty_box() {
     up(ws1);
     settle_for(500);
 
-    // The spawn's title, left in the crown's box, goes first.
-    let crown = c.board().sessions.iter().find(|s| s.id == sa).unwrap().sid16();
-    assert!(tmux(&tmux_sock)
-        .args(["send-keys", "-t", &crown, "Enter"])
-        .status()
-        .unwrap()
-        .success());
+    // The synthetic first turn has consumed the title.
+    let crown = c.record(sa).sid16();
     wait_until(std::time::Duration::from_secs(10), "the title out of the box", || {
-        read_file(&got).lines().any(|l| l.trim() == "coordinate")
+        tmux(&tmux_sock)
+            .args(["capture-pane", "-p", "-t", &crown])
+            .output()
+            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).lines().any(|l| l.trim() == "❯"))
     });
     let (mut client, _) = attach_client(&tmux_sock, &crown);
     std::fs::write(h.dir.join("mod-stopped-submit"), "").unwrap();
@@ -3171,7 +3148,7 @@ fn a_crown_a_person_stopped_holds_its_wake_and_its_hand() {
 /// wake told nothing and owed again; a person's own prompt sent before the
 /// paste, and after clearing the pasted wake, neither of which tells it, so
 /// it is owed and delivered after; a restart while the Enter waits on a
-/// person, after which the box is still the board's, never a draft; and
+/// person, after which the old box loses its proof; and
 /// the crown taken off while its Enter waits, which presses nothing.
 /// Codex wraps the box mid-token (`boxed`).
 #[test]
@@ -3200,39 +3177,25 @@ fn a_codex_crown_s_wake_waits_for_a_person_and_never_sends_their_words() {
         // Each instruction differs from the last, or the runtime skips it.
         draws.set(draws.get() + 1);
         value["n"] = json!(draws.get());
+        value["manual_paint"] = json!(true);
         codex_control(&h.paths, id, &value);
     };
-    // The box as Codex draws it: the `›` row, wrapped rows indented two
-    // cells where the row is full, inside a word as it must, the cursor
-    // after the last word; empty, its placeholder.
-    // The width is one at which every break of a wrapped box falls inside a
-    // word, so a box read back joined at a space is never the wake.
-    let rows_of = |text: &str| -> Vec<String> {
-        let flat: Vec<char> =
-            text.split_whitespace().collect::<Vec<_>>().join(" ").chars().collect();
-        let mid_word =
-            |w: usize| (w..flat.len()).step_by(w).all(|i| flat[i - 1] != ' ' && flat[i] != ' ');
-        let width = (40..=60).rev().find(|w| mid_word(*w)).expect("a width that breaks a word");
-        flat.chunks(width).map(|c| c.iter().collect()).collect()
-    };
     let boxed = |text: &str| -> (String, [usize; 2]) {
-        let rows = rows_of(text);
-        let x = 2 + rows.last().unwrap().chars().count();
-        let y = rows.len();
-        let body = rows
-            .iter()
-            .enumerate()
-            .map(|(i, r)| if i == 0 { format!("› {r}") } else { format!("  {r}") })
-            .collect::<Vec<_>>()
-            .join("\r\n");
-        (format!("Synthetic provider fixture\r\n{body}\r\nanything the user wants"), [x, y])
+        (
+            format!(
+                "Synthetic provider fixture\r\n› {}\r\nanything the user wants",
+                text.replace('\n', "\r\n  ")
+            ),
+            [2 + text.split('\n').next_back().unwrap().chars().count(), text.lines().count()],
+        )
     };
     let draw = |id: uuid::Uuid, text: &str, state: serde_json::Value| {
-        let (screen, cursor) = if text.is_empty() {
-            ("Synthetic provider fixture\r\n› \r\nanything the user wants".to_string(), [2, 1])
-        } else {
-            boxed(text)
-        };
+        if !text.is_empty() {
+            control(id, json!({"state":state,"editor":text}));
+            return;
+        }
+        let (screen, cursor) =
+            ("Synthetic provider fixture\r\n› \r\nanything the user wants", [2, 1]);
         control(id, json!({"state": state, "screen": screen, "cursor": cursor}));
     };
     let idle = json!({"state":"idle","stop_reason":"end_turn"});
@@ -3268,6 +3231,12 @@ fn a_codex_crown_s_wake_waits_for_a_person_and_never_sends_their_words() {
         }),
         Response::Ok
     ));
+    draw(sa, "", idle.clone());
+    assert!(tmux(&tmux_sock)
+        .args(["resize-window", "-t", &sa.simple().to_string()[..16], "-x", "400", "-y", "50"])
+        .status()
+        .unwrap()
+        .success());
     let input = h.dir.join(format!("{sa}.input"));
     let bytes = || std::fs::read(&input).unwrap_or_default();
     // The crown's pastes, each as the box would hold it, and its Enters
@@ -3318,14 +3287,8 @@ fn a_codex_crown_s_wake_waits_for_a_person_and_never_sends_their_words() {
     let before = enters();
     absence_window(1500);
     assert_eq!(enters(), before, "no Enter before the box shows the words");
-    // A long box's `›` row scrolled off the screen, the prompt above it in
-    // the history read in its place: nobody came, so it is ours all the same.
-    let rows = rows_of(&wake1);
-    assert!(rows.len() > 1, "the wake wraps");
-    let tail = rows[1..].iter().map(|r| format!("  {r}")).collect::<Vec<_>>().join("\r\n");
-    let x = 2 + rows.last().unwrap().chars().count();
-    let screen = format!("Synthetic provider fixture\r\n› go\r\n{tail}\r\nanything the user wants");
-    control(sa, json!({"state": idle.clone(), "screen": screen, "cursor": [x, rows.len()]}));
+    // A delayed paint still takes its first Enter.
+    draw(sa, &wake1, idle.clone());
     wait_until(std::time::Duration::from_secs(10), "the wake's Enter", || enters() == before + 1);
     crown_turn_ends(&mut c);
     assert_crown_hand(&mut c, a, true);
@@ -3358,7 +3321,10 @@ fn a_codex_crown_s_wake_waits_for_a_person_and_never_sends_their_words() {
     raise_crown_hand(&mut c, sa);
     let before = enters();
     send_note(&mut c);
+    let mut editor = person_attaches(&tmux_sock, pane);
     draw(sa, "my edited answer", idle.clone());
+    editor.kill().unwrap();
+    let _ = editor.wait();
     wait_until(std::time::Duration::from_secs(10), "the edited box released", || {
         !c.board().session(sa).unwrap().pending_submit
     });
@@ -3458,9 +3424,15 @@ fn a_codex_crown_s_wake_waits_for_a_person_and_never_sends_their_words() {
     assert_eq!(enters(), before, "no Enter while a person is in the pane");
     client.kill().unwrap();
     let _ = client.wait();
-    wait_until(std::time::Duration::from_secs(10), "the Enter once they left", || {
-        enters() == before + 1
+    wait_until(std::time::Duration::from_secs(10), "attachment revoked the paste", || {
+        held(&mut c, a).as_deref() == Some("after your draft")
     });
+    assert_eq!(enters(), before, "detaching never restores authority");
+    // The person clears it. Only a fresh paste may go through.
+    draw(sa, "", idle.clone());
+    wait_until(std::time::Duration::from_secs(10), "fresh paste", || wakes(&pastes()) == 3);
+    draw(sa, &pastes().pop().unwrap(), idle.clone());
+    wait_until(std::time::Duration::from_secs(10), "fresh Enter", || enters() == before + 1);
     crown_turn_ends(&mut c);
 
     // ---- a parked crown: woken with no words, the wake owed for its box ---
@@ -3491,7 +3463,7 @@ fn a_codex_crown_s_wake_waits_for_a_person_and_never_sends_their_words() {
         c.board().sessions.iter().any(|s| s.id == sa && s.state != SessionState::Sleeping)
     });
     absence_window(1500);
-    assert_eq!(wakes(&pastes()), 2, "nothing rode the launch");
+    assert_eq!(wakes(&pastes()), 3, "nothing rode the launch");
     assert_eq!(sent(), told_before, "not told at the launch");
     assert!(
         pending_of(&mut c, Some(a))
@@ -3512,10 +3484,15 @@ fn a_codex_crown_s_wake_waits_for_a_person_and_never_sends_their_words() {
     // The box comes up: the wake is pasted, shown, and its Enter tells it.
     draw(sa, "", idle.clone());
     wait_until(std::time::Duration::from_secs(20), "the wake pasted into the woken box", || {
-        wakes(&pastes()) == 3
+        wakes(&pastes()) == 4
     });
-    let wake3 = pastes().into_iter().filter(|t| t.contains(&finished)).nth(2).unwrap();
+    let wake3 = pastes().into_iter().filter(|t| t.contains(&finished)).nth(3).unwrap();
     let before = enters();
+    assert!(tmux(&tmux_sock)
+        .args(["resize-window", "-t", pane, "-x", "400", "-y", "50"])
+        .status()
+        .unwrap()
+        .success());
     draw(sa, &wake3, idle.clone());
     wait_until(std::time::Duration::from_secs(10), "the woken crown's Enter", || enters() > before);
     wait_until(std::time::Duration::from_secs(5), "told at its Enter", || sent() > told_before);
@@ -3528,10 +3505,10 @@ fn a_codex_crown_s_wake_waits_for_a_person_and_never_sends_their_words() {
     };
     let attach = || person_attaches(&tmux_sock, &sa.simple().to_string()[..16]);
     h.one_turn(&mut c, ws);
-    wait_until(std::time::Duration::from_secs(10), "the fourth wake pasted", || {
-        wakes(&pastes()) == 4
+    wait_until(std::time::Duration::from_secs(10), "the next wake pasted", || {
+        wakes(&pastes()) == 5
     });
-    let wake4 = pastes().into_iter().filter(|t| t.contains(&finished)).nth(3).unwrap();
+    let wake4 = pastes().into_iter().filter(|t| t.contains(&finished)).nth(4).unwrap();
     settle_for(1500);
     let (before, len, said) = (enters(), bytes().len(), told());
     let mut client = attach();
@@ -3559,9 +3536,9 @@ fn a_codex_crown_s_wake_waits_for_a_person_and_never_sends_their_words() {
     // wake again, and its Enter tells it.
     draw(sa, "", idle.clone());
     wait_until(std::time::Duration::from_secs(10), "the wake pasted again", || {
-        wakes(&pastes()) == 5
+        wakes(&pastes()) == 6
     });
-    let wake5 = pastes().into_iter().filter(|t| t.contains(&finished)).nth(4).unwrap();
+    let wake5 = pastes().into_iter().filter(|t| t.contains(&finished)).nth(5).unwrap();
     draw(sa, &wake5, idle.clone());
     wait_until(std::time::Duration::from_secs(10), "its Enter", || enters() == before + 1);
     wait_until(std::time::Duration::from_secs(10), "told at its Enter", || told() == said + 1);
@@ -3650,16 +3627,18 @@ fn a_codex_crown_s_wake_waits_for_a_person_and_never_sends_their_words() {
     assert_eq!(enters(), before, "no Enter while they are in, across the restart");
     client.kill().unwrap();
     let _ = client.wait();
-    wait_until(std::time::Duration::from_secs(15), "the Enter once they left", || {
-        assert_ne!(
-            held(&mut c, a).as_deref(),
-            Some("after your draft"),
-            "the board's own words read as a person's draft"
-        );
-        enters() == before + 1
+    wait_until(std::time::Duration::from_secs(15), "restart left the draft untouched", || {
+        held(&mut c, a).as_deref() == Some("after your draft")
     });
-    assert_eq!(wakes(&pastes()), n, "the box's words were not pasted again");
-    wait_until(std::time::Duration::from_secs(10), "told at its Enter", || told() == said + 1);
+    assert_eq!((enters(), told(), wakes(&pastes())), (before, said, n));
+    draw(sa, "", idle.clone());
+    wait_until(std::time::Duration::from_secs(10), "new paste after restart", || {
+        wakes(&pastes()) == n + 1
+    });
+    draw(sa, &last_wake(), idle.clone());
+    wait_until(std::time::Duration::from_secs(10), "new Enter", || {
+        enters() == before + 1 && told() == said + 1
+    });
     crown_turn_ends(&mut c);
 
     // ---- (T-936) a tier switch on the crown: its stop, one wake, no words -
@@ -3729,6 +3708,11 @@ fn a_codex_crown_s_wake_waits_for_a_person_and_never_sends_their_words() {
         wakes(&pastes()) == pasted + 1
     });
     let before = enters();
+    assert!(tmux(&tmux_sock)
+        .args(["resize-window", "-t", pane, "-x", "400", "-y", "50"])
+        .status()
+        .unwrap()
+        .success());
     draw(sa, &last_wake(), idle.clone());
     wait_until(std::time::Duration::from_secs(10), "its Enter", || enters() > before);
     wait_until(std::time::Duration::from_secs(10), "told at its Enter", || told() == said + 1);
@@ -3755,9 +3739,8 @@ fn a_codex_crown_s_wake_waits_for_a_person_and_never_sends_their_words() {
 /// T-945 on a Codex crown, the synthetic runtime drawing its box: a client
 /// attached to the crown's pane holds the paste while tmux records activity
 /// from it, and past the bound the wake is pasted with the client still in.
-/// The client was there at the paste, so the box is the board's only while
-/// it reads exactly as pasted: its Enter goes then, and a box that reads
-/// otherwise, changed or clipped, is the person's, its Enter never pressed.
+/// The same quiet client may stay. Activity or a new attachment
+/// revokes the paste, even if the person leaves again before Enter.
 /// So too when that client edits the box and leaves just after the paste,
 /// with or without a restart (the outcome under the scheduling observed),
 /// and the reverse: a client attached at the park who left before the
@@ -3790,6 +3773,7 @@ fn a_codex_crown_s_wake_goes_past_an_idle_client_and_enters_only_its_own_box() {
     let control = |id: uuid::Uuid, mut value: serde_json::Value| {
         draws.set(draws.get() + 1);
         value["n"] = json!(draws.get());
+        value["manual_paint"] = json!(true);
         codex_control(&h.paths, id, &value);
     };
     // The box as Codex draws it (see the T-918 test above): wrapped inside
@@ -3806,17 +3790,12 @@ fn a_codex_crown_s_wake_goes_past_an_idle_client_and_enters_only_its_own_box() {
         let (screen, cursor) = if text.is_empty() {
             ("Synthetic provider fixture\r\n› \r\nanything the user wants".to_string(), [2, 1])
         } else {
-            let rows = rows_of(text);
-            let x = 2 + rows.last().unwrap().chars().count();
-            let body = rows
-                .iter()
-                .enumerate()
-                .map(|(i, r)| if i == 0 { format!("› {r}") } else { format!("  {r}") })
-                .collect::<Vec<_>>()
-                .join("\r\n");
             (
-                format!("Synthetic provider fixture\r\n{body}\r\nanything the user wants"),
-                [x, rows.len()],
+                format!(
+                    "Synthetic provider fixture\r\n› {}\r\nanything the user wants",
+                    text.replace('\n', "\r\n  ")
+                ),
+                [2 + text.split('\n').next_back().unwrap().chars().count(), text.lines().count()],
             )
         };
         control(id, json!({"state": state, "screen": screen, "cursor": cursor}));
@@ -3854,6 +3833,12 @@ fn a_codex_crown_s_wake_goes_past_an_idle_client_and_enters_only_its_own_box() {
         }),
         Response::Ok
     ));
+    draw(sa, "", idle.clone());
+    assert!(tmux(&tmux_sock)
+        .args(["resize-window", "-t", &sa.simple().to_string()[..16], "-x", "400", "-y", "50"])
+        .status()
+        .unwrap()
+        .success());
     let input = h.dir.join(format!("{sa}.input"));
     let bytes = || std::fs::read(&input).unwrap_or_default();
     let pastes = || -> Vec<String> {
@@ -3887,7 +3872,7 @@ fn a_codex_crown_s_wake_goes_past_an_idle_client_and_enters_only_its_own_box() {
     let wakes = || pastes().iter().filter(|t| t.contains(&finished)).count();
     let last_wake = || pastes().into_iter().rfind(|t| t.contains(&finished)).unwrap();
     let crown = sa.simple().to_string()[..16].to_string();
-    let (mut client, _) = attach_client(&tmux_sock, &crown);
+    let (mut client, name) = attach_client(&tmux_sock, &crown);
 
     // ---- the client fresh: held; idle past the bound: pasted, still in ----
     h.one_turn(&mut c, ws);
@@ -3915,6 +3900,7 @@ fn a_codex_crown_s_wake_goes_past_an_idle_client_and_enters_only_its_own_box() {
     h.one_turn(&mut c, ws);
     wait_until(std::time::Duration::from_secs(15), "the second wake pasted", || wakes() == 2);
     let (before, said, len) = (enters(), told(), bytes().len());
+    renew_activity(&tmux_sock, &crown, &name);
     draw(sa, &format!("{} and my own words", last_wake()), idle.clone());
     wait_until(std::time::Duration::from_secs(10), "owed again, after their draft", || {
         c.board().sessions.iter().any(|s| s.id == sa && !s.pending_submit)
@@ -3925,10 +3911,13 @@ fn a_codex_crown_s_wake_goes_past_an_idle_client_and_enters_only_its_own_box() {
     assert_eq!(bytes().len(), len, "nothing typed into the box they changed");
     assert_eq!(told(), said, "a wake never entered is not told");
 
-    // ---- a clipped box with a client there: no ownership, no Enter ---------
+    // ---- a second client visits and leaves, revoking the clipped box -----
     draw(sa, "", idle.clone());
     wait_until(std::time::Duration::from_secs(15), "the wake pasted again", || wakes() == 3);
     let (before, said) = (enters(), told());
+    let (mut visitor, _) = attach_client(&tmux_sock, &crown);
+    visitor.kill().unwrap();
+    let _ = visitor.wait();
     let rows = rows_of(&last_wake());
     assert!(rows.len() > 1, "the wake wraps");
     let tail = rows[1..].iter().map(|r| format!("  {r}")).collect::<Vec<_>>().join("\r\n");
@@ -3990,12 +3979,7 @@ fn a_codex_crown_s_wake_goes_past_an_idle_client_and_enters_only_its_own_box() {
     assert_eq!(enters(), before, "never entered across the restart");
     assert_eq!(told(), said, "not told across the restart");
 
-    // ---- attached at the park, gone before the paste: the board's box ------
-    // A box with its cursor hidden (a frame mid-draw) parks the wake and
-    // holds its paste (`sending`) while the client, idle past the bound, is
-    // still attached. They leave; the sample that lets the paste go sees
-    // nobody, so the unchanged wake, its long box's top scrolled away, is
-    // the board's, and its Enter goes.
+    // Someone who left before the paste never owned its clipped box.
     let (mut client, _) = attach_client(&tmux_sock, &crown);
     control(
         sa,
@@ -4020,8 +4004,9 @@ fn a_codex_crown_s_wake_goes_past_an_idle_client_and_enters_only_its_own_box() {
     let x = 2 + rows.last().unwrap().chars().count();
     let screen = format!("Synthetic provider fixture\r\n› go\r\n{tail}\r\nanything the user wants");
     control(sa, json!({"state": idle.clone(), "screen": screen, "cursor": [x, rows.len()]}));
-    wait_until(std::time::Duration::from_secs(10), "its Enter", || enters() == before + 1);
-    wait_until(std::time::Duration::from_secs(10), "told at its Enter", || told() == said + 1);
+    wait_until(std::time::Duration::from_secs(10), "uninterrupted clipped paste", || {
+        enters() == before + 1 && told() == said + 1
+    });
 }
 
 /// The crown hears delivery, the reply to its rebase request, the person's
@@ -4579,6 +4564,7 @@ fn old_squash_merges_found_again_after_a_restart_are_not_news() {
         Response::Spawned { .. } => {}
         other => panic!("the crown's wake: {other:?}"),
     }
+    h.submit_stub_line(sa);
     h.one_turn(&mut c, sa);
     quiet(&mut c, "after the crown's sleep and wake");
 
@@ -4755,7 +4741,7 @@ fn owed_across_a_restart(name: &str, took: bool) {
     // worker's brief cannot be pasted before the restart; the crown's pane
     // is up at once.
     let stub = format!(
-        "#!/bin/sh\n[ -e \"$(dirname \"$0\")/slow\" ] && sleep 4\n{COMPOSER}{}",
+        "#!/bin/sh\n[ -e \"$(dirname \"$0\")/slow\" ] && sleep 4\n{}",
         RECORDING_STUB_PER_TICKET.trim_start_matches("#!/bin/sh\n")
     );
     let Some(h) = Harness::boot_bare(
@@ -5819,6 +5805,12 @@ fn the_crown_sends_now_into_a_working_turn() {
             other => panic!("a 32 KiB ask was taken: {other:?}"),
         }
         assert!(pending_of(&mut c, Some(w)).is_empty(), "nothing queued by the refusal");
+        // An off-screen suffix cannot authorize Enter. Keep the entire ask visible.
+        assert!(tmux(&h.paths.tmux_sock())
+            .args(["resize-window", "-t", &c.record(ws).sid16(), "-x", "160", "-y", "80"])
+            .status()
+            .unwrap()
+            .success());
         let ten_kib = format!("mesimon-probe-80 {}", "y".repeat(10 * 1024));
         match c.send(
             Principal::Agent { session: sa },
@@ -6745,7 +6737,8 @@ fn a_crown_steer_goes_beside_its_ask_out_and_a_restart_keeps_the_ask() {
     settle_for(500);
     h.one_turn(&mut c, ws);
     wait_until(std::time::Duration::from_secs(10), "W's finish on the crown", || {
-        landed(&format!("{kw} \"mesimon-probe-974 worker\" finished its turn"))
+        submitted_raw(&read_got())
+            .contains(&format!("{kw} \"mesimon-probe-974 worker\" finished its turn"))
     });
     h.one_turn(&mut c, sa);
 
@@ -6774,13 +6767,15 @@ fn a_crown_steer_goes_beside_its_ask_out_and_a_restart_keeps_the_ask() {
             format!("{head} ended a turn after ask {id} was sent; receipt unconfirmed")
         };
         wait_until(std::time::Duration::from_secs(20), "the wake for the first ask", || {
-            landed(&line)
+            submitted_raw(&read_got()).contains(&line)
         });
     };
     // The crown's first ask, at the idle worker: its turn runs on it.
     let first_ask = |c: &mut TestClient, probe: &str| {
         let first = receipt(ask(c, probe, Deliver::Idle));
-        wait_until(std::time::Duration::from_secs(25), "the first ask's words", || landed(probe));
+        wait_until(std::time::Duration::from_secs(25), "the first ask's words", || {
+            submitted_raw(&read_got()).contains(probe)
+        });
         start(c, ws);
         wait_until(std::time::Duration::from_secs(10), "the first ask out", || {
             asked(c).is_some_and(|v| v.ask == first.ask && v.status == out_word)
@@ -6998,8 +6993,17 @@ fn a_crown_steer_goes_beside_its_ask_out_and_a_restart_keeps_the_ask() {
 /// discipline, so a key with no Enter after it (Claude Code's send-now,
 /// Ctrl+X Ctrl+S, which the tty's flow control would otherwise eat as
 /// XOFF) is on the record as it came.
-const RAW_STUB: &str = "#!/bin/sh\nstty raw -echo -ixon 2>/dev/null\n\
-                        exec cat >> \"$(dirname \"$0\")/got.txt\"\n";
+const RAW_STUB: &str = concat!(
+    "#!/bin/sh\nexec python3 -u -c '",
+    include_str!("../common/editor.py"),
+    "' ❯ --record-keys \"$@\" >> \"$(dirname \"$0\")/got.txt\"\n"
+);
+
+// RAW_STUB records a paste before Enter. Only synthesize a prompt hook
+// for a completed input. The mod stub also uses Enter to forward a submit.
+fn submitted_raw(got: &str) -> &str {
+    got.rsplit_once('\r').map_or("", |(entered, _)| entered)
+}
 
 /// The crown's `immediately` (T-601): Claude Code's own send-now over the
 /// words, the third level above T-600's `now`. The
@@ -7057,11 +7061,15 @@ fn the_crown_sends_immediately_into_a_working_turn() {
     settle_for(500);
     h.one_turn(&mut c, ws);
     wait_until(std::time::Duration::from_secs(10), "W's finish on the crown", || {
-        landed(&format!("{kw} \"mesimon-probe-71 worker\" finished its turn"))
+        submitted_raw(&read_got())
+            .contains(&format!("{kw} \"mesimon-probe-71 worker\" finished its turn"))
     });
     h.one_turn(&mut c, sa);
     let answered = ask_ends(&format!("{kw} \"mesimon-probe-71 worker\""));
-    let answers = || answered.iter().map(|l| read_got().matches(l.as_str()).count()).sum::<usize>();
+    let answers = || {
+        let got = read_got();
+        answered.iter().map(|l| submitted_raw(&got).matches(l.as_str()).count()).sum::<usize>()
+    };
     let ask = |c: &mut TestClient, text: &str, deliver: Deliver| {
         c.crown_ask(sa, &kw, text, deliver, None)
     };
@@ -7357,9 +7365,10 @@ fn the_crown_sends_immediately_into_a_working_turn() {
             // W's stop wakes the crown, in the same checkout: the crown
             // takes that wake and goes idle, so nothing holds the queue.
             let woken = wakes_sent();
+            let entered = read_got().matches('\r').count();
             stop(&mut c, ws);
             wait_until(std::time::Duration::from_secs(10), "the crown's wake", || {
-                wakes_sent() > woken
+                wakes_sent() > woken && read_got().matches('\r').count() > entered
             });
             h.one_turn(&mut c, sa);
             let before = kept();
@@ -7980,14 +7989,21 @@ fn the_crown_reads_a_worker_s_question_and_cannot_talk_over_it() {
 /// wakes the crown with `ended its turn after your ask went in`.
 #[test]
 fn the_crown_answers_a_question_from_its_worker() {
-    const STUB: &str = "#!/bin/sh\nstty -icanon 2>/dev/null\n\
-                        printf 'Which auth provider?\\n\\342\\235\\257 1. Okta\\n  2. Auth0\\n  \
-                        3. Type something.\\nEnter to select \\302\\267 Esc to cancel\\n'\n\
-                        cat | while IFS= read -r line; do \
-                        printf '%s\\n' \"$line\" >> \"$(dirname \"$0\")/got.txt\"; done\n";
+    // The worker shows its question. The crown needs an editor for the wake.
+    let stub = format!(
+        r#"#!/bin/sh
+if [ "$MESIMON_TICKET" = T-1 ]; then
+    exec python3 -u -c '{}' ❯ "$@" >> "$(dirname "$0")/got.txt"
+fi
+stty -icanon 2>/dev/null
+printf 'Which auth provider?\n❯ 1. Okta\n  2. Auth0\n  3. Type something.\nEnter to select · Esc to cancel\n'
+cat >> "$(dirname "$0")/got.txt"
+"#,
+        include_str!("../common/editor.py")
+    );
     let Some(h) = Harness::boot_with_env(
         "crown_answer",
-        Some(STUB),
+        Some(&stub),
         &[("MESIMON_NO_TAG_SEED", "1"), ("MESIMON_PANE_QUIET_MS", "600000")],
     ) else {
         return;
@@ -14879,18 +14895,12 @@ fn an_idle_client_and_a_draft_hold_a_wake_the_launch_handed_back() {
     let _ = client.wait();
 }
 
-/// A Claude stub whose screen the test sets: `PAINTED_BOX_STUB`'s empty composer,
-/// or, while a `blank` file stands beside it, a screen with no composer on
-/// it at all. Every line it is given goes to `got.txt`. Bash, for `read
-/// -t`: Ubuntu's `/bin/sh` is dash, which refuses the flag (T-1019).
-const BLANKABLE_STUB: &str = "#!/bin/bash\nstty -icanon 2>/dev/null\ndir=$(dirname \"$0\")\nshown=\n\
-    paint() { if [ -f \"$dir/blank\" ]; then s=blank; else s=box; fi; \
-    [ \"$s\" = \"$shown\" ] && return; shown=$s; \
-    if [ $s = blank ]; then printf '\\033[2J\\033[H  loading the session\\n'; \
-    else printf '\\033[2J\\033[999;1H\\033[3A────────────────────\\n❯ \\n────────────────────\\n  ? for shortcuts\
-\\033[999;1H\\033[2A\\033[3G'; fi; }\n\
-    while true; do paint; if IFS= read -r -t 1 line; then \
-    printf '%s\\n' \"$line\" >> \"$dir/got.txt\"; shown=; fi; done\n";
+/// A blank screen while the fixture is loading, then the usual editor.
+const BLANKABLE_STUB: &str = concat!(
+    "#!/bin/sh\ndir=$(dirname \"$0\")\nexec python3 -u -c '",
+    include_str!("../common/editor.py"),
+    "' ❯ --blank \"$dir/blank\" \"$@\" >> \"$dir/got.txt\"\n"
+);
 
 /// T-936, the seventh read: the paste road's own rule, which survives a
 /// restart. A launch hands the crown's wake back while a person is in its
@@ -18299,6 +18309,7 @@ fn check_hand_work(codex: bool) {
         ));
         wait_until(timeout, "hand heard before work", || {
             c.agent_read(sa, &key).unwrap().told_hand.is_some_and(|h| h.reason == turn)
+                && h.got().contains(&format!("raised its hand: \"{turn}\""))
         });
         h.one_turn(&mut c, sa);
         if codex {
@@ -18487,7 +18498,7 @@ fn a_crown_ask_at_a_start_waits_for_the_brief_on_the_hook_set() {
 }
 
 fn an_ask_at_a_start(name: &str, by_mod: bool) {
-    let late_box = format!("{LATE_BOX_STUB}{COMPOSER}{}", &RECORDING_STUB["#!/bin/sh\n".len()..]);
+    let late_box = format!("{LATE_BOX_STUB}{}", &RECORDING_STUB["#!/bin/sh\n".len()..]);
     let road = if by_mod { "mod" } else { "hooks" };
     let env = [
         ("MESIMON_NO_TAG_SEED", "1"),

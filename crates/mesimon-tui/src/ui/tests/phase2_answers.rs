@@ -225,6 +225,7 @@ impl Transport for Tap {
             if matches!(
                 command,
                 Command::SendHandAnswers { .. }
+                    | Command::RetryHandDelivery { .. }
                     | Command::ResendHandAnswers { .. }
                     | Command::CancelUndeliveredHandAnswers { .. }
                     | Command::LowerHandById { .. }
@@ -2886,5 +2887,41 @@ fn a_hand_renewed_while_its_page_is_open_moves_to_the_foot_of_needs_you_and_the_
         let rows = zone(&p);
         let (run_at, latest) = (row_of(&rows, RUN), row_of(&rows, RENEWED));
         assert!(run_at < latest, "flushed {flushed}: {rows:#?}");
+    }
+}
+
+#[test]
+fn only_the_sender_still_here_can_retry_an_unconfirmed_answer() {
+    for size in SIZES {
+        for away in [false, true] {
+            let mut p = Page::new(snapshot(vec![paper()]), size);
+            p.enter();
+            p.enter();
+            let op = p.writes()[0]["operation"].clone();
+            let mut h = recovering("delivery_unknown");
+            h["responses"][0] = json!({"operation":op,"text":MATTE,"kind":"answer","revision":1,
+                "recipient":{"session":uuid_n(51),"conversation":"cat-51"}});
+            let b = snapshot(vec![h]);
+            let mut other = Page::new(b.clone(), size);
+            other.refresh(b.clone());
+            assert!(other.app.failure.is_none());
+            if away {
+                p.press(KeyCode::Esc);
+            }
+            p.refresh(b);
+            if away {
+                assert!(p.app.failure.is_none());
+                continue;
+            }
+            let text = p.text();
+            for word in ["Try again", "agy", MATTE, "couldn’t confirm"] {
+                assert!(text.contains(word), "{text}");
+            }
+            p.enter();
+            assert_eq!(
+                p.writes()[1],
+                json!({"cmd":"retry_hand_delivery","ticket":ulid_n(5),"operation":op})
+            );
+        }
     }
 }

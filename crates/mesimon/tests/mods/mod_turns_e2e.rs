@@ -29,11 +29,10 @@ use serde_json::json;
 
 const MOD: (&str, &str) = ("MESIMON_CLAUDE_ROAD", "mod");
 
-/// A line reader that paints no composer: on the hook set's road a launch
-/// into it would wait out the composer and fail (T-570). `stty -icanon`,
-/// because the brief is longer than a canonical tty keeps of a line.
-const READER: &str = "#!/bin/sh\nstty -icanon 2>/dev/null\ncat | while IFS= read -r line; do \
-                      printf '%s\\n' \"$line\" >> \"$(dirname \"$0\")/got.txt\"; done\n";
+/// The bare bridge has no composer until it is needed for a command.
+const READER: &str = RECORDING_STUB;
+const NO_EDITOR: &str =
+    "#!/bin/sh\nstty -icanon 2>/dev/null\nexec cat >> \"$(dirname \"$0\")/got.txt\"\n";
 
 /// A 10 KB brief, as the rig's acceptance asks: paragraphs, a list, quotes
 /// and a code fence, ending on a marker.
@@ -132,7 +131,20 @@ fn wait_bridge(h: &Harness, sid: uuid::Uuid) {
 
 #[test]
 fn a_mod_launch_takes_its_whole_prompt_with_no_composer_and_a_live_prompt_likewise() {
-    let Some(h) = Harness::boot_bare("modlaunch", Some(READER), &[MOD]) else { return };
+    let reader = READER.replace(
+        "cat |",
+        &format!(
+            "python3 -u -c '{}' ❯ --blank \"$(dirname \"$0\")/nopaint\" \"$@\" |",
+            include_str!("../common/editor.py")
+        ),
+    );
+    let Some(h) = Harness::boot_bare("modlaunch", Some(&reader), &[MOD]) else { return };
+    let blank = h.dir.join("nopaint");
+    std::fs::write(&blank, "").unwrap();
+    // Native submits bypass the editor. Keep the pane blank until a
+    // command actually needs a visible box.
+    std::fs::write(h.dir.join("mod-submit-aside"), "").unwrap();
+    let submitted = || std::fs::read_to_string(h.dir.join("submitted.txt")).unwrap_or_default();
     let hook_sock = h.paths.hook_sock();
     let mut c = h.client("modlaunch");
     let brief = brief();
@@ -150,7 +162,7 @@ fn a_mod_launch_takes_its_whole_prompt_with_no_composer_and_a_live_prompt_likewi
     let t0 = Instant::now();
     session_start(&hook_sock, sid);
     wait_until(Duration::from_secs(5), "the brief at the stub", || {
-        h.got().contains("mesimon-mod-576 the last line")
+        submitted().contains("mesimon-mod-576 the last line")
     });
     let took = t0.elapsed();
     // One submit, the title over the description, every byte: no title was
@@ -179,7 +191,7 @@ fn a_mod_launch_takes_its_whole_prompt_with_no_composer_and_a_live_prompt_likewi
         Response::Ok
     ));
     wait_until(Duration::from_secs(5), "the live prompt at the stub", || {
-        h.got().contains("mesimon-probe-575 one more turn")
+        submitted().contains("mesimon-probe-575 one more turn")
     });
     let submits = frames(&h, sid, "submit");
     assert_eq!(submits.len(), 2);
@@ -195,6 +207,15 @@ fn a_mod_launch_takes_its_whole_prompt_with_no_composer_and_a_live_prompt_likewi
     // from a plugin's submit (measured, 2.1.287): it is typed, as before.
     hook_send(&hook_sock, &sid.to_string(), "Stop", r#"{"stop_hook_active":false}"#);
     c.await_state(sid, "idle again", |s| matches!(s, SessionState::Idle { .. }));
+    assert!(h.got().is_empty(), "native submit typed into the pane");
+    std::fs::remove_file(blank).unwrap();
+    wait_until(Duration::from_secs(5), "the command editor", || {
+        let output = tmux(&h.paths.tmux_sock())
+            .args(["capture-pane", "-p", "-t", &rec.sid16()])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stdout).contains("? for shortcuts")
+    });
     assert!(matches!(prompt(&mut c, ticket, "/mesimon-probe-cmd now", false), Response::Ok));
     wait_until(Duration::from_secs(5), "the command typed into the pane", || {
         h.got().contains("/mesimon-probe-cmd now")
@@ -204,8 +225,7 @@ fn a_mod_launch_takes_its_whole_prompt_with_no_composer_and_a_live_prompt_likewi
     // A shell line (T-876) is for the box too: the engine would take it
     // from a submit as a prompt the model reads, so it is typed, and the
     // box runs it in bash mode. No hook fires for one, so its ack is the
-    // screen's; this stub paints no composer, and the paste's own clock
-    // says `paste_unacked` as it does for the slash command above.
+    // screen's. The editor switches to the shell marker for this line.
     assert!(matches!(prompt(&mut c, ticket, "!echo mesimon-probe-876", false), Response::Ok));
     wait_until(Duration::from_secs(5), "the shell line typed into the pane", || {
         h.got().contains("!echo mesimon-probe-876")
@@ -603,6 +623,12 @@ fn a_submit_held_after_a_stop_is_pasted_into_the_empty_box() {
         let out = tmux(&h.paths.tmux_sock()).args(["capture-pane", "-p", "-t", &sid16]).output();
         out.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("? for shortcuts"))
     });
+    // Remove the launch title before simulating a stop at an empty box.
+    assert!(tmux(&h.paths.tmux_sock())
+        .args(["send-keys", "-t", &sid16, "C-u"])
+        .status()
+        .unwrap()
+        .success());
     assert!(matches!(prompt(&mut c, ticket, "mesimon-894 held words", false), Response::Ok));
     wait_feed(&h, &["\"cmd\":\"prompt_pasted_after_refusal\""]);
     wait_until(Duration::from_secs(8), "the words by paste", || {
@@ -623,7 +649,7 @@ fn a_submit_held_after_a_stop_is_pasted_into_the_empty_box() {
 /// on the card for the person's resend, and the refusal is in the feed.
 #[test]
 fn a_submit_held_after_a_stop_with_no_empty_box_is_kept_unsent() {
-    let Some(h) = Harness::boot_bare("modstopbox", Some(READER), &[MOD]) else { return };
+    let Some(h) = Harness::boot_bare("modstopbox", Some(NO_EDITOR), &[MOD]) else { return };
     std::fs::write(h.dir.join("mod-stopped-submit"), "").unwrap();
     let hook_sock = h.paths.hook_sock();
     let mut c = h.client("modstopbox");
@@ -646,7 +672,7 @@ fn a_submit_held_after_a_stop_with_no_empty_box_is_kept_unsent() {
 fn phase2_two_answers_are_one_exact_native_submission_and_a_third_hand_remains_open() {
     let Some(h) = Harness::boot_bare(
         "answer-batch",
-        Some(READER),
+        Some(NO_EDITOR),
         &[MOD, ("MESIMON_NOTIFY", "off"), ("MESIMON_SOUND", "off")],
     ) else {
         return;

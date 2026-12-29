@@ -99,26 +99,6 @@ impl Daemon {
         }
     }
 
-    /// A steer's press worker finished (`Msg::SteerPressed`): the press is
-    /// finished where the seat still owes that receipt.
-    pub(super) fn steer_pressed(&mut self, id: uuid::Uuid, receipt: ulid::Ulid) {
-        if !self.owed.get(&id).is_some_and(|o| o.receipt_id == receipt) {
-            return;
-        }
-        // The worker's last look found the seat held (T-1672, Astra round 7
-        // H4): no Enter went in, and none is spent; it is pressed once live.
-        if self.owed_held(id) {
-            if let Some(owed) = self.owed.get_mut(&id) {
-                owed.next_press = Some(now_ms() + super::SUBMIT_RETRY_MS);
-            }
-            return;
-        }
-        if self.finish_steer_press(id, now_ms()) {
-            self.persist_sessions();
-            self.broadcast();
-        }
-    }
-
     /// `after_paste`'s feed line: `sent` once the paste lands, `failed`
     /// when it does not.
     pub(super) fn feed_after_paste(
@@ -168,7 +148,7 @@ impl Daemon {
             Ok(None) => return Response::Err { message: "nothing to send".into() },
             Err(message) => return Response::Err { message },
         };
-        let (sid, kind) = (rec.sid16(), rec.kind);
+        let target = submission::Target::new(rec);
         let owed = Owed {
             reply_to: Some(asker.clone()),
             sent_at: None,
@@ -183,19 +163,18 @@ impl Daemon {
         let backend = self.backend.clone();
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let outcome = backend
-                .reply_to_pane(&sid, &key, &words, |pane, pasted| {
-                    // Codex detects a bracketed paste asynchronously. Submit only after
-                    // its composer shows the paste, and never automatically retry Enter.
-                    if pasted && kind == SessionKind::Codex {
-                        std::thread::sleep(Duration::from_millis(codex::STEER_READ_GAP_MS));
-                    }
-                    let screen = backend.capture_input_screen(pane)?;
-                    let ready =
-                        person_hands::delivery::reply_box_ready(kind, &screen, &words, pasted);
-                    anyhow::ensure!(ready, "check the original agent’s composer before sending");
-                    let look = if pasted { Look::After } else { Look::Paste };
-                    check(&tx, id, receipt, look).map_err(anyhow::Error::msg)
+            let outcome = target
+                .paste(&backend, &words, || {
+                    check(&tx, id, receipt, Look::Paste).map_err(anyhow::Error::msg)
+                })
+                .and_then(|()| {
+                    target.submit(
+                        &backend,
+                        &words,
+                        false,
+                        |retry, sent| submission::record_key(&tx, id, retry, sent),
+                        |retry| target.permit(&tx, receipt, retry),
+                    )
                 })
                 .map_err(|e| e.to_string());
             let _ = tx.send(Msg::AskerReplied(
@@ -280,6 +259,7 @@ impl Daemon {
         let sid = rec.sid16();
         let key = rec.pane_key.clone();
         let has_side_chats = rec.codex_has_side_chats;
+        let destination = submission::Target::new(rec);
         let bound = if self.codex_input_seat(id).is_some_and(|s| !s.native_send)
             && !super::is_slash(text)
         {
@@ -301,6 +281,7 @@ impl Daemon {
             expires: None,
             sent_at: None,
             steer: Some(from),
+            input_target: Some((destination.clone(), text.to_owned())),
             sent: Some(Parked { text: text.to_owned(), brief: false, title: false }),
             ..Owed::pasted(self.seat_key_of(id, ticket), ack, now)
         };
@@ -340,7 +321,7 @@ impl Daemon {
                     let screen = codex::selected_view(&screen, has_side_chats)
                         .ok_or(codex_input::RETURN_TO_CODEX)?
                         .into_owned();
-                    if ack.board_authored && codex::composer_holds_text(&screen) {
+                    if !road::is_command(&words) && codex::composer_holds_text(&screen) {
                         return Err(COMPOSER_NOT_OURS.to_owned());
                     }
                     if road::is_command(&words) && codex::composer_holds_text(&screen) {
@@ -374,12 +355,11 @@ impl Daemon {
                         }
                         // The last step before the paste (T-1674, Carbon m2):
                         // let go here, the paste follows at once.
-                        check(&tx, id, receipt, Look::Paste)?;
-                        let pasted = match words.strip_prefix('!') {
-                            Some(body) => backend.paste_after_literal(&pane, "!", body),
-                            None => backend.paste_input(&pane, &words),
-                        };
-                        pasted.map_err(|e| format!("could not deliver: {e}"))
+                        destination
+                            .paste(&backend, &words, || {
+                                check(&tx, id, receipt, Look::Paste).map_err(anyhow::Error::msg)
+                            })
+                            .map_err(|e| e.to_string())
                     }
                     SteerSight::Dialog => Err(mesimon_core::command::ANSWER_IN_PANE_FIRST.into()),
                     SteerSight::Unseen => Err(mesimon_core::command::COMPOSER_NOT_FOUND.into()),
@@ -453,7 +433,13 @@ impl Daemon {
                 return Err("original agent is busy ∙ the words stay queued".into());
             }
         }
-        if matches!(rec.state, SessionState::RequiresAction { .. }) {
+        // A closed artifact tray still marks the card. The focused editor
+        // and absence of a live panel are checked on the worker.
+        if matches!(rec.state, SessionState::RequiresAction { .. })
+            && !self.agy_reviewing(id)
+            && !rec.agy_pane_review()
+            && !self.redirecting_after_denial(id)
+        {
             return Err(mesimon_core::command::ANSWER_IN_PANE_FIRST.into());
         }
         Ok(())
