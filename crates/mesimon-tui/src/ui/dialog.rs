@@ -872,6 +872,9 @@ pub(super) fn backdrop(buf: &mut ratatui::buffer::Buffer, app: &App) {
         }
         ink
     };
+    // So are a character and the mascot's cell it is written on (T-2165).
+    let mascot = app.mascot.borrow().as_ref().map(|d| d.rect);
+    let bare = [Some(Color::Reset), theme.bg, theme.selected_bg];
     for y in area.y..area.bottom().saturating_sub(1) {
         for x in area.x..area.right() {
             let at = (x, y).into();
@@ -881,7 +884,8 @@ pub(super) fn backdrop(buf: &mut ratatui::buffer::Buffer, app: &App) {
             let cell = &mut buf[(x, y)];
             cell.modifier &= Modifier::HIDDEN;
             cell.underline_color = Color::Reset;
-            if matches!(cell.symbol(), "▀" | "▄" | "█") {
+            let written = mascot.is_some_and(|r| r.contains(at)) && !bare.contains(&Some(cell.bg));
+            if matches!(cell.symbol(), "▀" | "▄" | "█") || written {
                 cell.fg = pixel(cell.fg);
                 cell.bg = pixel(cell.bg);
                 continue;

@@ -32,6 +32,15 @@ pub(crate) enum Size {
 }
 
 impl Size {
+    /// The size a shrunk body wears, or `None` for `TINY`.
+    fn smaller(self) -> Option<Size> {
+        match self {
+            Size::Small => None,
+            Size::Medium => Some(Size::Small),
+            Size::Large => Some(Size::Medium),
+        }
+    }
+
     fn blush_w(self) -> i16 {
         match self {
             Size::Small => 1,
@@ -390,6 +399,8 @@ pub(crate) struct Frame {
     shrink: bool,
     faded: bool,
     blush: bool,
+    /// Without its face, which `squat` writes on the body as characters.
+    bare: bool,
     props: &'static [Prop],
     scene: Option<Scene>,
     ms: u32,
@@ -408,6 +419,7 @@ const fn f(ms: u32) -> Frame {
         shrink: false,
         faded: false,
         blush: true,
+        bare: false,
         props: &[],
         scene: None,
         ms,
@@ -995,6 +1007,20 @@ const EGG: &[&str] = &[
     ".###s####.",
     "..######..",
 ];
+/// The small egg where it is drawn in whole cells (T-2165), four rows of
+/// them: these are the rows they are drawn from, repeated.
+const SQUAT_EGG: &[&str] = &[
+    "...######...",
+    "...######...",
+    "...######...",
+    ".#######s##.",
+    ".##########.",
+    "############",
+    "###s########",
+    ".##########.",
+    ".##########.",
+    ".##########.",
+];
 /// The larger shin's egg (T-1575), on its sixteen rows and centred on its
 /// twenty columns.
 const BIG_EGG: &[&str] = &[
@@ -1025,6 +1051,16 @@ struct Egg {
 }
 
 impl Egg {
+    /// The egg as `squat` draws it.
+    fn squat(size: Size) -> Option<&'static Egg> {
+        const SMALL: Egg = Egg { rows: SQUAT_EGG, x: 0, crack: 4 };
+        if size == Size::Small {
+            Some(&SMALL)
+        } else {
+            Egg::of(size)
+        }
+    }
+
     fn of(size: Size) -> Option<&'static Egg> {
         const SMALL: Egg = Egg { rows: EGG, x: 1, crack: 4 };
         const MEDIUM: Egg = Egg { rows: BIG_EGG, x: 2, crack: 6 };
@@ -1193,20 +1229,43 @@ fn egg_stage(size: Size, beat: EggBeat, ink: &CreatureInk, block_gaps: bool) -> 
         }
     };
     let mut shards = Shards::new(w, h, rise);
-    let Some(egg) = Egg::of(size) else { unreachable!("egg_beat: a size with an egg") };
+    let egg = if block_gaps { Egg::squat(size) } else { Egg::of(size) };
+    let Some(egg) = egg else { unreachable!("egg_beat: a size with an egg") };
+    // In whole cells the crack is written on the shell, as a face is on the
+    // shin, and a lift of one pixel is not drawn.
+    let mut written = Vec::new();
     match beat {
         EggBeat::Whole { rock, lift, crack } => {
-            let dy = -i16::from(lift);
+            let dy = -i16::from(lift && !block_gaps);
             // The beats count the crack on the small egg's ten columns.
             let crack = crack * egg.w() / 10;
             let mid = egg.w() / 2;
             let (from, to) = (mid - crack / 2, mid - 1 + (crack + 1) / 2);
-            let open = |x: i16, y: i16| y == egg.crack_row(x) && (from..=to).contains(&x);
+            let open =
+                |x: i16, y: i16| !block_gaps && y == egg.crack_row(x) && (from..=to).contains(&x);
+            if block_gaps {
+                let write = |x: i16, y: i16, ch, role| {
+                    let rock = if y <= egg.crack { rock } else { 0 };
+                    Stroke { x: x + egg.x + rock, y: y + rise, ch, role }
+                };
+                for (y, row) in (0..).zip(egg.rows) {
+                    let specks = (0..).zip(row.bytes()).filter(|(_, c)| *c == b's');
+                    written.extend(specks.map(|(x, _)| write(x, y, '•', Role::Dim)));
+                }
+                if crack > 0 {
+                    let zigzag = |x: i16| if x % 2 == 0 { '/' } else { '\\' };
+                    let row = egg.crack - 1;
+                    written.extend((from..=to).map(|x| write(x, row, zigzag(x), Role::Dim)));
+                }
+            }
             shards.place(egg, &|x, y| y <= egg.crack && !open(x, y), (rock, dy));
             shards.place(egg, &|x, y| y > egg.crack && !open(x, y), (0, dy));
         }
         EggBeat::Hatched { top, bottom, lift } => {
-            let pic = compose(size, &Frame { lift, ..drowsy(100, Eyes::Closed, Mouth::None) }, 0);
+            let asleep = drowsy(100, Eyes::Closed, Mouth::None);
+            let lift = lift && !block_gaps;
+            let (pic, face) = figure(size, &Frame { lift, ..asleep }, block_gaps);
+            written.extend(face.into_iter().map(|s| Stroke { y: s.y + rise, ..s }));
             for y in -rise..h {
                 for x in 0..w {
                     if let Some(role) = pic.at(x, y) {
@@ -1214,17 +1273,22 @@ fn egg_stage(size: Size, beat: EggBeat, ink: &CreatureInk, block_gaps: bool) -> 
                     }
                 }
             }
-            if let Some(off) = top {
+            // One row of cells has no room for the top to fly in: it is gone.
+            if let Some(off) = top.filter(|_| !block_gaps) {
                 shards.place(egg, &|x, y| y < egg.crack_row(x), off);
             }
             if let Some(dy) = bottom {
-                shards.place(egg, &|x, y| y > egg.crack_row(x), (0, dy));
+                let below = |x, y| if block_gaps { y > egg.crack } else { y > egg.crack_row(x) };
+                shards.place(egg, &below, (0, dy));
             }
         }
     }
     shards.ink(&mut put);
     let pic = Picture { w, h: h + rise, px, lift: false, marks: Vec::new() };
-    let mut st = stage(&pic, ink, block_gaps);
+    // The shell is over the face behind it.
+    let shown = |s: &Stroke| s.role == Role::Dim || !pic.at(s.x, s.y).is_some_and(Role::shell);
+    written.retain(shown);
+    let mut st = if block_gaps { squat_stage(size, &pic, ink, &written) } else { stage(&pic, ink) };
     // The picture held the stage's `ABOVE` row as pixels: drop the empty
     // row `stage` put over it, so the stage is the shin's to the cell.
     st.cells.drain(..st.cols as usize);
@@ -1497,6 +1561,15 @@ impl Role {
         matches!(self, Role::Hi | Role::Body | Role::Shade | Role::Deep)
     }
 
+    fn shell(self) -> bool {
+        matches!(self, Role::ShellHi | Role::Shell | Role::ShellShade)
+    }
+
+    /// A line or a dot on a prop's surface, not a surface of its own.
+    fn written(self) -> bool {
+        matches!(self, Role::Eye | Role::Glint | Role::Dim | Role::Calm | Role::Code | Role::Add)
+    }
+
     /// The crown's own inks on the stems.
     fn crowned(self) -> bool {
         matches!(self, Role::CrownHi | Role::Crown | Role::CrownDeep | Role::CrownFlash)
@@ -1729,12 +1802,14 @@ fn compose_jolted(size: Size, fr: &Frame, pad: i16, gild: Gild, jolt: Jolt) -> P
             }
         }
     };
-    for (k, &(x, y)) in b.eyes.iter().enumerate() {
+    for (k, &(x, y)) in b.eyes.iter().enumerate().filter(|_| !fr.bare) {
         let pat = if k == 0 { eye(size, fr.eyes) } else { right_eye(size, fr.eyes) };
         stamp(&mut grid, pat, x + fr.look.0, y + fr.look.1);
     }
-    stamp(&mut grid, mouth(size, fr.mouth), b.mouth.0, b.mouth.1);
-    if fr.blush {
+    if !fr.bare {
+        stamp(&mut grid, mouth(size, fr.mouth), b.mouth.0, b.mouth.1);
+    }
+    if fr.blush && !fr.bare {
         for &(x, y) in &b.blush {
             for i in (0..size.blush_w()).filter_map(|dx| idx(x + dx, y)) {
                 if grid[i] == Some(Role::Body) {
@@ -1824,8 +1899,10 @@ fn compose_jolted(size: Size, fr: &Frame, pad: i16, gild: Gild, jolt: Jolt) -> P
         mark((bw, -1), '✦', Role::CrownHi);
     }
     // The scene last, over everything: the hand rests in front of the body.
+    // A squat body is a flat face to its edge, so there a scene is beside it.
+    let from = if fr.bare { bw } else { 0 };
     let mut put = |x: i16, y: i16, role: Role| {
-        if let Some(i) = idx(x, y) {
+        if let Some(i) = idx(x, y).filter(|_| x >= from) {
             px[i] = Some(role);
         }
     };
@@ -1841,6 +1918,7 @@ fn compose_jolted(size: Size, fr: &Frame, pad: i16, gild: Gild, jolt: Jolt) -> P
             }
         }
         Some(Scene::Screen(screen)) => screen.draw(size, &mut put),
+        Some(Scene::Held(item)) if fr.bare && squat_item(size, item, &mut put) => {}
         Some(scene) => draw_prop(size, scene, &mut put),
         None => {}
     }
@@ -1869,7 +1947,7 @@ fn shrunk(size: Size, fr: &Frame, pad: i16) -> Picture {
                 .flat_map(|r| r.bytes())
                 .map(|c| match c {
                     b'.' => None,
-                    b'o' if !shut => Some(Role::Eye),
+                    b'o' if !shut && !fr.bare => Some(Role::Eye),
                     _ => Some(Role::Body),
                 })
                 .collect();
@@ -1882,9 +1960,11 @@ fn shrunk(size: Size, fr: &Frame, pad: i16) -> Picture {
             Picture { w: tw, h: th, px, lift: false, marks: Vec::new() }
         }
     };
-    let (ox, oy) = ((b.w - sub.w) / 2, h - sub.h);
+    // Squat, the tiniest shin is its stems over its eyes, and its feet go.
+    let sunk = i16::from(fr.bare && size == Size::Small);
+    let (ox, oy) = ((b.w - sub.w) / 2, h - sub.h + sunk);
     let mut px = vec![None; (w * h) as usize];
-    for y in 0..sub.h {
+    for y in 0..sub.h - sunk {
         for x in 0..sub.w {
             if let Some(role) = sub.px[(y * sub.w + x) as usize] {
                 px[((y + oy) * w + x + ox) as usize] = Some(role);
@@ -2385,6 +2465,24 @@ fn medium_prop(scene: Scene, put: &mut impl FnMut(i16, i16, Role)) {
     }
 }
 
+/// A held thing too fine for whole cells (T-2165), drawn for the two rows of
+/// them it takes, and whether this is one.
+fn squat_item(size: Size, item: Item, put: &mut impl FnMut(i16, i16, Role)) -> bool {
+    let small = size == Size::Small;
+    let rows: &[&str] = match item {
+        Item::Key if small => &["H.HHHHH", "H.HHHHH", "HHH.s.s", "HHH.s.s", "HHH.s.s"],
+        Item::Key => &["H..HHHHH", "H..HHHHH", "H..HHHHH", "HHHH.s.s", "HHHH.s.s"],
+        Item::Envelope if small => &["SSSSSS", "SddddS", "ssssss", "ssssss", "ssssss"],
+        Item::Envelope => &["SSSSSSSS", "SSSSSSSS", "SddddddS", "ssssssss", "ssssssss"],
+        _ => return false,
+    };
+    pattern(put, rows, if small { (14, 2) } else { (20, 5) }, paper);
+    if small {
+        hand(put, 12, 5);
+    }
+    true
+}
+
 /// A sprite of `#` lit as the body is, `o` its eyes.
 fn lit_sprite(put: &mut impl FnMut(i16, i16, Role), rows: &[&str], (x0, y0): (i16, i16)) {
     let solid = |x: i16, y: i16| {
@@ -2530,8 +2628,14 @@ pub(crate) fn stage_for(
         frame.eyes = Eyes::Blink;
     }
     let jolt = beat.map(|b| b.jolt).unwrap_or_default();
-    let pic = compose_jolted(size, &frame, anim_pad(size, anim), gild, jolt);
-    let mut st = stage(&pic, &ink, theme.block_gaps);
+    let pad = anim_pad(size, anim);
+    let mut st = if theme.block_gaps {
+        let bare = Frame { bare: true, lift: false, squash: false, ..frame };
+        let pic = compose_jolted(size, &bare, pad, gild, jolt);
+        squat_stage(size, &pic, &ink, &face(size, &frame, jolt))
+    } else {
+        stage(&compose_jolted(size, &frame, pad, gild, jolt), &ink)
+    };
     st.body = Body::get(size).w as u16;
     Some(st)
 }
@@ -2543,90 +2647,256 @@ pub(crate) fn stage_rows(size: Size) -> u16 {
     Body::get(size).h as u16 / 2 + ABOVE
 }
 
-/// Preserve both logical pixels while keeping dark facial details out of a
-/// half-block's background on font-based renderers: that background otherwise
-/// leaks above the glyph and duplicates eyes and mouths in the line leading.
-pub(crate) fn pixel_cell(
-    top: Option<Color>,
-    bottom: Option<Color>,
-    ink: &CreatureInk,
-    block_gaps: bool,
-) -> Option<(char, Style)> {
-    match (top, bottom) {
-        (Some(t), Some(b)) if t == b => Some(('█', Style::default().fg(t).bg(t))),
-        (Some(t), Some(b)) if block_gaps && b == ink.eye => {
-            Some(('▄', Style::default().fg(b).bg(t)))
-        }
-        (Some(t), Some(b)) => Some(('▀', Style::default().fg(t).bg(b))),
-        (Some(t), None) => Some(('▀', Style::default().fg(t))),
-        (None, Some(b)) => Some(('▄', Style::default().fg(b))),
-        (None, None) => None,
+/// Two pixels, one above the other, as one cell.
+fn pixel_cell(top: Option<Color>, bottom: Option<Color>) -> Option<(char, Style)> {
+    let style = Style::default();
+    Some(match (top, bottom) {
+        (Some(t), Some(b)) if t == b => ('█', style.fg(t).bg(t)),
+        (Some(t), Some(b)) => ('▀', style.fg(t).bg(b)),
+        (Some(t), None) => ('▀', style.fg(t)),
+        (None, Some(b)) => ('▄', style.fg(b)),
+        (None, None) => return None,
+    })
+}
+
+// -- squat: whole cells, where a font leaves gaps (T-2165) -------------------------
+//
+// Terminal.app adds a font's line spacing around the block glyphs, and the
+// cell's background shows there: half a cell's other colour, in a line across
+// the picture. A cell of one colour has no line, and a character written on
+// one has its own colour all around it. So there the picture is whole cells,
+// with the face written on them. A cell is over twice as tall as a pixel's
+// column is wide, so three rows of cells stand for eight of pixels: the shin
+// keeps its shape, wider than tall, and does not tower.
+
+/// How far up from the floor the pixel row stands that cell row `k` is drawn
+/// from, `k` counted up from the floor too (and below it when negative): one
+/// of the rows `squat_row` puts in it, the one that keeps the shape.
+fn squat_y(size: Size, k: i16) -> i16 {
+    match (size, k) {
+        (Size::Small, 0..=3) => [1, 4, 6, 10][k as usize],
+        _ => (8 * k + 6).div_euclid(3),
     }
 }
 
-/// A scene's pixels, inked: one column and half a row each. The intro and
-/// the loader paint into one and `blit` it as half blocks, the way `stage`
-/// lays a picture.
-pub(crate) struct Canvas {
-    w: i16,
-    h: i16,
-    px: Vec<Option<Color>>,
+/// The cell row a pixel `up` rows from the floor falls in, the one standing
+/// on it being 1.
+fn squat_row(up: i16) -> i16 {
+    ((up - 1) * 3).div_euclid(8)
 }
 
-impl Canvas {
-    pub(crate) fn new(w: i16, h: i16) -> Canvas {
-        Canvas { w, h, px: vec![None; w.max(0) as usize * h.max(0) as usize] }
-    }
+/// A character on a picture, at a pixel of it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Stroke {
+    pub x: i16,
+    pub y: i16,
+    pub ch: char,
+    pub role: Role,
+}
 
-    pub(crate) fn put(&mut self, x: i16, y: i16, c: Color) {
-        if x >= 0 && y >= 0 && x < self.w && y < self.h {
-            self.px[(y * self.w + x) as usize] = Some(c);
+/// A frame's picture; where `block_gaps`, its face comes apart, to be written.
+pub(crate) fn figure(size: Size, fr: &Frame, block_gaps: bool) -> (Picture, Vec<Stroke>) {
+    if !block_gaps {
+        return (compose(size, fr, 0), Vec::new());
+    }
+    let bare = Frame { bare: true, squash: false, ..*fr };
+    (compose(size, &bare, 0), face(size, fr, Jolt::default()))
+}
+
+fn face(size: Size, fr: &Frame, jolt: Jolt) -> Vec<Stroke> {
+    let full = Body::get(size);
+    if fr.shrink {
+        let Some(smaller) = size.smaller() else {
+            let y = full.h - 1;
+            let ch = if fr.eyes.shut_by_a_click() { '•' } else { '-' };
+            let x = (full.w - TINY[0].len() as i16) / 2;
+            return [1, 3].map(|dx| Stroke { x: x + dx, y, ch, role: Role::Eye }).to_vec();
+        };
+        let b = Body::get(smaller);
+        let mut strokes = face(smaller, &Frame { shrink: false, ..*fr }, jolt);
+        for s in &mut strokes {
+            s.x += (full.w - b.w) / 2;
+            s.y += full.h - b.h;
         }
+        return strokes;
     }
-
-    pub(crate) fn get(&self, x: i16, y: i16) -> Option<Color> {
-        (x >= 0 && y >= 0 && x < self.w && y < self.h)
-            .then(|| self.px[(y * self.w + x) as usize])
-            .flatten()
-    }
-
-    /// Pixels to half blocks from `origin`, inside the buffer's area.
-    pub(crate) fn blit(
-        &self,
-        buf: &mut Buffer,
-        origin: Position,
-        ink: &CreatureInk,
-        block_gaps: bool,
-    ) {
-        for r in 0..self.h / 2 {
-            for c in 0..self.w {
-                let (t, b) = (self.get(c, 2 * r), self.get(c, 2 * r + 1));
-                let Some((ch, style)) = pixel_cell(t, b, ink, block_gaps) else { continue };
-                let at = Position::new(origin.x + c as u16, origin.y + r as u16);
-                if buf.area.contains(at) {
-                    buf[at].set_char(ch).set_style(style);
-                }
+    let b = full;
+    let mut out = Vec::new();
+    let mut put = |x: i16, y: i16, ch: char, role: Role| {
+        out.push(Stroke { x: x + jolt.jit, y, ch, role });
+    };
+    let (left, right) = match fr.eyes {
+        Eyes::Open | Eyes::Wide | Eyes::UpRight | Eyes::UpLeft => ('●', '●'),
+        Eyes::Blink | Eyes::Closed | Eyes::Lid => ('–', '–'),
+        Eyes::Happy => ('^', '^'),
+        Eyes::X => ('×', '×'),
+        Eyes::Squeeze => ('>', '<'),
+    };
+    let gaze = fr.look.0
+        + match fr.eyes {
+            Eyes::UpRight => 1,
+            Eyes::UpLeft => -1,
+            _ => 0,
+        };
+    // The eyes stand as far from the mouth on one side as on the other. The
+    // small face is one row, where the mouth turns with them.
+    let middle = b.w / 2 - 1;
+    let (ex, ey) = b.eyes[0];
+    let (apart, eyes, lips, turn) = match size {
+        Size::Small => (middle - ex, ey, ey, gaze),
+        _ => (middle - ex - 1, ey + 1, b.mouth.1, i16::from(fr.mouth == Mouth::Hmm)),
+    };
+    if fr.blush {
+        let role = if jolt.spark { Role::CrownFlash } else { Role::Blush };
+        for &(x, y) in &b.blush {
+            for dx in 0..size.blush_w() {
+                put(x + dx, y.min(lips), '▄', role);
             }
         }
     }
+    for (side, ch) in [(-1, left), (1, right)] {
+        put(middle + side * apart + gaze, eyes, ch, Role::Eye);
+    }
+    let mouth = match fr.mouth {
+        Mouth::Smile | Mouth::Grin => Some('ᴗ'),
+        Mouth::Flat | Mouth::Hmm => Some('-'),
+        Mouth::O => Some('o'),
+        Mouth::Wavy => Some('~'),
+        Mouth::None => None,
+    };
+    if let Some(ch) = mouth {
+        put(middle + turn, lips, ch, Role::Eye);
+    }
+    out
 }
 
-fn stage(pic: &Picture, ink: &CreatureInk, block_gaps: bool) -> Stage {
-    let above = ABOVE;
-    let cols = pic.w as u16 + LEFT + RIGHT;
-    let rows = pic.h as u16 / 2 + above;
-    let mut cells = vec![None; cols as usize * rows as usize];
+/// One whole cell: the pixel it is drawn from, what it is, and what is
+/// written on it.
+struct Whole {
+    x: i16,
+    y: i16,
+    role: Option<Role>,
+    mark: Option<Role>,
+}
+
+/// What a prop's cell is, from its pixels top to bottom: the surface most of
+/// them are, and the lowest pixel written on it. A cell most of which is
+/// blank stays blank, unless a frame's thin edge crosses it.
+fn surface(pixels: &[Option<Role>]) -> (Option<Role>, Option<Role>) {
+    let there: Vec<Role> = pixels.iter().copied().flatten().collect();
+    let blank = pixels.len() - there.len();
+    let drawn = there.len() > blank
+        || (there.len() == blank && pixels.first().is_some_and(Option::is_some))
+        || there.contains(&Role::Bezel);
+    if !drawn {
+        return (None, None);
+    }
+    // Code is written on a screen, whichever of its own pixels are here.
+    let under = |r: &Role| match r {
+        Role::Code | Role::Add => Some(Role::Screen),
+        r => (!r.written()).then_some(*r),
+    };
+    let mut surfaces: Vec<Role> = there.iter().filter_map(under).collect();
+    let mark = there.iter().rev().copied().find(|r| r.written() && !surfaces.is_empty());
+    if surfaces.is_empty() {
+        surfaces = there;
+    }
+    let count = |r: &Role| (surfaces.iter().filter(|q| *q == r).count(), *r == Role::Screen);
+    // The highest of two as common: `max_by_key` keeps the last.
+    (surfaces.iter().rev().copied().max_by_key(count), mark)
+}
+
+/// Pixels to whole cells, `floor` the cell row and `ground` the pixel row the
+/// picture stands on. Columns before `body` are the body: its light is its
+/// side edges' alone, as a lit row would be a slab a whole cell tall. The
+/// rest is props, where a cell is the surface most of its pixels are and a
+/// lone pixel, a line of code or a cloud's dot, is written on it.
+fn squat(
+    size: Size,
+    (cols, rows): (i16, i16),
+    (floor, ground): (i16, i16),
+    body: i16,
+    at: impl Fn(i16, i16) -> Option<Role>,
+    mut put: impl FnMut(i16, i16, Whole),
+) {
     for r in 0..rows {
-        for c in 0..cols {
-            let x = c as i16 - LEFT as i16;
-            let y = (r as i16 - above as i16) * 2;
-            let paint = |y: i16| pic.at(x, y).map(|role| role.ink(ink));
-            let (top, bottom) = (paint(y), paint(y + 1));
-            cells[(r * cols + c) as usize] = pixel_cell(top, bottom, ink, block_gaps);
+        let k = floor - 1 - r;
+        let y = ground - squat_y(size, k);
+        for x in 0..cols {
+            if x >= body {
+                let band = (y - 3..=y + 3).filter(|&y| y >= 0 && squat_row(ground - y) == k);
+                let pixels: Vec<_> = band.map(|y| at(x, y)).collect();
+                let (role, mark) = surface(&pixels);
+                // A dot is one character, however many columns it has.
+                let mark = mark.filter(|&m| m != Role::Eye || at(x + 1, y) != Some(m));
+                put(x, r, Whole { x, y, role, mark });
+                continue;
+            }
+            let Some(role) = at(x, y) else { continue };
+            let [lit, face, shade] = match role {
+                Role::Hi | Role::Body | Role::Shade | Role::Deep => {
+                    [Role::Hi, Role::Body, Role::Shade]
+                }
+                Role::CrownHi | Role::Crown | Role::CrownDeep => {
+                    [Role::CrownHi, Role::Crown, Role::CrownDeep]
+                }
+                r if r.shell() => [Role::ShellHi, Role::Shell, Role::ShellShade],
+                other => [other; 3],
+            };
+            let role = if at(x - 1, y).is_none() {
+                lit
+            } else if x + 1 == body || at(x + 1, y).is_none() {
+                shade
+            } else {
+                face
+            };
+            put(x, r, Whole { x, y, role: Some(role), mark: None });
         }
     }
-    for m in &pic.marks {
-        let (c, r) = (m.col + LEFT as i16, m.row + above as i16);
+}
+
+fn squat_stage(size: Size, pic: &Picture, ink: &CreatureInk, face: &[Stroke]) -> Stage {
+    let cols = pic.w as u16 + LEFT + RIGHT;
+    let rows = pic.h as u16 / 2 + ABOVE;
+    let mut cells = vec![None; cols as usize * rows as usize];
+    let index = |c: i16, r: i16| {
+        (c >= 0 && r >= 0 && c < cols as i16 && r < rows as i16)
+            .then(|| (r as u16 * cols + c as u16) as usize)
+    };
+    let at = |x: i16, y: i16| pic.at(x - LEFT as i16, y);
+    let area = (cols as i16, rows as i16);
+    let body = LEFT as i16 + Body::get(size).w;
+    squat(size, area, (rows as i16, pic.h), body, at, |c, r, whole| {
+        let Some(i) = index(c, r) else { return };
+        let [surface, mark] = [whole.role, whole.mark].map(|r| r.map(|r| r.ink(ink)));
+        let style = surface.map_or(Style::default(), |c| Style::default().fg(c).bg(c));
+        cells[i] = match (mark, whole.mark) {
+            (Some(c), Some(Role::Eye)) => Some(('•', style.fg(c))),
+            (Some(c), _) => Some(('▄', style.fg(c))),
+            (None, _) => surface.map(|_| ('█', style)),
+        };
+    });
+    let row = |y: i16| rows as i16 - 1 - squat_row(pic.h - y);
+    for s in face {
+        if let Some(Some((ch, style))) = index(s.x + LEFT as i16, row(s.y)).map(|i| &mut cells[i]) {
+            *ch = s.ch;
+            *style = style.fg(s.role.ink(ink)).add_modifier(Modifier::BOLD);
+        }
+    }
+    let marks = pic.marks.iter().map(|m| Mark { row: row(2 * m.row) - ABOVE as i16, ..*m });
+    mark(&mut cells, (cols, rows), marks, ink);
+    Stage { cols, rows, body: pic.w as u16, cells }
+}
+
+/// Write `marks` on the cells no pixel took.
+fn mark(
+    cells: &mut [Option<(char, Style)>],
+    (cols, rows): (u16, u16),
+    marks: impl Iterator<Item = Mark>,
+    ink: &CreatureInk,
+) {
+    for m in marks {
+        let (c, r) = (m.col + LEFT as i16, m.row + ABOVE as i16);
         if c < 0 || r < 0 || c >= cols as i16 || r >= rows as i16 {
             continue;
         }
@@ -2636,6 +2906,103 @@ fn stage(pic: &Picture, ink: &CreatureInk, block_gaps: bool) -> Stage {
             *cell = Some((m.ch, if m.bold { style.add_modifier(Modifier::BOLD) } else { style }));
         }
     }
+}
+
+/// A scene's pixels: one column and half a row each, with how much of its ink
+/// each has. The intro and the loader paint into one and `blit` it as cells,
+/// the way a stage lays a picture.
+pub(crate) struct Canvas {
+    w: i16,
+    h: i16,
+    px: Vec<Option<(Role, f32)>>,
+    face: Vec<(Stroke, f32)>,
+}
+
+impl Canvas {
+    pub(crate) fn new(w: i16, h: i16) -> Canvas {
+        let px = vec![None; w.max(0) as usize * h.max(0) as usize];
+        Canvas { w, h, px, face: Vec::new() }
+    }
+
+    pub(crate) fn put(&mut self, x: i16, y: i16, role: Role, keep: f32) {
+        if x >= 0 && y >= 0 && x < self.w && y < self.h {
+            self.px[(y * self.w + x) as usize] = Some((role, keep));
+        }
+    }
+
+    /// A face's character, where the canvas is drawn in whole cells.
+    pub(crate) fn write(&mut self, stroke: Stroke, keep: f32) {
+        self.face.push((stroke, keep));
+    }
+
+    pub(crate) fn get(&self, x: i16, y: i16) -> Option<(Role, f32)> {
+        (x >= 0 && y >= 0 && x < self.w && y < self.h)
+            .then(|| self.px[(y * self.w + x) as usize])
+            .flatten()
+    }
+
+    /// Pixels to cells from `origin`, inside the buffer's area; squat ones
+    /// stand the pixel row `ground` on the cell row `floor`.
+    pub(crate) fn blit(
+        &self,
+        buf: &mut Buffer,
+        origin: Position,
+        (floor, ground): (i16, i16),
+        ink: &CreatureInk,
+        theme: &Theme,
+    ) {
+        let colour = |role: Role, keep| theme.toward_ground(role.ink(ink), keep);
+        let area = buf.area;
+        let spot = |c: i16, r: i16| {
+            let at = Position::new(origin.x + c as u16, origin.y + r as u16);
+            (c >= 0 && r >= 0 && area.contains(at)).then_some(at)
+        };
+        if theme.block_gaps {
+            let at = |x: i16, y: i16| self.get(x, y).map(|(role, _)| role);
+            let area = (self.w, self.h / 2);
+            squat(Size::Medium, area, (floor, ground), self.w, at, |c, r, whole| {
+                let (Some(at), Some((_, keep))) = (spot(c, r), self.get(whole.x, whole.y)) else {
+                    return;
+                };
+                if let Some(role) = whole.role {
+                    let c = colour(role, keep);
+                    buf[at].set_char('█').set_fg(c).set_bg(c);
+                }
+            });
+            for (s, keep) in &self.face {
+                let Some(at) = spot(s.x, floor - 1 - squat_row(ground - s.y)) else { continue };
+                if buf[at].symbol() == "█" {
+                    buf[at].set_char(s.ch).set_fg(colour(s.role, *keep));
+                }
+            }
+            return;
+        }
+        for r in 0..self.h / 2 {
+            for c in 0..self.w {
+                let paint = |y| self.get(c, y).map(|(role, keep)| colour(role, keep));
+                let cell = pixel_cell(paint(2 * r), paint(2 * r + 1));
+                if let (Some((ch, style)), Some(at)) = (cell, spot(c, r)) {
+                    buf[at].set_char(ch).set_style(style);
+                }
+            }
+        }
+    }
+}
+
+fn stage(pic: &Picture, ink: &CreatureInk) -> Stage {
+    let above = ABOVE;
+    let cols = pic.w as u16 + LEFT + RIGHT;
+    let rows = pic.h as u16 / 2 + above;
+    let mut cells = vec![None; cols as usize * rows as usize];
+    for r in 0..rows {
+        for c in 0..cols {
+            let x = c as i16 - LEFT as i16;
+            let y = (r as i16 - above as i16) * 2;
+            let paint = |y: i16| pic.at(x, y).map(|role| role.ink(ink));
+            cells[(r * cols + c) as usize] = pixel_cell(paint(y), paint(y + 1));
+        }
+    }
+    mark(&mut cells, (cols, rows), pic.marks.iter().copied(), ink);
     Stage { cols, rows, body: pic.w as u16, cells }
 }
 
@@ -2681,7 +3048,8 @@ impl Stage {
                     continue;
                 }
                 let target = &mut buf[at];
-                if !matches!(ch, '▀' | '▄' | '█') && target.symbol() != " " {
+                let pixel = style.bg.is_some() || matches!(ch, '▀' | '▄' | '█');
+                if !pixel && target.symbol() != " " {
                     continue;
                 }
                 target.set_char(*ch).set_style(*style);
@@ -3082,7 +3450,7 @@ mod tests {
                         let pic = compose(size, &as_blink, anim_pad(size, anim));
                         assert_eq!(
                             blinked,
-                            Some(stage(&pic, &ink, theme.block_gaps).cells),
+                            Some(stage(&pic, &ink).cells),
                             "{size:?} {anim:?} at {ms}: the same frame, its eyes shut"
                         );
                     } else {
@@ -3148,7 +3516,7 @@ mod tests {
                         );
                     }
                     let ink = theme.creature_ink(fr.faded).expect("truecolor draws");
-                    let st = stage(&pic, &ink, false);
+                    let st = stage(&pic, &ink);
                     for (ch, style) in st.cells.iter().flatten() {
                         if *ch == '█' {
                             assert_eq!(
@@ -3165,47 +3533,112 @@ mod tests {
         }
     }
 
+    /// What a whole cell can be painted as, for a character to be written on.
+    const SURFACES: [Role; 14] = [
+        Role::Hi,
+        Role::Body,
+        Role::Shade,
+        Role::Deep,
+        Role::CrownHi,
+        Role::Crown,
+        Role::CrownDeep,
+        Role::Zap,
+        Role::ZapShade,
+        Role::ShellHi,
+        Role::Shell,
+        Role::ShellShade,
+        Role::Screen,
+        Role::Bezel,
+    ];
+
+    /// T-2165: where a font leaves gaps around the block glyphs, every cell of
+    /// the mascot and the intro is one colour, or a character on one: a gap
+    /// has only the character's own cell to show. The eyes are characters too.
     #[test]
-    fn font_gap_fallback_keeps_every_pixel_and_never_backgrounds_a_half_eye() {
-        let mut changed = 0;
-        for flavor in Flavor::ALL {
-            for profile in [Profile::TrueColor, Profile::Ansi256, Profile::Ansi16, Profile::Ansi8] {
-                let theme = Theme::new(flavor, profile);
-                for size in SIZES {
-                    for anim in Anim::ALL {
-                        for frame in frames(size, anim) {
-                            let ink = theme.creature_ink(frame.faded).unwrap();
-                            let pic = compose(size, frame, anim_pad(size, anim));
-                            let before = stage(&pic, &ink, false);
-                            let after = stage(&pic, &ink, true);
-                            assert_eq!((before.cols, before.rows), (after.cols, after.rows));
-                            for (a, b) in before.cells.iter().zip(&after.cells) {
-                                if a == b {
-                                    continue;
-                                }
-                                changed += 1;
-                                let (ac, ast) = a.unwrap();
-                                let (bc, bst) = b.unwrap();
-                                assert_eq!((ac, bc), ('▀', '▄'));
-                                assert_eq!((ast.fg, ast.bg), (bst.bg, bst.fg));
-                                assert_eq!(bst.fg, Some(ink.eye));
-                                assert_ne!(bst.bg, Some(ink.eye));
-                            }
-                            for (ch, style) in after.cells.iter().flatten() {
-                                if matches!(ch, '▀' | '▄') {
-                                    assert_ne!(
-                                        style.bg,
-                                        Some(ink.eye),
-                                        "{flavor:?}/{size:?}/{anim:?}"
-                                    );
-                                }
-                            }
+    fn a_font_that_leaves_gaps_gets_whole_cells_with_the_face_written_on_them() {
+        let area = Rect::new(0, 0, 60, 14);
+        for flavor in [Flavor::Graphite, Flavor::Chalk] {
+            let theme = Theme::new(flavor, Profile::TrueColor).with_block_gaps(true);
+            let ink = theme.creature_ink(false).unwrap();
+            let faded = theme.creature_ink(true).unwrap();
+            let surfaces: Vec<Color> =
+                SURFACES.into_iter().flat_map(|role| [role.ink(&ink), role.ink(&faded)]).collect();
+            let written = [Role::Blush, Role::Dim, Role::Calm, Role::Code, Role::Add, Role::Glint]
+                .into_iter()
+                .chain([Role::CrownFlash])
+                .map(|r| r.ink(&ink))
+                .collect::<Vec<_>>();
+            let check = |buf: &Buffer, at: &str, intro: bool| {
+                for c in &buf.content {
+                    match c.symbol() {
+                        "▀" => panic!("{at}: half a cell"),
+                        "█" => {
+                            // On paper a laptop's screen has the eyes' ink.
+                            let eye = c.fg == ink.eye && ink.eye != ink.screen;
+                            assert!(c.fg == c.bg && !eye, "{at}: {c:?}");
+                        }
+                        "▄" => {
+                            assert!(intro || written.contains(&c.fg), "{at}: {c:?}");
+                            assert!(intro || surfaces.contains(&c.bg), "{at}: {c:?}");
+                            assert_ne!(c.bg, Color::Reset, "{at}: {c:?}");
+                        }
+                        _ => {}
+                    }
+                }
+            };
+            for size in [Size::Small, Size::Medium] {
+                let draw = |anim, ms, crown| {
+                    let mut buf = Buffer::empty(area);
+                    let stage = stage_for(size, anim, ms, false, crown, &theme).unwrap();
+                    stage.paint(&mut buf, 2, 1, area);
+                    buf
+                };
+                for anim in Anim::ALL {
+                    for ms in (0..12_000).step_by(100) {
+                        let buf = draw(anim, ms, Crown::Off);
+                        let at = format!("{flavor:?}/{size:?}/{anim:?} {ms} ms");
+                        check(&buf, &at, false);
+                        // Two eyes, but on an egg, a shin still in half its
+                        // shell and a body that is gone.
+                        let shell = egg_beat(size, anim, ms).is_some();
+                        if !shell && anim != Anim::Exited {
+                            let eyes = |c: &&ratatui::buffer::Cell| {
+                                c.fg == ink.eye
+                                    && surfaces.contains(&c.bg)
+                                    && matches!(c.symbol(), "●" | "•" | "–" | "-" | "^" | "×")
+                            };
+                            assert!(buf.content.iter().filter(eyes).count() >= 2, "{at}: eyes");
                         }
                     }
                 }
+                for ms in (0..CROWN_STRUCK_MS).step_by(100) {
+                    for crown in [Crown::Hit(ms), Crown::Struck(ms), Crown::Acting(ms)] {
+                        check(&draw(Anim::Seat, ms, crown), &format!("{size:?} {crown:?}"), false);
+                    }
+                }
+            }
+            for (name, _, buf) in crate::intro::comparison_frames(&theme, 120, 30) {
+                check(&buf, &name, true);
             }
         }
-        assert!(changed > 0);
+    }
+
+    /// T-2165: whole cells keep the shin wider than tall, in the narrowest
+    /// cell measured (Meslo 12 in Terminal.app: 14 by 36), and on its floor.
+    #[test]
+    fn whole_cells_keep_the_shin_wider_than_tall() {
+        let theme = Theme::new(Flavor::Graphite, Profile::TrueColor).with_block_gaps(true);
+        for size in [Size::Small, Size::Medium] {
+            let st = stage_for(size, Anim::Seat, 0, false, Crown::Off, &theme).unwrap();
+            let row = |r: u16| {
+                let from = usize::from(r * st.cols);
+                let cells = &st.cells[from..from + usize::from(st.cols)];
+                cells.iter().flatten().any(|(_, style)| style.bg.is_some())
+            };
+            let rows = (0..st.rows).filter(|&r| row(r)).count();
+            assert!(usize::from(st.body) * 14 > rows * 36, "{size:?}: {rows} rows");
+            assert!(row(st.rows - 1), "{size:?} stands on its floor");
+        }
     }
 
     /// The redraw clock steps every 100 ms, so a frame of any other length
@@ -3289,7 +3722,7 @@ mod tests {
         let pad = Anim::ALL.into_iter().map(|a| anim_pad(Size::Medium, a)).max().unwrap_or(0);
         let glyphs = |fr: &Frame| {
             let ink = theme.creature_ink(fr.faded).expect("ink");
-            stage(&compose(Size::Medium, fr, pad), &ink, false).cells
+            stage(&compose(Size::Medium, fr, pad), &ink).cells
         };
         // The egg's two (T-1252) are pixels, not poses: `egg_beat`.
         let posed: Vec<Anim> =

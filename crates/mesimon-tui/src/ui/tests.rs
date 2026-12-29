@@ -11310,6 +11310,34 @@ fn rename_backdrop_quiets_the_whole_screen_except_the_dialog_and_footer() {
     }
 }
 
+/// T-2165: the face written on the mascot's whole cells dims with them; no
+/// hole of the backdrop's ground opens around an eye.
+#[test]
+fn rename_dims_a_written_face_with_the_mascot_it_is_on() {
+    for flavor in [Flavor::Graphite, Flavor::Chalk] {
+        let theme = Theme::new(flavor, Profile::TrueColor).with_block_gaps(true);
+        let mut app = App::for_test(fixture(false), theme);
+        app.screen = Screen::Ticket { ticket: ulid_n(1), rail_idx: 0 };
+        let before = cells(&app, 120, 30);
+        let stage = app.mascot.borrow().as_ref().unwrap().rect;
+        press(&mut app, 'r');
+        let buf = cells(&app, 120, 30);
+        let ground = buf[(0, 0)].bg;
+        let mut written = 0;
+        for at in stage.positions() {
+            let (was, is) = (&before[at], &buf[at]);
+            let beside = &before[(at.x - 1, at.y)];
+            if was.symbol() != "█" && beside.symbol() == "█" && beside.fg == was.bg {
+                assert_ne!(is.bg, ground, "{flavor:?} {at:?}");
+                assert_eq!(is.bg, buf[(at.x - 1, at.y)].bg, "{flavor:?} {at:?}");
+                assert_ne!(is.fg, is.bg, "{flavor:?} {at:?}");
+                written += 1;
+            }
+        }
+        assert!(written > 0, "{flavor:?}: something is written on the mascot");
+    }
+}
+
 #[test]
 fn rename_keeps_the_mascots_solid_and_half_blocks_visible() {
     for flavor in [Flavor::Graphite, Flavor::Chalk] {

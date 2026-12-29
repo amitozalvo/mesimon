@@ -73603,3 +73603,30 @@ A session ID alone cannot route a preview. The reader resolves the full pane
 key off the UI thread, retries a lost route and checks again before undoing
 its fit. An older daemon with no pane key leaves the live preview blank until
 upgrade. Guessing the primary path could resize a different server's window.
+## The mascot is squat, in whole cells, where a font leaves gaps (T-2165, 2026-12-29)
+
+Terminal.app adds a font's line spacing above the block glyphs, and some fonts also stop
+short of the cell's floor. The cell's background shows there, so a half block draws its
+other pixel's colour as a line across the picture. T-909 painted solid cells and turned the
+eyes' halves over; every other half kept its line. Measured in Terminal.app with Meslo, SF
+Mono, Courier, Andale Mono and Monaco. A cell of one colour is safe, and so is a character
+written on one: its own cell's colour is all around it.
+
+With `Theme::block_gaps`, `creature::squat` lays the shin, the egg and the intro's letters in
+whole cells, three rows of them for eight of pixels, standing on the same floor. `face` writes
+the eyes (`●`), mouth and cheeks on the body, and a prop's code lines and dots are written on
+its surface. `dialog::backdrop` dims a written character with the cell under it. The poses and
+timelines are the same ones; the one-pixel bob and squash are not drawn, the intro's hop
+moves by whole rows, and the egg, key and envelope have rows of their own. Every other terminal's bytes are unchanged (the comparison
+export's iTerm2 side equals main's in all 604 frames).
+
+**Refuted: every half as `▄`,** an upper pixel alone reversed. It closed the gap above, but
+Meslo's `▄` ends a point above the floor and left hairlines under the ears, eyes and letters.
+
+**Refuted by the person: the same picture, each cell in its heavier pixel.** Lines gone, but
+"scary because of big black eyes and awkward mouth and mascot being too tall and narrow". An
+eye was a slab of whole black cells, and eight rows of a 14 by 36 cell are taller than twenty
+columns are wide. Six rows are not.
+
+The two tests on whole cells in `creature.rs` hold it. The comparison export now has every
+pose in both sizes, the egg and the crown.

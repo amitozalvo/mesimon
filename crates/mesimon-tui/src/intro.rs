@@ -37,7 +37,7 @@ use ratatui::layout::{Position, Rect};
 use ratatui::style::Style;
 use ratatui::Terminal;
 
-use crate::creature::{self, Anim, Eyes, Frame, Mouth, Role, Size};
+use crate::creature::{self, Anim, Eyes, Frame, Mouth, Role, Size, Stroke};
 use crate::theme::{CreatureInk, Theme};
 
 // -- the word -------------------------------------------------------------------
@@ -244,6 +244,8 @@ struct Glyph {
     w: i16,
     h: i16,
     px: Vec<Option<Role>>,
+    /// The shin's face, where it is written on whole cells.
+    face: Vec<Stroke>,
 }
 
 impl Glyph {
@@ -255,7 +257,7 @@ impl Glyph {
             .flat_map(|r| (0..w as usize).map(move |x| r.as_bytes().get(x) == Some(&b'#')))
             .map(|on| on.then_some(Role::Body))
             .collect();
-        Glyph { w, h, px: creature::light(&grid, w, h, 0) }
+        Glyph { w, h, px: creature::light(&grid, w, h, 0), face: Vec::new() }
     }
 
     fn at(&self, x: i16, y: i16) -> Option<Role> {
@@ -276,7 +278,7 @@ impl Glyph {
                 grid.push(src.px[(sy * src.w + sx) as usize].map(|_| Role::Body));
             }
         }
-        Glyph { w, h, px: creature::light(&grid, w, h, 0) }
+        Glyph { w, h, px: creature::light(&grid, w, h, 0), face: Vec::new() }
     }
 
     /// Squash and stretch: resampled to `w`×`h`, nearest pixel.
@@ -289,17 +291,23 @@ impl Glyph {
                 px.push(self.px[(sy * self.w + sx) as usize]);
             }
         }
-        Glyph { w, h, px }
+        let face = self.face.iter().map(|s| Stroke {
+            x: (2 * s.x + 1) * w / (2 * self.w),
+            y: (2 * s.y + 1) * h / (2 * self.h),
+            ..*s
+        });
+        Glyph { w, h, px, face: face.collect() }
     }
 
-    fn of_picture(pic: &creature::Picture) -> Glyph {
+    fn of_picture(pic: &creature::Picture, face: Vec<Stroke>) -> Glyph {
         let px = (0..pic.h).flat_map(|y| (0..pic.w).map(move |x| pic.at(x, y))).collect();
-        Glyph { w: pic.w, h: pic.h, px }
+        Glyph { w: pic.w, h: pic.h, px, face }
     }
 }
 
-fn shin_frame(fr: &Frame) -> Glyph {
-    Glyph::of_picture(&creature::compose(Size::Medium, fr, 0))
+fn shin_frame(fr: &Frame, theme: &Theme) -> Glyph {
+    let (pic, face) = creature::figure(Size::Medium, fr, theme.block_gaps);
+    Glyph::of_picture(&pic, face)
 }
 
 // -- the morph ------------------------------------------------------------------
@@ -369,7 +377,7 @@ fn morph_at(t: f32) -> Glyph {
             grid.push((v > 0.0).then_some(Role::Body));
         }
     }
-    Glyph { w: m.w, h: m.h, px: creature::light(&grid, m.w, m.h, m.top) }
+    Glyph { w: m.w, h: m.h, px: creature::light(&grid, m.w, m.h, m.top), face: Vec::new() }
 }
 
 // -- the storyboard ---------------------------------------------------------------
@@ -622,14 +630,22 @@ fn render(
 ) {
     let rows = ROWS;
     let top = area.y + area.height.saturating_sub(rows) / 2;
-    let mut cv = creature::Canvas::new(area.width as i16, rows as i16 * 2);
-    let mut put = |g: &Glyph, x0: i16, y0: i16, keep: f32| {
+    let canvas = || creature::Canvas::new(area.width as i16, rows as i16 * 2);
+    let (mut cv, mut hopping) = (canvas(), canvas());
+    // In whole cells the hero hops by whole rows, on a canvas of its own: a
+    // shin between two rows would be drawn from other rows of its pixels.
+    let (dy, up) =
+        if theme.block_gaps { (0, (beat.dy * 3 + 4).div_euclid(8)) } else { (beat.dy, 0) };
+    let put = |cv: &mut creature::Canvas, g: &Glyph, x0: i16, y0: i16, keep: f32| {
         for y in 0..g.h {
             for x in 0..g.w {
                 if let Some(role) = g.at(x, y) {
-                    cv.put(x0 + x, y0 + y, theme.toward_ground(role.ink(ink), keep));
+                    cv.put(x0 + x, y0 + y, role, keep);
                 }
             }
+        }
+        for s in &g.face {
+            cv.write(Stroke { x: x0 + s.x, y: y0 + s.y, ..*s }, keep);
         }
     };
     // The word's bottom pixel row.
@@ -651,7 +667,7 @@ fn render(
             let nudge = if i < word.hero { -beat.push } else { beat.push };
             // Every letter hangs from the same top line: the י stays up there
             // and the ן's stem runs on below; the i's dot stands over it.
-            put(&g, at + nudge, base + 1 - 16 - word.above[i], keep);
+            put(&mut cv, &g, at + nudge, base + 1 - 16 - word.above[i], keep);
             continue;
         }
         let mut aloft = false;
@@ -672,20 +688,19 @@ fn render(
             }
             Hero::Morph(t) => (morph_at(t), -1 - MPAD),
             Hero::Squash(fr, (w, h)) => {
-                let p = shin_frame(&fr).resample(w, h);
+                let p = shin_frame(&fr, theme);
+                // A stretch of two pixels costs a whole cell its middle stem.
+                let stretched = theme.block_gaps && h > p.h;
+                let p = if stretched { p } else { p.resample(w, h) };
                 let ox = -1 + (20 - p.w) / 2;
                 (p, ox)
             }
-            Hero::Shin(fr) => (shin_frame(&fr), -1),
+            Hero::Shin(fr) => (shin_frame(&fr, theme), -1),
         };
         // A letter turning in the air keeps its middle where the standing
         // letter's was; everything else stands on the line.
-        let y = if aloft {
-            base + 1 - 16 + (16 - pic.h) / 2 - beat.dy
-        } else {
-            base + 1 - pic.h - beat.dy
-        };
-        put(&pic, at + ox, y, keep);
+        let y = if aloft { base + 1 - 16 + (16 - pic.h) / 2 - dy } else { base + 1 - pic.h - dy };
+        put(if up == 0 { &mut cv } else { &mut hopping }, &pic, at + ox, y, keep);
         if let Some(s) = beat.sparkle {
             let (bx, row) = (at - 1, (base + 1 - 16 - beat.dy).div_euclid(2));
             let spots = if s == 0 { [(-2, 3), (21, 1)] } else { [(-2, 1), (21, 3)] };
@@ -695,7 +710,11 @@ fn render(
         }
     }
     // Pixels to half blocks, as the shin's own stage does.
-    cv.blit(buf, Position::new(area.x, top), ink, theme.block_gaps);
+    let (origin, ground) = (Position::new(area.x, top), base + 1);
+    cv.blit(buf, origin, (ground / 2, ground), ink, theme);
+    if up != 0 {
+        hopping.blit(buf, origin, (ground / 2 - up, ground), ink, theme);
+    }
     for (c, r, ch) in marks {
         if c < 0 || r < 0 {
             continue;

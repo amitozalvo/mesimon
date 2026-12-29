@@ -188,6 +188,61 @@ fn frames(flavor: Flavor, colored: bool, w: u16, h: u16) -> Vec<(String, u64, Bu
         }
         out.push((format!("mascot faces {ms} ms"), 1200, buf));
     }
+    // Every pose but the egg's, a few moments of each, in both sizes.
+    use crate::creature::Anim;
+    let egg = |a: &Anim| matches!(a, Anim::Egg | Anim::Rocking | Anim::Waking);
+    let poses: Vec<Anim> = Anim::ALL.into_iter().filter(|a| !egg(a)).collect();
+    for (size, name, cols, rows) in [
+        (crate::creature::Size::Small, "small", 24, 6),
+        (crate::creature::Size::Medium, "medium", 32, 10),
+    ] {
+        let area = Rect::new(0, 0, w, h);
+        let (across, down) = ((w / cols) as usize, (h / rows) as usize);
+        for ms in [0, 700, 1900] {
+            for (n, sheet) in poses.chunks(across * down).enumerate() {
+                let mut buf = Buffer::empty(area);
+                buf.set_style(area, ratatui::style::Style::default().bg(app.theme.bg.unwrap()));
+                for (i, anim) in sheet.iter().enumerate() {
+                    let (x, y) = ((i % across) as u16 * cols, (i / across) as u16 * rows);
+                    let crown = crate::creature::Crown::Off;
+                    let stage =
+                        crate::creature::stage_for(size, *anim, ms, false, crown, &app.theme);
+                    stage.unwrap().paint(&mut buf, x + 1, y, area);
+                }
+                out.push((format!("mascot {name} poses {}, {ms} ms", n + 1), 1200, buf));
+            }
+        }
+    }
+    // The egg, rocking and then hatching.
+    let area = Rect::new(0, 0, w, h);
+    let mut buf = Buffer::empty(area);
+    buf.set_style(area, ratatui::style::Style::default().bg(app.theme.bg.unwrap()));
+    let times = [0, 400, 1000, 1150, 1350, 1500, 1700, 2400, 2500, 2800];
+    for (row, size) in
+        [crate::creature::Size::Small, crate::creature::Size::Medium].into_iter().enumerate()
+    {
+        for (i, ms) in times.into_iter().enumerate() {
+            let crown = crate::creature::Crown::Off;
+            let stage =
+                crate::creature::stage_for(size, Anim::Waking, ms, false, crown, &app.theme);
+            let (x, y) = (i as u16 % 5 * 24, (row * 2 + i / 5) as u16 * 7);
+            stage.unwrap().paint(&mut buf, x, y, area);
+        }
+    }
+    out.push(("mascot egg".into(), 1200, buf));
+    // The crown on it, coming, thrown and landing.
+    use crate::creature::Crown;
+    let mut buf = Buffer::empty(area);
+    buf.set_style(area, ratatui::style::Style::default().bg(app.theme.bg.unwrap()));
+    let beats = [100, 400, 800, 1200, 1600];
+    let hits = beats.map(Crown::Hit).into_iter().chain(beats.map(Crown::Acting));
+    let crowns = [Crown::On, Crown::Coming(200), Crown::Coming(900), Crown::Going(300)];
+    for (i, crown) in crowns.into_iter().chain(hits).enumerate() {
+        let size = crate::creature::Size::Medium;
+        let stage = crate::creature::stage_for(size, Anim::Working, 700, false, crown, &app.theme);
+        stage.unwrap().paint(&mut buf, i as u16 % 4 * 30, i as u16 / 4 * 9, area);
+    }
+    out.push(("mascot crown".into(), 1200, buf));
     out.extend(crate::intro::comparison_frames(&app.theme, w, h));
     out
 }
