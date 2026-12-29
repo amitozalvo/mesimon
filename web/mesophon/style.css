@@ -3392,7 +3392,9 @@ button.chat-prompt {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.chat-crowned-body a {
+.chat-crowned-body a,
+.chat-hand-body a,
+.hand-receipt a {
   color: inherit;
   text-decoration: underline;
   text-underline-offset: 2px;

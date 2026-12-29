@@ -988,9 +988,10 @@ function Hand({ row, provider, store, ticket, target, rk }) {
   const asker = hand?.asker || provider || "claude";
   return html`<div class=${`chat-row chat-hand${row.up ? " chat-hand-up" : ""}${id && id === target ? " chat-hand-target" : ""}`}
     onMouseDown=${e => {
-      // A touch also sends mousedown before click. Blurring the answer here
-      // brings the composer back over the link, even in the reason (T-2156).
-      if (e.button === 0 && e.target.closest("a[href]") && document.activeElement?.matches("textarea, input")) e.preventDefault();
+      // Touch also sends mousedown before click. Keep focus still through
+      // release, even with the keyboard down. WebKit can focus a link's
+      // enclosing Markdown table and move the link out from under the tap.
+      if (e.button === 0 && e.target.closest("a[href]")) e.preventDefault();
     }}
     data-hand=${id} data-acts-on=${id && ticket ? JSON.stringify(["hand", ticket.id, id, hand?.revision ?? null]) : undefined} data-row-key=${rk} tabindex=${id ? "-1" : undefined} aria-label=${row.up ? "Raised hand, waiting on you" : "Raised hand"}>
     <p class="chat-hand-head" dir="auto"><${Icon} name="hand" size=${phone ? 16 : 13} width=${phone ? 1.8 : 2.2} /><span>${asker} raised a hand${phone && row.up && (hand?.revision ?? 0) > 1 && !hand?.review ? " · renewed" : ""}</span>${pos > 0
@@ -1283,7 +1284,7 @@ function Decision({ store, ticket, hand, questionShown, phone = false, lowers = 
   const close = button("Close", fold, "btn btn-quiet decision-close", draft?.pending, "close");
   // Jump and reader scrolls can leave the field focused while releasing the hand.
   const resumeAnswer = e => {
-    if (e?.target.tagName === "A") return;
+    if (readingHand(e)) return;
     if (store.entry?.handTarget !== hand.id) store.showHand(hand.id, "answer");
   };
   const send = () => { const d = ensureDraft(); if (d) d.open = true; store.sendDecision(ticket, hand); };
@@ -1430,6 +1431,12 @@ function Decision({ store, ticket, hand, questionShown, phone = false, lowers = 
     </section>`}`;
 }
 
+// Following a link or focusing a table to scroll it sideways leaves the
+// reader in place. Only resuming the editor should bring its controls back.
+function readingHand(event) {
+  return event?.target.matches?.("a, .md-table");
+}
+
 let focusIntent = 0, focusTracked = false;
 function claimFocus(mode) {
   if (!focusTracked && typeof window !== "undefined") {
@@ -1513,7 +1520,8 @@ function ProposalCard({ store, ticket, row, shown }) {
       store.emit();
     }
   };
-  const resume = () => {
+  const resume = e => {
+    if (readingHand(e)) return;
     if (store.entry?.handTarget !== row.id) store.showHand(row.id, "answer");
   };
   const button = (name, press, onClick, cls = "btn btn-quiet", disabled = off) =>
@@ -1974,9 +1982,7 @@ export class ChatViewport {
   }
 
   focus(event) {
-    // Following a link in the editor does not resume writing. Holding the
-    // controls here can move the link between mousedown and mouseup.
-    if (event.target.tagName === "A") return;
+    if (readingHand(event)) return;
     if (!this.entry || !event.target.closest(".decision-open, #attention, input, textarea, select, [contenteditable]")) return;
     // A dialog's caret can scroll the chat without reclaiming a released hand.
     this.protectCaret = true;

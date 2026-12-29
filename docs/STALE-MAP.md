@@ -73421,3 +73421,16 @@ A primary press on a hand link keeps a focused field and its selection,
 including for links outside the editor. Answer receipts use `Linked` too.
 The `hand-links` walk checks the opened URL and zero chat movement for
 direct and walked hands, with the phone keyboard viewport up and down.
+
+### T-2156 review follow-up (2026-12-29)
+
+WebKit also focuses a Markdown table's scroll box when pressing a link
+inside it. Checking for anchor focus alone missed that path with the
+keyboard down. Every primary press on a hand link now keeps focus still.
+Table focus leaves the chat in place for sideways reading. Focusing the
+answer still brings it back into view.
+
+Reason and receipt links inherit the surrounding text colour and keep
+their underline. The browser's blue measured 4.42:1 on Nord's open hand.
+The `hand-links` flow checks both links across all 15 themes and presses
+a nested label and a bare URL in separate tables.

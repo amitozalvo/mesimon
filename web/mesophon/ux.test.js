@@ -18253,6 +18253,33 @@ async function helperHandCue(browser, engineName, size, viewport, alone) {
   }
 }
 
+// Check the actual reason and answer against the card they are drawn on.
+async function handLinkInk(chat) {
+  const { THEMES } = await import("./themes.js");
+  const root = document.documentElement, before = root.dataset.theme;
+  const light = rgb => rgb.match(/[\d.]+/g).slice(0, 3).reduce((sum, v, i) => {
+    const c = v / 255;
+    return sum + [0.2126, 0.7152, 0.0722][i] * (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  }, 0);
+  const bad = [];
+  let min = Infinity;
+  for (const { id } of THEMES) {
+    root.dataset.theme = id;
+    for (const selector of [".chat-hand-body a", ".hand-receipt a"]) {
+      const a = chat.querySelector(selector), style = getComputedStyle(a);
+      let ground = a.closest(".chat-hand");
+      while (getComputedStyle(ground).backgroundColor === "rgba(0, 0, 0, 0)") ground = ground.parentElement;
+      const x = light(style.color), y = light(getComputedStyle(ground).backgroundColor);
+      const ratio = (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+      min = Math.min(min, ratio);
+      if (style.color !== getComputedStyle(a.parentElement).color || style.textDecorationLine !== "underline" || ratio < 4.5)
+        bad.push([id, selector, style.color, ratio.toFixed(2)]);
+    }
+  }
+  if (before) root.dataset.theme = before; else delete root.dataset.theme;
+  return { bad, min, count: THEMES.length };
+}
+
 // A first press follows the actual link, even with an answer in progress (T-2156).
 async function handLinksFlow(browser, engine, size, viewport) {
   const context = await browser.newContext({ viewport, hasTouch: size !== "desktop", isMobile: size === "phone",
@@ -18272,9 +18299,10 @@ async function handLinksFlow(browser, engine, size, viewport) {
       ask, { ...ask, id: "last", ms: now, reason: "Next question?", has_detail: false },
     ];
     t.hand = { reason: ask.reason, more: 1 };
-    const why = "Read https://example.org/why";
+    const table = link => "\n\n| Read | Revision |\n| --- | --- |\n| " + link + " | " + "abcdef".repeat(20) + " |";
+    const why = "Read https://example.org/why" + table("[review](https://example.org/table)");
     f.handDetails = { ask: { why, context_url: "https://example.org/row" }, last: { why: "" } };
-    f.handTexts = { ask: { why, detail: "See https://example.org/detail" } };
+    f.handTexts = { ask: { why, detail: "See https://example.org/detail" + table("https://example.org/bare") } };
     f.transcript = Array.from({ length: 6 }, (_, i) => ({ kind: "reply", at: i * 10,
       ms: now - (10 - i) * 1000, text: "Pass " + i + ". " + "Several lines of the transcript. ".repeat(15) }));
     const visual = Object.assign(new EventTarget(), { width: innerWidth, height: innerHeight, offsetTop: 0, pageTop: 0 });
@@ -18306,6 +18334,12 @@ async function handLinksFlow(browser, engine, size, viewport) {
       // Questions open automatically on phones. On a wide page press Answer.
       if (size !== "phone") await row.locator('[data-press="open"]').click();
       await row.locator(".hand-more").click();
+      if (walked && input === inputs[0]) {
+        const ink = await chat.evaluate(handLinkInk);
+        assert.equal(ink.count, 15);
+        assert.deepEqual(ink.bad, [], "hand links inherit their text colour and meet 4.5:1");
+        console.log(engine, size, "minimum hand link contrast", ink.min.toFixed(2));
+      }
       await field.evaluate(el => el.blur());
       for (const up of size === "phone" ? [true, false] : [false]) {
         if (up) {
@@ -18317,9 +18351,11 @@ async function handLinksFlow(browser, engine, size, viewport) {
           });
           await page.locator(".composer-area").waitFor({ state: "hidden" });
         }
-        for (const part of ["row", "why", "detail", "reason", "answer"]) {
+        for (const part of ["table", "row", "why", "detail", "reason", "answer", "bare"]) {
           const href = "https://example.org/" + part;
-          const link = chat.locator('a[href="' + href + '"]');
+          // Markdown also draws the destination as a second anchor. Hit the label itself.
+          const link = part === "table" ? row.locator('.md-table a:has(em)') :
+            chat.locator((part === "bare" ? ".md-table " : "") + 'a[href="' + href + '"]');
           // Read just above the foot, with the editor controls below it. A
           // locator click could scroll the link or retry the missed press.
           await link.evaluate(a => {
@@ -18328,15 +18364,18 @@ async function handLinksFlow(browser, engine, size, viewport) {
             chat.scrollTop += a.getBoundingClientRect().bottom - chat.getBoundingClientRect().bottom + 78;
           });
           await page.waitForTimeout(600);
-          const { x, y, top, ready } = await link.evaluate(a => {
+          const { x, y, top, ready, hit } = await link.evaluate(a => {
             const chat = a.closest("#chat"), r = a.getClientRects()[0];
             const x = r.left + r.width / 2, y = r.top + r.height / 2;
             window.shifts = [];
             chat.onscroll = () => window.shifts.push(chat.scrollTop);
-            return { x, y, top: chat.scrollTop, ready: !a.hasAttribute("data-wait") && document.elementFromPoint(x, y)?.closest("a") === a };
+            const hit = document.elementFromPoint(x, y);
+            return { x, y, top: chat.scrollTop, hit: hit?.tagName, ready: !a.hasAttribute("data-wait") && hit?.closest("a") === a };
           });
           const tag = [engine, size, input, walked ? "walked" : "direct", up ? "keyboard" : "reading", part].join(" ");
           assert(ready, tag);
+          if (part === "table") assert.equal(hit, "EM", tag);
+          if (part === "bare") assert.equal(hit, "A", tag);
           await open(() => input === "touch" ? page.touchscreen.tap(x, y) : page.mouse.click(x, y), href, tag);
           assert.deepEqual(await chat.evaluate(n => [n.scrollTop, ...window.shifts]), [top], tag);
           if (up) assert.deepEqual(await field.evaluate(el => [el === document.activeElement, el.selectionStart, el.selectionEnd]), [true, 1, 3], tag);
@@ -18351,6 +18390,17 @@ async function handLinksFlow(browser, engine, size, viewport) {
           });
         }
       }
+      // The last table sits just above the foot. Reading it sideways leaves
+      // chat alone, but resuming the answer must still bring its field back.
+      const table = row.locator(".md-table").last();
+      const top = await chat.evaluate(n => n.scrollTop);
+      assert(!(await inView(field, "#chat")), "answer starts below the fold");
+      await table.focus();
+      await table.evaluate(el => { el.scrollLeft = 48; });
+      await until(page, () => document.activeElement.matches(".md-table") && document.activeElement.scrollLeft > 0);
+      assert.deepEqual(await chat.evaluate(n => [n.scrollTop, ...window.shifts]), [top], "table focus keeps the reading position");
+      await field.evaluate(el => el.focus({ preventScroll: true }));
+      assert(await inView(field, "#chat"), "answer focus holds the editor");
       const why = row.locator('a[href="https://example.org/why"]');
       await why.focus();
       await open(() => page.keyboard.press("Enter"), "https://example.org/why", "keyboard activation");
