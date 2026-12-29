@@ -73446,3 +73446,12 @@ Esc, a blank title and Enter on the original title send no rename. Comparing
 with the opening title keeps an untouched field from writing over a newer
 title. When a scroll crosses a wide glyph, the edit cursor now accounts for
 both cells it skipped. The guided tour exercises the same dialog.
+
+## Ticket rename dims the screen above the footer (T-2159, 2026-12-29)
+
+In the first captures the frame still competed with bright alerts and the
+mascot. Only ticket rename calls `dialog::backdrop` so far. It quiets the
+finished page in one pass and leaves the RENAME chip legible. The frame
+uses a raised surface on dark themes and light paper on light themes.
+Mono drops background emphasis and keeps the field reversed. The cursor
+now measures the displayed title prefix after pasted text is scrubbed.

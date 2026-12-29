@@ -19,7 +19,7 @@ use mesimon_core::keymap::{self, Scope};
 
 use crate::app::App;
 use crate::text::{marquee_offset, marquee_window, truncate};
-use crate::theme::{Ramp, Theme};
+use crate::theme::{mix, Ground, Profile, Ramp, Theme};
 
 use super::chrome;
 
@@ -780,6 +780,39 @@ pub(super) fn draw_drawer(f: &mut Frame, app: &App, idx: usize) {
     list(f, app, &name, true, Scope::Drawer, idx, &rows);
 }
 
+/// Flatten the finished screen to one muted ink and ground before drawing
+/// a modal. This also quiets reversed alerts, tag backgrounds and pane ink.
+/// On mono only the foreground dialog keeps its emphasis.
+pub(super) fn backdrop(f: &mut Frame, area: Rect, theme: &Theme) {
+    let mut ground = theme.tip_shadow().or(theme.bg).unwrap_or(Color::Reset);
+    let ink = if theme.profile == Profile::TrueColor {
+        // A tip's narrow shadow is faint on paper. Deepen it across the
+        // screen so the light dialog still reads as the brightest surface.
+        if theme.flavor.ground() == Ground::Light {
+            ground = mix(theme.rest.base, ground, 0.14);
+        }
+        mix(theme.rest.base, ground, 0.28)
+    } else {
+        theme.rest.dim3
+    };
+    let buf = f.buffer_mut();
+    for y in area.y..area.bottom() {
+        for x in area.x..area.right() {
+            let cell = &mut buf[(x, y)];
+            // Keep concealed terminal text concealed.
+            let concealed = cell.fg != Color::Reset && cell.fg == cell.bg;
+            cell.fg = if concealed { ground } else { ink };
+            cell.bg = ground;
+            cell.modifier &= Modifier::HIDDEN;
+            if concealed && ground == Color::Reset {
+                // Default ink and default paper are different colours.
+                cell.modifier.insert(Modifier::HIDDEN);
+            }
+            cell.underline_color = Color::Reset;
+        }
+    }
+}
+
 /// Both the ticket page and the card keep their saved title behind this field.
 pub(super) fn draw_rename(
     f: &mut Frame,
@@ -787,8 +820,24 @@ pub(super) fn draw_rename(
     id: ulid::Ulid,
     buffer: &crate::text::EditBuffer,
 ) {
+    use mesimon_core::text::scrub_cells;
+
     let theme = &app.theme;
-    let area = centred(f.area(), 3, MAX_W);
+    let screen = f.area();
+    // Keep the mode chip on the last row at full contrast.
+    backdrop(f, Rect { height: screen.height.saturating_sub(1), ..screen }, theme);
+    let area = centred(screen, 3, MAX_W);
+    // On dark grounds lift the frame and inset the field. On light grounds
+    // the page is already the brighter surface. Keep the terminal's own
+    // selection treatment where the theme has no pair of painted grounds.
+    let (surface, rim, field_style, field_ink) =
+        match (theme.flavor.ground(), theme.bg, theme.selected_bg) {
+            (Ground::Dark, Some(bg), Some(raised)) => {
+                (Some(raised), theme.sel, Style::default().bg(bg), theme.rest)
+            }
+            _ => (theme.bg, theme.rest, theme.selected_row(), theme.sel),
+        };
+    let ink = Ramp { base: rim.base, dim1: rim.base, dim2: rim.dim1, dim3: rim.dim1 };
     let name = match app.board.ticket(id) {
         Some(t) => format!("RENAME TICKET ∙ {}", t.short_key),
         None => "RENAME TICKET".into(),
@@ -797,11 +846,11 @@ pub(super) fn draw_rename(
         f,
         app,
         area,
-        None,
-        &theme.rest,
+        surface,
+        &ink,
         Edges {
-            title: title(&theme.rest, name),
-            tail: keys(app, Scope::Input, &theme.rest, area.width.saturating_sub(6) as usize),
+            title: title(&ink, name),
+            tail: keys(app, Scope::Input, &ink, area.width.saturating_sub(6) as usize),
         },
     );
     let row = Rect { y: inner.y + inner.height / 2, height: 1, ..inner };
@@ -812,15 +861,15 @@ pub(super) fn draw_rename(
         ..row
     };
     let (shown, cx) = crate::text::edit_window(
-        &mesimon_core::text::scrub_cells(buffer.as_str(), false),
-        buffer.width_before_cursor(),
+        &scrub_cells(buffer.as_str(), false),
+        scrub_cells(&buffer.as_str()[..buffer.cursor()], false).width(),
         field.width.saturating_sub(1) as usize,
     );
     let line = Line::from(vec![
-        Span::styled(lead, Style::default().fg(theme.sel.dim1)),
-        Span::styled(shown, Style::default().fg(theme.sel.base).add_modifier(Modifier::BOLD)),
+        Span::styled(lead, Style::default().fg(field_ink.dim1)),
+        Span::styled(shown, Style::default().fg(field_ink.base).add_modifier(Modifier::BOLD)),
     ]);
-    f.render_widget(Paragraph::new(line).style(theme.selected_row()), row);
+    f.render_widget(Paragraph::new(line).style(field_style), row);
     let at = (field.x + cx, field.y);
     f.set_cursor_position(at);
     super::field_spot(app, field, at);

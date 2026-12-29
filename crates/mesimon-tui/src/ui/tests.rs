@@ -11167,6 +11167,91 @@ fn golden_rename_dialog() {
 }
 
 #[test]
+fn rename_backdrop_quiets_the_whole_screen_except_the_dialog_and_footer() {
+    use crate::live::{contrast, fixed_rgb};
+
+    for flavor in Flavor::ALL {
+        for profile in
+            [Profile::TrueColor, Profile::Ansi256, Profile::Ansi16, Profile::Ansi8, Profile::Mono]
+        {
+            for page in [false, true] {
+                let mut app = App::for_test(fixture(true), Theme::new(flavor, profile));
+                app.cursor_col = 1;
+                app.cursor_row = Some(0);
+                if page {
+                    app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
+                }
+                let before = cells(&app, 120, 30);
+                press(&mut app, 'r');
+                let buf = cells(&app, 120, 30);
+                let area = *app.frames.borrow().last().unwrap();
+                let dim = &buf[(1, 0)];
+                let title = &buf[(area.x + 3, area.y)];
+                let rim = &buf[(area.x, area.y + 1)];
+                let field = &buf[(area.x + 10, area.y + 2)];
+                let foot = &buf[(1, 29)];
+                assert_eq!(title.symbol(), "R");
+                assert_eq!(field.symbol(), "F");
+                assert_eq!(foot.symbol(), "R");
+                for cell in [title, field, foot] {
+                    assert!(
+                        cell.modifier.contains(Modifier::BOLD),
+                        "{flavor:?} {profile:?} {cell:?}"
+                    );
+                    if profile != Profile::Mono {
+                        assert_ne!(cell.fg, dim.fg);
+                    }
+                }
+                if profile == Profile::TrueColor {
+                    let ratio = |fg, bg| contrast(fixed_rgb(fg).unwrap(), fixed_rgb(bg).unwrap());
+                    assert!(ratio(dim.fg, dim.bg) < 3.0, "{flavor:?} backdrop");
+                    assert!(ratio(rim.bg, dim.bg) > 1.1, "{flavor:?} surface");
+                    assert_ne!(field.bg, rim.bg);
+                    for cell in [rim, title, field] {
+                        assert!(ratio(cell.fg, cell.bg) >= 4.5, "{flavor:?} {cell:?}");
+                    }
+                } else {
+                    assert_eq!(dim.fg, app.theme.rest.dim3);
+                }
+                if profile == Profile::Mono {
+                    assert!(field.modifier.contains(Modifier::REVERSED));
+                    assert_eq!((dim.fg, dim.bg), (Color::Reset, Color::Reset));
+                }
+                // Include the header's !1, the waiting card and the mascot.
+                for y in 0..29 {
+                    for x in 0..120 {
+                        if area.contains((x, y).into()) {
+                            continue;
+                        }
+                        let c = &buf[(x, y)];
+                        assert_eq!(c.bg, dim.bg, "{flavor:?} {profile:?} at {x},{y}");
+                        assert!(c.fg == dim.fg || c.fg == dim.bg);
+                        assert!((c.modifier - Modifier::HIDDEN).is_empty());
+                        assert_eq!(c.underline_color, Color::Reset);
+                    }
+                }
+                app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+                let restored = cells(&app, 120, 30);
+                assert_eq!(restored[(1, 0)], before[(1, 0)]);
+                assert_ne!(restored[(1, 0)], *dim);
+            }
+        }
+    }
+}
+
+#[test]
+fn rename_cursor_measures_the_visible_prefix_after_a_paste() {
+    let mut app = renaming_card(Theme::new(Flavor::Graphite, Profile::TrueColor));
+    app.handle_key(KeyCode::Char('u'), KeyModifiers::CONTROL).unwrap();
+    app.on_paste("AB─CD").unwrap();
+    app.handle_key(KeyCode::Left, KeyModifiers::NONE).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    terminal.draw(|f| super::draw(f, &app)).unwrap();
+    let pos = terminal.backend().cursor_position();
+    assert_eq!(terminal.backend().buffer()[pos].symbol(), "D");
+}
+
+#[test]
 fn rename_clicks_place_the_cursor_and_cancel_without_clicking_through() {
     let mut app = renaming_card(Theme::new(Flavor::Graphite, Profile::TrueColor));
     app.prefs.mouse = true;
