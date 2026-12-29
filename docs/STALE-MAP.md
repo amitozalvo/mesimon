@@ -74136,3 +74136,21 @@ counts as empty, before paste and after Enter. Ordinary ink stays a
 draft even when it spells a hint. During the initial redraw, two
 successive matching paints may follow a partial one. Once bound, the
 snapshot never follows changes.
+
+## Static musl release builds invoke SYS_renameat2 directly (T-2186, 2026-12-29)
+
+musl `libc.a` omits the `renameat2` C wrapper and exports only
+`SYS_renameat2`, so `ci/build-linux.sh` failed at `rust-lld` when linking
+T-2157's `rename_exclusive` into static Linux binaries. Calling
+`libc::syscall(libc::SYS_renameat2, ...)` with `RENAME_NOREPLACE` typed as
+`libc::c_uint` links without a C shim on both musl targets and preserves
+thread-local `errno` for `Error::last_os_error()`.
+
+Clearing `-D warnings` across Darwin and Linux musl also caught two
+target-sensitive traps. Clippy's `unwrap_or_default` flagged
+`attempt.unwrap_or_else(Ulid::new)` in `project_setup::failure`; refuted
+`unwrap_or_default()`, because `Ulid::default()` is `Ulid::nil()` rather
+than a fresh attempt id. And `libc::openpty` takes `*mut winsize` on Darwin
+but `*const winsize` on Linux, so passing `&mut size` tripped
+`unnecessary_mut_passed` only under `--target *-linux-musl`; binding
+`std::ptr::from_mut(&mut size)` satisfies both signatures.

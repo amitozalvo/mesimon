@@ -1659,7 +1659,7 @@ fn an_unanswered_question_is_said_back_once_at_its_turns_end() {
     assert!(b.reminders().is_empty(), "nothing before the turn ends");
 
     b.d.assistant_turn_ended(crown);
-    assert_eq!(b.reminders(), [handle.clone()], "the question, and not the notice");
+    assert_eq!(b.reminders(), [handle.as_str()], "the question, and not the notice");
     assert!(b.d.assistant_ask_reminded(&handle));
     let text = b.d.crown_wake_text();
     let said = format!("has not answered Claude's question {handle} from 0 s ago (delivered is");
@@ -1761,7 +1761,7 @@ fn a_question_agy_queued_behind_a_turn_keeps_its_reminder_until_its_own_turn_end
     b.d.settle_prompt(sid, None, true);
     assert_eq!(b.stands(&mut seat, id).status, OpStatus::Delivered, "the session has the words");
     let handle = b.d.assistant_ask_handle(id).expect("a handle");
-    assert_eq!(b.listed(sid), [handle.clone()], "and the crown may answer it");
+    assert_eq!(b.listed(sid), [handle.as_str()], "and the crown may answer it");
 
     // Turn A ends, and the crown sits idle long past the settle.
     b.d.turns_open.remove(open);
@@ -1789,7 +1789,7 @@ fn a_question_agy_queued_behind_a_turn_keeps_its_reminder_until_its_own_turn_end
     assert!(b.reminders().is_empty(), "begun, not ended");
     b.crown_idle(sid);
     b.d.assistant_turn_ended(crown);
-    assert_eq!(b.reminders(), [handle.clone()], "B's own turn ended with no answer");
+    assert_eq!(b.reminders(), [handle.as_str()], "B's own turn ended with no answer");
     assert!(b.d.assistant_ask_reminded(&handle));
 }
 
@@ -1806,7 +1806,7 @@ fn a_queued_question_keeps_its_reminder_and_two_taken_are_one_sentence() {
     assert_eq!(b.asked(&mut seat, queued, "two").status, OpStatus::Queued);
     assert_eq!(b.card(), ["two"]);
     b.d.assistant_turn_ended(crown);
-    assert_eq!(b.reminders(), [first.clone()]);
+    assert_eq!(b.reminders(), [first.as_str()]);
     let waiting = b.d.assistant_ask_handle(queued).unwrap();
     assert!(!b.d.assistant_ask_reminded(&waiting), "the queued one's reminder is unspent");
 
@@ -1897,7 +1897,7 @@ fn a_staged_reminder_is_taken_back_when_its_switch_goes_off_before_the_poll() {
     assert_eq!(b.d.modroad.unhanded(sid), 1);
     b.flip(&other, Switch::Crown, false);
     assert!(b.polled(sid).is_empty(), "the wake naming both is taken back");
-    assert_eq!(b.reminders(), [one.clone()], "owed again without the one that went");
+    assert_eq!(b.reminders(), [one.as_str()], "owed again without the one that went");
     b.d.drain_crown_wakes(None);
     let handed = b.polled(sid).join("\n");
     assert!(handed.contains(&one) && handed.contains("Claude's question"), "{handed}");

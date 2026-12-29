@@ -63,7 +63,7 @@ mod platform {
                 }
                 return Err(e.into());
             }
-            ensure!(bytes as usize % size_of::<T>() == 0, "partial process row");
+            ensure!((bytes as usize).is_multiple_of(size_of::<T>()), "partial process row");
             let n = bytes as usize / size_of::<T>();
             if n + 1 < rows.len() {
                 rows.truncate(n);

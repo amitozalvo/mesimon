@@ -306,7 +306,7 @@ fn clear_crown(h: &Harness, c: &mut TestClient, sid: uuid::Uuid) -> uuid::Uuid {
     assert!(tmux(&h.paths.tmux_sock())
         .args(["resize-window", "-t", &target, "-x", "160", "-y", "150"])
         .status()
-        .unwrap()
+        .expect("tmux runs resize-window")
         .success());
     assert!(tmux(&h.paths.tmux_sock())
         .args(["send-keys", "-t", &target, "Enter"])

@@ -2015,6 +2015,34 @@ pub fn is_cut_off(why: &str) -> bool {
     why == "Operation not permitted"
 }
 
+fn answers(sock: &Path) -> bool {
+    use std::process::Stdio;
+    let Ok(mut child) = client_at(sock)
+        .arg("list-sessions")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    let deadline = opening::deadline(SERVER_START_WAIT);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(2))
+            }
+            _ => {
+                // Only the probe client, never the server.
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "../../../ci/test_support.rs"]
 mod test_support;
@@ -3008,33 +3036,5 @@ sys.exit(1)
         be.set_path(None);
         assert!(be.path.is_none());
         std::fs::remove_dir_all(&dir).ok();
-    }
-}
-
-fn answers(sock: &Path) -> bool {
-    use std::process::Stdio;
-    let Ok(mut child) = client_at(sock)
-        .arg("list-sessions")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return false;
-    };
-    let deadline = opening::deadline(SERVER_START_WAIT);
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return status.success(),
-            Ok(None) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(std::time::Duration::from_millis(2))
-            }
-            _ => {
-                // Only the probe client, never the server.
-                let _ = child.kill();
-                let _ = child.wait();
-                return false;
-            }
-        }
     }
 }

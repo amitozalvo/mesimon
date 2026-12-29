@@ -1812,10 +1812,7 @@ pub fn run(paths: Paths) -> Result<()> {
         Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => (),
         Ok(Err(e))
             if e.kind() == std::io::ErrorKind::ConnectionRefused
-                && mesimon_backend_tmux::listener_absent(&sock_path)? =>
-        {
-            ()
-        }
+                && mesimon_backend_tmux::listener_absent(&sock_path)? => {}
         Ok(Err(e)) => return Err(e).context("check existing daemon"),
         Err(e) => anyhow::bail!("cannot check existing daemon: {e:?}"),
     }
@@ -11809,111 +11806,104 @@ impl Daemon {
             if let Some(parked) = &owed.parked {
                 owed.sent = Some(parked.clone());
             }
-            match owed.parked.take() {
-                Some(parked) => {
-                    let brief = parked.brief;
-                    let board_delivery = owed.ack.board_authored.then_some(owed.receipt_id);
-                    let text = self.launch_words(ticket, &parked);
-                    // A phone's words are in from this key on (T-1674): a
-                    // grant withdrawn before their Enter reads `unknown`.
-                    if self.control_owns(id) {
-                        self.control_pasted(id);
+            // The submit worker owns both keys. Remaining ticks only
+            // keep the existing launch receipt deadline.
+            if let Some(parked) = owed.parked.take() {
+                let brief = parked.brief;
+                let board_delivery = owed.ack.board_authored.then_some(owed.receipt_id);
+                let text = self.launch_words(ticket, &parked);
+                // A phone's words are in from this key on (T-1674): a
+                // grant withdrawn before their Enter reads `unknown`.
+                if self.control_owns(id) {
+                    self.control_pasted(id);
+                }
+                self.supersede_claude_command(id);
+                let title = self.owed[&id].typed.as_deref().filter(|_| !self.owed[&id].cleared);
+                let expected = self.board.session(id).and_then(|rec| {
+                    let target = submission::Target::new(rec).for_ack(self.owed[&id].ack);
+                    target.append(&self.backend, &text, title, || Ok(())).ok().map(|w| (target, w))
+                });
+                let pasted =
+                    expected.is_some_and(|(target, w)| self.submit_box(target, w, false).is_ok());
+                if let Some(delivery) = board_delivery.filter(|_| pasted) {
+                    self.remember_board_prompt(
+                        id,
+                        delivery,
+                        (!road::is_command(&text)).then(|| mesimon_core::text::fnv1a(text.bytes())),
+                        None,
+                    );
+                }
+                // The words go in now, not when they were parked.
+                if let Some(owed) = self.owed.get_mut(&id) {
+                    owed.mark_sent(now_ms());
+                    if owed.resend_words.is_some() {
+                        owed.resend_words = pasted.then(|| text.clone());
                     }
-                    self.supersede_claude_command(id);
-                    let title = self.owed[&id].typed.as_deref().filter(|_| !self.owed[&id].cleared);
-                    let expected = self.board.session(id).and_then(|rec| {
-                        let target = submission::Target::new(rec).for_ack(self.owed[&id].ack);
-                        target
-                            .append(&self.backend, &text, title, || Ok(()))
-                            .ok()
-                            .map(|w| (target, w))
-                    });
-                    let pasted = expected
-                        .is_some_and(|(target, w)| self.submit_box(target, w, false).is_ok());
-                    if let Some(delivery) = board_delivery.filter(|_| pasted) {
-                        self.remember_board_prompt(
-                            id,
-                            delivery,
-                            (!road::is_command(&text))
-                                .then(|| mesimon_core::text::fnv1a(text.bytes())),
-                            None,
-                        );
-                    }
-                    // The words go in now, not when they were parked.
-                    if let Some(owed) = self.owed.get_mut(&id) {
-                        owed.mark_sent(now_ms());
-                        if owed.resend_words.is_some() {
-                            owed.resend_words = pasted.then(|| text.clone());
+                }
+                // A crown wake (T-936) is handed back before it gets here
+                // (above), so no road pastes one from a launch. Should
+                // one: a paste that went in tells it and takes no further
+                // key, its prompt waited for one window; one that failed
+                // keeps it owed and untold for the live pane's road, with
+                // no unsent copy and no retry key.
+                let wake = self.crown_wake_owed(id);
+                if wake {
+                    if pasted && !text.is_empty() {
+                        self.wake_entered(id);
+                        if let Some(owed) = self.owed.get_mut(&id) {
+                            owed.presses = 0;
+                            owed.next_press = None;
+                            owed.expires.get_or_insert(now_ms() + INFLIGHT_MS);
                         }
+                    } else {
+                        self.drop_owed(id);
+                        self.wake_not_entered(id);
                     }
-                    // A crown wake (T-936) is handed back before it gets here
-                    // (above), so no road pastes one from a launch. Should
-                    // one: a paste that went in tells it and takes no further
-                    // key, its prompt waited for one window; one that failed
-                    // keeps it owed and untold for the live pane's road, with
-                    // no unsent copy and no retry key.
-                    let wake = self.crown_wake_owed(id);
-                    if wake {
-                        if pasted && !text.is_empty() {
-                            self.wake_entered(id);
-                            if let Some(owed) = self.owed.get_mut(&id) {
-                                owed.presses = 0;
-                                owed.next_press = None;
-                                owed.expires.get_or_insert(now_ms() + INFLIGHT_MS);
-                            }
-                        } else {
-                            self.drop_owed(id);
-                            self.wake_not_entered(id);
-                        }
-                        changed = true;
-                        continue;
-                    }
-                    if !text.is_empty() {
-                        // A shell line or slash command at a wake usually
-                        // takes its receipt from the empty box (T-876, T-894).
-                        // agy crown maintenance waits for its native receipt.
-                        if road::is_command(&text) {
-                            let pane = (pasted && kind == SessionKind::Agy)
-                                .then(|| self.pane_of(id))
-                                .flatten();
-                            let mut awaits_agy = false;
-                            if let Some(owed) = self.owed.get_mut(&id) {
-                                owed.screen_acked = true;
-                                owed.screen_after = now_ms();
-                                if pasted && kind == SessionKind::Agy {
-                                    owed.track_agy_command(&text, pane);
-                                    if owed.awaits_agy_command() {
-                                        owed.presses = 0;
-                                        owed.next_press = None;
-                                        owed.expires = Some(now + INFLIGHT_MS);
-                                    }
+                    changed = true;
+                    continue;
+                }
+                if !text.is_empty() {
+                    // A shell line or slash command at a wake usually
+                    // takes its receipt from the empty box (T-876, T-894).
+                    // agy crown maintenance waits for its native receipt.
+                    if road::is_command(&text) {
+                        let pane = (pasted && kind == SessionKind::Agy)
+                            .then(|| self.pane_of(id))
+                            .flatten();
+                        let mut awaits_agy = false;
+                        if let Some(owed) = self.owed.get_mut(&id) {
+                            owed.screen_acked = true;
+                            owed.screen_after = now_ms();
+                            if pasted && kind == SessionKind::Agy {
+                                owed.track_agy_command(&text, pane);
+                                if owed.awaits_agy_command() {
+                                    owed.presses = 0;
+                                    owed.next_press = None;
+                                    owed.expires = Some(now + INFLIGHT_MS);
                                 }
-                                awaits_agy = owed.awaits_agy_command();
                             }
-                            if pasted {
-                                self.bash_mode.delivered(id, kind, &text, now_ms());
-                                self.track_claude_command(id);
-                            }
-                            self.feed.board("daemon", sent_word(&text), Some(ticket));
-                            if awaits_agy {
-                                changed = true;
-                                continue;
-                            }
+                            awaits_agy = owed.awaits_agy_command();
                         }
-                        // The brief went in with the first prompt: this
-                        // session has read its ticket, whatever it does with
-                        // the tools.
-                        if brief {
-                            if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
-                                rec.ticket_read = true;
-                                changed = true;
-                            }
+                        if pasted {
+                            self.bash_mode.delivered(id, kind, &text, now_ms());
+                            self.track_claude_command(id);
+                        }
+                        self.feed.board("daemon", sent_word(&text), Some(ticket));
+                        if awaits_agy {
+                            changed = true;
+                            continue;
+                        }
+                    }
+                    // The brief went in with the first prompt: this
+                    // session has read its ticket, whatever it does with
+                    // the tools.
+                    if brief {
+                        if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
+                            rec.ticket_read = true;
+                            changed = true;
                         }
                     }
                 }
-                // The submit worker owns both keys. Remaining ticks only
-                // keep the existing launch receipt deadline.
-                None => {}
             }
             if left <= 1 {
                 let owed = self.drop_owed(id);

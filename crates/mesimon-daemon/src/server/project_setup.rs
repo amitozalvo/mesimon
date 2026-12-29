@@ -20,8 +20,13 @@ pub(super) fn failure(
         .map(|l| tail_bytes(&l, 256).to_owned())
         .collect();
     output.reverse();
+    // Ulid::default() is nil; an unnumbered failure still needs a fresh attempt id.
+    let attempt = match attempt {
+        Some(id) => id,
+        None => Ulid::new(),
+    };
     Some(ProjectSetup {
-        attempt: attempt.unwrap_or_else(Ulid::new),
+        attempt,
         failed: failed.map(|r| r.leg.clone()).collect(),
         output,
         timed_out: first.run.timed_out,
@@ -139,6 +144,7 @@ fn setup_tail_is_scrubbed_and_fits_the_failure_wake() {
         output: format!("older\none\x1b\n{}last\n\n", "界".repeat(150)),
     };
     let setup = failure(None, &[report]).unwrap();
+    assert_ne!(setup.attempt, Ulid::nil());
     assert_eq!(setup.output.len(), 2);
     assert!(!setup.output[0].contains('\x1b'));
     assert!(setup.output[1].len() <= 256);

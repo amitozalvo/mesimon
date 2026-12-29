@@ -332,17 +332,20 @@ fn rename_exclusive(src: &Path, dst: &Path) -> Result<()> {
     let a = std::ffi::CString::new(src.as_os_str().as_bytes())?;
     let b = std::ffi::CString::new(dst.as_os_str().as_bytes())?;
     // SAFETY: both names are live C strings; neither syscall replaces a destination.
+    // musl omits the renameat2 C wrapper and exposes only SYS_renameat2.
     #[cfg(target_os = "macos")]
     let rc = unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_EXCL) };
     #[cfg(target_os = "linux")]
     let rc = unsafe {
-        libc::renameat2(
+        let flags: libc::c_uint = libc::RENAME_NOREPLACE;
+        libc::syscall(
+            libc::SYS_renameat2,
             libc::AT_FDCWD,
             a.as_ptr(),
             libc::AT_FDCWD,
             b.as_ptr(),
-            libc::RENAME_NOREPLACE,
-        )
+            flags,
+        ) as libc::c_int
     };
     if rc != 0 {
         return Err(std::io::Error::last_os_error().into());
@@ -402,4 +405,33 @@ fn session_routes(servers: &[Server]) -> Result<HashMap<String, i32>> {
         }
     }
     Ok(names)
+}
+
+#[cfg(test)]
+#[test]
+fn rename_exclusive_refuses_an_existing_destination() {
+    let dir = std::env::temp_dir().join(format!(
+        "msmn-rename-excl-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("src");
+    let dst = dir.join("dst");
+    std::fs::write(&src, "one").unwrap();
+    std::fs::write(&dst, "two").unwrap();
+
+    let err = rename_exclusive(&src, &dst).unwrap_err();
+    assert_eq!(
+        err.downcast_ref::<std::io::Error>().map(std::io::Error::kind),
+        Some(std::io::ErrorKind::AlreadyExists)
+    );
+    assert_eq!(std::fs::read_to_string(&src).unwrap(), "one");
+    assert_eq!(std::fs::read_to_string(&dst).unwrap(), "two");
+
+    let fresh = dir.join("fresh");
+    rename_exclusive(&src, &fresh).unwrap();
+    assert!(!src.exists());
+    assert_eq!(std::fs::read_to_string(&fresh).unwrap(), "one");
+    std::fs::remove_dir_all(&dir).ok();
 }

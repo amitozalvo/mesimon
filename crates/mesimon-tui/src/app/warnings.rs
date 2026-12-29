@@ -429,11 +429,13 @@ impl App {
                 _ => None,
             };
             // An answer outranks the bound's "no answer", whenever it lands.
-            if out.is_some() && out != c.out && !matches!(c.out, Some(Checked::Refused(_))) {
-                if !(out == Some(Checked::NoAnswer) && c.out.is_some()) {
-                    c.out = out;
-                    dirty = true;
-                }
+            if out.is_some()
+                && out != c.out
+                && !matches!(c.out, Some(Checked::Refused(_)))
+                && !(out == Some(Checked::NoAnswer) && c.out.is_some())
+            {
+                c.out = out;
+                dirty = true;
             }
             // A settled check is kept while its row is, for its line. A
             // numbered one with no answer yet is kept past its row, until

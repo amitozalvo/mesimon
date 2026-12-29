@@ -514,12 +514,10 @@ impl Daemon {
             reason: op.reason.filter(|_| status == OpStatus::Refused),
             message: if status == OpStatus::Refused { op.message.clone() } else { message.into() },
             answer: None,
-            message_kind: (op.asked == Asked::AskCrown).then(|| {
-                if op.notice {
-                    mesimon_core::assistant::MessageKind::Notice
-                } else {
-                    mesimon_core::assistant::MessageKind::Question
-                }
+            message_kind: (op.asked == Asked::AskCrown).then_some(if op.notice {
+                mesimon_core::assistant::MessageKind::Notice
+            } else {
+                mesimon_core::assistant::MessageKind::Question
             }),
         }
     }

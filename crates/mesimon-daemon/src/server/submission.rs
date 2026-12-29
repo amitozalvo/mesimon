@@ -530,8 +530,9 @@ impl Daemon {
                 if failed {
                     let ticket = d.owed[&id].ticket;
                     if watched && target.can_retry() && !d.control_owns(id) {
-                        d.owed.get_mut(&id).unwrap().recovery =
-                            Some(Recovery { target, words, immediate });
+                        if let Some(owed) = d.owed.get_mut(&id) {
+                            owed.recovery = Some(Recovery { target, words, immediate });
+                        }
                     }
                     d.feed.board_outcome("daemon", "prompt_not_sent", Some(ticket), CHANGED);
                     if d.control_owns(id) {

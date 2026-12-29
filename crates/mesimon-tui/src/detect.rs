@@ -574,9 +574,11 @@ mod tests {
             let (mut m, mut s) = (0, 0);
             let (name, termp) = (std::ptr::null_mut(), std::ptr::null_mut());
             let mut size = libc::winsize { ws_row: 40, ws_col: 120, ws_xpixel: 0, ws_ypixel: 0 };
+            // openpty takes *mut winsize on Darwin and *const winsize on Linux.
+            let winp = std::ptr::from_mut(&mut size);
             // macOS lets its kernel's "open it again" (`EREDRIVEOPEN`, -6) out
             // of an open that meets the tty's last session still ending.
-            while unsafe { libc::openpty(&mut m, &mut s, name, termp, &mut size) } != 0 {
+            while unsafe { libc::openpty(&mut m, &mut s, name, termp, winp) } != 0 {
                 let error = std::io::Error::last_os_error();
                 assert_eq!(error.raw_os_error(), Some(-6), "openpty: {error}");
                 std::thread::sleep(Duration::from_millis(5));
