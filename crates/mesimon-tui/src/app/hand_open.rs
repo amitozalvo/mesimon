@@ -44,15 +44,24 @@ impl HandMotion {
 pub(crate) struct CopyRow {
     /// Cells from the bar's column to the row's words.
     pub x: u16,
-    /// The words drawn, a cut row's without its `~`.
+    /// The words drawn.
     pub drawn: String,
-    /// What the row copies once a drag reaches its end: a command or a
-    /// fence row, whole, cut or not.
-    pub whole: Option<String>,
+    /// The line this row is a piece of, for one kept as written (a command,
+    /// a fence's line): a drag copies from it, not from the rows on screen.
+    pub code: Option<CodeRow>,
     /// A row the board wrapped: copied, it joins the row above with a space,
     /// or with nothing where the wrap broke a word (`in_word`).
     pub joins: bool,
     pub in_word: bool,
+}
+
+/// A row's place in a line kept as written (T-2164). The rows of one line
+/// share its `text`, which is how they are known from an equal line's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CodeRow {
+    pub text: std::rc::Rc<str>,
+    /// Characters of `text` before the row's own.
+    pub at: usize,
 }
 
 /// A detail row where this frame drew it.

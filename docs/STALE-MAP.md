@@ -73534,8 +73534,12 @@ pressed. Four cuts were confirmed.
   (T-1715). The ticket's mark ended at 400 bytes with no sign of it. It now
   ends in `…` (`board::mark_reason`), and the page and the phone draw the
   asker's own call whole (`mark_is_of`).
-- **Command and code lines ended in `~`.** They wrap, two further cells in,
-  and copy back as the one line they were.
+- **Command and code lines ended in `~`.** They wrap, two further cells in.
+  Each row keeps the line it is a piece of (`CodeRow`), so a drag over every
+  row of it on screen copies all of it, the rows scrolled off too. A smaller
+  drag copies what it covered. The first build joined the rows on screen: a
+  725-byte line at 60×20 then copied 522 bytes at most, where the `~` row
+  had copied it whole.
 
 Refuted: keeping a long reason whole on the board. A card and the hand row
 hold six rows, a phone answer has 48 KB, and an ask already has `why` and

@@ -52,6 +52,9 @@ test("a long crown-routed hand is its call's whole words, once, on the phone", (
   const whole = `${"word ".repeat(120)}and the end`;
   const mark = { ms: 1000, reason: `${whole.slice(0, 397).trimEnd()}…` };
   assert.deepEqual(projected(call(0, 1000, whole), mark), [[0, undefined, whole, true]]);
+  const spaced = `${"a  b  c   ".repeat(60)}end`;
+  const cut = { ms: 1000, reason: `${spaced.slice(0, 397).trimEnd()}…` };
+  assert.deepEqual(projected(call(0, 1000, spaced), cut), [[0, undefined, spaced, true]]);
   const other = projected(call(0, 1000, `Another ${whole}`), mark);
   assert.equal(other.length, 2);
 });

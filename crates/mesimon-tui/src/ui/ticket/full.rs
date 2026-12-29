@@ -244,7 +244,7 @@ pub(super) fn copy_rows(app: &App, area: Rect, lines: &[Line<'static>], end: usi
         let row = CopyRow {
             x: area.x + x as u16,
             drawn: words.to_string(),
-            whole: None,
+            code: None,
             // Joined with nothing, a chrome row adds not even its line.
             joins: joins || chrome,
             in_word: chrome || meets == Some(RowMeets::Broken),

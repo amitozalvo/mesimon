@@ -419,8 +419,11 @@ const isNews = (row) => row.kind === "said" || row.kind === "failed";
 const words = (s) => (s || "").split(/\s+/).filter(Boolean).join(" ");
 // Whether a crown-routed hand's mark is that call's (`board::mark_is_of`): a
 // long one keeps the call's beginning and an ellipsis, 400 bytes in all.
-const markOf = (mark, whole) => mark === whole
-  || mark.endsWith("…") && new TextEncoder().encode(mark).length > 360 && whole.startsWith(mark.slice(0, -1));
+const markOf = (reason, text) => {
+  const [mark, whole] = [words(reason), words(text)];
+  return mark === whole
+    || mark.endsWith("…") && new TextEncoder().encode(reason).length > 360 && whole.startsWith(mark.slice(0, -1));
+};
 
 // The raised hands among the rows (T-1304), as the ticket page draws them
 // (T-1155): a `raise_hand` call's reason (the agent's words right after the
@@ -439,7 +442,7 @@ export function withHand(rows, hand, kept, own) {
     return { ...row, kind: "hand", up: false };
   });
   if (!hand?.reason) return newest < 0 ? rows : out;
-  if (newest >= 0 && markOf(words(hand.reason), words(out[newest].text))) {
+  if (newest >= 0 && markOf(hand.reason, out[newest].text)) {
     out[newest] = { ...out[newest], up: true };
     return out;
   }

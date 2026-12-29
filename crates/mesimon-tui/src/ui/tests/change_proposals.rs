@@ -1849,6 +1849,16 @@ fn a_long_proposal_reads_to_its_first_word_on_the_whole_screen() {
         let lost: Vec<_> = said.iter().filter(|w| !read.contains(*w)).collect();
         assert!(lost.is_empty(), "{size:?}: {lost:?}\n{}", p.text());
         if cursor_row(&p).is_empty() {
+            // Gone back and come again, nothing is left scrolled off.
+            p.press(KeyCode::Tab);
+            super::hand_open::settle(&p, 6000);
+            assert!(!p.app.hand_full() && p.app.answers.lift.get() == 0, "{size:?}");
+            p.press(KeyCode::Tab);
+            super::hand_open::settle(&p, 9000);
+            assert!(!cursor_row(&p).is_empty(), "{size:?}: {}", p.text());
+            for _ in 0..80 {
+                p.press(KeyCode::Up);
+            }
             p.enter();
             assert!(p.app.hand_full(), "{size:?}");
             assert!(p.writes().is_empty(), "{size:?}: {:?}", p.writes());

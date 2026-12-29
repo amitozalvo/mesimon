@@ -1210,6 +1210,7 @@ impl App {
         // Whole-screen from the hand open in place (T-1931): back to it.
         if folds && sh.full {
             sh.full = false;
+            self.answers.lift.set(0);
             return;
         }
         match sh.step {
@@ -1435,6 +1436,7 @@ impl App {
                 if let Some(s) = self.answers.sheet.as_mut() {
                     s.full = !full;
                 }
+                self.answers.lift.set(0);
                 self.ctx_dirty();
                 return Ok(true);
             }

@@ -509,11 +509,11 @@ fn a_mark_says_where_its_words_go_on() {
     assert_eq!(mark_reason("Which key?"), "Which key?");
     assert!(mark_is_of("Which  key?", "Which key?"));
     assert!(!mark_is_of("Which…", "Which key?"), "an agent's own ellipsis");
-    for whole in ["word ".repeat(200), "é".repeat(300)] {
+    for whole in ["word ".repeat(200), "é".repeat(300), "a  b  c   ".repeat(60)] {
         let mark = mark_reason(whole.trim());
         assert!(mark.ends_with('…') && mark.len() <= RAISE_REASON_MAX_BYTES, "{mark}");
         assert!(mark_is_of(&mark, &whole));
-        assert!(!mark_is_of(&mark, &whole.replacen(['w', 'é'], "z", 1)));
+        assert!(!mark_is_of(&mark, &whole.replacen(['w', 'é', 'a'], "z", 1)));
     }
 }
 

@@ -1699,7 +1699,7 @@ fn full_words(theme: &crate::theme::Theme, rows: &[Line<'static>], h: &OpenHand)
             let x = text[..text.len() - text.trim_start().len()].width() as u16;
             let (join, in_word) = joins.between(&prev, &drawn);
             prev.clone_from(&drawn);
-            let copy = CopyRow { x, drawn, whole: None, joins: join, in_word };
+            let copy = CopyRow { x, drawn, code: None, joins: join, in_word };
             Built { line, row: None, clarify: None, bare: false, copy: Some(copy) }
         })
         .collect()

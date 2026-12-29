@@ -3375,8 +3375,10 @@ pub fn mark_reason(whole: &str) -> String {
 /// spells its spaces.
 pub fn mark_is_of(mark: &str, whole: &str) -> bool {
     let words = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    // By its own size, before its runs of spaces are read as one.
+    let cut = mark.len() + 40 > RAISE_REASON_MAX_BYTES;
     let (mark, whole) = (words(mark), words(whole));
-    match mark.strip_suffix('…').filter(|head| head.len() + 40 > RAISE_REASON_MAX_BYTES) {
+    match mark.strip_suffix('…').filter(|_| cut) {
         Some(head) => whole.starts_with(head),
         None => mark == whole,
     }

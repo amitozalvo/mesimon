@@ -9,7 +9,7 @@
 //! picks: under the detail's first line where that line leads into it (it
 //! ends with a colon, as "Run in any terminal:"), else first.
 use super::*;
-use crate::app::hand_open::CopyRow;
+use crate::app::hand_open::{CodeRow, CopyRow};
 use crate::rich::{letters, RowMeets};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -38,7 +38,7 @@ pub(super) fn lay(
     let command_row = |out: &mut Vec<DetailRow>| {
         let command = mesimon_core::text::scrub_cells(command, false);
         let style = command_style.unwrap_or_else(|| theme.base());
-        out.extend(code_rows(&command, 2, width, style, true));
+        out.extend(code_rows(&command, 2, width, style));
     };
     let lead = detail.lines().next().is_some_and(|l| l.trim_end().ends_with(':'));
     if !command.is_empty() && !lead {
@@ -63,7 +63,7 @@ pub(super) fn lay(
             continue;
         }
         if fence {
-            out.extend(code_rows(line, 2, width, ink, false));
+            out.extend(code_rows(line, 2, width, ink));
             continue;
         }
         // A break is a blank row: a rule is the page's own (L1).
@@ -97,25 +97,19 @@ pub(super) fn lay(
 }
 
 fn blank() -> DetailRow {
-    let copy = CopyRow { x: 0, drawn: String::new(), whole: None, joins: false, in_word: false };
+    let copy = CopyRow { x: 0, drawn: String::new(), code: None, joins: false, in_word: false };
     DetailRow { line: Line::default(), copy: Some(copy) }
 }
 
 /// A line kept as written, `indent` cells in, on as many rows as it needs
 /// (T-2164): cut with `~`, its end could not be read anywhere. It breaks at
 /// a lone space late in a row, else inside a word, its later rows two
-/// cells further in; copied, the rows are the one line again. A `command`
-/// on one row is copied whole however little of it a drag reached.
-fn code_rows(
-    text: &str,
-    indent: usize,
-    width: usize,
-    style: Style,
-    command: bool,
-) -> Vec<DetailRow> {
+/// cells further in. Each row keeps the line it is a piece of, for a drag.
+fn code_rows(text: &str, indent: usize, width: usize, style: Style) -> Vec<DetailRow> {
     let hang = indent + 2;
     let cells = |c: &char| c.width().unwrap_or(0);
-    let letters: Vec<char> = text.trim_end().chars().collect();
+    let text: std::rc::Rc<str> = text.trim_end().into();
+    let letters: Vec<char> = text.chars().collect();
     let mut out: Vec<DetailRow> = Vec::new();
     let mut from = 0;
     // Whether the row begins inside a word, or in a run of spaces.
@@ -132,7 +126,7 @@ fn code_rows(
         let mut next = to;
         let mut broke = false;
         if to < letters.len() {
-            // A lone space is what a drag puts back between two rows.
+            // One in a run would leave the next row spaces to begin with.
             let lone = |i: usize| {
                 letters[i] == ' '
                     && i > from
@@ -144,7 +138,7 @@ fn code_rows(
             match (from + (to - from).div_ceil(2)..=to).rev().find(|&i| lone(i)) {
                 Some(i) => (to, next) = (i, i + 1),
                 None => {
-                    // Spaces end no row: a copy drops them there.
+                    // Spaces end no row: nobody would see them there.
                     while to > from + 1 && letters[to - 1] == ' ' {
                         to -= 1;
                     }
@@ -154,8 +148,8 @@ fn code_rows(
         }
         let shown: String = letters[from..to].iter().collect();
         let line = Line::from(vec![Span::raw(" ".repeat(x)), Span::styled(shown.clone(), style)]);
-        let whole = (command && from == 0 && next >= letters.len()).then(|| text.to_string());
-        let copy = CopyRow { x: x as u16, drawn: shown, whole, joins: from > 0, in_word };
+        let code = Some(CodeRow { text: text.clone(), at: from });
+        let copy = CopyRow { x: x as u16, drawn: shown, code, joins: from > 0, in_word };
         out.push(DetailRow { line, copy: Some(copy) });
         if next >= letters.len() {
             return out;
@@ -195,7 +189,7 @@ fn table_row(mut line: Line<'static>, indent: usize) -> DetailRow {
     let copy = CopyRow {
         x: x as u16,
         drawn: words.trim_end().to_string(),
-        whole: None,
+        code: None,
         joins: matches!(meets, Some(RowMeets::Wrapped | RowMeets::Broken)),
         in_word: meets == Some(RowMeets::Broken),
     };
@@ -291,7 +285,7 @@ fn wrapped(
             let (x, drawn) =
                 if i == 0 { (indent, format!("{lead}{words}")) } else { (hang, words) };
             let copy =
-                CopyRow { x: x as u16, drawn, whole: None, joins: i > 0, in_word: in_word[i] };
+                CopyRow { x: x as u16, drawn, code: None, joins: i > 0, in_word: in_word[i] };
             DetailRow { line: Line::from(spans), copy: Some(copy) }
         })
         .collect()
@@ -419,7 +413,7 @@ mod tests {
         ];
         for text in lines {
             for width in 16..90 {
-                let rows = code_rows(text, 2, width, Style::default(), false);
+                let rows = code_rows(text, 2, width, Style::default());
                 let mut back = String::new();
                 for (i, r) in rows.iter().enumerate() {
                     let copy = r.copy.as_ref().unwrap();
