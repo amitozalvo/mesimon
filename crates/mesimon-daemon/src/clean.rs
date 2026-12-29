@@ -401,6 +401,7 @@ pub struct Plan {
     pub open: Option<bool>,
     /// This process runs inside one of the board's own panes.
     pub inside: bool,
+    servers: Vec<mesimon_backend_tmux::Server>,
     pub agents: usize,
     pub terminals: usize,
     pub work: Vec<Work>,
@@ -581,19 +582,26 @@ impl Plan {
     }
 }
 
+fn servers(paths: &Paths) -> Result<Vec<mesimon_backend_tmux::Server>> {
+    own_socket(&paths.rt_dir, "tmux.sock")?;
+    own_socket(&paths.rt_dir, "tmux-alt.sock")?;
+    mesimon_backend_tmux::inspect_servers(&paths.tmux_sock(), &paths.state_dir)
+}
+
 /// Read what a clean of `board` would stop, remove and keep.
 pub fn look(board: &Board) -> Result<Plan> {
     let paths = &board.paths;
     let pins = pins(board)?;
     hold_records(paths)?;
     let orch = own_socket(&paths.rt_dir, "orch.sock")?;
-    let tmux = own_socket(&paths.rt_dir, "tmux.sock")?;
+    let servers = servers(paths)?;
     let orch = orch.filter(|sock| mesimon_backend_tmux::listening(sock));
     let hi = orch.map(|sock| own_hello(paths, &sock)).transpose()?;
-    let panes = match &tmux {
-        Some(sock) => mesimon_backend_tmux::running_panes(sock)?,
-        None => Vec::new(),
-    };
+    let mut panes = Vec::new();
+    for server in &servers {
+        panes.extend(mesimon_backend_tmux::running_panes(&server.path)?);
+        server.verify()?;
+    }
     let terminals = panes.iter().filter(|p| p.session.starts_with("msmn-term")).count();
     let there = work_of(board)?;
     let me = paths.repo_root.to_string_lossy();
@@ -601,7 +609,8 @@ pub fn look(board: &Board) -> Result<Plan> {
         daemon: hi.is_some(),
         // An older one does not know, which is no "no".
         open: hi.map_or(Some(false), |h| h.board_open),
-        inside: tmux.as_deref().is_some_and(inside),
+        inside: servers.iter().any(|s| inside(&s.path)),
+        servers,
         agents: panes.len() - terminals,
         terminals,
         work: there.work,
@@ -1242,8 +1251,11 @@ pub fn clean(seen: &Plan, delete_tickets: bool) -> Result<Done> {
     let board = &seen.board;
     let paths = &board.paths;
     seen.hold()?;
-    let tmux = own_socket(&paths.rt_dir, "tmux.sock")?;
-    ensure!(!tmux.as_deref().is_some_and(inside), "this terminal is one of the board's own panes");
+    ensure!(seen.servers == servers(paths)?, "private servers changed since preview");
+    ensure!(
+        !seen.servers.iter().any(|s| inside(&s.path)),
+        "this terminal is one of the board's own panes"
+    );
     let goes = seen.tickets.as_ref().filter(|_| delete_tickets);
     if let Some(tickets) = goes {
         if let Some(dir) = seen.tickets_in_git() {
@@ -1257,9 +1269,12 @@ pub fn clean(seen: &Plan, delete_tickets: bool) -> Result<Done> {
     crate::control::stop_at(paths, true).context("the background process was not stopped")?;
     // Held to the end: a board opened now waits for it.
     let lock = hold_daemon_lock(paths)?;
-    if let Some(sock) = own_socket(&paths.rt_dir, "tmux.sock")? {
-        stop_agents(&sock)?;
+    ensure!(seen.servers == servers(paths)?, "private servers changed during shutdown");
+    for server in &seen.servers {
+        server.verify()?;
+        stop_agents(&server.path)?;
     }
+    ensure!(servers(paths)?.is_empty(), "private server still running");
     seen.hold_folders()?;
     // What the daemon saved as it stopped is not a person's edit; from here
     // on nobody of mesimon's writes, so every file counts.

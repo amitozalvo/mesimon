@@ -30,9 +30,8 @@ pub(super) fn target(
     if expected.is_some_and(|prev| prev != key) {
         return Err("the pane changed before delivery".into());
     }
-    key.split_once(':')
-        .map(|(_, pane)| pane.to_owned())
-        .filter(|s| s.starts_with('%'))
+    key.contains(":%")
+        .then_some(key)
         .ok_or_else(|| "could not identify the pane for delivery".into())
 }
 

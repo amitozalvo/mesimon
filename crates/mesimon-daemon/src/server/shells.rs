@@ -266,9 +266,9 @@ fn bounded_output(raw: &str) -> (String, bool) {
 pub(super) const JOBS_UNKNOWN: &str =
     "could not inspect shell jobs; open the shell and exit it yourself";
 
-/// The `%pane` of a `pane_key` (`<server pid>:%<n>`).
+/// Keep the server PID. Two servers can both have a %0.
 fn pane_of_key(key: &str) -> Option<&str> {
-    key.split_once(':').map(|(_, pane)| pane).filter(|pane| pane.starts_with('%'))
+    key.contains(":%").then_some(key)
 }
 
 /// Only pgrep's explicit no-match result proves an empty child list.

@@ -682,15 +682,13 @@ enum Msg {
     TeardownChecked(Teardown, gate_reads::BranchQuery, Vec<gate_reads::LegRead>),
     PeerAnswered(ulid::Ulid, Box<Result<Response, peer::PeerFault>>),
     Reaped(Vec<(String, Instant, bool)>, Duration),
+    OpenFinished(Instant, responsive::Opened),
     /// The peer that asked, and the key of the pane it opened.
-    GateChecked(Result<Vec<String>, String>),
-    FocusChecked(responsive::CheckedFocus),
-    TerminalOpened(Result<(UnixStream, Option<String>), String>, Vec<(&'static str, Duration)>),
     TerminalClosed(ulid::Ulid, Result<(), String>, Duration),
     StatusWritten(String, bool),
     SessionsSaved(Result<(), String>),
     SubtasksIndexed(Vec<subtasks::Indexed>),
-    Request(Envelope, u32, Sender<ClientReply>, Arc<Mutex<UnixStream>>),
+    Request(Envelope, u32, Sender<ClientReply>, Arc<Mutex<UnixStream>>, Option<Instant>),
     Duplicate(Box<dyn FnOnce(&mut Daemon) + Send>),
     /// A reply carrying the crown's rules reached its connection (T-930).
     CrownTold(crownrules::Delivery),
@@ -1792,16 +1790,17 @@ pub fn run(paths: Paths) -> Result<()> {
     let sock_path = paths.orch_sock();
     // A temporary-file cleaner may have removed the previous writer's
     // locked inode. Winning a new flock then proves nothing about it.
-    match UnixStream::connect(&sock_path) {
-        Ok(_) => return Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-        Err(e)
+    match mesimon_backend_tmux::connect_probe(&sock_path) {
+        Ok(Ok(())) => return Ok(()),
+        Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Ok(Err(e))
             if e.kind() == std::io::ErrorKind::ConnectionRefused
                 && mesimon_backend_tmux::listener_absent(&sock_path)? =>
         {
             ()
         }
-        Err(e) => return Err(e).context("check existing daemon"),
+        Ok(Err(e)) => return Err(e).context("check existing daemon"),
+        Err(e) => anyhow::bail!("cannot check existing daemon: {e:?}"),
     }
     lock.set_len(0)?;
     writeln!(lock, "{}", std::process::id())?;
@@ -1835,11 +1834,6 @@ pub fn run(paths: Paths) -> Result<()> {
         &paths.hook_sock().display().to_string(),
     );
     let backend = TmuxBackend::new(paths.tmux_sock(), &paths.state_dir, Some(&pane_died))?;
-    if backend.resolve().unwrap_or(false) {
-        let _ = backend.install_pane_died_hook(&pane_died);
-        let _ = backend.install_copy_bindings();
-        let _ = backend.install_scroll_bindings();
-    }
     // A malformed state file is a NOTICE, not a startup failure: this runs
     // after orch.sock is already bound, so a hard fail here left the client
     // staring at a 5 s blank terminal with the real cause in daemon.log.
@@ -1863,6 +1857,11 @@ pub fn run(paths: Paths) -> Result<()> {
         .map(|s| (s.ticket, s.id))
         .collect();
     let mut panes = backend.panes();
+    if matches!(panes, Ok(Some(_))) {
+        let _ = backend.install_pane_died_hook(&pane_died);
+        let _ = backend.install_copy_bindings();
+        let _ = backend.install_scroll_bindings();
+    }
     let unowned = if sessions_write_barred || panes.is_err() || staged.is_empty() {
         Vec::new()
     } else {
@@ -1876,7 +1875,8 @@ pub fn run(paths: Paths) -> Result<()> {
     // server, and after a reboot none runs until the first spawn, so a
     // reservation seeded here would hold every parked ticket's teardown,
     // eviction and shared-checkout start until a person launched something.
-    let inspected = absence_proven(&panes, &backend, |_| true);
+    // panes() returns Ok(None) only after the exhaustive listener inspection.
+    let inspected = panes.is_ok();
     let parked_unverified = unverified_parked(&board.sessions, inspected);
     let mut snap = panes.ok().flatten().unwrap_or_default();
     snap.retain(|p| !unowned.contains(&p.session_name));
@@ -2395,7 +2395,7 @@ pub fn run(paths: Paths) -> Result<()> {
         // What waited for a merge, once its notice is in too.
         deferred.extend(d.released_requests().into_iter().map(|held| match held {
             merging::Held::Client(env, protocol, reply, stream) => {
-                Msg::Request(env, protocol, reply, stream)
+                Msg::Request(env, protocol, reply, stream, None)
             }
             merging::Held::Phone(peer, command) => Msg::PhoneHeld(peer, Box::new(command)),
         }));
@@ -2410,7 +2410,7 @@ pub fn run(paths: Paths) -> Result<()> {
                 Msg::SessionsSaved(_) | Msg::Duplicate(_) => {}
                 Msg::Request(ref env, ..)
                     if matches!(env.command, Command::Hello { .. } | Command::Snapshot) => {}
-                Msg::Request(_, _, reply, _) => {
+                Msg::Request(_, _, reply, _, _) => {
                     let _ = reply.send(ClientReply {
                         response: Response::Err { message: "daemon is shutting down".into() },
                         delivered: None,
@@ -2447,9 +2447,7 @@ pub fn run(paths: Paths) -> Result<()> {
             Msg::TeardownChecked(..) => "teardown checked".into(),
             Msg::PeerAnswered(..) => "peer answered".into(),
             Msg::Reaped(..) => "reaped".into(),
-            Msg::GateChecked(_) => "gate checked".into(),
-            Msg::FocusChecked(_) => "focus checked".into(),
-            Msg::TerminalOpened(..) => "terminal opened".into(),
+            Msg::OpenFinished(..) => "open finished".into(),
             Msg::TerminalClosed(..) => "terminal closed".into(),
             Msg::StatusWritten(..) => "status written".into(),
             Msg::SessionsSaved(_) => "sessions saved".into(),
@@ -2543,9 +2541,7 @@ pub fn run(paths: Paths) -> Result<()> {
             Msg::TeardownChecked(job, query, reads) => d.teardown_checked(job, query, reads),
             Msg::PeerAnswered(id, answer) => d.peer_answered(id, *answer),
             Msg::Reaped(done, took) => d.reaped(done, took),
-            Msg::GateChecked(result) => d.gate_checked(result),
-            Msg::FocusChecked(result) => d.focus_checked(result),
-            Msg::TerminalOpened(result, timings) => d.terminal_opened(result, timings),
+            Msg::OpenFinished(until, result) => d.open_finished(result, Instant::now() >= until),
             Msg::TerminalClosed(ticket, result, took) => d.terminal_closed(ticket, result, took),
             Msg::SessionsSaved(result) => d.sessions_saved(result),
             Msg::SubtasksIndexed(batch) => d.subtasks_indexed(batch),
@@ -2617,7 +2613,7 @@ pub fn run(paths: Paths) -> Result<()> {
                 if !d.wt_refresh_pending {
                     for (generation, env, protocol, reply, stream) in merge_reads.drain(..) {
                         if generation == d.merge_target_gen {
-                            deferred.push_back(Msg::Request(env, protocol, reply, stream));
+                            deferred.push_back(Msg::Request(env, protocol, reply, stream, None));
                         } else {
                             // A request held on a PR board must not land a
                             // local merge if the person switches targets again.
@@ -2673,7 +2669,7 @@ pub fn run(paths: Paths) -> Result<()> {
             Msg::AgentSampled(id, read) => d.sample_landed(id, *read),
             Msg::CrownTold(delivery) => d.crown_rules.acked(delivery, now_ms()),
             Msg::Duplicate(finish) => finish(&mut d),
-            Msg::Request(env, protocol, reply, stream)
+            Msg::Request(env, protocol, reply, stream, _)
                 if matches!(env.command, Command::AgentMergeTicket { .. })
                     && d.through_prs()
                     && d.wt_refresh_pending =>
@@ -2683,13 +2679,18 @@ pub fn run(paths: Paths) -> Result<()> {
                 // the request, including its seen stamp, after that read.
                 merge_reads.push((d.merge_target_gen, env, protocol, reply, stream));
             }
-            Msg::Request(env, protocol, reply, stream) if d.waits_for_merge(&env) => {
+            Msg::Request(env, protocol, reply, stream, None) if d.waits_for_merge(&env) => {
                 d.merges.hold(merging::Held::Client(env, protocol, reply, stream));
             }
-            Msg::Request(env, protocol, reply, stream) if d.waits_for_folder(&env) => {
-                d.read_folder(Some(Msg::Request(env, protocol, reply, stream)));
+            Msg::Request(env, protocol, reply, stream, None) if d.waits_for_folder(&env) => {
+                d.read_folder(Some(Msg::Request(env, protocol, reply, stream, None)));
             }
-            Msg::Request(env, protocol, reply, stream) => {
+            Msg::Request(env, protocol, reply, stream, until) => {
+                if until.is_some_and(|t| Instant::now() >= t) {
+                    let _ = reply.send(responsive::retry());
+                    continue;
+                }
+                d.responsive.attempt = until.map(|t| (t, reply.clone()));
                 // The mod's bridge poll is no tool call, so it tells no crown.
                 let caller = match (&env.principal, &env.command) {
                     (_, Command::ModNext { .. }) => None,
@@ -2722,6 +2723,7 @@ pub fn run(paths: Paths) -> Result<()> {
                 )
                 .then(Vec::new);
                 let resp = d.handle_compatible(env, protocol, &stream);
+                d.responsive.attempt = None;
                 if let Some(job) = d.duplicate_wait.take() {
                     d.start_duplicate(job, reply);
                     continue;
@@ -2931,14 +2933,15 @@ struct Seed {
 #[cfg(test)]
 struct TestTmuxServer {
     sock: std::path::PathBuf,
-    backend: TmuxBackend,
 }
 
 #[cfg(test)]
 impl Drop for TestTmuxServer {
     fn drop(&mut self) {
         if self.sock.exists() {
-            let _ = self.backend.kill_server();
+            // This fixture owns its exact path, including the teardown
+            // test's deliberate hard link. No discovery or repair on drop.
+            let _ = mesimon_backend_tmux::client_at(&self.sock).arg("kill-server").output();
         }
     }
 }
@@ -2946,7 +2949,7 @@ impl Drop for TestTmuxServer {
 impl Daemon {
     #[cfg(test)]
     fn assemble_for_test(seed: Seed, sock: std::path::PathBuf) -> Self {
-        let server = TestTmuxServer { sock, backend: seed.backend.clone() };
+        let server = TestTmuxServer { sock };
         let mut daemon = Self::assemble(seed);
         daemon.test_tmux_server = Some(server);
         daemon
@@ -4836,9 +4839,20 @@ fn client_loop(stream: UnixStream, tx: Sender<Msg>, diff_ctx: Arc<DiffCtx>) {
                 {
                     diff_ctx.peer_receipts.arrived(board, *ask);
                 }
+                // Include the writer queue in the budget. A held writer or
+                // a stuck OS call must not hold the reader's repair dialog.
+                let until = (matches!(env.principal, Principal::Local)
+                    && matches!(
+                        env.command,
+                        Command::FocusStart { .. }
+                            | Command::OpenTerminal { .. }
+                            | Command::GateStatus
+                    ))
+                .then(|| Instant::now() + Duration::from_millis(2750));
                 let forward = |env| {
                     let (rtx, rrx) = channel();
-                    tx.send(Msg::Request(env, request.mcp_protocol, rtx, writer.clone())).ok()?;
+                    tx.send(Msg::Request(env, request.mcp_protocol, rtx, writer.clone(), until))
+                        .ok()?;
                     Some(rrx)
                 };
                 let dropped = matches!(env.principal, Principal::Agent { .. })
@@ -4865,7 +4879,33 @@ fn client_loop(stream: UnixStream, tx: Sender<Msg>, diff_ctx: Arc<DiffCtx>) {
                     }
                     _ => {
                         let Some(rrx) = forward(env) else { break };
-                        match rrx.recv() {
+                        let received = if let Some(until) = until {
+                            loop {
+                                match rrx
+                                    .recv_timeout(until.saturating_duration_since(Instant::now()))
+                                {
+                                    Ok(ClientReply {
+                                        response: Response::FocusRepairing, ..
+                                    }) => {
+                                        if focus_v1 {
+                                            let Ok(frame) =
+                                                serde_json::to_string(&Response::FocusRepairing)
+                                            else {
+                                                return;
+                                            };
+                                            if !write_reply(&writer, &frame, None, &tx) {
+                                                return;
+                                            }
+                                        }
+                                    }
+                                    Ok(reply) => break Ok(reply),
+                                    Err(_) => break Ok(responsive::retry()),
+                                }
+                            }
+                        } else {
+                            rrx.recv()
+                        };
+                        match received {
                             Ok(reply) => {
                                 delivered = reply.delivered;
                                 told = reply.told;
@@ -19974,8 +20014,8 @@ impl Daemon {
         let backend = self.backend.clone();
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let sent = pane.split_once(':').is_some_and(|(_, physical)| {
-                backend.capture_input_screen_with_mode(physical).is_ok_and(|(s, mode)| {
+            let sent = pane.split_once(':').is_some_and(|_| {
+                backend.capture_input_screen_with_mode(&pane).is_ok_and(|(s, mode)| {
                     !mode
                         && crate::plan_dialog::survey_on_screen(&s.lines.join("\n"))
                         && !(crowned && crate::agents::agy::artifacts::holds_input(&rec, &s))
@@ -29547,7 +29587,7 @@ impl Daemon {
         if let Some(message) = self.spawn_gate() {
             return Response::Err { message };
         }
-        self.reaping.remove(&sid); // a fresh pane must not meet a stale reap
+        self.finish_reap_for_wake(id, &sid, matches!(cause, ResumeCause::Relaunch));
         let tools = self.tools_of(ticket, rec.role.is_some());
         let launch =
             self.launch(&argv, &self.launch_vars(ticket, &cwd, id, rec.kind, tools, &pick));
@@ -30164,6 +30204,18 @@ impl Daemon {
         }
     }
 
+    // A sleep immediately followed by a wake may still have a process
+    // ignoring TERM (T-381). Finish only that requested reap, guarded by
+    // both the recorded server PID and physical pane in tmux's own turn.
+    fn finish_reap_for_wake(&mut self, id: uuid::Uuid, sid: &str, relaunch: bool) {
+        // A provider fallback also explicitly replaces its original pane.
+        if self.reaping.remove(sid).is_some() || relaunch {
+            if let Some(key) = self.board.session(id).and_then(|r| r.pane_key.as_deref()) {
+                let _ = self.backend.kill_session_if(sid, key);
+            }
+        }
+    }
+
     fn wake_session(&mut self, id: uuid::Uuid) -> Response {
         let Some(rec) = self.board.session(id) else {
             return Response::Err { message: "no such session".into() };
@@ -30208,7 +30260,7 @@ impl Daemon {
                 if let Some(message) = self.spawn_gate() {
                     return Response::Err { message };
                 }
-                self.reaping.remove(&sid);
+                self.finish_reap_for_wake(id, &sid, false);
                 let launch = self.launch(&argv, &self.session_vars(ticket, &cwd));
                 let pane = match self.backend.spawn(&sid, &cwd, &launch) {
                     Ok(pane) => pane,
@@ -31840,7 +31892,7 @@ mod queued_person_push_tests {
         };
         writeln!(client, "{}", serde_json::to_string(&request).unwrap()).unwrap();
         for count in [NOTE_READ_BATCH, 1] {
-            let Msg::Request(env, _, reply, stream) =
+            let Msg::Request(env, _, reply, stream, _) =
                 rx.recv_timeout(Duration::from_secs(3)).unwrap()
             else {
                 panic!("expected a note batch")

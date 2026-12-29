@@ -73459,3 +73459,25 @@ now measures the displayed title prefix after pasted text is scrubbed.
 The first scrim erased pieces of the mascot in the 120×30 captures.
 Both colours of a half block carry pixels, and equal colours on a solid
 block paint a filled cell. Dim both pixels within the same muted range.
+## Recover the private server before opening a session (T-2157, 2026-12-29)
+
+A stopped server with a full accept queue (128 connections on this Mac)
+refused connects. Starting another server then replaced the live name.
+This reproduces the split. The trigger on the reporting Mac is unknown.
+The installed macOS `tmp_cleaner` ages regular files and empty directories,
+excluding sockets. Refresh the held `daemon.lock` and `shellenv.env` hourly
+and check `orch.sock` even after winning the lock.
+
+Use top-level `-N` on clients from tmux 3.2. Only a complete same-user
+listener search can establish absence. Recovery verifies the bound path and
+process before SIGUSR1 via an audit token or pidfd. Keep T-690's disclaimed
+start. An empty replacement exits via `exit-empty`. An occupied one moves
+exclusively to `tmux-alt.sock` and still reports `tmux.sock`. Retain the PID
+in `pid:%pane` through capture and input. Refuse ambiguous ownership, a lost
+alternate or a third server. Doctor and clean preview only inspect.
+
+Focus, terminal and guide opens share a 2.65 s worker budget and a 2.75 s
+connection deadline. A local `focus_v1` reader can receive one interim
+`FocusRepairing` before the final grant or `FocusUnavailable`. Older readers
+get a single reply with plain errors. T-2158 shows “Reconnecting…” during
+repair and owns the failure dialog, one retry and live preview routing.

@@ -5,7 +5,28 @@ use std::path::Path;
 
 pub fn owners(path: &Path) -> Result<Vec<i32>> {
     ensure!(path.is_absolute(), "relative listener path");
-    platform::owners(path).context("inspect UNIX listeners")
+    complete_search(|| platform::owners(path)).context("inspect UNIX listeners")
+}
+
+// On macOS a process can change credentials or disappear between the
+// same-UID list and its fd read. Never skip that PID or reuse a partial
+// result. Allow one short retry of the entire inventory.
+fn complete_search(mut scan: impl FnMut() -> Result<Vec<i32>>) -> Result<Vec<i32>> {
+    match scan() {
+        Err(e)
+            if e.downcast_ref::<std::io::Error>().is_some_and(|e| {
+                matches!(
+                    e.kind(),
+                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::Interrupted
+                )
+            }) =>
+        {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            crate::opening::check()?;
+            scan()
+        }
+        other => other,
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -63,6 +84,7 @@ mod platform {
         ensure!(!pids.is_empty(), "unavailable process list");
         let mut owners = Vec::new();
         for pid in pids {
+            crate::opening::check()?;
             let blank = libc::proc_fdinfo { proc_fd: 0, proc_fdtype: 0 };
             let fds = list(blank, |buf, len| unsafe {
                 libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, buf, len)
@@ -124,6 +146,7 @@ mod platform {
         }
         let mut owners = Vec::new();
         for entry in fs::read_dir("/proc")? {
+            crate::opening::check()?;
             let entry = entry?;
             let Ok(pid) = entry.file_name().to_string_lossy().parse::<i32>() else { continue };
             let inspect = || -> std::io::Result<bool> {
@@ -158,4 +181,68 @@ mod platform {
     pub fn owners(_: &Path) -> Result<Vec<i32>> {
         anyhow::bail!("listener inspection unavailable")
     }
+}
+
+/// Why a socket probe could not be made: a path no `sockaddr_un` holds,
+/// or the socket or its nonblocking flag refused.
+#[derive(Debug)]
+pub enum ProbeFail {
+    Path,
+    Socket(std::io::Error),
+    NonBlock(std::io::Error),
+}
+
+/// A nonblocking connect to the Unix socket at `path`, sending nothing: the
+/// inner result is the connect's, so a full accept backlog is never waited
+/// on. Shared by the private server and Codex liveness checks.
+pub fn connect_probe(path: &Path) -> std::result::Result<std::io::Result<()>, ProbeFail> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+    let bytes = path.as_os_str().as_bytes();
+    let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    if bytes.contains(&0) || bytes.len() >= address.sun_path.len() {
+        return Err(ProbeFail::Path);
+    }
+    address.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    #[cfg(target_os = "macos")]
+    {
+        address.sun_len = std::mem::size_of_val(&address) as u8;
+    }
+    for (target, source) in address.sun_path.iter_mut().zip(bytes) {
+        *target = *source as libc::c_char;
+    }
+    let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
+    if fd < 0 {
+        return Err(ProbeFail::Socket(std::io::Error::last_os_error()));
+    }
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } < 0 {
+        return Err(ProbeFail::NonBlock(std::io::Error::last_os_error()));
+    }
+    let result = unsafe {
+        libc::connect(
+            fd.as_raw_fd(),
+            (&address as *const libc::sockaddr_un).cast(),
+            std::mem::size_of_val(&address) as libc::socklen_t,
+        )
+    };
+    Ok(if result == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) })
+}
+
+#[test]
+fn a_denied_inventory_needs_a_complete_new_read() {
+    let denied =
+        || anyhow::Error::new(std::io::Error::from_raw_os_error(libc::EPERM)).context("fd read");
+    let mut first = true;
+    let owners =
+        complete_search(|| if std::mem::take(&mut first) { Err(denied()) } else { Ok(vec![42]) })
+            .unwrap();
+    assert_eq!(owners, vec![42]);
+    let mut attempts = 0;
+    assert!(complete_search(|| {
+        attempts += 1;
+        Err(denied())
+    })
+    .is_err());
+    assert_eq!(attempts, 2);
 }

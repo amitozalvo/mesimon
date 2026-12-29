@@ -147,6 +147,7 @@ pub const RUNTIME: &[Shape] = &[
     File("shellenv.dump"),
     Saved("shellenv.env"),
     Socket("tmux.sock"),
+    Socket("tmux-alt.sock"),
     // A release on its way in, as `ci/release.sh` packs one.
     Folder(
         "update",

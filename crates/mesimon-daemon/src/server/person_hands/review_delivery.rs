@@ -567,7 +567,7 @@ fn paste_and_enter_use_the_probed_pane_even_if_another_pane_is_selected() {
         Response::HandReceipt { .. }
     ));
     let verified = steer::target(&d.backend, &name, Some(&key)).unwrap();
-    d.answer_probed(d.batch(ticket, op).unwrap(), Some(key), Probe::Pane(verified));
+    d.answer_probed(d.batch(ticket, op).unwrap(), Some(key), Probe::Pane(verified.clone()));
     let words = d.owed[&sid].parked.as_ref().unwrap().text.clone();
     let words = words.as_str();
     // Freeze a good sample and switch the physical pane in each window.
@@ -575,7 +575,7 @@ fn paste_and_enter_use_the_probed_pane_even_if_another_pane_is_selected() {
         let at = now_ms();
         d.attached_at = at;
         d.screens.insert(
-            pane.clone(),
+            verified.clone(),
             (
                 at,
                 mesimon_backend_tmux::InputScreen {

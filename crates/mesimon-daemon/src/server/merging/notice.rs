@@ -81,7 +81,7 @@ impl NoticeJob {
         let undelivered = |e| format!("could not deliver: {e}");
         // Ahead of the reading, so the keys follow the writer's word at once
         // and a daemon killed in a slow load has typed nothing.
-        let buffer = match self.backend.load_paste_buffer(&self.text) {
+        let buffer = match self.backend.load_paste_buffer(&pane, &self.text) {
             Ok(buffer) => buffer,
             Err(e) => return Some(Err(undelivered(e))),
         };

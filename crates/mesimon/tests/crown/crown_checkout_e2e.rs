@@ -168,7 +168,7 @@ fn a_failed_reap_keeps_the_checkout_until_pane_absence_is_confirmed() {
     let next = c.create_ticket("next worker");
     let key = c.key_of(worker);
     let next_key = c.key_of(next);
-    let mut crown = h.crown_idle(&mut c, crown_ticket);
+    let crown = h.crown_idle(&mut c, crown_ticket);
     assert!(matches!(c.crown_start(crown, &key, "shared_checkout"), Response::AgentStarted { .. }));
     let session = c.board().live_agent(worker).unwrap().id;
     h.one_turn(&mut c, session);
@@ -195,9 +195,9 @@ fn a_failed_reap_keeps_the_checkout_until_pane_absence_is_confirmed() {
     drop(c);
     h.restart();
     c = h.client("crown-reap-restarted");
-    let successor = c.create_ticket("coordinate after restart");
-    crown = c.spawn_claude(successor);
-    assert!(matches!(c.request(Command::CrownTicket { id: successor }), Response::Ok));
+    // An unreadable listing preserves the original live crown. Replacing
+    // it here would leave another process holding this checkout.
+    assert_eq!(c.board().live_agent(crown_ticket).unwrap().id, crown);
     assert!(holders(&mut c, crown).contains(&key));
     assert!(matches!(c.crown_start(crown, &next_key, "shared_checkout"), Response::Err { .. }));
 
@@ -212,8 +212,6 @@ fn a_failed_reap_keeps_the_checkout_until_pane_absence_is_confirmed() {
         !holders(&mut c, crown).contains(&key)
     });
     std::fs::remove_file(&failed).unwrap();
-    assert!(matches!(
-        c.crown_start(crown, &next_key, "shared_checkout"),
-        Response::AgentStarted { .. }
-    ));
+    let launch = c.crown_start(crown, &next_key, "shared_checkout");
+    assert!(matches!(launch, Response::AgentStarted { .. }), "{launch:?}");
 }

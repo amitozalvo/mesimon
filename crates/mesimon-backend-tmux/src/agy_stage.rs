@@ -61,7 +61,7 @@ impl AgyStage {
     /// The ready composer is still private. Paste the editable title under
     /// the same birth guard as the registry keys, without an Enter.
     pub fn prefill(&self, tm: &TmuxBackend, title: &str) -> Result<()> {
-        let buf = tm.load_paste_buffer(&format!("{title} "))?;
+        let buf = tm.load_paste_buffer(&self.name, &format!("{title} "))?;
         let t = format!("={}:", self.name);
         let command = format!(
             "select-pane -e -t {t} ; paste-buffer -p -d -b {buf} -t {t} ; select-pane -d -t {t}"
@@ -125,7 +125,7 @@ impl AgyStage {
         submit: bool,
         mut permitted: impl FnMut() -> Result<()>,
     ) -> Result<()> {
-        let buf = tm.load_paste_buffer(words)?;
+        let buf = tm.load_paste_buffer(&self.public, words)?;
         let t = format!("={}:", self.public);
         let free =
             "#{&&:#{==:#{session_attached},0},#{&&:#{==:#{pane_in_mode},0},#{==:#{pane_dead},0}}}";

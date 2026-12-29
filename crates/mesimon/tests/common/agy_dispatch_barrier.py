@@ -26,9 +26,12 @@ def intercept(tmux, gate, args):
         expected = json.loads(gate.read_text())
     except FileNotFoundError:
         return False
-    if args[:2] != ["-S", expected["socket"]]:
+    offset = 1 if args[:1] == ["-N"] else 0
+    if args[offset:offset + 2] != ["-S", expected["socket"]]:
         return False
-    start = 4 if args[2:3] == ["-f"] else 2
+    start = offset + 2
+    if args[start:start + 1] == ["-f"]:
+        start += 2
     cmd = args[start:]
     match = paste_command(cmd, expected["seat"])
     if match is None:

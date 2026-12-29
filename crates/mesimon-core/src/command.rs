@@ -2726,6 +2726,9 @@ impl FocusUnavailableReason {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "resp", rename_all = "snake_case")]
 pub enum Response {
+    /// Interim, only for a local focus_v1 reader. Keep reading for the
+    /// final response on this same request.
+    FocusRepairing,
     FocusUnavailable {
         reason: FocusUnavailableReason,
     },

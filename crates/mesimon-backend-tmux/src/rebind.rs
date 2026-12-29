@@ -18,6 +18,7 @@ pub(super) fn check(pid: i32, sock: &Path, conf: &Path, send: bool) -> Result<()
             "server name occupied"
         );
     }
+    super::opening::check()?;
     handle.rebind(send).context("identity-bound server recovery")
 }
 

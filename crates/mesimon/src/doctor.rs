@@ -368,10 +368,36 @@ fn multiplexer(repo: &Path, verbose: bool) -> Section {
     // fix: a server mesimon starts now answers to macOS for itself.
     if let Ok(paths) = mesimon_daemon::Paths::for_repo(repo) {
         let sock = paths.tmux_sock();
-        let access = mesimon_backend_tmux::folder_access(&sock, repo);
-        let pid = mesimon_backend_tmux::server_pid(&sock);
-        let answers = pid.map_or(Answers::Unknown, server_answers_to);
-        records.push(private_server(&access, pid, &answers, &bin, &sock));
+        match mesimon_backend_tmux::inspect_servers(&sock, &paths.state_dir) {
+            Err(e) => records.push(rec(Level::Warn, "private server", format!("{e:#}"))),
+            Ok(servers) if servers.is_empty() => records.push(private_server(
+                &mesimon_backend_tmux::Access::NoServer,
+                None,
+                &Answers::Unknown,
+                &bin,
+                &sock,
+            )),
+            Ok(servers) => {
+                if servers.len() > 1 {
+                    records.push(rec(
+                        Level::Warn,
+                        "private servers",
+                        "two live servers, both reachable",
+                    ));
+                }
+                for server in servers {
+                    let access = mesimon_backend_tmux::folder_access(&server.path, repo);
+                    let pid = server.pid as u32;
+                    records.push(private_server(
+                        &access,
+                        Some(pid),
+                        &server_answers_to(pid),
+                        &bin,
+                        &server.path,
+                    ));
+                }
+            }
+        }
     }
     // The detach key, and the one layout where pressing it is worse than
     // doing nothing. `conf.rs` binds both C-] and C-5 to detach-client; on

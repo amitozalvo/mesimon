@@ -1305,7 +1305,7 @@ mod tests {
         // The ask as the writer receives it, whatever else the loop posts.
         let arrives = || loop {
             let msg = rx.recv_timeout(Duration::from_secs(5)).unwrap();
-            if let Msg::Request(env, _, reply, _) = msg {
+            if let Msg::Request(env, _, reply, _, _) = msg {
                 let Command::PeerAsk { crown_key, crown_title, text, ask } = env.command else {
                     panic!("a settle never reaches the writer")
                 };

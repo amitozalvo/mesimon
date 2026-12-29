@@ -96,16 +96,22 @@ fn a_parked_crowns_wake_lists_no_pane_on_the_writer() {
     }
     let dir = tempfile::tempdir().unwrap();
     let tmux = dir.path().join("tmux");
-    // Logs every call; a server answers, and lists no pane.
+    // A real listener now backs the stub's answers. The launch itself
+    // still fails so this tests the writer without launching an agent.
+    let real = mesimon_backend_tmux::tmux_bin();
+    if !real.is_file() {
+        return;
+    }
+    std::os::unix::fs::symlink(real, dir.path().join("real")).unwrap();
     fs::write(
         &tmux,
         r#"#!/bin/sh
 cd "$(dirname "$0")" || exit 1
 echo "$*" >> calls
 case " $* " in
-  *" list-sessions "*|*" list-panes "*) exit 0 ;;
+  *" new-session "*) exit 1 ;;
 esac
-exit 1
+exec ./real "$@"
 "#,
     )
     .unwrap();

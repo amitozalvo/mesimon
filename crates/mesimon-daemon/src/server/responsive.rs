@@ -4,6 +4,7 @@ use super::*;
 
 #[derive(Default)]
 pub(super) struct Jobs {
+    pub attempt: Option<(Instant, Sender<ClientReply>)>,
     pub park_checks: std::collections::HashSet<uuid::Uuid>,
     pub reaping: HashMap<String, Instant>,
     pub resumes: std::collections::HashSet<uuid::Uuid>,
@@ -40,7 +41,73 @@ pub(super) struct Focusing {
 
 pub(super) type CheckedFocus = Result<(UnixStream, Vec<String>, String), FocusUnavailableReason>;
 
+pub(super) enum Opened {
+    Gate(Result<Vec<String>, String>),
+    Focus(CheckedFocus),
+    Terminal(Result<(UnixStream, Option<String>), String>, Vec<(&'static str, Duration)>),
+}
+
+pub(super) fn retry() -> ClientReply {
+    ClientReply {
+        response: Response::FocusUnavailable { reason: FocusUnavailableReason::TryAgain },
+        delivered: None,
+        told: None,
+    }
+}
+
 impl Daemon {
+    fn open_worker(&mut self, work: impl FnOnce() -> Opened + Send + 'static) {
+        let attempt = self.responsive.attempt.take();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let until = attempt
+                .as_ref()
+                .map(|a| a.0)
+                .unwrap_or_else(|| Instant::now() + Duration::from_millis(2750));
+            // Leave the writer time to process completion before the independent
+            // connection deadline. Expired work can never grant focus.
+            let finish = until - Duration::from_millis(100);
+            let notify = move || {
+                let Some((_, reply)) = attempt else { return };
+                let _ = reply.send(ClientReply {
+                    response: Response::FocusRepairing,
+                    delivered: None,
+                    told: None,
+                });
+            };
+            let result = mesimon_backend_tmux::during_open(finish, notify, work);
+            let _ = tx.send(Msg::OpenFinished(finish, result));
+        });
+    }
+
+    pub(super) fn open_finished(&mut self, result: Opened, expired: bool) {
+        match result {
+            Opened::Focus(r) => {
+                self.focus_checked(if expired { Err(FocusUnavailableReason::TryAgain) } else { r })
+            }
+            Opened::Gate(r) if !expired => self.gate_checked(r),
+            Opened::Terminal(r, t) if !expired => self.terminal_opened(r, t),
+            Opened::Gate(_) => {
+                if let Some(Some(reply)) = self.responsive.gate.take() {
+                    let _ = reply.send(retry());
+                }
+            }
+            Opened::Terminal(_, _) => {
+                if let Some(opening) = self.responsive.opening.take() {
+                    if self.focus.as_ref().is_some_and(|f| {
+                        f.by.ptr_eq(&opening.by)
+                            && f.what == Focus::Terminal { ticket: opening.ticket }
+                    }) {
+                        self.focus = None;
+                    }
+                    if let Some(reply) = opening.reply {
+                        let _ = reply.send(retry());
+                    }
+                }
+            }
+        }
+    }
+
     pub(super) fn check_gate(&mut self) -> Response {
         if self.responsive.gate.is_some() {
             return Response::FocusUnavailable { reason: FocusUnavailableReason::TryAgain };
@@ -48,10 +115,9 @@ impl Daemon {
         self.responsive.gate = Some(None);
         self.responsive.parked = Some(Parked::Gate);
         let backend = self.backend.clone();
-        let tx = self.tx.clone();
         let repo = self.paths.repo_root.clone();
         let argv = vec![self.self_exe.display().to_string(), "detach-guide".into()];
-        std::thread::spawn(move || {
+        self.open_worker(move || {
             let open = || -> anyhow::Result<Vec<String>> {
                 let panes = backend.snapshot()?;
                 if !panes.iter().any(|p| p.session_name == GATE_SESSION && !p.pane_dead) {
@@ -61,7 +127,7 @@ impl Daemon {
                 anyhow::ensure!(!argv.is_empty(), "guide unavailable");
                 Ok(argv)
             };
-            let _ = tx.send(Msg::GateChecked(open().map_err(|e| e.to_string())));
+            Opened::Gate(open().map_err(|e| e.to_string()))
         });
         Response::Ok
     }
@@ -96,11 +162,19 @@ impl Daemon {
         self.responsive.focusing =
             Some(Focusing { session, key: key.clone(), by: Arc::downgrade(by), reply: None });
         self.responsive.parked = Some(Parked::Focusing);
-        let (backend, tx, by) = (self.backend.clone(), self.tx.clone(), by.clone());
-        std::thread::spawn(move || {
+        let (backend, by) = (self.backend.clone(), by.clone());
+        self.open_worker(move || {
             let result = (|| {
-                let peer = by.lock().ok().and_then(|s| s.try_clone().ok()).ok_or(TryAgain)?;
-                if !backend.resolve().map_err(|_| CannotOpen)? {
+                let peer = by.try_lock().ok().and_then(|s| s.try_clone().ok()).ok_or(TryAgain)?;
+                if !backend.resolve().map_err(|e| {
+                    if e.downcast_ref::<std::io::Error>()
+                        .is_some_and(|e| e.kind() == std::io::ErrorKind::WouldBlock)
+                    {
+                        TryAgain
+                    } else {
+                        CannotOpen
+                    }
+                })? {
                     return Err(Ended);
                 }
                 let mut panes = backend
@@ -121,7 +195,7 @@ impl Daemon {
                 }
                 Ok((peer, argv, pane.title))
             })();
-            let _ = tx.send(Msg::FocusChecked(result));
+            Opened::Focus(result)
         });
         Response::Ok
     }
@@ -260,16 +334,15 @@ impl Daemon {
         self.responsive.opening = Some(Opening { ticket, by: Arc::downgrade(by), reply: None });
         self.responsive.parked = Some(Parked::Opening);
         let backend = self.backend.clone();
-        let tx = self.tx.clone();
         let launch = self.launch(std::slice::from_ref(&self.shell), &vars);
         let by = by.clone();
-        std::thread::spawn(move || {
+        self.open_worker(move || {
             let name = terminal_name(ticket);
             let mut timings = Vec::new();
             let result = (|| -> Result<(UnixStream, Option<String>), String> {
                 // A subscriber may be finishing a partial frame under this lock.
                 let peer = by
-                    .lock()
+                    .try_lock()
                     .ok()
                     .and_then(|s| s.try_clone().ok())
                     .ok_or("terminal client disconnected")?;
@@ -289,7 +362,7 @@ impl Daemon {
                 };
                 Ok((peer, key))
             })();
-            let _ = tx.send(Msg::TerminalOpened(result, timings));
+            Opened::Terminal(result, timings)
         });
         Response::Ok // replaced by the parked reply in the writer loop
     }
@@ -404,6 +477,32 @@ impl Daemon {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_second_focus_never_takes_the_first_reply() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _, _rx) = queued_person_push_tests::daemon(dir.path());
+        let (peer, _client) = UnixStream::pair().unwrap();
+        let by = Arc::new(Mutex::new(peer));
+        let session = uuid::Uuid::nil();
+        d.responsive.focusing =
+            Some(Focusing { session, key: None, by: Arc::downgrade(&by), reply: None });
+        d.responsive.parked = Some(Parked::Focusing);
+        let (send, recv) = channel();
+        assert!(d.park_reply(Some(send)).is_none());
+        assert!(matches!(
+            d.check_focus(session, String::new(), None, &by),
+            Response::FocusUnavailable { reason: FocusUnavailableReason::TryAgain }
+        ));
+        assert!(d.responsive.parked.is_none());
+        d.focus_checked(Err(FocusUnavailableReason::Ended));
+        assert!(matches!(
+            recv.try_recv().unwrap().response,
+            Response::FocusUnavailable { reason: FocusUnavailableReason::Ended }
+        ));
+        assert!(d.responsive.focusing.is_none());
+        assert!(d.focus.is_none());
+    }
 
     #[test]
     fn a_pending_terminal_open_holds_teardown_until_completion() {

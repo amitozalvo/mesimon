@@ -462,6 +462,7 @@ mod tests {
         let p = Paths::for_repo(&dir).unwrap();
         assert!(p.orch_sock().as_os_str().len() <= 100, "{:?}", p.orch_sock());
         assert!(p.tmux_sock().as_os_str().len() <= 100, "{:?}", p.tmux_sock());
+        assert!(p.rt_dir.join("tmux-alt.sock").as_os_str().len() <= 100);
         assert!(p.hook_sock().as_os_str().len() <= 100, "{:?}", p.hook_sock());
         assert_eq!(p.proj16.len(), 16);
         std::fs::remove_dir_all(dir).ok();
