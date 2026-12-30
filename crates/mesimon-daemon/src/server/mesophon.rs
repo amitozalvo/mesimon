@@ -656,6 +656,9 @@ pub(super) struct Control {
     /// Dialogs whose field holds an answer's unsent words (T-2106).
     text_left: HashMap<uuid::Uuid, answerclaim::TextLeft>,
     dialog_edges: HashMap<uuid::Uuid, (String, DialogEdge)>,
+    /// Answered and held calls whose message had not reached the transcript
+    /// at PostToolUse. Recheck once before the pending Running transition.
+    late_siblings: HashMap<uuid::Uuid, (String, String)>,
     /// The `RequiresAction` spell each seat's dialog was last looked for in
     /// (T-933), by its `state_changed_at`: once per spell, or for a record
     /// that names its call, again as its transcript grows (T-957 round 9).
@@ -874,6 +877,7 @@ impl Control {
             escaped: HashMap::new(),
             text_left: HashMap::new(),
             dialog_edges: HashMap::new(),
+            late_siblings: HashMap::new(),
             dialogs_read: HashMap::new(),
             persisted_dialogs: HashMap::new(),
             dialogs_seen: Some(Vec::new()),
@@ -3126,6 +3130,16 @@ impl Daemon {
         if !interaction || !named {
             return None;
         }
+        self.control.late_siblings.remove(&id);
+        self.sibling_after_answer(id, call, true)
+    }
+
+    fn sibling_after_answer(
+        &mut self,
+        id: uuid::Uuid,
+        call: &str,
+        allow_retry: bool,
+    ) -> Option<Answered> {
         let rec = self.board.sessions.iter().find(|s| s.id == id)?;
         let held = rec.dialog_call.clone()?;
         let path = rec.transcript_path.clone()?;
@@ -3138,8 +3152,16 @@ impl Daemon {
         } else {
             vec![held.as_str()]
         };
-        let read =
-            crate::agents::claude::tail::siblings(std::path::Path::new(&path), call, &candidates)?;
+        let Some(read) =
+            crate::agents::claude::tail::siblings(std::path::Path::new(&path), call, &candidates)
+        else {
+            // Claude 2.1.358 can flush both questions with the first answer,
+            // just after sending its hook. An open call alone proves nothing.
+            if allow_retry && !unspoken.is_empty() {
+                self.control.late_siblings.insert(id, (call.to_owned(), held));
+            }
+            return None;
+        };
         let pick = |c: &str| unspoken.iter().find(|o| o.call == c).map(|o| (*o).clone());
         let stands = if held == call {
             read.open.last().and_then(|c| pick(c))
@@ -3180,6 +3202,31 @@ impl Daemon {
         }
         self.feed.board("automation", "sibling_dialog_stands", Some(ticket));
         Some(Answered::Stands(tool))
+    }
+
+    pub(super) fn recheck_late_siblings(&mut self, now: u64) -> bool {
+        let mut changed = false;
+        for (id, (answered, held)) in std::mem::take(&mut self.control.late_siblings) {
+            let Some(pending) = self.machines.get(&id).and_then(|m| m.view().pending) else {
+                continue;
+            };
+            if pending.state != SessionState::Running
+                || self.board.session(id).and_then(|s| s.dialog_call.as_ref()) != Some(&held)
+            {
+                continue;
+            }
+            if now < pending.deadline {
+                self.control.late_siblings.insert(id, (answered, held));
+                continue;
+            }
+            if let Some(Answered::Stands(tool)) = self.sibling_after_answer(id, &answered, false) {
+                let signal = Signal::DialogStands { tool };
+                if let Some(change) = self.observe_signal(id, &signal, now, "sibling_dialog") {
+                    changed |= self.apply_change(id, &change, None, Some("sibling_dialog"));
+                }
+            }
+        }
+        changed
     }
 
     /// Note `call` as the dialog `id` is held on, with the prompts heard
@@ -16023,6 +16070,48 @@ mod tests {
             pane: None,
             road: mesimon_core::road::Road::Hooks,
             payload,
+        }
+    }
+
+    #[test]
+    fn first_answer_can_beat_both_question_lines_to_the_transcript() {
+        for (second_message, expected) in [("one", true), ("other", false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut d, _, _rx) = super::super::queued_person_push_tests::daemon(dir.path());
+            let (id, _, q) = held_question(&mut d);
+            let path = dir.path().join("transcript.jsonl");
+            std::fs::write(&path, "").unwrap();
+            d.board.sessions[0].transcript_path = Some(path.display().to_string());
+            let input = serde_json::json!({"questions": questions_of(&q)});
+            let frame = |event, call| {
+                question_frame(
+                    id,
+                    event,
+                    serde_json::json!({
+                        "tool_name":"AskUserQuestion", "tool_use_id":call, "tool_input":input
+                    }),
+                )
+            };
+            d.on_hook(frame("PreToolUse", "a"));
+            d.on_hook(frame("PreToolUse", "b"));
+            d.on_hook(frame("PostToolUse", "a"));
+            let deadline = d.machines[&id].view().pending.unwrap().deadline;
+            d.recheck_late_siblings(deadline - 1);
+            let line = |call, message| {
+                serde_json::json!({
+                    "uuid":call, "type":"assistant", "message":{"id":message,"content":[{
+                        "type":"tool_use", "id":call, "name":"AskUserQuestion", "input":input
+                    }]}
+                })
+            };
+            std::fs::write(&path, format!("{}\n{}\n", line("a", "one"), line("b", second_message)))
+                .unwrap();
+            d.on_tick_with_clock(|| deadline);
+            assert_eq!(
+                d.board.session(id).unwrap().dialog_call.as_deref(),
+                expected.then_some("b")
+            );
+            assert!(d.control.late_siblings.is_empty());
         }
     }
 

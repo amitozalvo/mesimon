@@ -6219,6 +6219,7 @@ impl Daemon {
         }
         stage!(self, "poll_codex", self.poll_codex());
         let now = clock();
+        let mut changed = stage!(self, "dialog_siblings", self.recheck_late_siblings(now));
         let park_stale = park_stale_ms();
         let fired: Vec<(uuid::Uuid, Change)> = self
             .board
@@ -6236,7 +6237,7 @@ impl Daemon {
         self.want_codex_startup();
         self.want_claude_startup();
         self.want_codex_inputs();
-        let mut changed = stage!(self, "codex_inputs", self.drive_codex_inputs(now));
+        changed |= stage!(self, "codex_inputs", self.drive_codex_inputs(now));
         changed |= stage!(self, "codex_new", self.drive_codex_new());
         changed |= stage!(self, "async_stops", self.tick_async_stops(now));
         // A compaction window past `COMPACT_STALE_MS` closes (T-894), and

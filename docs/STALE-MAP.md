@@ -74300,3 +74300,17 @@ interactive editor, and the plan stub kept showing the menu after approval.
 Use the shared editor for the helper and after the last approval. The mod
 case with a person attached now checks a direct submission and no pane keys
 instead of returning early. No delivery guard or assertion was relaxed.
+
+## Recheck Claude questions written with the first answer (T-2167, 2026-12-30)
+
+Live QQ1 twice went from needs-you to working between the two answers.
+Claude Code 2.1.358 on mod reported PostToolUse before writing either call.
+The recorded run saw both transcript lines 122 ms later. T-988's original
+trace had both lines on disk well before the first answer.
+
+If another call is open and the answer's message is missing, check once
+at the existing Running deadline. Require the same held call and reuse the
+message, result and prompt checks. No extra delay or inference from the
+number of calls. The clock test distinguishes separate messages. Live QQ1
+with an Opus crown held needs-you across the full 8.4 seconds and left
+1.6 seconds after the second answer.
