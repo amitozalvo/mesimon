@@ -20,20 +20,34 @@ use std::time::Duration;
 use mesimon_core::board::{Reason, SessionState};
 use mesimon_core::command::{Command, Response};
 
-/// Claude Code's dialog as the pane shows it, then every line read echoed
-/// as `got:<line>` — an Enter alone is `got:`. A line reading `clear`
-/// wipes the screen, so the same pane can then show NO dialog.
-const STUB: &str = "#!/bin/sh\nstty -icanon 2>/dev/null\n\
-printf ' Would you like to proceed?\\n\\n ❯ 1. Yes, and use auto mode\\n   2. Yes, manually approve edits\\n   3. No, keep planning\\n   4. Tell Claude what to change\\n'\n\
-cat | while IFS= read -r line; do \
-  case \"$line\" in clear) printf '\\033[2J\\033[H';; esac; \
-  printf 'got:%s\\n' \"$line\" >> \"$(dirname \"$0\")/got.txt\"; done\n";
+/// Each plan takes one Enter. After the last approval Claude returns to
+/// its editor, where a paste must be visible before Enter can submit it.
+/// Log both kinds of input so an extra Enter still fails the test.
+fn plan_stub(plans: usize) -> String {
+    format!(
+        r#"#!/bin/sh
+stty -icanon 2>/dev/null
+log=$(dirname "$0")/got.txt
+plans={plans}
+while [ "$plans" -gt 0 ]; do
+    printf '\033[H Would you like to proceed?\n\n ❯ 1. Yes, and use auto mode\n   2. Yes, manually approve edits\n   3. No, keep planning\n   4. Tell Claude what to change\n'
+    IFS= read -r line || exit 1
+    printf 'got:%s\n' "$line" >> "$log"
+    plans=$((plans - 1))
+done
+python3 -u -c '{}' ❯ "$@" | while IFS= read -r line; do
+    printf 'got:%s\n' "$line" >> "$log"
+done
+"#,
+        include_str!("../common/editor.py")
+    )
+}
 
 #[test]
 fn the_board_accepts_a_plan_with_one_enter_and_the_words_ride_the_approval() {
     let Some(h) = Harness::boot_with_env(
         "planok",
-        Some(STUB),
+        Some(&plan_stub(2)),
         &[("MESIMON_PANE_QUIET_MS", "600000"), ("MESIMON_SLEEP_MIN_AGE_MS", "0")],
     ) else {
         return;
@@ -179,7 +193,9 @@ fn the_board_accepts_a_plan_with_one_enter_and_the_words_ride_the_approval() {
     // flag is given up after its tries, the feed says so, and the words
     // stay queued the way an unflagged ask does — behind the `≡`.
     assert!(matches!(c.prompt(ticket, "clear"), Response::Ok));
-    wait_until(Duration::from_secs(5), "the screen to clear", || text().contains("got:clear"));
+    wait_until(Duration::from_secs(5), "the editor to submit clear", || {
+        text().contains("got:clear")
+    });
     start(&mut c);
     stop(&mut c);
     plan_ready(&mut c);
@@ -869,15 +885,12 @@ fn a_refusal_in_a_restart_s_window_is_read_when_the_cursor_starts() {
 /// words before any key, and the entry goes back on the queue as an
 /// ordinary ask, its one-shot spent. At the agent's idle the person is
 /// still there and nothing goes; once they leave, the words go once. The
-/// hook road alone: on the mod road the words are a `submit`, no key.
+/// mod can instead submit the words directly without touching the pane.
 #[test]
 fn words_riding_an_approval_wait_for_a_person_to_leave() {
-    if test_road() == "mod" {
-        return;
-    }
     let Some(h) = Harness::boot_with_env(
         "planheld",
-        Some(STUB),
+        Some(&plan_stub(1)),
         &[("MESIMON_PANE_QUIET_MS", "600000"), ("MESIMON_SLEEP_MIN_AGE_MS", "0")],
     ) else {
         return;
@@ -929,9 +942,23 @@ fn words_riding_an_approval_wait_for_a_person_to_leave() {
     });
     wait_until(Duration::from_secs(10), "the accept's Enter", || presses() == 1);
     // A person opens the pane, and the harness confirms the accept.
+    if test_road() == "mod" {
+        std::fs::write(h.dir.join("mod-submit-aside"), "").unwrap();
+    }
     let client = person_attaches(&tmux_sock, &pane);
     hook_send(&hooks, &session, "PostToolUse", plan);
     c.await_state(sid, "running on the plan", |s| *s == SessionState::Running);
+    if test_road() == "mod" {
+        let submitted = || std::fs::read_to_string(h.dir.join("submitted.txt")).unwrap_or_default();
+        wait_until(Duration::from_secs(10), "the mod submission", || {
+            submitted().contains("mesimon-probe-958 then this")
+        });
+        person_leaves(&tmux_sock, &pane, client);
+        assert_eq!(submitted(), "mesimon-probe-958 then this\n");
+        assert_eq!(presses(), 1);
+        assert!(!text().contains("mesimon-probe-958"), "no keys in the pane: {:?}", text());
+        return;
+    }
     wait_until(Duration::from_secs(5), "the words kept", || {
         feed().lines().any(|l| {
             l.contains(r#""cmd":"queued_ask_kept""#)

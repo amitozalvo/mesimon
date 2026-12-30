@@ -6758,7 +6758,7 @@ impl Daemon {
                 && observation.dialog.is_some()
                 && observation.dialog == held_call
             {
-                self.retire_lead_dialog(id);
+                self.close_dialog_projection(id);
             }
             if let Some(change) =
                 self.observe_signal(id, &observation.signal, now, observation.source)

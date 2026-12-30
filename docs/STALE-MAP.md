@@ -74287,3 +74287,16 @@ across or before a restart stayed stuck in `Unknown` with `in_flight: 1` (`asked
     stamps `created_at` at whole-second RFC3339 precision (`...Z`), so sub-second turns closing in
     the same second as `state_changed_at` miss `ClosedInGap` unless `since` is floored to whole
     seconds.
+
+## Keep an unanswered Claude question through a transcript-first answer (T-2167, 2026-12-30)
+
+T-2174 closed the visible dialog as soon as its result reached the transcript.
+It also erased the open calls that T-988 needs when PostToolUse arrives during
+the settle interval. Close the projection immediately and keep the call list
+for that hook. Parking or switching to a child dialog still retires both.
+
+The other six hooks failures were fixtures. The helper recorder bypassed the
+interactive editor, and the plan stub kept showing the menu after approval.
+Use the shared editor for the helper and after the last approval. The mod
+case with a person attached now checks a direct submission and no pane keys
+instead of returning early. No delivery guard or assertion was relaxed.

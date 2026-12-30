@@ -3560,6 +3560,13 @@ impl Daemon {
     /// without a closing hook to retire the lead's answerable projection.
     pub(super) fn retire_lead_dialog(&mut self, id: uuid::Uuid) {
         self.dialog_open.remove(&id);
+        self.close_dialog_projection(id);
+    }
+
+    /// A transcript result makes this dialog unanswerable immediately.
+    /// Keep the open calls through the settle interval so a later PostToolUse
+    /// can still identify and project an unanswered sibling (T-988).
+    pub(super) fn close_dialog_projection(&mut self, id: uuid::Uuid) {
         if let Some(dialog) = self.control.dialogs.remove(&id) {
             self.control.dialog_edges.insert(id, (dialog.request, DialogEdge::Closed));
             self.control_changed();

@@ -12,10 +12,6 @@ use mesimon_core::helper::HelperDef;
 use serde_json::json;
 use std::time::Duration;
 
-const STUB: &str = "#!/bin/sh\ntrap 'exit 0' TERM\nstty -icanon 2>/dev/null\n\
-                    cat | while IFS= read -r line; do \
-                    printf '%s\\n' \"$line\" >> \"$(dirname \"$0\")/got.txt\"; done\n";
-
 fn review() -> HelperDef {
     HelperDef { id: "01HELPER".into(), name: "Review".into(), text: "mesimon-look-1".into() }
 }
@@ -67,7 +63,7 @@ fn set_aside(h: &Harness) -> Vec<String> {
 /// file as the board it was, and the helper is told those exact lines.
 #[test]
 fn a_prompt_that_quotes_a_conflict_is_delivered_after_a_restart() {
-    let Some(h) = Harness::boot("helper-conflict", Some(STUB)) else { return };
+    let Some(h) = Harness::boot("helper-conflict", Some(RECORDING_STUB)) else { return };
     let quoted = [
         "mesimon-look-1",
         "<<<<<<< HEAD",
@@ -101,7 +97,7 @@ fn a_prompt_that_quotes_a_conflict_is_delivered_after_a_restart() {
 /// markers where `.gitattributes` asks (`conflict-marker-size`).
 #[test]
 fn a_conflict_left_inside_a_prompt_starts_nobody() {
-    let Some(h) = Harness::boot("helper-unresolved", Some(STUB)) else { return };
+    let Some(h) = Harness::boot("helper-unresolved", Some(RECORDING_STUB)) else { return };
     for (n, width) in [7, 9].into_iter().enumerate() {
         let mut c = h.client("define");
         let helper = HelperDef { text: "mesimon-look-1\nours\nlast".into(), ..review() };
@@ -128,7 +124,7 @@ fn a_conflict_left_inside_a_prompt_starts_nobody() {
 
 #[test]
 fn a_helper_is_briefed_narrowed_and_woken_beside_its_primary() {
-    let Some(h) = Harness::boot("helper", Some(STUB)) else { return };
+    let Some(h) = Harness::boot("helper", Some(RECORDING_STUB)) else { return };
     define_helper(&h);
     let mut c = h.client("helper");
     let ticket = c.create_ticket("two agents");
@@ -237,7 +233,7 @@ fn a_helper_is_briefed_narrowed_and_woken_beside_its_primary() {
 
 #[test]
 fn a_helper_reads_the_main_checkout_once_the_worktree_is_gone() {
-    let Some(h) = Harness::boot("helper-root", Some(STUB)) else { return };
+    let Some(h) = Harness::boot("helper-root", Some(RECORDING_STUB)) else { return };
     init_repo(&h.repo, ".gitignore", "target/\n.mesimon/\n");
     define_helper(&h);
     let mut c = h.client("helper-root");
@@ -330,7 +326,7 @@ fn a_codex_helper_takes_its_first_prompt_and_its_own_tools() {
 /// read, parked and woken, with the primary left as it was.
 #[test]
 fn the_crown_runs_a_helper_beside_a_primary() {
-    let Some(h) = Harness::boot("helper-crown", Some(STUB)) else { return };
+    let Some(h) = Harness::boot("helper-crown", Some(RECORDING_STUB)) else { return };
     define_helper(&h);
     let mut c = h.client("helper-crown");
     let (crown, ticket) = (c.create_ticket("the crown"), c.create_ticket("two agents"));
@@ -434,7 +430,7 @@ fn the_crown_runs_a_helper_beside_a_primary() {
 /// another ticket's agent in the folder holds the words.
 #[test]
 fn queued_words_reach_an_idle_agent_beside_its_working_helper() {
-    let Some(h) = Harness::boot("helper-beside", Some(STUB)) else { return };
+    let Some(h) = Harness::boot("helper-beside", Some(RECORDING_STUB)) else { return };
     define_helper(&h);
     init_repo(&h.repo, "seed", "seed\n");
     let mut c = h.client("helper-beside");
