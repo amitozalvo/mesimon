@@ -226,11 +226,14 @@ pub type ControlSocket = tungstenite::WebSocket<ControlStream>;
 #[cfg(target_os = "macos")]
 fn set_clofork(stream: &std::net::TcpStream) -> std::io::Result<()> {
     use std::os::fd::AsRawFd;
+    use std::sync::OnceLock;
     const F_GETFD: i32 = 1;
     const F_SETFD: i32 = 2;
     const FD_CLOEXEC: i32 = 1;
     const FD_CLOFORK: i32 = 2;
     const EINVAL: i32 = 22;
+    const EBADF: i32 = 9;
+    static SUPPORTED: OnceLock<bool> = OnceLock::new();
     extern "C" {
         fn fcntl(fd: i32, cmd: i32, ...) -> i32;
     }
@@ -240,17 +243,37 @@ fn set_clofork(stream: &std::net::TcpStream) -> std::io::Result<()> {
     if flags < 0 {
         return Err(std::io::Error::last_os_error());
     }
-    let wanted = flags | FD_CLOEXEC | FD_CLOFORK;
-    if flags == wanted || unsafe { fcntl(raw, F_SETFD, wanted) } == 0 {
-        return Ok(());
-    }
-    let err = std::io::Error::last_os_error();
-    if err.raw_os_error() == Some(EINVAL) {
-        let cloexec = flags | FD_CLOEXEC;
-        if flags == cloexec || unsafe { fcntl(raw, F_SETFD, cloexec) } == 0 {
+    if let Some(&supported) = SUPPORTED.get() {
+        let wanted = if supported { flags | FD_CLOEXEC | FD_CLOFORK } else { flags | FD_CLOEXEC };
+        if flags == wanted || unsafe { fcntl(raw, F_SETFD, wanted) } == 0 {
             return Ok(());
         }
         return Err(std::io::Error::last_os_error());
+    }
+    let wanted = flags | FD_CLOEXEC | FD_CLOFORK;
+    if unsafe { fcntl(raw, F_SETFD, wanted) } == 0 {
+        let readback = unsafe { fcntl(raw, F_GETFD) };
+        if readback < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let supported = (readback & FD_CLOFORK) != 0;
+        if !supported
+            && (readback & FD_CLOEXEC) == 0
+            && unsafe { fcntl(raw, F_SETFD, readback | FD_CLOEXEC) } < 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        let _ = SUPPORTED.set(supported);
+        return Ok(());
+    }
+    let err = std::io::Error::last_os_error();
+    if matches!(err.raw_os_error(), Some(EINVAL | EBADF)) {
+        let cloexec = flags | FD_CLOEXEC;
+        if flags != cloexec && unsafe { fcntl(raw, F_SETFD, cloexec) } < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let _ = SUPPORTED.set(false);
+        return Ok(());
     }
     Err(err)
 }

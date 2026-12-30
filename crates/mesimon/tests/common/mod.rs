@@ -151,7 +151,6 @@ impl TestFixture {
         fixture.set_env("MESIMON_AGY_BIN", fixture.dir.join("no-such-agy"));
         fixture.set_env("CODEX_HOME", fixture.dir.join("codex-home"));
         fixture.set_env("MESIMON_CLAUDE_ROAD", test_road());
-        fixture.set_env("MESIMON_TEST_LISTENER_PID", std::process::id().to_string());
         fixture
     }
 

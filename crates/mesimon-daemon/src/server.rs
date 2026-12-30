@@ -1812,7 +1812,10 @@ pub fn run(paths: Paths) -> Result<()> {
         Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => (),
         Ok(Err(e))
             if e.kind() == std::io::ErrorKind::ConnectionRefused
-                && mesimon_backend_tmux::listener_absent(&sock_path)? => {}
+                && mesimon_backend_tmux::listener_absent_for(
+                    &sock_path,
+                    mesimon_backend_tmux::ListenerKind::Daemon,
+                )? => {}
         Ok(Err(e)) => return Err(e).context("check existing daemon"),
         Err(e) => anyhow::bail!("cannot check existing daemon: {e:?}"),
     }

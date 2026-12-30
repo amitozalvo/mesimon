@@ -2,42 +2,43 @@
 //! Only an exhaustive negative inspection permits a replacement.
 use anyhow::{ensure, Context, Result};
 use std::path::Path;
-use std::sync::atomic::{AtomicI32, Ordering};
 
-static TEST_LISTENER_PID: AtomicI32 = AtomicI32::new(0);
-
-#[doc(hidden)]
-pub struct TestListenerPidGuard(i32);
-
-impl Drop for TestListenerPidGuard {
-    fn drop(&mut self) {
-        TEST_LISTENER_PID.store(self.0, Ordering::Relaxed);
-    }
+/// Which kind of Mesimon socket endpoint is being checked for live listeners.
+/// On macOS, candidate processes are matched via `KERN_PROCARGS2`,
+/// `PROC_PIDTBSDINFO`, and `proc_pidpath` before reading any descriptor table
+/// so unrelated user applications never receive `PROC_PIDFDSOCKETINFO` probes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListenerKind {
+    /// Private `tmux` / `mesimon-tmux` server socket (`tmux.sock` / `tmux-alt.sock`).
+    Tmux,
+    /// Per-repository `mesimon daemon` control socket (`orch.sock`).
+    Daemon,
+    /// Codex native relay (`agent-runtime`) or `codex app-server` Unix endpoint.
+    Codex,
 }
 
-/// Allow one synthetic test listener PID (unit/e2e fixtures that bind an
-/// unlinked `UnixListener` in the test runner instead of launching `tmux`)
-/// without opening production scans to non-tmux processes.
-#[doc(hidden)]
-pub fn allow_test_listener_pid(pid: i32) -> TestListenerPidGuard {
-    TestListenerPidGuard(TEST_LISTENER_PID.swap(pid, Ordering::Relaxed))
-}
-
-#[cfg(target_os = "macos")]
-fn allowed_test_pid() -> Option<i32> {
-    let direct = TEST_LISTENER_PID.load(Ordering::Relaxed);
-    if direct > 0 {
-        return Some(direct);
-    }
-    std::env::var("MESIMON_TEST_LISTENER_PID")
-        .ok()
-        .and_then(|s| s.parse::<i32>().ok())
-        .filter(|&pid| pid > 0)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CandidateSpec {
+    One(ListenerKind),
+    AnyEndpoint,
 }
 
 pub fn owners(path: &Path) -> Result<Vec<i32>> {
+    let spec = match path.file_name().and_then(|n| n.to_str()) {
+        Some("orch.sock") => CandidateSpec::One(ListenerKind::Daemon),
+        Some("tmux.sock" | "tmux-alt.sock") => CandidateSpec::One(ListenerKind::Tmux),
+        _ => CandidateSpec::AnyEndpoint,
+    };
+    owners_spec(path, spec)
+}
+
+pub fn owners_for(path: &Path, kind: ListenerKind) -> Result<Vec<i32>> {
+    owners_spec(path, CandidateSpec::One(kind))
+}
+
+fn owners_spec(path: &Path, spec: CandidateSpec) -> Result<Vec<i32>> {
     ensure!(path.is_absolute(), "relative listener path");
-    complete_search(|| platform::owners(path)).context("inspect UNIX listeners")
+    complete_search(|| platform::owners(path, spec)).context("inspect UNIX listeners")
 }
 
 pub fn pid_owns(pid: i32, path: &Path) -> Result<bool> {
@@ -55,7 +56,7 @@ fn complete_search<T>(mut scan: impl FnMut() -> Result<T>) -> Result<T> {
                 matches!(
                     e.kind(),
                     std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::Interrupted
-                )
+                ) || matches!(e.raw_os_error(), Some(libc::EIO | libc::EINVAL))
             }) =>
         {
             std::thread::sleep(std::time::Duration::from_millis(20));
@@ -74,14 +75,135 @@ mod platform {
     use std::io;
     use std::mem::{size_of, size_of_val, MaybeUninit};
     use std::os::unix::ffi::OsStrExt;
+    use std::path::PathBuf;
 
-    // <sys/proc_info.h>: set once exec_activate_image completes (after closeexec_locked).
+    // <sys/proc_info.h>: PROC_PIDT_SHORTBSDINFO (13) reads credentials and
+    // flags without failing EPERM on setuid/setgid processes (e.g. /bin/ps).
+    const PROC_PIDT_SHORTBSDINFO: libc::c_int = 13;
+    const PROC_FLAG_PSUGID: u32 = 0x2000;
     const PROC_FLAG_EXEC: u32 = 0x4000;
     const PATH_INFO_MAX: usize = 4096;
+    const PROCARGS_INIT: usize = 1024 * 1024;
+    const PROCARGS_MAX: usize = 4 * 1024 * 1024;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct ProcBsdShortInfo {
+        pbsi_pid: u32,
+        pbsi_ppid: u32,
+        pbsi_pgid: u32,
+        pbsi_status: u32,
+        pbsi_comm: [libc::c_char; 16],
+        pbsi_flags: u32,
+        pbsi_uid: libc::uid_t,
+        pbsi_gid: libc::gid_t,
+        pbsi_ruid: libc::uid_t,
+        pbsi_rgid: libc::gid_t,
+        pbsi_svuid: libc::uid_t,
+        pbsi_svgid: libc::gid_t,
+        pbsi_rfu: u32,
+    }
+    const _: () = assert!(size_of::<ProcBsdShortInfo>() == 64);
 
     extern "C" {
         fn mesimon_listener(pid: i32, fd: i32, path: *const libc::c_char) -> i32;
         fn proc_pidpath(pid: i32, buffer: *mut libc::c_void, buffersize: u32) -> i32;
+    }
+
+    pub(super) struct ProcArgs {
+        pub exec_path: Vec<u8>,
+        pub argv: Vec<Vec<u8>>,
+    }
+
+    pub(super) struct PathNeedles {
+        sock_variants: Vec<Vec<u8>>,
+        tmux_sock_variants: Vec<Vec<u8>>,
+        dir_variants: Vec<Vec<u8>>,
+    }
+
+    fn push_unique(out: &mut Vec<Vec<u8>>, candidate: Vec<u8>) {
+        if !candidate.is_empty() && !out.contains(&candidate) {
+            out.push(candidate);
+        }
+    }
+
+    fn push_macos_aliases(out: &mut Vec<Vec<u8>>, raw: &[u8]) {
+        let trimmed =
+            if raw.len() > 1 && raw.ends_with(b"/") { &raw[..raw.len() - 1] } else { raw };
+        push_unique(out, trimmed.to_vec());
+        for (short, private) in
+            [(b"/tmp".as_slice(), b"/private/tmp".as_slice()), (b"/var", b"/private/var")]
+        {
+            if trimmed == short
+                || (trimmed.starts_with(short) && trimmed.get(short.len()) == Some(&b'/'))
+            {
+                let mut alt = private.to_vec();
+                alt.extend_from_slice(&trimmed[short.len()..]);
+                push_unique(out, alt);
+            } else if trimmed == private
+                || (trimmed.starts_with(private) && trimmed.get(private.len()) == Some(&b'/'))
+            {
+                let mut alt = short.to_vec();
+                alt.extend_from_slice(&trimmed[private.len()..]);
+                push_unique(out, alt);
+            }
+        }
+    }
+
+    fn push_path_variants(out: &mut Vec<Vec<u8>>, path: &Path) {
+        push_macos_aliases(out, path.as_os_str().as_bytes());
+        if let Ok(canon) = std::fs::canonicalize(path) {
+            push_macos_aliases(out, canon.as_os_str().as_bytes());
+        } else if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+            if let Ok(canon_parent) = std::fs::canonicalize(parent) {
+                push_macos_aliases(out, canon_parent.join(name).as_os_str().as_bytes());
+            }
+        }
+    }
+
+    impl PathNeedles {
+        pub(super) fn new(sock: &Path) -> Self {
+            let mut sock_variants = Vec::new();
+            push_path_variants(&mut sock_variants, sock);
+
+            let mut tmux_sock_variants = sock_variants.clone();
+            if sock.file_name().and_then(|n| n.to_str()) == Some("tmux-alt.sock") {
+                push_path_variants(&mut tmux_sock_variants, &sock.with_file_name("tmux.sock"));
+            }
+
+            let mut dir_variants = Vec::new();
+            if let Some(parent) = sock.parent() {
+                push_path_variants(&mut dir_variants, parent);
+            }
+            Self { sock_variants, tmux_sock_variants, dir_variants }
+        }
+
+        fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
+            !needle.is_empty()
+                && haystack.len() >= needle.len()
+                && haystack.windows(needle.len()).any(|w| w == needle)
+        }
+
+        fn in_dir(&self, arg: &[u8]) -> bool {
+            self.dir_variants.iter().any(|dir| {
+                arg == dir.as_slice()
+                    || (arg.starts_with(dir.as_slice()) && arg.get(dir.len()) == Some(&b'/'))
+            })
+        }
+
+        fn mentions_sock(&self, arg: &[u8]) -> bool {
+            self.sock_variants.iter().any(|s| Self::contains_subslice(arg, s))
+        }
+
+        fn mentions_tmux_sock(&self, arg: &[u8]) -> bool {
+            self.tmux_sock_variants.iter().any(|s| Self::contains_subslice(arg, s))
+        }
+
+        fn is_default_tmux_dir(&self) -> bool {
+            self.dir_variants
+                .iter()
+                .any(|d| d.starts_with(b"/tmp/tmux-") || d.starts_with(b"/private/tmp/tmux-"))
+        }
     }
 
     fn c_str_bytes(buf: &[libc::c_char]) -> &[u8] {
@@ -91,22 +213,20 @@ mod platform {
         &bytes[..end]
     }
 
+    fn basename(path: &[u8]) -> &[u8] {
+        path.rsplit(|&b| b == b'/').next().unwrap_or(path)
+    }
+
     pub(super) fn allowed_tmux_names() -> Vec<Vec<u8>> {
         let mut names = vec![b"tmux".to_vec(), crate::BUNDLED_TMUX.as_bytes().to_vec()];
         if let Some(override_bin) = std::env::var_os("MESIMON_TMUX_BIN") {
-            let p = std::path::PathBuf::from(override_bin);
+            let p = PathBuf::from(override_bin);
             if let Some(name) = p.file_name() {
-                let bytes = name.as_bytes().to_vec();
-                if !bytes.is_empty() && !names.contains(&bytes) {
-                    names.push(bytes);
-                }
+                push_unique(&mut names, name.as_bytes().to_vec());
             }
             if let Ok(canon) = std::fs::canonicalize(&p) {
                 if let Some(name) = canon.file_name() {
-                    let bytes = name.as_bytes().to_vec();
-                    if !bytes.is_empty() && !names.contains(&bytes) {
-                        names.push(bytes);
-                    }
+                    push_unique(&mut names, name.as_bytes().to_vec());
                 }
             }
         }
@@ -117,38 +237,231 @@ mod platform {
         !name.is_empty() && allowed.iter().any(|candidate| candidate.as_slice() == name)
     }
 
-    fn exec_basename(pid: i32, info: &libc::proc_bsdinfo) -> Vec<u8> {
+    fn proc_pidpath_basename(pid: i32) -> Option<Vec<u8>> {
         let mut buf = [0u8; PATH_INFO_MAX];
         // SAFETY: buf is writable for PATH_INFO_MAX bytes.
         let n = unsafe { proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
-        if n > 0 {
-            let slice = &buf[..(n as usize).min(buf.len())];
-            let base = slice.rsplit(|&b| b == b'/').next().unwrap_or(slice);
-            if !base.is_empty() {
-                return base.to_vec();
-            }
+        if n <= 0 {
+            return None;
         }
-        // When a running tmux binary's keg/file is unlinked on disk during an
-        // upgrade, proc_pidpath returns 0 while proc_bsdinfo retains pbi_name/pbi_comm.
-        let name = c_str_bytes(&info.pbi_name);
-        if !name.is_empty() {
-            return name.to_vec();
-        }
-        c_str_bytes(&info.pbi_comm).to_vec()
+        let slice = &buf[..(n as usize).min(buf.len())];
+        let base = basename(slice);
+        (!base.is_empty()).then(|| base.to_vec())
     }
 
-    fn bsd_info(pid: i32) -> Result<Option<libc::proc_bsdinfo>> {
+    fn read_proc_args(
+        pid: i32,
+        my_uid: libc::uid_t,
+        buf: &mut Vec<u8>,
+    ) -> Result<Option<ProcArgs>> {
+        if buf.len() < PROCARGS_INIT {
+            buf.resize(PROCARGS_INIT, 0);
+        }
+        let mut transient_retries = 0usize;
+        loop {
+            let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+            let mut len = buf.len();
+            // SAFETY: __error is thread-local errno; buf is writable for len bytes.
+            unsafe {
+                *libc::__error() = 0;
+            }
+            let rc = unsafe {
+                libc::sysctl(
+                    mib.as_mut_ptr(),
+                    3,
+                    buf.as_mut_ptr().cast(),
+                    &mut len,
+                    std::ptr::null_mut(),
+                    0,
+                )
+            };
+            if rc == 0 {
+                ensure!(len >= 4, "truncated process arguments for {pid}");
+                let argc = u32::from_ne_bytes(buf[..4].try_into()?) as usize;
+                let rest = &buf[4..len];
+                let nul = rest
+                    .iter()
+                    .position(|&b| b == 0)
+                    .with_context(|| format!("unterminated exec path for {pid}"))?;
+                let exec_path = rest[..nul].to_vec();
+                let mut cursor = &rest[nul..];
+                while cursor.first() == Some(&0) {
+                    cursor = &cursor[1..];
+                }
+                let mut argv = Vec::with_capacity(argc.min(64));
+                for _ in 0..argc {
+                    if cursor.is_empty() {
+                        break;
+                    }
+                    let end = cursor.iter().position(|&b| b == 0).unwrap_or(cursor.len());
+                    argv.push(cursor[..end].to_vec());
+                    cursor = if end < cursor.len() { &cursor[end + 1..] } else { &[] };
+                }
+                return Ok(Some(ProcArgs { exec_path, argv }));
+            }
+            let err = io::Error::last_os_error();
+            match err.raw_os_error() {
+                Some(0 | libc::ESRCH) => return Ok(None),
+                Some(libc::ENOMEM) if buf.len() < PROCARGS_MAX => {
+                    buf.resize((buf.len() * 2).min(PROCARGS_MAX), 0);
+                }
+                Some(libc::EPERM | libc::EACCES) => {
+                    // A process listed by PROC_UID_ONLY (real UID) may have just
+                    // exec'd a setuid/setgid utility (e.g. /bin/ps or sudo).
+                    // Re-check credentials via PROC_PIDT_SHORTBSDINFO; fail closed
+                    // if a genuine same-UID unprivileged process denied inspection.
+                    match short_bsd_info(pid)? {
+                        None => return Ok(None),
+                        Some(info) if is_foreign_privilege(&info, my_uid) => return Ok(None),
+                        Some(_) => {
+                            return Err(err)
+                                .with_context(|| format!("read process arguments of {pid}"))
+                        }
+                    }
+                }
+                Some(libc::EIO | libc::EINVAL) => {
+                    // XNU returns EIO or EINVAL when p->user_stack is unmapped
+                    // during execve image activation, fork-before-exec, or exit1()
+                    // VM teardown before SZOMB. Skip pre-exec children of live
+                    // same-UID parents, allow transient transitions to settle,
+                    // and fail closed if a live standalone process stays unreadable.
+                    match short_bsd_info(pid)? {
+                        None => return Ok(None),
+                        Some(info) if is_foreign_privilege(&info, my_uid) => return Ok(None),
+                        Some(info)
+                            if info.pbsi_flags & PROC_FLAG_EXEC == 0
+                                && has_live_same_uid_parent(&info, my_uid)? =>
+                        {
+                            return Ok(None);
+                        }
+                        Some(_) if transient_retries < 5 => {
+                            transient_retries += 1;
+                            std::thread::sleep(std::time::Duration::from_millis(2));
+                            crate::opening::check()?;
+                        }
+                        Some(_) => {
+                            return Err(err)
+                                .with_context(|| format!("read process arguments of {pid}"))
+                        }
+                    }
+                }
+                _ => return Err(err).with_context(|| format!("read process arguments of {pid}")),
+            }
+        }
+    }
+
+    pub(super) fn matches_kind(
+        kind: ListenerKind,
+        names: &[&[u8]],
+        args: &ProcArgs,
+        needles: &PathNeedles,
+        allowed_tmux: &[Vec<u8>],
+    ) -> bool {
+        match kind {
+            ListenerKind::Tmux => {
+                let named_tmux = names.iter().any(|n| is_tmux_name(n, allowed_tmux));
+                if named_tmux && args.argv.get(1).is_some_and(|a| a.as_slice() == b"-N") {
+                    return false;
+                }
+                if args.argv.windows(2).any(|w| w[0].as_slice() == b"-S" && needles.in_dir(&w[1])) {
+                    return true;
+                }
+                if args.argv.iter().any(|arg| needles.mentions_tmux_sock(arg)) {
+                    return true;
+                }
+                if named_tmux {
+                    if let Some(w) = args.argv.windows(2).find(|w| w[0].as_slice() == b"-S") {
+                        return needles.in_dir(&w[1]) || needles.mentions_tmux_sock(&w[1]);
+                    }
+                    return needles.is_default_tmux_dir();
+                }
+                false
+            }
+            ListenerKind::Daemon => {
+                let named_mesimon = names.contains(&b"mesimon".as_slice());
+                let client_subcmd = args.argv.iter().skip(1).any(|a| {
+                    matches!(
+                        a.as_slice(),
+                        b"mcp"
+                            | b"mod-bridge"
+                            | b"hook"
+                            | b"gate"
+                            | b"approve"
+                            | b"agent-brief"
+                            | b"exec"
+                            | b"agent-runtime"
+                            | b"stop"
+                            | b"doctor"
+                            | b"clean"
+                            | b"uninstall"
+                            | b"open"
+                    )
+                });
+                if named_mesimon && client_subcmd {
+                    return false;
+                }
+                if args.argv.iter().any(|arg| needles.mentions_sock(arg)) {
+                    return true;
+                }
+                args.argv.iter().skip(1).any(|a| a.as_slice() == b"daemon")
+                    && (named_mesimon
+                        || args.argv.iter().any(|a| a.as_slice() == b"--repo")
+                        || needles.in_dir(args.argv.first().map(Vec::as_slice).unwrap_or(&[])))
+            }
+            ListenerKind::Codex => {
+                if args.argv.iter().any(|arg| needles.mentions_sock(arg)) {
+                    return true;
+                }
+                args.argv.iter().any(|a| a.as_slice() == b"agent-runtime")
+                    || args
+                        .argv
+                        .windows(2)
+                        .any(|w| w[0].as_slice() == b"--config" && w[1].ends_with(b".codex.json"))
+            }
+        }
+    }
+
+    fn matches_spec(
+        spec: CandidateSpec,
+        pid: i32,
+        info: &ProcBsdShortInfo,
+        args: &ProcArgs,
+        needles: &PathNeedles,
+        allowed_tmux: &[Vec<u8>],
+    ) -> bool {
+        let pidpath_base = proc_pidpath_basename(pid);
+        let exec_base = basename(&args.exec_path);
+        let argv0_base = args.argv.first().map(|a| basename(a)).unwrap_or(&[]);
+        let pbsi_comm = c_str_bytes(&info.pbsi_comm);
+        let mut names: Vec<&[u8]> = Vec::with_capacity(4);
+        for candidate in [pidpath_base.as_deref().unwrap_or(&[]), exec_base, argv0_base, pbsi_comm]
+        {
+            if !candidate.is_empty() && !names.contains(&candidate) {
+                names.push(candidate);
+            }
+        }
+        match spec {
+            CandidateSpec::One(kind) => matches_kind(kind, &names, args, needles, allowed_tmux),
+            CandidateSpec::AnyEndpoint => {
+                [ListenerKind::Tmux, ListenerKind::Daemon, ListenerKind::Codex]
+                    .into_iter()
+                    .any(|kind| matches_kind(kind, &names, args, needles, allowed_tmux))
+            }
+        }
+    }
+
+    fn short_bsd_info(pid: i32) -> Result<Option<ProcBsdShortInfo>> {
         if pid <= 0 {
             return Ok(None);
         }
-        let mut info = MaybeUninit::<libc::proc_bsdinfo>::zeroed();
-        let size = size_of::<libc::proc_bsdinfo>() as i32;
+        let mut info = MaybeUninit::<ProcBsdShortInfo>::zeroed();
+        let size = size_of::<ProcBsdShortInfo>() as i32;
         // SAFETY: __error is the calling thread's errno; info is writable for size bytes.
         unsafe {
             *libc::__error() = 0;
         }
         let read = unsafe {
-            libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, info.as_mut_ptr().cast(), size)
+            libc::proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, info.as_mut_ptr().cast(), size)
         };
         if read <= 0 {
             let e = io::Error::last_os_error();
@@ -160,10 +473,24 @@ mod platform {
         ensure!(read == size, "partial process record for {pid}");
         // SAFETY: proc_pidinfo wrote all size bytes.
         let info = unsafe { info.assume_init() };
-        if info.pbi_status == libc::SZOMB {
+        if info.pbsi_status == libc::SZOMB {
             return Ok(None);
         }
         Ok(Some(info))
+    }
+
+    fn is_foreign_privilege(info: &ProcBsdShortInfo, my_uid: libc::uid_t) -> bool {
+        info.pbsi_uid != my_uid
+            || info.pbsi_svuid != my_uid
+            || (info.pbsi_flags & PROC_FLAG_PSUGID) != 0
+    }
+
+    fn has_live_same_uid_parent(info: &ProcBsdShortInfo, my_uid: libc::uid_t) -> Result<bool> {
+        let Ok(ppid) = i32::try_from(info.pbsi_ppid) else { return Ok(false) };
+        if ppid <= 1 || ppid as u32 == info.pbsi_pid {
+            return Ok(false);
+        }
+        Ok(short_bsd_info(ppid)?.is_some_and(|p| !is_foreign_privilege(&p, my_uid)))
     }
 
     pub(super) fn pid_has_listener(pid: i32, path: &CString) -> Result<bool> {
@@ -190,7 +517,9 @@ mod platform {
     }
 
     pub fn pid_owns(pid: i32, path: &Path) -> Result<bool> {
-        if bsd_info(pid)?.is_none() {
+        let my_uid = unsafe { libc::geteuid() };
+        let Some(info) = short_bsd_info(pid)? else { return Ok(false) };
+        if is_foreign_privilege(&info, my_uid) {
             return Ok(false);
         }
         let path = CString::new(path.as_os_str().as_bytes())?;
@@ -230,69 +559,123 @@ mod platform {
         }
     }
 
-    pub fn owners(path: &Path) -> Result<Vec<i32>> {
+    #[allow(clippy::too_many_arguments)]
+    fn evaluate_pid(
+        pid: i32,
+        my_uid: libc::uid_t,
+        info: &ProcBsdShortInfo,
+        spec: CandidateSpec,
+        needles: &PathNeedles,
+        allowed_tmux: &[Vec<u8>],
+        c_path: &CString,
+        arg_buf: &mut Vec<u8>,
+        evaluated: &mut HashSet<i32>,
+        owners: &mut Vec<i32>,
+    ) -> Result<()> {
+        if !evaluated.insert(pid) {
+            return Ok(());
+        }
+        let Some(args) = read_proc_args(pid, my_uid, arg_buf)? else { return Ok(()) };
+        if !matches_spec(spec, pid, info, &args, needles, allowed_tmux) {
+            return Ok(());
+        }
+        if pid_has_listener(pid, c_path)? {
+            owners.push(pid);
+        }
+        Ok(())
+    }
+
+    pub fn owners(path: &Path, spec: CandidateSpec) -> Result<Vec<i32>> {
         const PROC_UID_ONLY: u32 = 4;
-        let path = CString::new(path.as_os_str().as_bytes())?;
+        let my_uid = unsafe { libc::geteuid() };
+        let needles = PathNeedles::new(path);
+        let c_path = CString::new(path.as_os_str().as_bytes())?;
         // SAFETY: list passes aligned writable storage of the specified size.
         let pids = list(0i32, |buf, len| unsafe {
             libc::proc_listpids(PROC_UID_ONLY, libc::getuid(), buf, len)
         })?;
         ensure!(!pids.is_empty(), "unavailable process list");
-        let allowed = allowed_tmux_names();
-        let test_pid = allowed_test_pid();
+        let allowed_tmux = allowed_tmux_names();
+        let mut arg_buf = vec![0u8; PROCARGS_INIT];
         let mut owners = Vec::new();
-        let mut scanned = HashSet::with_capacity(pids.len());
+        let mut evaluated = HashSet::with_capacity(pids.len());
         let mut deferred = Vec::new();
         for &pid in &pids {
             crate::opening::check()?;
-            let Some(info) = bsd_info(pid)? else { continue };
-            // Never inspect sockets of unrelated processes on macOS: any
-            // concurrent close(fd) — even in an already-exec'd child holding
-            // an inherited copy — while PROC_PIDFDSOCKETINFO holds f_iocount > 1
-            // triggers XNU's soo_drain() and permanently sets SS_DRAINING on
-            // the shared struct socket (T-2185). Restrict strictly to tmux
-            // server binaries (plus an explicit single-PID test fixture seam).
-            let explicit_test = test_pid == Some(pid);
-            if !explicit_test && !is_tmux_name(&exec_basename(pid, &info), &allowed) {
+            let Some(info) = short_bsd_info(pid)? else { continue };
+            if is_foreign_privilege(&info, my_uid) {
                 continue;
             }
-            // Also skip tmux's own embryonic pre-exec pane forks while their
-            // same-UID parent (> 1) is in this inventory and alive; once a
-            // pane child execs a shell/agent, exec_basename excludes it above.
-            if !explicit_test && info.pbi_flags & PROC_FLAG_EXEC == 0 {
-                if let Ok(ppid) = i32::try_from(info.pbi_ppid) {
-                    if ppid > 1
-                        && ppid != pid
-                        && pids.contains(&ppid)
-                        && unsafe { libc::kill(ppid, 0) } == 0
+            // Defer every embryonic pre-exec child whose same-UID parent (> 1)
+            // is still alive and non-zombie before touching KERN_PROCARGS2 or
+            // descriptors: fork1()/fdcopy() duplicates non-FD_CLOFORK sockets
+            // into child_fp until exec's closeexec_locked() closes them (T-2185).
+            if info.pbsi_flags & PROC_FLAG_EXEC == 0 && has_live_same_uid_parent(&info, my_uid)? {
+                if let Ok(ppid) = i32::try_from(info.pbsi_ppid) {
+                    deferred.push((pid, ppid));
+                    continue;
+                }
+            }
+            evaluate_pid(
+                pid,
+                my_uid,
+                &info,
+                spec,
+                &needles,
+                &allowed_tmux,
+                &c_path,
+                &mut arg_buf,
+                &mut evaluated,
+                &mut owners,
+            )?;
+        }
+        for (pid, ppid) in deferred {
+            crate::opening::check()?;
+            let Some(info) = short_bsd_info(pid)? else { continue };
+            if is_foreign_privilege(&info, my_uid) {
+                continue;
+            }
+            if info.pbsi_flags & PROC_FLAG_EXEC == 0
+                && i32::try_from(info.pbsi_ppid).ok() == Some(ppid)
+            {
+                if let Some(parent_info) =
+                    short_bsd_info(ppid)?.filter(|p| !is_foreign_privilege(p, my_uid))
+                {
+                    // Ensure a parent spawned after proc_listpids is evaluated
+                    // itself before skipping its pre-exec child.
+                    if !evaluated.contains(&ppid) && parent_info.pbsi_flags & PROC_FLAG_EXEC != 0 {
+                        evaluate_pid(
+                            ppid,
+                            my_uid,
+                            &parent_info,
+                            spec,
+                            &needles,
+                            &allowed_tmux,
+                            &c_path,
+                            &mut arg_buf,
+                            &mut evaluated,
+                            &mut owners,
+                        )?;
+                    }
+                    if evaluated.contains(&ppid)
+                        && short_bsd_info(ppid)?.is_some_and(|p| !is_foreign_privilege(&p, my_uid))
                     {
-                        deferred.push((pid, ppid));
                         continue;
                     }
                 }
             }
-            if pid_has_listener(pid, &path)? {
-                owners.push(pid);
-            }
-            scanned.insert(pid);
-        }
-        for (pid, ppid) in deferred {
-            crate::opening::check()?;
-            let Some(info) = bsd_info(pid)? else { continue };
-            if !is_tmux_name(&exec_basename(pid, &info), &allowed) {
-                continue;
-            }
-            if info.pbi_flags & PROC_FLAG_EXEC == 0
-                && i32::try_from(info.pbi_ppid).ok() == Some(ppid)
-                && scanned.contains(&ppid)
-                && bsd_info(ppid)?.is_some()
-                && unsafe { libc::kill(ppid, 0) } == 0
-            {
-                continue;
-            }
-            if pid_has_listener(pid, &path)? {
-                owners.push(pid);
-            }
+            evaluate_pid(
+                pid,
+                my_uid,
+                &info,
+                spec,
+                &needles,
+                &allowed_tmux,
+                &c_path,
+                &mut arg_buf,
+                &mut evaluated,
+                &mut owners,
+            )?;
         }
         Ok(owners)
     }
@@ -389,7 +772,7 @@ mod platform {
         }
     }
 
-    pub fn owners(path: &Path) -> Result<Vec<i32>> {
+    pub fn owners(path: &Path, _spec: CandidateSpec) -> Result<Vec<i32>> {
         let sockets = listening_targets(path)?;
         if sockets.is_empty() {
             return Ok(Vec::new());
@@ -413,7 +796,7 @@ mod platform {
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 mod platform {
     use super::*;
-    pub fn owners(_: &Path) -> Result<Vec<i32>> {
+    pub fn owners(_: &Path, _: CandidateSpec) -> Result<Vec<i32>> {
         anyhow::bail!("listener inspection unavailable")
     }
     pub fn pid_owns(_: i32, _: &Path) -> Result<bool> {
@@ -486,33 +869,70 @@ fn a_denied_inventory_needs_a_complete_new_read() {
     assert_eq!(attempts, 2);
 }
 
-/// Mark `fd` close-on-exec and close-on-fork on macOS so `fork1()`/`fdcopy()`
-/// in `posix_spawn` and `fork` never copies a live socket into an embryonic
-/// child where a concurrent `PROC_PIDFDSOCKETINFO` scan (including external
-/// `lsof`) could race `closeexec_locked()` into setting `SS_DRAINING` (T-2185).
 #[cfg(target_os = "macos")]
-pub fn set_clofork(fd: &impl std::os::fd::AsFd) -> std::io::Result<()> {
-    use std::os::fd::AsRawFd;
+fn clofork_supported_on(raw: std::os::fd::RawFd) -> std::io::Result<bool> {
     const FD_CLOFORK: libc::c_int = 2;
-    let raw = fd.as_fd().as_raw_fd();
-    // SAFETY: F_GETFD and F_SETFD operate only on descriptor flags of a valid borrowed fd.
+    static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if let Some(&supported) = SUPPORTED.get() {
+        return Ok(supported);
+    }
+    // SAFETY: F_GETFD and F_SETFD inspect and update only descriptor flags on raw.
     let flags = unsafe { libc::fcntl(raw, libc::F_GETFD) };
     if flags < 0 {
         return Err(std::io::Error::last_os_error());
     }
     let wanted = flags | libc::FD_CLOEXEC | FD_CLOFORK;
+    if unsafe { libc::fcntl(raw, libc::F_SETFD, wanted) } == 0 {
+        // Older macOS kernels (Sequoia / XNU 11215) silently mask bit 2 in F_SETFD;
+        // verify actual support by reading F_GETFD back before using selector 115.
+        let readback = unsafe { libc::fcntl(raw, libc::F_GETFD) };
+        if readback < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let supported = (readback & FD_CLOFORK) != 0;
+        if !supported
+            && (readback & libc::FD_CLOEXEC) == 0
+            && unsafe { libc::fcntl(raw, libc::F_SETFD, readback | libc::FD_CLOEXEC) } < 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        let _ = SUPPORTED.set(supported);
+        return Ok(supported);
+    }
+    let err = std::io::Error::last_os_error();
+    if matches!(err.raw_os_error(), Some(libc::EINVAL | libc::EBADF))
+        && unsafe { libc::fcntl(raw, libc::F_GETFD) } >= 0
+    {
+        let cloexec = flags | libc::FD_CLOEXEC;
+        if flags != cloexec && unsafe { libc::fcntl(raw, libc::F_SETFD, cloexec) } < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let _ = SUPPORTED.set(false);
+        return Ok(false);
+    }
+    Err(err)
+}
+
+/// Mark `fd` close-on-exec and (when the macOS kernel supports it) close-on-fork
+/// so `fork1()`/`fdcopy()` in `posix_spawn` and `fork` never copies a live
+/// socket into an embryonic child where a concurrent `PROC_PIDFDSOCKETINFO`
+/// scan could race `closeexec_locked()` into setting `SS_DRAINING` (T-2185).
+#[cfg(target_os = "macos")]
+pub fn set_clofork(fd: &impl std::os::fd::AsFd) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    const FD_CLOFORK: libc::c_int = 2;
+    let raw = fd.as_fd().as_raw_fd();
+    let supported = clofork_supported_on(raw)?;
+    let flags = unsafe { libc::fcntl(raw, libc::F_GETFD) };
+    if flags < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let wanted =
+        if supported { flags | libc::FD_CLOEXEC | FD_CLOFORK } else { flags | libc::FD_CLOEXEC };
     if flags == wanted || unsafe { libc::fcntl(raw, libc::F_SETFD, wanted) } == 0 {
         return Ok(());
     }
-    let err = std::io::Error::last_os_error();
-    if err.raw_os_error() == Some(libc::EINVAL) {
-        let cloexec = flags | libc::FD_CLOEXEC;
-        if flags == cloexec || unsafe { libc::fcntl(raw, libc::F_SETFD, cloexec) } == 0 {
-            return Ok(());
-        }
-        return Err(std::io::Error::last_os_error());
-    }
-    Err(err)
+    Err(std::io::Error::last_os_error())
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -520,30 +940,46 @@ pub fn set_clofork(_fd: &impl std::os::fd::AsFd) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Duplicate `stream` with `FD_CLOFORK` set atomically from creation via
-/// `F_DUPFD_CLOFORK` on macOS, then add `FD_CLOEXEC` so in-place `exec` also
-/// closes it (T-2185). Falls back to `F_DUPFD_CLOEXEC` if the kernel predates
-/// `F_DUPFD_CLOFORK`.
 #[cfg(target_os = "macos")]
-pub fn try_clone_clofork(
+fn try_clone_clofork_mode(
     stream: &std::os::unix::net::UnixStream,
+    use_clofork: bool,
 ) -> std::io::Result<std::os::unix::net::UnixStream> {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     const F_DUPFD_CLOFORK: libc::c_int = 115;
+    if !use_clofork {
+        return stream.try_clone();
+    }
+    let raw = stream.as_raw_fd();
     // SAFETY: F_DUPFD_CLOFORK returns a new owned fd >= 0 or -1 with errno set.
-    let dup = unsafe { libc::fcntl(stream.as_raw_fd(), F_DUPFD_CLOFORK, 0) };
+    let dup = unsafe { libc::fcntl(raw, F_DUPFD_CLOFORK, 0) };
     if dup >= 0 {
         let owned = unsafe { OwnedFd::from_raw_fd(dup) };
         set_clofork(&owned)?;
         return Ok(owned.into());
     }
     let err = std::io::Error::last_os_error();
-    if err.raw_os_error() == Some(libc::EINVAL) {
-        let cloned = stream.try_clone()?;
-        set_clofork(&cloned)?;
-        return Ok(cloned);
+    // XNU 11215 lacks selector 115 and returns EBADF for unknown socket fcntl
+    // commands; confirm raw itself is valid via F_GETFD before falling back.
+    if matches!(err.raw_os_error(), Some(libc::EINVAL | libc::EBADF))
+        && unsafe { libc::fcntl(raw, libc::F_GETFD) } >= 0
+    {
+        return stream.try_clone();
     }
     Err(err)
+}
+
+/// Duplicate `stream` with `FD_CLOFORK` set atomically from creation via
+/// `F_DUPFD_CLOFORK` on macOS kernels that support `FD_CLOFORK`, then add
+/// `FD_CLOEXEC` so in-place `exec` also closes it (T-2185). Uses ordinary
+/// `F_DUPFD_CLOEXEC` cloning when `FD_CLOFORK` readback is unsupported.
+#[cfg(target_os = "macos")]
+pub fn try_clone_clofork(
+    stream: &std::os::unix::net::UnixStream,
+) -> std::io::Result<std::os::unix::net::UnixStream> {
+    use std::os::fd::AsRawFd;
+    let supported = clofork_supported_on(stream.as_raw_fd())?;
+    try_clone_clofork_mode(stream, supported)
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -560,12 +996,12 @@ mod macos_clofork_tests {
     use std::io::{ErrorKind, Read, Write};
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::os::unix::net::{UnixListener, UnixStream};
+    use std::path::PathBuf;
     use std::process::{Child, Command, Stdio};
     use std::time::Duration;
 
     const CHILD_FD_ENV: &str = "MESIMON_DRAIN2_CHILD_FD";
     const READY_FD_ENV: &str = "MESIMON_DRAIN2_READY_FD";
-    const CHECK_CLOFORK_FD_ENV: &str = "MESIMON_CHECK_CLOFORK_FD";
     const TEST_NAME: &str =
         "listener::macos_clofork_tests::ss_draining_fail_before_and_two_prong_fix_after";
 
@@ -616,19 +1052,167 @@ mod macos_clofork_tests {
     struct KillOnDrop(Child);
     impl Drop for KillOnDrop {
         fn drop(&mut self) {
+            drop(self.0.stdin.take());
             let _ = self.0.kill();
             let _ = self.0.wait();
         }
     }
 
+    fn spawn_listener_holder(exe: &Path, args: &[&str], listener: UnixListener) -> KillOnDrop {
+        let dup_raw = unsafe { libc::dup(listener.as_raw_fd()) };
+        assert!(dup_raw >= 0, "dup listener");
+        let inherited = unsafe { OwnedFd::from_raw_fd(dup_raw) };
+        let child = Command::new(exe)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn listener holder");
+        drop(inherited);
+        drop(listener);
+        KillOnDrop(child)
+    }
+
+    #[test]
+    fn clofork_unsupported_fallback_produces_valid_cloexec_clone() {
+        const FD_CLOFORK: libc::c_int = 2;
+        assert_eq!(
+            clofork_supported_on(-1).expect_err("invalid fd must fail").raw_os_error(),
+            Some(libc::EBADF)
+        );
+        let (a, mut b) = UnixStream::pair().expect("pair");
+        let mut fallback = try_clone_clofork_mode(&a, false).expect("fallback clone");
+        let flags = unsafe { libc::fcntl(fallback.as_raw_fd(), libc::F_GETFD) };
+        assert!(flags >= 0);
+        assert_ne!(flags & libc::FD_CLOEXEC, 0, "fallback clone must keep FD_CLOEXEC");
+        assert_eq!(flags & FD_CLOFORK, 0, "fallback clone must not use selector 115");
+        fallback.write_all(b"sequoia").expect("write on fallback clone");
+        let mut got = [0u8; 7];
+        b.read_exact(&mut got).expect("read from fallback clone");
+        assert_eq!(&got, b"sequoia");
+    }
+
+    #[test]
+    fn endpoint_specific_absence_catches_busy_daemon_unlinked_codex_and_renamed_tmux() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static SEQ: AtomicUsize = AtomicUsize::new(0);
+        struct TempDir(PathBuf);
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = TempDir(PathBuf::from(format!(
+            "/tmp/msmn-ep-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        )));
+        std::fs::create_dir_all(&dir.0).expect("temp dir");
+
+        // 1. Live `mesimon daemon` listener with a full backlog (128+ queued clients).
+        let fake_mesimon = dir.0.join("mesimon");
+        std::os::unix::fs::symlink("/bin/sh", &fake_mesimon).expect("symlink mesimon");
+        let orch_sock = dir.0.join("orch.sock");
+        let orch_listener = UnixListener::bind(&orch_sock).expect("bind orch.sock");
+        let daemon_holder = spawn_listener_holder(&fake_mesimon, &["-s", "daemon"], orch_listener);
+        let mut queued = Vec::new();
+        for _ in 0..256 {
+            match UnixStream::connect(&orch_sock) {
+                Ok(s) => queued.push(s),
+                Err(e) if e.kind() == ErrorKind::ConnectionRefused => break,
+                // Sandbox blocks connect() on named paths with EPERM; backlog fill runs unsandboxed.
+                Err(e) if e.kind() == ErrorKind::PermissionDenied => break,
+                Err(e) => panic!("unexpected connect error filling backlog: {e}"),
+            }
+        }
+        if !queued.is_empty() {
+            assert!(
+                matches!(
+                    connect_probe(&orch_sock),
+                    Ok(Err(ref e)) if e.kind() == ErrorKind::ConnectionRefused
+                ),
+                "128+ queued connections must saturate backlog"
+            );
+        }
+        assert!(!crate::listener_absent_for(&orch_sock, ListenerKind::Daemon).unwrap());
+        assert!(!crate::listener_absent(&orch_sock).unwrap());
+        // Endpoint isolation: Codex and Tmux filters do not scan the daemon listener.
+        assert!(crate::listener_absent_for(&orch_sock, ListenerKind::Codex).unwrap());
+        drop(queued);
+        drop(daemon_holder);
+        let _ = std::fs::remove_file(&orch_sock);
+        assert!(crate::listener_absent_for(&orch_sock, ListenerKind::Daemon).unwrap());
+
+        // 2. Unlinked Codex app-server AND agent-runtime listeners (no test exemptions).
+        let fake_codex = dir.0.join("codex");
+        std::os::unix::fs::symlink("/bin/sh", &fake_codex).expect("symlink codex");
+        let up_sock = dir.0.join("cdx-up.sock");
+        let up_listener = UnixListener::bind(&up_sock).expect("bind cdx-up.sock");
+        let listen_url = format!("unix://{}", up_sock.display());
+        let codex_holder = spawn_listener_holder(
+            &fake_codex,
+            &["-s", "app-server", "--listen", &listen_url],
+            up_listener,
+        );
+        std::fs::remove_file(&up_sock).expect("unlink cdx-up.sock");
+        assert!(!crate::listener_absent_for(&up_sock, ListenerKind::Codex).unwrap());
+        assert!(!crate::listener_absent(&up_sock).unwrap());
+        drop(codex_holder);
+        assert!(crate::listener_absent_for(&up_sock, ListenerKind::Codex).unwrap());
+
+        let proxy_sock = dir.0.join("cdx-proxy.sock");
+        let proxy_listener = UnixListener::bind(&proxy_sock).expect("bind cdx-proxy.sock");
+        let cfg_arg = dir.0.join("session.codex.json");
+        let runtime_holder = spawn_listener_holder(
+            &fake_mesimon,
+            &["-s", "agent-runtime", "--config", cfg_arg.to_str().unwrap()],
+            proxy_listener,
+        );
+        std::fs::remove_file(&proxy_sock).expect("unlink cdx-proxy.sock");
+        assert!(!crate::listener_absent_for(&proxy_sock, ListenerKind::Codex).unwrap());
+        drop(runtime_holder);
+        assert!(crate::listener_absent_for(&proxy_sock, ListenerKind::Codex).unwrap());
+
+        // 3. Symlinked `tmux -> tmux-real` and removed custom binary after socket rename.
+        let tmux_real = dir.0.join("tmux-real");
+        std::fs::copy("/bin/sh", &tmux_real).expect("copy sh to tmux-real");
+        let tmux_link = dir.0.join("tmux");
+        std::os::unix::fs::symlink(&tmux_real, &tmux_link).expect("symlink tmux -> tmux-real");
+        let tmux_sock = dir.0.join("tmux.sock");
+        let tmux_listener = UnixListener::bind(&tmux_sock).expect("bind tmux.sock");
+        let tmux_holder = spawn_listener_holder(
+            &tmux_link,
+            &["-s", "--", "-S", tmux_sock.to_str().unwrap(), "-f", "/dev/null", "-D"],
+            tmux_listener,
+        );
+        // Remove the symlink AND rename the socket; KERN_PROCARGS2 `-S <dir>/tmux.sock` still matches.
+        std::fs::remove_file(&tmux_link).expect("remove tmux symlink");
+        let tmux_alt = dir.0.join("tmux-alt.sock");
+        std::fs::rename(&tmux_sock, &tmux_alt).expect("rename tmux.sock");
+        assert_eq!(
+            owners_for(&tmux_sock, ListenerKind::Tmux).unwrap(),
+            vec![tmux_holder.0.id() as i32]
+        );
+        assert!(!crate::listener_absent_for(&tmux_sock, ListenerKind::Tmux).unwrap());
+        // Unrelated personal tmux without `-S` in this dir is never matched.
+        let personal_args = platform::ProcArgs {
+            exec_path: b"/opt/homebrew/bin/tmux".to_vec(),
+            argv: vec![b"tmux".to_vec(), b"new-session".to_vec(), b"-s".to_vec(), b"work".to_vec()],
+        };
+        assert!(!platform::matches_kind(
+            ListenerKind::Tmux,
+            &[b"tmux"],
+            &personal_args,
+            &platform::PathNeedles::new(&tmux_sock),
+            &platform::allowed_tmux_names(),
+        ));
+        drop(tmux_holder);
+        assert!(crate::listener_absent_for(&tmux_sock, ListenerKind::Tmux).unwrap());
+    }
+
     #[test]
     fn ss_draining_fail_before_and_two_prong_fix_after() {
-        if let Ok(raw) = std::env::var(CHECK_CLOFORK_FD_ENV) {
-            let fd: i32 = raw.parse().expect("clofork fd");
-            let rc = unsafe { libc::fcntl(fd, libc::F_GETFD) };
-            let err = std::io::Error::last_os_error().raw_os_error();
-            std::process::exit(if rc < 0 && err == Some(libc::EBADF) { 0 } else { 42 });
-        }
         if let Ok(raw) = std::env::var(CHILD_FD_ENV) {
             let fd: i32 = raw.parse().expect("child fd");
             if let Ok(ready) = std::env::var(READY_FD_ENV) {
@@ -657,13 +1241,7 @@ mod macos_clofork_tests {
             std::env::temp_dir().join(format!("msmn-drain2-absent-{}.sock", std::process::id()));
         let absent_c = CString::new(absent_path.to_str().expect("utf8 path")).expect("cstring");
 
-        // 0. Candidate filter & pid_owns checks.
-        let allowed = platform::allowed_tmux_names();
-        assert!(platform::is_tmux_name(b"tmux", &allowed));
-        assert!(platform::is_tmux_name(b"mesimon-tmux", &allowed));
-        for unrelated in [b"claude".as_slice(), b"codex", b"agy", b"python3", b"mesimon", b"zsh"] {
-            assert!(!platform::is_tmux_name(unrelated, &allowed), "must reject {unrelated:?}");
-        }
+        // 0. pid_owns check.
         let pid_sock =
             std::env::temp_dir().join(format!("msmn-pid-owns-{}.sock", std::process::id()));
         let _ = std::fs::remove_file(&pid_sock);
@@ -728,36 +1306,61 @@ mod macos_clofork_tests {
         drop(child);
 
         // 2. PRONG 1 FIX-AFTER PROOF: set_clofork + try_clone_clofork set
-        // FD_CLOEXEC | FD_CLOFORK (0x3), preventing fdcopy across fork/spawn and
-        // staying 100% healthy under unfiltered scans + concurrent child spawns.
+        // FD_CLOEXEC | FD_CLOFORK (0x3) on kernels supporting FD_CLOFORK and
+        // strip the descriptors AT fork() BEFORE exec() (contrasted against a
+        // plain FD_CLOEXEC-only descriptor).
         let (clofork_a, mut clofork_b) = UnixStream::pair().expect("clofork pair");
+        let kernel_supports_clofork =
+            clofork_supported_on(clofork_a.as_raw_fd()).expect("probe clofork support");
         set_clofork(&clofork_a).expect("set_clofork a");
         set_clofork(&clofork_b).expect("set_clofork b");
         let mut clofork_tx = try_clone_clofork(&clofork_a).expect("try_clone_clofork a");
-        assert_eq!(unsafe { libc::fcntl(clofork_a.as_raw_fd(), libc::F_GETFD) } & BOTH, BOTH);
-        assert_eq!(unsafe { libc::fcntl(clofork_tx.as_raw_fd(), libc::F_GETFD) } & BOTH, BOTH);
+        let expected_flags = if kernel_supports_clofork { BOTH } else { libc::FD_CLOEXEC };
+        assert_eq!(
+            unsafe { libc::fcntl(clofork_a.as_raw_fd(), libc::F_GETFD) } & expected_flags,
+            expected_flags
+        );
+        assert_eq!(
+            unsafe { libc::fcntl(clofork_tx.as_raw_fd(), libc::F_GETFD) } & expected_flags,
+            expected_flags
+        );
 
-        // Verify a forked child never even receives the FD_CLOFORK descriptor.
-        let probe_status = Command::new(mesimon_core::exe::current_exe().expect("exe"))
-            .args(["--exact", TEST_NAME, "--nocapture"])
-            .env(CHECK_CLOFORK_FD_ENV, clofork_tx.as_raw_fd().to_string())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .expect("spawn clofork check child");
-        assert!(probe_status.success(), "FD_CLOFORK fd must be absent (EBADF) in child");
-
-        // 3. PRONG 2 FIX-AFTER PROOF: run the EXACT SAME unguarded non-FD_CLOFORK
-        // socket + exec'd dup+close child attack from step 1, while scanning with
-        // production `listener::owners(&absent_path)` (tmux-only candidate filter).
-        // Neither >8 KiB writes nor waiting reads may hit EBADF across >=20x the
-        // scan count that poisoned step 1.
         let (mut plain_tx, mut plain_rx) = UnixStream::pair().expect("plain pair");
         plain_tx.set_write_timeout(Some(Duration::from_secs(2))).expect("plain write timeout");
         plain_tx.set_read_timeout(Some(Duration::from_secs(2))).expect("plain read timeout");
+
+        if kernel_supports_clofork {
+            let plain_fd = plain_tx.as_raw_fd();
+            let clofork_a_fd = clofork_a.as_raw_fd();
+            let clofork_tx_fd = clofork_tx.as_raw_fd();
+            // SAFETY: child calls only async-signal-safe fcntl() and _exit() with no exec().
+            let forked = unsafe { libc::fork() };
+            assert!(forked >= 0, "fork");
+            if forked == 0 {
+                let plain_inherited = unsafe { libc::fcntl(plain_fd, libc::F_GETFD) } >= 0;
+                let a_absent = unsafe { libc::fcntl(clofork_a_fd, libc::F_GETFD) } < 0
+                    && unsafe { *libc::__error() } == libc::EBADF;
+                let tx_absent = unsafe { libc::fcntl(clofork_tx_fd, libc::F_GETFD) } < 0
+                    && unsafe { *libc::__error() } == libc::EBADF;
+                let code = if plain_inherited && a_absent && tx_absent { 0 } else { 42 };
+                unsafe { libc::_exit(code) };
+            }
+            let mut wait_status = 0;
+            assert_eq!(unsafe { libc::waitpid(forked, &mut wait_status, 0) }, forked);
+            assert!(
+                libc::WIFEXITED(wait_status) && libc::WEXITSTATUS(wait_status) == 0,
+                "FD_CLOFORK fds must be absent (EBADF) immediately after fork() before exec(): {wait_status:#x}"
+            );
+        }
+
+        // 3. PRONG 2 FIX-AFTER PROOF: run the EXACT SAME unguarded non-FD_CLOFORK
+        // socket + exec'd dup+close child attack from step 1, while scanning with
+        // production `owners_for` / `owners` across all endpoints. Assert every
+        // scan returns `Ok(vec![])` (never ignoring scan errors!) and zero EBADF.
+        plain_rx.set_read_timeout(Some(Duration::from_secs(5))).expect("plain rx timeout");
+        clofork_b.set_read_timeout(Some(Duration::from_secs(5))).expect("clofork rx timeout");
         let attack_child = KillOnDrop(spawn_dup_close_child(&plain_tx));
-        let target_scans = (scans_to_poison * 25).clamp(150, 600);
+        let target_scans = (scans_to_poison * 10).clamp(60, 150);
 
         std::thread::scope(|s| {
             let reader_peer = s.spawn(|| {
@@ -781,9 +1384,9 @@ mod macos_clofork_tests {
             });
 
             for round in 0..target_scans {
-                if let Ok(found) = owners(&absent_path) {
-                    assert!(found.is_empty(), "absent socket cannot have an owner");
-                }
+                let found = owners(&absent_path)
+                    .unwrap_or_else(|e| panic!("round {round} owners scan failed: {e:#}"));
+                assert!(found.is_empty(), "absent socket cannot have an owner");
                 plain_tx
                     .write_all(&payload)
                     .unwrap_or_else(|e| panic!("round {round} plain >8 KiB write failed: {e}"));

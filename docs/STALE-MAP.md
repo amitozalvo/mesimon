@@ -73773,13 +73773,13 @@ parsing a string at line 1 column 8192`), and shorter requests failed by a race 
 `closed the connection without answering` or `Broken pipe`. The crown and four workers on
 that board saw it, no other board did, and `daemon.log` said nothing.
 
-**The cause was a non-blocking connection, not load.** macOS hands an accepted socket its
-listener's `O_NONBLOCK`, and `client_loop` waits on every read and write. A read ahead of
-the client's write and a write past the socket's buffer (`net.local.stream.sendspace`,
-8,192) each returned `EAGAIN`, and both paths ended the connection silently. A 12 KB reply
-on a socket accepted from a non-blocking listener stops at exactly 8,192 bytes with the
-reader's delay at 0 s or 0.5 s; on a blocking one it arrives whole. Failing calls returned
-in 0.04 to 0.3 s, and a 41 KB reply had arrived whole five minutes before the first one.
+**Initial hypothesis (`T-2184`, superseded same evening by `T-2185`):** a non-blocking listener,
+not load. macOS hands an accepted socket its listener's `O_NONBLOCK`, and `client_loop` waits on
+every read and write. A read ahead of the client's write and a write past the socket's buffer
+(`net.local.stream.sendspace`, 8,192) on a non-blocking socket would each return `EAGAIN` and end
+the connection silently: a synthetic 12 KB reply on a socket accepted from a non-blocking listener
+stopped at 8,192 bytes while a blocking one arrived whole. Failing live calls had returned in 0.04
+to 0.3 s, and a 41 KB reply had arrived whole five minutes before the first failure.
 
 **Refuted:** `SO_SNDBUF` or `SO_RCVBUF` sizing, `ENOBUFS`, `EINTR`, a timeout (the only
 write timeout is the subscriber's 5 s) and the shim's `BufReader`, whose 8,192 is a
@@ -74189,32 +74189,42 @@ snapshot: Bad file descriptor (os error 9)"`.
     error 53`) and XNU's `sonewconn()` copies `head->so_state`'s `SS_DRAINING` onto 100% of
     subsequent accepted streams until the listener is rebound.
 - **Two-prong fix:**
-  1. **Protect Mesimon's own sockets (`FD_CLOFORK` + `F_DUPFD_CLOFORK`):** mark macOS listeners and
-     stream sockets (`orch.sock`, `hook.sock`, `oneshot`, Codex `runtime`/`rpc`, TUI `client`,
-     `mod_bridge`, `state`, `mesimon-team` relay `TcpStream`, and e2e `TestClient`/`WsSocket`)
-     `FD_CLOEXEC | FD_CLOFORK` (`set_clofork`) and clone `UnixStream`s atomically via
-     `F_DUPFD_CLOFORK` (`try_clone_clofork`), preventing `fdcopy()` from copying them across
-     `posix_spawn`/`fork` even when external `lsof` scans the user's processes. `T-2184`'s
-     `set_nonblocking(false)` and `orch.sock` journal lines stay.
-  2. **Never scan unrelated processes in `mesimon-backend-tmux`:** `rebind::check` and
-     `TmuxBackend::move_second` now call `listener::pid_owns(pid, sock)` to inspect only the single
-     known server PID, and `listener::owners` on macOS filters `PROC_UID_ONLY` PIDs **before**
-     `PROC_PIDLISTFDS` / `PROC_PIDFDSOCKETINFO` strictly to `tmux` / `mesimon-tmux` (and
-     `MESIMON_TMUX_BIN`) binaries (via `proc_pidpath` basename, falling back to
-     `proc_bsdinfo.pbi_name`/`pbi_comm` when a running `tmux` binary was unlinked on disk during an
-     upgrade) while also skipping `PROC_FLAG_EXEC == 0` embryonic pre-`exec` forks. This prevents
-     Mesimon from poisoning `claude`, `codex`, `agy`, or any other application on the user's Mac.
+  1. **Protect Mesimon's own sockets (`FD_CLOFORK` + `F_DUPFD_CLOFORK`):** probe kernel
+     `FD_CLOFORK` support once via `F_SETFD` + `F_GETFD` readback (`OnceLock<bool>`), mark macOS
+     listeners and stream sockets (`orch.sock`, `hook.sock`, `oneshot`, Codex `runtime`/`rpc`, TUI
+     `client`, `mod_bridge`, `state`, `mesimon-team` relay `TcpStream`, and e2e
+     `TestClient`/`WsSocket`) `FD_CLOEXEC | FD_CLOFORK` (`set_clofork`), and clone `UnixStream`s
+     via `F_DUPFD_CLOFORK` (`try_clone_clofork`), preventing `fdcopy()` from copying them across
+     `posix_spawn`/`fork` even when external `lsof` scans the user's processes. On older macOS
+     kernels without `FD_CLOFORK` (such as Sequoia / XNU 11215, where `F_SETFD` ignores bit 2 and
+     unknown socket `fcntl` selector 115 returns `EBADF`), readback selects ordinary `FD_CLOEXEC`
+     cloning. `T-2184`'s `set_nonblocking(false)` and `orch.sock` journal lines stay.
+  2. **Endpoint-specific candidate matching before socket fd inspection:** `rebind::check` and
+     `TmuxBackend::move_second` call `listener::pid_owns(pid, sock)` to inspect only the single
+     known server PID, and `listener::owners_for` / `listener_absent_for` (`Tmux`, `Daemon`,
+     `Codex`) on macOS inspect credentials/flags via `PROC_PIDT_SHORTBSDINFO` (filtering out
+     setuid/setgid processes like `/bin/ps` that `PROC_UID_ONLY` lists by real UID), defer
+     pre-`exec` (`PROC_FLAG_EXEC == 0`) children of live same-UID parents, and match
+     `KERN_PROCARGS2` (`exec_path` + `argv` socket/directory needles, catching symlinked
+     `tmux → tmux-real` and renamed sockets) + `proc_pidpath` **before** calling `PROC_PIDLISTFDS`
+     / `PROC_PIDFDSOCKETINFO`, failing closed on genuine same-UID `EACCES`/`EPERM` or unreadable
+     standalone argument uncertainty. Mesimon itself therefore probes socket descriptors only on
+     processes matching the target endpoint (`tmux` server for that runtime dir, `mesimon daemon`,
+     or the target Codex runtime/`app-server`) and never probes unrelated user processes (`claude`,
+     `agy`, other Codex sessions, or the user's default `tmux`).
 - **Refuted:**
   - **Inherited `O_NONBLOCK` (`T-2184`) as the cause of the 8,192-byte cutoff and short-request
     drops:** live `lsof +fg` confirmed zero `NB` flags on any `orch.sock` fd during active failures,
     and `T-2184`'s journal lines proved the kernel error on both waiting reads and >8 KiB writes was
     `EBADF` (`os error 9`), not `EAGAIN`.
-  - **Skipping only `PROC_FLAG_EXEC == 0` children in `listener::owners`:** an already-`exec`'d
-    process closing an inherited socket copy races `PROC_PIDFDSOCKETINFO` into `SS_DRAINING` in
-    milliseconds (`drain2` reproducer), so `listener::owners` must never inspect non-tmux processes.
-  - **Relying on `proc_pidpath` alone for the tmux candidate filter:** on macOS, `proc_pidpath`
-    returns `0` (`""`) once a running `tmux` binary's file/keg is unlinked during an upgrade
-    (`a_server_outlives_its_removed_keg`), whereas `proc_bsdinfo.pbi_name`/`pbi_comm` preserves the
-    executable name.
+  - **Skipping only `PROC_FLAG_EXEC == 0` children, or filtering `listener::owners` to `tmux`
+    basenames alone:** an already-`exec`'d process closing an inherited socket copy races
+    `PROC_PIDFDSOCKETINFO` into `SS_DRAINING` in milliseconds (`drain2` reproducer), while a
+    tmux-only basename filter misses `orch.sock` (`mesimon daemon`), unlinked Codex sockets, and
+    symlinked `tmux → tmux-real` launches (`KERN_PROCARGS2` endpoint matching handles all three).
+  - **Relying on `proc_pidpath` alone for candidate matching:** on macOS, `proc_pidpath` returns `0`
+    (`""`) once a running `tmux` binary's file/keg is unlinked during an upgrade
+    (`a_server_outlives_its_removed_keg`), whereas `KERN_PROCARGS2` and `PROC_PIDT_SHORTBSDINFO`
+    preserve the launch identity.
   - **Userspace stray `close(fd)` / fd reuse:** `5u` (`orch.sock` listener) remained open on its
     original fd while poisoning every newly accepted stream via `sonewconn()`.

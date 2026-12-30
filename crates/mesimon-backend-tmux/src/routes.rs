@@ -76,7 +76,7 @@ struct Survey {
 }
 
 fn survey(sock: &Path) -> Result<Survey> {
-    let owners = listener::owners(sock)?;
+    let owners = listener::owners_for(sock, ListenerKind::Tmux)?;
     ensure!(owners.len() <= 2, "more than two private servers");
     let main = probe(sock, sock, &owners)?;
     let other =

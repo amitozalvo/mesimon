@@ -259,10 +259,14 @@ pub fn recovery_endpoint_absent(path: &Path) -> Result<(), String> {
         }
         Ok(connected) => connected,
     };
+    let kind = match path.file_name().and_then(|n| n.to_str()) {
+        Some("tmux.sock" | "tmux-alt.sock") => mesimon_backend_tmux::ListenerKind::Tmux,
+        _ => mesimon_backend_tmux::ListenerKind::Codex,
+    };
     match connected {
         Err(e)
             if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ECONNREFUSED))
-                && mesimon_backend_tmux::listener_absent(path).unwrap_or(false) =>
+                && mesimon_backend_tmux::listener_absent_for(path, kind).unwrap_or(false) =>
         {
             Ok(())
         }
@@ -755,7 +759,7 @@ mod tests {
     }
     #[test]
     fn endpoint_probe_refuses_live_listener_and_accepts_stale_socket() {
-        let _allow = mesimon_backend_tmux::allow_test_listener_pid(std::process::id() as i32);
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
         struct Fixture(PathBuf);
         impl Drop for Fixture {
             fn drop(&mut self) {
@@ -770,10 +774,31 @@ mod tests {
         let socket = fixture.0.join("native.sock");
         assert!(recovery_endpoint_absent(&socket).is_ok());
         let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let dup_raw = unsafe { libc::dup(listener.as_raw_fd()) };
+        assert!(dup_raw >= 0);
+        let inherited = unsafe { OwnedFd::from_raw_fd(dup_raw) };
+        let mut holder = Command::new("/bin/sh")
+            .args([
+                "-c",
+                "read _",
+                "codex",
+                "app-server",
+                "--listen",
+                &format!("unix://{}", socket.display()),
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        drop(inherited);
+        drop(listener);
         assert!(recovery_endpoint_absent(&socket).is_err());
         std::fs::remove_file(&socket).unwrap();
         assert!(recovery_endpoint_absent(&socket).is_err(), "still listening without a name");
-        drop(listener);
+        drop(holder.stdin.take());
+        let _ = holder.kill();
+        let _ = holder.wait();
         drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
         // Closing a listener with the probe queued can leave a transient
         // reset on macOS. A transient refusal is safe; retry only in the test.
