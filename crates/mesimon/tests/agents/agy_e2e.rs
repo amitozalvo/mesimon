@@ -4903,6 +4903,9 @@ fn agy_seats_recover_after_restart_for_idle_hand_reply_and_quota_modal() {
         });
         std::thread::sleep(Duration::from_millis(100));
     });
+    // Fire `AgyTitle("idle")` immediately on startup while the quota modal stands on screen
+    // (racing the first pane sample): the seat must still recover to `QuotaResume`, never false `Idle`.
+    bed.cue(&format!("title-idle-{worker_pane_id}"));
     let mut c = h.client("after-quota-modal-restart");
     // Already-Idle AGY crown stays Idle across the handover.
     assert_eq!(
@@ -4911,17 +4914,27 @@ fn agy_seats_recover_after_restart_for_idle_hand_reply_and_quota_modal() {
     );
     let quota = SessionState::RequiresAction { reason: Reason::QuotaResume };
     c.await_state(ws, "worker recovered to QuotaResume", |s| *s == quota);
+    assert!(c.record(ws).agy_quota_modal_seen, "witnessed quota modal persisted on record");
     let view = c.agent_read(crown_id, &key).unwrap();
     assert_eq!(view.needs_you.as_ref().map(|n| n.reason.as_str()), Some("quota"));
     assert_eq!(view.in_flight, Some(0), "quota stop settles handed in_flight ask");
     assert_eq!(view.asked.as_ref().map(|a| a.status.as_str()), Some("taken"));
 
-    // Dismissing the quota modal back to empty `>` (with no AgyTitle emitted) recovers Idle,
+    // Dismissing the witnessed quota modal DURING another daemon handover (while the daemon is down
+    // and no `AgyTitle` is emitted) still recovers `QuotaResume -> Idle` from persisted witness,
     // enabling ask_agent and sleep_agent.
-    bed.cue(&format!("dismiss-quota-{worker_pane_id}"));
-    c.await_state(ws, "worker recovered to Idle after dismissing quota modal", |s| {
+    h.restart_after(|| {
+        bed.cue(&format!("dismiss-quota-{worker_pane_id}"));
+        wait_until(Duration::from_secs(5), "worker dismiss quota cue consumed", || {
+            !h.dir.join(format!("agy-cue/dismiss-quota-{worker_pane_id}")).exists()
+        });
+        std::thread::sleep(Duration::from_millis(100));
+    });
+    let mut c = h.client("after-downtime-quota-dismiss");
+    c.await_state(ws, "worker recovered to Idle after downtime quota dismissal", |s| {
         matches!(s, SessionState::Idle { .. })
     });
+    assert!(!c.record(ws).agy_quota_modal_seen);
     let seen = c.agent_read(crown_id, &key).unwrap().seen;
     assert!(matches!(
         c.send(

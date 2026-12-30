@@ -2670,12 +2670,14 @@ impl Daemon {
         // A turn a hook says failed or was interrupted is over too (round 4):
         // its ask settles, or it would block the crown's next one for good.
         // Probes, looks and `turns_open` still take only `end_turn`.
-        let dialog = seat.is_some_and(|s| {
-            matches!(s.state, SessionState::RequiresAction { .. }) && !s.state.stopped_on_limit()
-        });
+        let agy_limit =
+            seat.is_some_and(|s| s.kind == SessionKind::Agy && s.state.stopped_on_limit());
+        let dialog =
+            seat.is_some_and(|s| matches!(s.state, SessionState::RequiresAction { .. }))
+                && !agy_limit;
         let ended = end_turn
             || seat.is_some_and(|s| {
-                (s.state.stopped_on_limit()
+                (agy_limit
                     || matches!(
                         s.state,
                         SessionState::Failed { .. }
@@ -2802,24 +2804,28 @@ impl Daemon {
             let close_turn = end_turn || state.is_none_or(|s| !s.has_pane());
             // As on a dialog (T-974), the outstanding ask is for the end
             // that answers it. A Git look while parked cannot answer it.
-            let keep_ask = state.is_some_and(|s| {
-                s.on_tasks()
-                    || (matches!(s, SessionState::RequiresAction { .. }) && !s.stopped_on_limit())
-            }) && matches!(self.turn_asks.get(worker), Some(TurnAsk::Asked { .. }));
+            let agy_limit = self
+                .board
+                .seat(worker)
+                .is_some_and(|s| s.kind == SessionKind::Agy && s.state.stopped_on_limit());
+            let keep_ask = (state
+                .is_some_and(|s| s.on_tasks() || matches!(s, SessionState::RequiresAction { .. }))
+                && !agy_limit)
+                && matches!(self.turn_asks.get(worker), Some(TurnAsk::Asked { .. }));
             let ended = end_turn
-                || state.is_some_and(|s| {
-                    s.stopped_on_limit()
-                        || matches!(
-                            s,
-                            SessionState::Idle { stop_reason: StopReason::Interrupted }
-                                | SessionState::Failed { .. }
-                        )
-                });
+                || agy_limit
+                || matches!(
+                    state,
+                    Some(
+                        SessionState::Idle { stop_reason: StopReason::Interrupted }
+                            | SessionState::Failed { .. }
+                    )
+                );
             let asked = if keep_ask {
                 None
             } else {
                 let removed = self.turn_asks.remove(worker);
-                if ended || close_turn {
+                if agy_limit {
                     self.crown_ask_turn_ended(worker, removed)
                 } else {
                     removed

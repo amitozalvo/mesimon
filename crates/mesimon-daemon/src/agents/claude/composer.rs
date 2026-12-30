@@ -150,11 +150,18 @@ pub fn agy_panel_under<S: AsRef<str>>(lines: &[S], bottom: usize) -> bool {
 
 /// Whether a full-screen agy view (`ArtifactDetailModel`, `TaskDetailModel`,
 /// `SubagentDetailModel`, `DiffModel`, `HelpModel`, `/resume`) has replaced
-/// the conversation view. Distinct from resize frames and permission/question
-/// dialogs, which carry `"esc to cancel"` or `"Do you trust"`.
+/// the conversation view. Checked at the live footer tail (with no composer
+/// drawn beneath it) so quoted navigation hints in scrollback never match.
+/// Distinct from resize frames and permission/question dialogs, which carry
+/// `"esc to cancel"` or `"Do you trust"`.
 pub fn agy_fullscreen_view<S: AsRef<str>>(lines: &[S]) -> bool {
-    lines.iter().any(|l| {
-        let t = l.as_ref().trim();
+    let non_empty: Vec<&str> =
+        lines.iter().map(|l| l.as_ref().trim()).filter(|l| !l.is_empty()).collect();
+    let tail = &non_empty[non_empty.len().saturating_sub(4)..];
+    if tail.windows(2).any(|w| is_rule(w[0]) && w[1].starts_with('>')) {
+        return false;
+    }
+    tail.iter().any(|t| {
         t.starts_with("Keyboard:")
             || t.contains("esc Back")
             || t.contains("esc Close")

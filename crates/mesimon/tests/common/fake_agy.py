@@ -995,11 +995,14 @@ def main():
                 pane_stop = "stop-" + tmux_pane
                 pane_quota = "quota-modal-" + tmux_pane
                 pane_dismiss_quota = "dismiss-quota-" + tmux_pane
+                pane_title_idle = "title-idle-" + tmux_pane
                 if cue.startswith("stop-") and cue != pane_stop:
                     continue
                 if cue.startswith("quota-modal-") and cue != pane_quota:
                     continue
                 if cue.startswith("dismiss-quota-") and cue != pane_dismiss_quota:
+                    continue
+                if cue.startswith("title-idle-") and cue != pane_title_idle:
                     continue
                 if cue == "dialog.json":
                     spec = json.load(open(cue_path))
@@ -1212,6 +1215,10 @@ def main():
                         "~/repo | ⎇ main | Gemini Neon | 5h 100%"
                     )
                     paint()
+                    if body.strip() != "silent":
+                        report("idle")
+                elif cue in ("title-idle", pane_title_idle):
+                    report("idle")
                 elif cue in ("dismiss-quota", pane_dismiss_quota):
                     st.pop("captured_screen", None)
                     st["working"] = False

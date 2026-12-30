@@ -672,6 +672,18 @@ pub struct SessionRecord {
     /// plan waiting, witnessed or not.
     #[serde(default, skip_serializing_if = "crate::board::zero_reviews")]
     pub agy_tray_since: u64,
+    /// Whether the current `RequiresAction{QuotaResume}` spell showed a visible
+    /// quota modal in the pane. Persisted across handover so dismissing the
+    /// modal during daemon downtime still recovers to `Idle` on screen sample,
+    /// without auto-clearing hook-only 429 limits on modal-less accounts.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub agy_quota_modal_seen: bool,
+    /// Whether a hook-reported 429 usage limit (`AgyStop`) stands with no
+    /// witnessed quota modal. Preserved across the 15-minute `NoSignal` stale
+    /// demotion (and any subsequent restart) so unattended hook-only limits
+    /// never become eligible for queued words until a real turn or `/clear`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub agy_hook_quota_hold: bool,
     /// Ephemeral observations of agy's lead turn and the work its title lists.
     #[serde(skip)]
     pub agy_stop: AgyStop,
@@ -1152,6 +1164,8 @@ impl SessionRecord {
             agy_classified: Vec::new(),
             agy_tray: Vec::new(),
             agy_tray_since: 0,
+            agy_quota_modal_seen: false,
+            agy_hook_quota_hold: false,
             agy_stop: AgyStop::None,
             agy_background_tasks: 0,
             codex_generation: None,
@@ -1241,6 +1255,12 @@ impl SessionRecord {
         }
         if state != (SessionState::Failed { reason: FailReason::Unknown }) {
             self.unrecognized_claude_failure = false;
+        }
+        if state != (SessionState::RequiresAction { reason: Reason::QuotaResume }) {
+            self.agy_quota_modal_seen = false;
+            if !matches!(state, SessionState::Unknown { .. }) {
+                self.agy_hook_quota_hold = false;
+            }
         }
         if self.kind == SessionKind::Agy && (!state.has_pane() || state == SessionState::Spawning) {
             // A park keeps a single bound review for the wake (T-1593); a

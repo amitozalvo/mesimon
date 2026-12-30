@@ -350,18 +350,17 @@ pub(crate) fn idle_composer_screen(screen: &mesimon_backend_tmux::InputScreen) -
     use crate::agents::claude::composer::{self, Composer};
     use unicode_width::UnicodeWidthStr;
 
+    let Some((top, bottom)) = composer::agy_composer_bounds(screen) else {
+        return false;
+    };
     if file_access(&screen.lines)
         || sign_in_screen(screen)
         || quota_modal(screen)
         || crate::trust_dialog::read(screen).is_some()
         || crate::plan_dialog::survey_on_screen(&screen.lines.join("\n"))
-        || composer::agy_fullscreen_view(&screen.lines)
     {
         return false;
     }
-    let Some((top, bottom)) = composer::agy_composer_bounds(screen) else {
-        return false;
-    };
     if composer::agy_panel_under(&screen.lines, bottom)
         || composer::agy_active_items_end(&screen.lines, bottom).is_some()
         || composer::agy_queued(screen)
@@ -1107,11 +1106,20 @@ fn title_signal(
             || (*state == SessionState::Running && previous_background == 0))
             .then_some(Signal::TurnStarted);
     }
+    let defer_restart_idle = *state
+        == (SessionState::Unknown { reason: UnknownReason::DaemonRestarted })
+        && !switched
+        && !record.observe_only()
+        && !record.agy_starting();
     match agent_state? {
         // The old conversation's task park ends with the switch. A ready
         // composer reopens the seat without a completed-work transition.
         "idle" if parked && switched => Some(Signal::Ready),
-        "idle" | "reviewing" if coming_up => {
+        // On a paned post-restart seat, `AgyTitle("idle" | "reviewing")` can
+        // arrive ~300 ms after an HTTP 429 `AgyStop` lost in the handover gap
+        // while AGY's quota modal stands on screen. Defer committing `Idle`
+        // until a pane sample verifies no quota modal or dialog stands.
+        "idle" | "reviewing" if coming_up && !defer_restart_idle => {
             record.agy_stop = AgyStop::None;
             Some(Signal::Ready)
         }
@@ -1183,6 +1191,8 @@ impl Agy {
                     // The new conversation's tray starts empty (T-1640).
                     artifacts::clear_tray(record);
                     record.agy_tray_since = 0;
+                    record.agy_quota_modal_seen = false;
+                    record.agy_hook_quota_hold = false;
                     record.transcript_path = None;
                     record.agy_stop = AgyStop::None;
                     record.agy_background_tasks = 0;
@@ -1280,6 +1290,12 @@ impl Agy {
                 result.metadata_changed |= record.agy_parked_review.take().is_some();
                 record.agy_review_count = 0;
                 result.signal = stop_signal(payload, record);
+                if result.signal == Some(Signal::Attention { reason: Reason::QuotaResume })
+                    && !record.agy_quota_modal_seen
+                {
+                    record.agy_hook_quota_hold = true;
+                    result.metadata_changed = true;
+                }
                 if matches!(
                     result.signal,
                     Some(Signal::TurnEnded { outcome: TurnOutcome::Failed(_) })
@@ -3688,6 +3704,25 @@ mod tests {
         );
         assert!(!quota_modal(&quoted_quota));
         assert!(idle_composer_screen(&quoted_quota));
+
+        // Quoted `Keyboard: … esc Exit` / `esc Back` lines in scrollback above a focused composer
+        // do NOT falsely trigger fullscreen/panel rejection or block idle recovery.
+        let quoted_keyboard_exit = mk(
+            vec![
+                "  Quota limit reached".into(),
+                "  > 1. Add AI credits".into(),
+                "  Keyboard: ↑/↓ Navigate  enter Select  esc Exit".into(),
+                "  ↑/↓ Scroll · esc Back".into(),
+                rule.clone(),
+                "> ".into(),
+                rule.clone(),
+                "~/repo | ⎇ main | Gemini Neon | 5h 100%".into(),
+            ],
+            Some((2, 5)),
+        );
+        assert!(!quota_modal(&quoted_keyboard_exit));
+        assert!(!crate::agents::claude::composer::agy_fullscreen_view(&quoted_keyboard_exit.lines));
+        assert!(idle_composer_screen(&quoted_keyboard_exit));
 
         // Active spinner, busy footer, background active-items row, inline /mcp panel,
         // confirmation dialog, trust dialog, sign-in screen, and survey all reject idle.

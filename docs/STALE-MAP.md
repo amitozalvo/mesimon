@@ -74242,24 +74242,33 @@ across or before a restart stayed stuck in `Unknown` with `in_flight: 1` (`asked
     going"` with recovery options below the composer or at viewport tail, plus `quotaResetCard`,
     ignoring quoted menus in scrollback above a composer) and settled idle composers
     (`agy::idle_composer_screen`: focused empty/holding `>` composer with idle footer and no
-    file-access, sign-in, quota, trust, survey, fullscreen, under-composer panel, active-items,
-    queued row, or spinner).
+    file-access, sign-in, quota, trust, survey, under-composer panel, active-items, queued row, or
+    spinner; `agy_fullscreen_view` is anchored to the viewport tail with no composer below so quoted
+    `Keyboard: … esc Exit` lines above a focused box never block idle recovery).
   - `agy::recovery_turn` reads the tail of `transcript_full.jsonl` (`O_RDONLY | O_NOFOLLOW |
     O_NONBLOCK`) to distinguish `Open` (a `PLANNER_RESPONSE` carrying `tool_calls` with fewer
     following `GENERIC` tool-result steps, blocking idle recovery during silent tool/MCP waits),
-    `ClosedInGap` (terminal `PLANNER_RESPONSE` or `ERROR_MESSAGE` at whole-second RFC3339
+    `ClosedInGap` (completed tool-less `PLANNER_RESPONSE` at whole-second RFC3339
     `created_at >= (since_ms / 1_000) * 1_000`, recovering `Unknown { DaemonRestarted } -> Idle {
-    EndTurn }` on one sample via `Signal::TranscriptTurnEnded`), and `Settled` (requiring two
-    consecutive idle-composer samples at an unchanged `TranscriptStamp`, accelerating the second
-    sample to `1 s` while preserving the 1-minute `Unknown` backoff, before emitting `Signal::Ready`
-    and settling any stale `Stage::Handed` crown ask on that AGY seat).
+    EndTurn }` on one sample via `Signal::TranscriptTurnEnded`), and `Settled` (including turns that
+    aborted or errored before a model reply, requiring two consecutive idle-composer samples at an
+    unchanged `TranscriptStamp`, accelerating the second sample to `1 s` while preserving the
+    1-minute `Unknown` backoff, before emitting `Signal::Ready` without manufacturing an `EndTurn`
+    wake).
+  - On a paned `Unknown { DaemonRestarted }` seat, `AgyTitle("idle")` defers committing `Idle` until
+    one pane sample rules out a standing quota modal (`agy_title_idled`), and any `Unknown {
+    DaemonRestarted } | RequiresAction { QuotaResume } -> Idle { StopReason::Unknown }` recovery
+    settles `Stage::Handed` crown asks (`settle_handed_agy_asks`) before draining the queue.
   - `absorb_agy_quota` recovers standing quota modals from `Unknown { .. }` to sleepable
-    `RequiresAction { QuotaResume }` and re-affirms them every 60 s so they do not stale-demote
-    after 15 minutes (`STALE_DEMOTE_MS`) to `Unknown { NoSignal }`. `crownwake` (`turn_ended`,
-    `hear_restored`) excludes `stopped_on_limit()` (`T-808`) from mid-turn dialog holds and settles
-    `Stage::Handed` crown asks to `Stage::Taken` (`in_flight: 0`). `artifacts::holds_input` also
-    matches plural `"<N> artifacts · /artifact to review"` banners unless `tray_only` (`T-1640`)
-    proves non-feedback public artifacts only.
+    `RequiresAction { QuotaResume }`, persists `SessionRecord.agy_quota_modal_seen` across handover
+    (so dismissing a witnessed modal during daemon downtime still recovers to `Idle`), and
+    re-affirms standing modals every 60 s. `absorb_agy_idle` never auto-recovers `Unknown {
+    NoSignal }` or unattended hook-only 429 limits (`agy_hook_quota_hold`, preserved across the
+    15-minute `STALE_DEMOTE_MS` demotion). `crownwake` (`turn_ended`, `hear_restored`) excludes
+    `stopped_on_limit()` (`T-808`) from mid-turn dialog holds and settles `Stage::Handed` crown
+    asks to `Stage::Taken` (`in_flight: 0`). `artifacts::recovery_holds_input` fails closed with
+    zero I/O when `agy_tray` has no witnessed public entries and caches bounded (`<= 64` entries)
+    `feedback_since` checks by conversation-folder mtime.
 - **Measured & refuted:**
   - **Clearing any `RequiresAction { QuotaResume }` whenever an empty AGY composer is sampled:**
     inspecting the `agy` binary (`LimitOptionsModel`) showed business/GCP/API-key accounts suppress
