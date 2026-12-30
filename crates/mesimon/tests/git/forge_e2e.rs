@@ -5872,7 +5872,8 @@ fn a_watched_tickets_later_pr_merge_wakes_the_crown() {
     watch(&mut c);
     git(&h.repo, &["merge", "-q", "--ff-only", &branch]);
     wait_until(Duration::from_secs(20), "the branch's merge wake and the watch's end", || {
-        ended(w) == 1
+        // The watch ends on the board before the wake reaches the editor.
+        ended(w) == 1 && !lines_with(&named).is_empty()
     });
     assert_eq!(wakes(&h, w, "merged") + wakes(&h, w, "delivered"), 1);
     assert!(!c.agent_read(sa, &kw).unwrap().watched);

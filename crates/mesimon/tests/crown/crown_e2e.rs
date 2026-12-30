@@ -5532,9 +5532,16 @@ fn the_crown_sends_its_asks_to_the_agents_it_started() {
     assert_eq!(c.agent_read(sa, &kw).unwrap().asks_sent, Some(1));
     // The turn that takes them is the crown's answer, as after a `^y`.
     h.one_turn(&mut c, ws);
-    wait_until(std::time::Duration::from_secs(10), "the answer's wake on the crown", || {
-        ask_ends(&format!("{kw} \"mesimon-probe-91 worker\"")).iter().any(|l| landed(l))
-    });
+    // A synthetic crown turn before the wake's Enter cancels its delivery.
+    // Count submitted answers so an earlier wake cannot satisfy a later wait.
+    let answered = ask_ends(&format!("{kw} \"mesimon-probe-91 worker\""));
+    let wait_for_answers = |count: usize| {
+        wait_until(std::time::Duration::from_secs(10), "the answer's wake on the crown", || {
+            let text = std::fs::read_to_string(&got).unwrap_or_default();
+            answered.iter().map(|l| text.matches(l.as_str()).count()).sum::<usize>() == count
+        });
+    };
+    wait_for_answers(1);
     h.one_turn(&mut c, sa);
 
     // ---- an idle worker takes them at once ----------------------------------
@@ -5546,6 +5553,7 @@ fn the_crown_sends_its_asks_to_the_agents_it_started() {
     assert!(row(&mut c, w).is_none(), "nothing left waiting");
     assert_eq!(c.agent_read(sa, &kw).unwrap().asks_sent, Some(2));
     h.one_turn(&mut c, ws);
+    wait_for_answers(2);
     h.one_turn(&mut c, sa);
 
     // ---- a worker on its question: the crown's words wait behind it ---------
@@ -5555,9 +5563,19 @@ fn the_crown_sends_its_asks_to_the_agents_it_started() {
     // so it reads the question instead; words it queued before the question
     // are held the moment it comes (T-565), and a person sends them after.
     let question = r#"{"tool_name":"AskUserQuestion"}"#;
+    // The two question wakes also need a turn. Leaving either unacknowledged
+    // can hold the next wake behind it until the delivery timeout.
+    let take_question = |c: &mut TestClient, count: usize| {
+        let notice = format!("{kw} \"mesimon-probe-91 worker\" asks a question");
+        wait_until(std::time::Duration::from_secs(10), "the question's wake on the crown", || {
+            lines_in(&got, &notice).len() == count
+        });
+        h.one_turn(c, sa);
+    };
     start(&mut c, ws);
     hook_send(&hook_sock, &ws.to_string(), "PreToolUse", question);
     c.await_state(ws, "asking", SessionState::question_stop);
+    take_question(&mut c, 1);
     match c.crown_ask(sa, &kw, "mesimon-probe-90 over the question", Deliver::Idle, None) {
         Response::Err { message } => assert!(message.contains("asking a question"), "{message}"),
         other => panic!("ask_agent over a standing question: {other:?}"),
@@ -5569,6 +5587,7 @@ fn the_crown_sends_its_asks_to_the_agents_it_started() {
     assert!(!held, "the crown's words for its working worker go after the turn");
     hook_send(&hook_sock, &ws.to_string(), "PreToolUse", question);
     c.await_state(ws, "asking again", SessionState::question_stop);
+    take_question(&mut c, 2);
     let r = row(&mut c, w).expect("held on W's card");
     assert!(r.is_held() && r.sends && r.held.as_deref() == Some("agent asked"), "{r:?}");
     assert_eq!(r.asking, vec![kw.clone()], "the card says the answer comes first: {r:?}");
@@ -5587,6 +5606,7 @@ fn the_crown_sends_its_asks_to_the_agents_it_started() {
     let ticket_file = h.paths.board_dir.join("board/tickets").join(&kw).join("ticket.toml");
     assert!(std::fs::read_to_string(ticket_file).unwrap().contains("asks_sent = 3"));
     h.one_turn(&mut c, ws);
+    wait_for_answers(3);
     h.one_turn(&mut c, sa);
 
     // ---- a parked worker: the wake is a budget seat -------------------------
@@ -6906,9 +6926,10 @@ fn a_crown_steer_goes_beside_its_ask_out_and_a_restart_keeps_the_ask() {
     // The crown's wake holds the shared checkout's queue for its owed
     // window (T-936) before the ask goes.
     wait_until(std::time::Duration::from_secs(25), "the idle ask's words", || {
-        landed("mesimon-probe-9746")
+        submitted_raw(&read_got()).contains("mesimon-probe-9746")
     });
     h.one_turn(&mut c, ws);
+    wake_for(&next.ask);
     h.one_turn(&mut c, sa);
 
     // ---- a restart while the worker stands at a dialog (round 1) -------------
@@ -6951,12 +6972,13 @@ fn a_crown_steer_goes_beside_its_ask_out_and_a_restart_keeps_the_ask() {
     // `entered` takes the turn's mark from the steer, the one end takes it
     // and names it, and the same words reached the agent twice.
     wait_until(std::time::Duration::from_secs(25), "the idle ask's words", || {
-        landed("mesimon-probe-9748")
+        submitted_raw(&read_got()).contains("mesimon-probe-9748")
     });
     wait_until(std::time::Duration::from_secs(10), "the idle ask handed", || {
         asked(&mut c).is_some_and(|v| v.ask == after.ask && v.status == "handed")
     });
     h.one_turn(&mut c, ws);
+    wake_for(&after.ask);
     h.one_turn(&mut c, sa);
     let switch = |name: &str, on: bool| {
         let f = h.dir.join(name);

@@ -23,6 +23,7 @@ struct Fixture {
     owner: TestFixture,
     repo: PathBuf,
     paths: mesimon_daemon::Paths,
+    daemon: std::cell::RefCell<support::TestProcess>,
 }
 
 impl Fixture {
@@ -100,11 +101,11 @@ os.execv({tmux}, [{tmux}]+args)
             owner.set_env(key, value);
         }
         let paths = owner.paths(&repo);
-        let _daemon = owner.daemon(&repo);
+        let daemon = std::cell::RefCell::new(owner.daemon(&repo));
         wait_until(Duration::from_secs(10), "provider daemon socket", || {
             paths.orch_sock().exists()
         });
-        Some(Self { owner, repo, paths })
+        Some(Self { owner, repo, paths, daemon })
     }
 
     fn client(&self) -> TestClient {
@@ -154,7 +155,10 @@ os.execv({tmux}, [{tmux}]+args)
         wait_until(Duration::from_secs(10), "owned daemon shutdown", || {
             !self.paths.orch_sock().exists()
         });
-        let _daemon = self.owner.daemon(&self.repo);
+        // The socket disappears before the process drops its writer lock.
+        // A replacement started in that gap exits without serving.
+        assert_eq!(self.daemon.borrow().wait().unwrap(), 0);
+        self.daemon.replace(self.owner.daemon(&self.repo));
         wait_until(Duration::from_secs(10), "replacement daemon", || {
             self.paths.orch_sock().exists()
         });

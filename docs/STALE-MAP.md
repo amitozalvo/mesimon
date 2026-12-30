@@ -74333,3 +74333,10 @@ folded input, faint hints and the actual key count. An unrelated draft
 survives explicit resend. A consumed `/plan` waits for mode confirmation
 without retyping it. The forge's feed can precede the asynchronous Enter,
 so the synthetic turn waits for the notice in the agent's input.
+
+The same ordering matters for the watch ending, a steer across a restart
+and each answer to a crown ask. A raw paste is not a submitted line.
+The crown fixture also needs to take both question wakes before their
+answers, or the first holds up the next. The provider fixture waits for
+the old daemon to exit as well as unlink its socket: while the writer
+lock still stands, a replacement can exit successfully without serving.
