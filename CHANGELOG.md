@@ -10,7 +10,7 @@ A heading whose version ends `unstable.N` is an unstable build's. A stable
 release's notes cover every unstable build before it, and a stable build's
 `Release notes` list stable releases alone.
 
-## v0.1.0-beta.35 — 2026-12-30
+## v0.1.0-beta.34.unstable.2 — 2026-12-30
 
 ### Upgrade
 
