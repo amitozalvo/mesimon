@@ -74265,10 +74265,11 @@ across or before a restart stayed stuck in `Unknown` with `in_flight: 1` (`asked
     re-affirms standing modals every 60 s. `absorb_agy_idle` never auto-recovers `Unknown {
     NoSignal }` or unattended hook-only 429 limits (`agy_hook_quota_hold`, preserved across the
     15-minute `STALE_DEMOTE_MS` demotion). `crownwake` (`turn_ended`, `hear_restored`) excludes
-    `stopped_on_limit()` (`T-808`) from mid-turn dialog holds and settles `Stage::Handed` crown
-    asks to `Stage::Taken` (`in_flight: 0`). `artifacts::recovery_holds_input` fails closed with
-    zero I/O when `agy_tray` has no witnessed public entries and caches bounded (`<= 64` entries)
-    `feedback_since` checks by conversation-folder mtime.
+    `stopped_on_limit()` (`T-808`) from mid-turn dialog holds on AGY seats and settles
+    `Stage::Handed` crown asks to `Stage::Taken` (`in_flight: 0`). When a review banner stands on
+    an idle AGY pane, `panes::take` evaluates uncapped `artifacts::tray_only` off the writer
+    (sharing identical evidence with `AgyTitle` for `T-1640` multi-summary trays and `T-2070`
+    unwitnessed downtime summaries, and rechecking conversation/tray freshness on absorb).
 - **Measured & refuted:**
   - **Clearing any `RequiresAction { QuotaResume }` whenever an empty AGY composer is sampled:**
     inspecting the `agy` binary (`LimitOptionsModel`) showed business/GCP/API-key accounts suppress

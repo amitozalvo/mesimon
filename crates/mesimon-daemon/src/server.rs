@@ -1084,10 +1084,6 @@ pub struct Daemon {
     /// arrived and is awaiting one pane sample to rule out a standing quota
     /// modal before committing `Idle`.
     agy_title_idled: std::collections::HashSet<uuid::Uuid>,
-    /// Per-seat cache of `artifacts::recovery_holds_input`'s conversation
-    /// directory scan so recovery ticks do not re-walk sidecars when
-    /// `brain/<lead>`'s mtime is unchanged.
-    agy_tray_cache: HashMap<uuid::Uuid, Option<crate::agents::agy::artifacts::TrayHoldCache>>,
     terminals: shells::Terminals,
     /// The panes a tmux client has open (`#{session_attached}`, T-918), by
     /// session name, from the same fork as the titles: a person may be in
@@ -3136,7 +3132,6 @@ impl Daemon {
             agy_quota_modals: HashMap::new(),
             agy_idle_seen: HashMap::new(),
             agy_title_idled: std::collections::HashSet::new(),
-            agy_tray_cache: HashMap::new(),
             terminals,
             attached: std::collections::HashSet::new(),
             active_clients: HashMap::new(),
@@ -12014,7 +12009,6 @@ impl Daemon {
         self.agy_quota_modals.remove(&id);
         self.agy_idle_seen.remove(&id);
         self.agy_title_idled.remove(&id);
-        self.agy_tray_cache.remove(&id);
         if !self.left_panes.contains_key(&id) {
             let board = &self.board;
             self.left_panes.retain(|s, _| board.session(*s).is_some());
@@ -12210,9 +12204,6 @@ impl Daemon {
             self.agy_thoughts.remove(&id);
             self.agy_idle_seen.remove(&id);
             self.agy_title_idled.remove(&id);
-            if !change.to.is_live() {
-                self.agy_tray_cache.remove(&id);
-            }
             if change.to != (SessionState::RequiresAction { reason: Reason::QuotaResume }) {
                 self.agy_quota_modals.remove(&id);
             }
@@ -28745,7 +28736,6 @@ impl Daemon {
                     && r.state == (SessionState::Unknown { reason: UnknownReason::DaemonRestarted })
             })
         });
-        self.agy_tray_cache.retain(|id, _| self.board.session(*id).is_some());
         self.agy_quota_modals.retain(|id, _| {
             self.board.session(*id).is_some_and(|r| {
                 r.kind == SessionKind::Agy
@@ -28787,11 +28777,12 @@ impl Daemon {
 
     fn absorb_agy_permission(&mut self, target: crate::panes::AgyPaneTarget, at: u64) -> bool {
         let id = target.id;
+        if !self.board.session(id).is_some_and(|r| target.matches(r)) {
+            return false;
+        }
         self.agy_idle_seen.remove(&id);
         self.agy_title_idled.remove(&id);
-        if !self.board.session(id).is_some_and(|r| target.matches(r))
-            || self.machines.get(&id).is_none_or(|m| m.view().pending.is_some())
-        {
+        if self.machines.get(&id).is_none_or(|m| m.view().pending.is_some()) {
             return false;
         }
         let signal = Signal::Attention { reason: Reason::Permission };
@@ -28802,8 +28793,6 @@ impl Daemon {
     fn absorb_agy_quota(&mut self, target: crate::panes::AgyPaneTarget, at: u64) -> bool {
         const QUOTA_AFFIRM_MS: u64 = 60_000;
         let id = target.id;
-        self.agy_idle_seen.remove(&id);
-        self.agy_title_idled.remove(&id);
         let Some((state, detail)) = self
             .board
             .session(id)
@@ -28812,6 +28801,8 @@ impl Daemon {
         else {
             return false;
         };
+        self.agy_idle_seen.remove(&id);
+        self.agy_title_idled.remove(&id);
         if self.machines.get(&id).is_none_or(|m| m.view().pending.is_some()) {
             return false;
         }
@@ -28861,6 +28852,14 @@ impl Daemon {
         use crate::agents::agy::{recovery_turn, TranscriptTurn};
 
         let id = target.id;
+        // Stale in-flight samples whose state, pane, conversation, or artifact tray
+        // moved while the pane worker ran are discarded without clobbering newer state.
+        let fresh = self.board.session(id).is_some_and(|r| {
+            target.matches(r) && (target.sampled_tray_only.is_none() || target.tray_matches(r))
+        });
+        if !fresh {
+            return false;
+        }
         if self.machines.get(&id).is_none_or(|m| m.view().pending.is_some())
             || self.crown_review_pending(id)
             || self.owed.contains_key(&id)
@@ -28870,8 +28869,15 @@ impl Daemon {
             self.agy_title_idled.remove(&id);
             return false;
         }
-        let mut tray_cache = self.agy_tray_cache.remove(&id).unwrap_or(None);
-        let candidate = self.board.session(id).filter(|r| target.matches(r)).and_then(|rec| {
+        let Some((
+            state,
+            since,
+            sid,
+            transcript_path,
+            conv_id,
+            quota_modal_seen,
+            hook_quota_hold,
+        )) = self.board.session(id).and_then(|rec| {
             if rec.observe_only()
                 || rec.agy_background_tasks > 0
                 || rec.agy_review_count > 0
@@ -28879,10 +28885,10 @@ impl Daemon {
                 || rec.agy_starting()
                 || rec.on_agy_sign_in()
                 || rec.on_trust_dialog()
-                || crate::agents::agy::artifacts::recovery_holds_input(
+                || crate::agents::agy::artifacts::holds_input_with_tray(
                     rec,
                     &screen,
-                    &mut tray_cache,
+                    target.sampled_tray_only,
                 )
             {
                 return None;
@@ -28896,19 +28902,7 @@ impl Daemon {
                 rec.agy_quota_modal_seen,
                 rec.agy_hook_quota_hold,
             ))
-        });
-        if tray_cache.is_some() {
-            self.agy_tray_cache.insert(id, tray_cache);
-        }
-        let Some((
-            state,
-            since,
-            sid,
-            transcript_path,
-            conv_id,
-            quota_modal_seen,
-            hook_quota_hold,
-        )) = candidate
+        })
         else {
             self.agy_idle_seen.remove(&id);
             self.agy_title_idled.remove(&id);
@@ -29158,10 +29152,12 @@ impl Daemon {
         if read_a_box {
             changed |= stage!(self, "drain_queue", self.drain_queue());
         }
-        for id in &s.agy_sampled {
-            if !s.agy_idles.iter().any(|(t, _)| t.id == *id) {
-                self.agy_idle_seen.remove(id);
-                self.agy_title_idled.remove(id);
+        for target in &s.agy_sampled {
+            if self.board.session(target.id).is_some_and(|r| target.matches(r))
+                && !s.agy_idles.iter().any(|(t, _)| t.id == target.id)
+            {
+                self.agy_idle_seen.remove(&target.id);
+                self.agy_title_idled.remove(&target.id);
             }
         }
         for target in s.agy_permissions {
@@ -33027,6 +33023,246 @@ mod queued_person_push_tests {
         );
         assert!(!d2.board.session(id).unwrap().agy_quota_modal_seen);
         assert!(d2.session_takes_words(id));
+    }
+
+    #[test]
+    fn agy_artifacts_recovery_handles_large_public_trays_downtime_summaries_and_in_place_sidecar_edits()
+    {
+        use serde_json::json;
+        use std::io::Write;
+
+        let root = tempfile::tempdir().unwrap();
+        crate::agents::agy::with_test_home(root.path(), || {
+            let lead = "11111111-2222-4333-8444-555555555555";
+            let conv_dir = root.path().join("brain").join(lead);
+            std::fs::create_dir_all(&conv_dir).unwrap();
+
+            // (a) 35+ ordinary public summaries (>70 entries in `brain/<lead>`) with
+            // `RequestFeedback: false` + `reviewing(36)` must NEVER trigger a phantom Plan (T-1640).
+            for i in 0..35 {
+                let md = conv_dir.join(format!("summary-{i:02}.md"));
+                let meta = conv_dir.join(format!("summary-{i:02}.md.metadata.json"));
+                std::fs::write(&md, format!("# Summary {i}\n")).unwrap();
+                std::fs::write(
+                    &meta,
+                    json!({"userFacing": true, "requestFeedback": false}).to_string(),
+                )
+                .unwrap();
+            }
+            let latest_md = conv_dir.join("summary-35.md");
+            let latest_meta = conv_dir.join("summary-35.md.metadata.json");
+            std::fs::write(&latest_md, "# Summary 35\n").unwrap();
+            std::fs::write(
+                &latest_meta,
+                json!({"userFacing": true, "requestFeedback": false}).to_string(),
+            )
+            .unwrap();
+
+            let (mut d, _, _) = daemon(root.path());
+            d.queued.clear();
+            let id = {
+                let seat = &mut d.board.sessions[0];
+                seat.kind = SessionKind::Agy;
+                seat.pane_key = Some("100:%1".into());
+                seat.agy_conversation_id = Some(lead.into());
+                seat.set_state(SessionState::Running);
+                seat.state_changed_at = Some(now_ms());
+                seat.id
+            };
+            d.machines.insert(id, Machine::new(SessionState::Running, now_ms()));
+
+            d.on_hook(HookFrame {
+                session: id.to_string(),
+                event: crate::agents::agy::POST_TOOL_USE.into(),
+                reason: None,
+                pane: Some("100:%1".into()),
+                road: Road::Hooks,
+                payload: json!({
+                    "conversationId": lead,
+                    "artifactDirectoryPath": conv_dir.display().to_string(),
+                    "toolCall": {
+                        "id": "write-35",
+                        "name": "write_file",
+                        "args": {
+                            "Path": latest_md.display().to_string(),
+                            "ArtifactMetadata": {"UserFacing": true, "RequestFeedback": false}
+                        }
+                    }
+                }),
+            });
+            d.on_hook(HookFrame {
+                session: id.to_string(),
+                event: crate::agents::agy::STOP.into(),
+                reason: None,
+                pane: Some("100:%1".into()),
+                road: Road::Hooks,
+                payload: json!({
+                    "conversationId": lead,
+                    "terminationReason": "NO_TOOL_CALL",
+                    "fullyIdle": true
+                }),
+            });
+            d.on_hook(HookFrame {
+                session: id.to_string(),
+                event: crate::agents::agy::TITLE.into(),
+                reason: None,
+                pane: Some("100:%1".into()),
+                road: Road::Hooks,
+                payload: json!({
+                    "conversation_id": lead,
+                    "agent_state": "reviewing",
+                    "artifact_count": 36
+                }),
+            });
+            d.on_tick_with_clock(|| now_ms() + attention::SETTLE_MS + 100);
+            assert_eq!(
+                d.board.session(id).unwrap().state,
+                SessionState::Idle { stop_reason: StopReason::EndTurn },
+                "36 non-feedback summaries never trigger a phantom Plan"
+            );
+            assert_eq!(d.board.session(id).unwrap().agy_review_count, 0);
+            assert!(d.board.session(id).unwrap().agy_plan_request.is_none());
+            assert!(d.session_takes_words(id));
+
+            // (c) Rewriting an existing sidecar IN PLACE (`RequestFeedback: false -> true`, without
+            // adding or removing directory entries) immediately blocks idle recovery.
+            let rule = "─".repeat(80);
+            let banner_36 = mesimon_backend_tmux::InputScreen {
+                lines: vec![
+                    "36 artifacts · /artifact to review".into(),
+                    rule.clone(),
+                    "> ".into(),
+                    rule.clone(),
+                    "? for shortcuts".into(),
+                ],
+                cursor: Some((2, 2)),
+            };
+            let restarted = SessionState::Unknown { reason: UnknownReason::DaemonRestarted };
+            let t0 = mesimon_core::adopt::iso_ms("2026-12-30T10:00:01Z").unwrap();
+            let transcript = root.path().join("closed.jsonl");
+            std::fs::write(
+                &transcript,
+                format!(
+                    "{}\n",
+                    json!({
+                        "step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE",
+                        "status": "DONE", "created_at": "2026-12-30T10:00:05Z",
+                        "content": "Wrote summary."
+                    }),
+                ),
+            )
+            .unwrap();
+            {
+                let seat = &mut d.board.sessions[0];
+                seat.transcript_path = Some(transcript.display().to_string());
+                seat.agy_tray_since = 0;
+                seat.set_state(restarted.clone());
+                seat.state_changed_at = Some(t0);
+            }
+            d.machines.insert(id, Machine::new(restarted.clone(), t0));
+
+            let mut pre_edit_target =
+                crate::panes::AgyPaneTarget::for_record(&d.board.sessions[0]).unwrap();
+            pre_edit_target.populate_tray_only(&banner_36);
+            assert_eq!(pre_edit_target.sampled_tray_only, Some(true));
+
+            // Overwrite `summary-35.md.metadata.json` in place without touching directory entries.
+            {
+                let mut f = std::fs::OpenOptions::new()
+                    .write(true)
+                    .truncate(true)
+                    .open(&latest_meta)
+                    .unwrap();
+                f.write_all(
+                    json!({"userFacing": true, "requestFeedback": true}).to_string().as_bytes(),
+                )
+                .unwrap();
+                f.flush().unwrap();
+            }
+            let mut post_edit_target =
+                crate::panes::AgyPaneTarget::for_record(&d.board.sessions[0]).unwrap();
+            post_edit_target.populate_tray_only(&banner_36);
+            assert_eq!(post_edit_target.sampled_tray_only, Some(false));
+            assert!(!d.absorb_agy_idle(post_edit_target, banner_36, t0 + 2_000));
+            assert_eq!(d.board.session(id).unwrap().state, restarted);
+            assert!(!d.session_takes_words(id));
+
+            // (b) Public summary (`RequestFeedback: false`) written during downtime (`agy_tray` empty!)
+            // + `reviewing(1)` + focused empty composer under review banner recovers cleanly to `Idle` (T-2070).
+            let downtime_lead = "22222222-3333-4444-8555-666666666666";
+            let downtime_dir = root.path().join("brain").join(downtime_lead);
+            std::fs::create_dir_all(&downtime_dir).unwrap();
+            std::fs::write(downtime_dir.join("report.md"), "# Report\n").unwrap();
+            std::fs::write(
+                downtime_dir.join("report.md.metadata.json"),
+                json!({"userFacing": true, "requestFeedback": false}).to_string(),
+            )
+            .unwrap();
+
+            {
+                let seat = &mut d.board.sessions[0];
+                seat.agy_conversation_id = Some(downtime_lead.into());
+                seat.agy_tray.clear();
+                seat.agy_tray_since = 0;
+                seat.agy_review_count = 0;
+                seat.agy_plan_request = None;
+                seat.set_state(restarted.clone());
+                seat.state_changed_at = Some(t0);
+            }
+            d.machines.insert(id, Machine::new(restarted.clone(), t0));
+            assert!(d.board.session(id).unwrap().agy_tray.is_empty());
+
+            let banner_1 = mesimon_backend_tmux::InputScreen {
+                lines: vec![
+                    "1 artifact · /artifact to review".into(),
+                    rule.clone(),
+                    "> ".into(),
+                    rule,
+                    "? for shortcuts".into(),
+                ],
+                cursor: Some((2, 2)),
+            };
+
+            // Stale pre-conversation sample is discarded without clobbering newer `agy_title_idled`.
+            let mut stale_target = {
+                let mut before_conv = d.board.sessions[0].clone();
+                before_conv.agy_conversation_id = None;
+                crate::panes::AgyPaneTarget::for_record(&before_conv).unwrap()
+            };
+            stale_target.populate_tray_only(&banner_1);
+            assert_eq!(stale_target.sampled_tray_only, Some(false));
+
+            d.on_hook(HookFrame {
+                session: id.to_string(),
+                event: crate::agents::agy::TITLE.into(),
+                reason: None,
+                pane: Some("100:%1".into()),
+                road: Road::Hooks,
+                payload: json!({
+                    "conversation_id": downtime_lead,
+                    "agent_state": "reviewing",
+                    "artifact_count": 1
+                }),
+            });
+            assert_eq!(d.board.session(id).unwrap().state, restarted);
+            assert_eq!(d.board.session(id).unwrap().agy_review_count, 0);
+            assert!(d.agy_title_idled.contains(&id));
+
+            assert!(!d.absorb_agy_idle(stale_target, banner_1.clone(), t0 + 3_000));
+            assert!(d.agy_title_idled.contains(&id), "stale sample leaves agy_title_idled intact");
+
+            let mut fresh_target =
+                crate::panes::AgyPaneTarget::for_record(&d.board.sessions[0]).unwrap();
+            fresh_target.populate_tray_only(&banner_1);
+            assert_eq!(fresh_target.sampled_tray_only, Some(true));
+            assert!(d.absorb_agy_idle(fresh_target, banner_1, t0 + 4_000));
+            assert_eq!(
+                d.board.session(id).unwrap().state,
+                SessionState::Idle { stop_reason: StopReason::EndTurn }
+            );
+            assert_eq!(d.board.session(id).unwrap().agy_review_count, 0);
+            assert!(d.session_takes_words(id));
+        });
     }
 
     #[test]

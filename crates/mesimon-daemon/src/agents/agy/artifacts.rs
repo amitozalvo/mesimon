@@ -12,18 +12,6 @@ const FLAGS: OFlags =
 
 const SIDECAR_MAX_BYTES: u64 = 64 * 1024;
 const ARTIFACT_MAX_BYTES: u64 = crate::ingest::HOOK_FRAME_MAX_BYTES;
-const DIR_ENTRY_CAP: usize = 64;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct TrayHoldCache {
-    lead: String,
-    since_ms: u64,
-    dir_dev: u64,
-    dir_ino: u64,
-    dir_mtime: i64,
-    dir_mtime_nsec: i64,
-    has_feedback: bool,
-}
 
 fn metadata_user_facing(meta: &Value) -> bool {
     meta["userFacing"] == true || meta["UserFacing"] == true
@@ -209,7 +197,7 @@ pub(super) fn clear_tray(rec: &mut SessionRecord) -> bool {
 /// write this daemon did not see). A seat that saw none written is judged by
 /// the folder alone, which must prove it whole ([`unwitnessed`], T-2070). agy's `artifact_count` cannot say it: it
 /// counts every artifact the conversation ever held (measured on 1.5.21).
-pub(super) fn tray_only(rec: &SessionRecord, brain: &Path) -> bool {
+pub(crate) fn tray_only(rec: &SessionRecord, brain: &Path) -> bool {
     let Some(lead) = rec.agy_conversation_id.as_deref() else { return false };
     if rec.agy_artifact != AgyArtifact::Unseen
         || rec.agy_review_count != 0
@@ -249,12 +237,8 @@ fn unwitnessed(rec: &SessionRecord, brain: &Path) -> Unwitnessed {
     let Some(lead) = rec.agy_conversation_id.as_deref() else { return Unproven };
     let Some(dir) = conversation(brain, lead) else { return Unproven };
     let Ok(entries) = rustix::fs::Dir::read_from(&dir) else { return Unproven };
-    let (mut seen, mut described, mut asking) = (0usize, 0usize, Vec::new());
+    let (mut described, mut asking) = (0usize, Vec::new());
     for entry in entries {
-        seen += 1;
-        if seen > DIR_ENTRY_CAP {
-            return Unproven;
-        }
         let Ok(entry) = entry else { return Unproven };
         let Ok(file_name) = entry.file_name().to_str() else { return Unproven };
         let name = match file_name.strip_suffix(".metadata.json") {
@@ -296,33 +280,28 @@ fn is_review_banner(line: &str) -> bool {
             .is_some_and(|n| n > 0)
 }
 
-/// The live tray line immediately above a survey or composer. A count
-/// alone never authorizes delivery through the tray (T-1640).
-pub(crate) fn holds_input(rec: &SessionRecord, screen: &mesimon_backend_tmux::InputScreen) -> bool {
-    if rec.agy_artifact != AgyArtifact::Unseen
-        || rec.agy_review_count > 0
-        || rec.agy_parked_review.is_some()
-    {
-        return true;
-    }
+pub(crate) fn review_banner_on_screen(screen: &mesimon_backend_tmux::InputScreen) -> bool {
     let above_box = crate::agents::claude::composer::agy_composer_bounds(screen)
         .and_then(|(top, _)| top.checked_sub(1))
         .and_then(|i| screen.lines.get(i))
         .is_some_and(|s| is_review_banner(s));
-    (above_box || crate::plan_dialog::survey_has_review(&screen.lines.join("\n")))
-        && !tray_only(rec, &home().join("brain"))
+    above_box || crate::plan_dialog::survey_has_review(&screen.lines.join("\n"))
 }
 
-/// Bounded writer-thread check for `absorb_agy_idle`: performs zero filesystem
-/// reads when no review banner is on screen, when a review is already tracked,
-/// or when `agy_tray` has no witnessed public entries (failing closed without
-/// walking `unwitnessed`). When `agy_tray` holds witnessed non-feedback entries
-/// (`T-1640`), caches the bounded `feedback_since` scan by conversation-folder
-/// `(dev, ino, mtime, mtime_nsec)`.
-pub(crate) fn recovery_holds_input(
+/// The live tray line immediately above a survey or composer. A count
+/// alone never authorizes delivery through the tray (T-1640).
+pub(crate) fn holds_input(rec: &SessionRecord, screen: &mesimon_backend_tmux::InputScreen) -> bool {
+    holds_input_with_tray(rec, screen, None)
+}
+
+/// Writer-thread gate for `absorb_agy_idle`, consuming the uncapped `tray_only`
+/// result evaluated off the writer on the pane sampler worker (`panes::take`)
+/// whenever a review banner stands on screen (and falling back to the identical
+/// `tray_only` evaluation when called directly in unit tests with `None`).
+pub(crate) fn holds_input_with_tray(
     rec: &SessionRecord,
     screen: &mesimon_backend_tmux::InputScreen,
-    cache: &mut Option<TrayHoldCache>,
+    sampled_tray_only: Option<bool>,
 ) -> bool {
     if rec.agy_artifact != AgyArtifact::Unseen
         || rec.agy_review_count > 0
@@ -331,67 +310,10 @@ pub(crate) fn recovery_holds_input(
     {
         return true;
     }
-    let above_box = crate::agents::claude::composer::agy_composer_bounds(screen)
-        .and_then(|(top, _)| top.checked_sub(1))
-        .and_then(|i| screen.lines.get(i))
-        .is_some_and(|s| is_review_banner(s));
-    if !above_box && !crate::plan_dialog::survey_has_review(&screen.lines.join("\n")) {
+    if !review_banner_on_screen(screen) {
         return false;
     }
-    let Some(lead) = rec.agy_conversation_id.as_deref() else { return true };
-    let mut saw_public = false;
-    for entry in rec.agy_tray.iter().filter(|t| t.lead == lead) {
-        if entry.feedback {
-            return true;
-        }
-        saw_public = true;
-    }
-    if !saw_public {
-        return true;
-    }
-    let Some(dir) = conversation(&home().join("brain"), lead) else { return true };
-    let Ok(meta) = dir.metadata() else { return true };
-    if let Some(hit) = cache.as_ref().filter(|c| {
-        c.lead == lead
-            && c.since_ms == rec.agy_tray_since
-            && c.dir_dev == meta.dev()
-            && c.dir_ino == meta.ino()
-            && c.dir_mtime == meta.mtime()
-            && c.dir_mtime_nsec == meta.mtime_nsec()
-    }) {
-        return hit.has_feedback;
-    }
-    let has_feedback = feedback_since_in(&dir, rec.agy_tray_since);
-    *cache = Some(TrayHoldCache {
-        lead: lead.to_owned(),
-        since_ms: rec.agy_tray_since,
-        dir_dev: meta.dev(),
-        dir_ino: meta.ino(),
-        dir_mtime: meta.mtime(),
-        dir_mtime_nsec: meta.mtime_nsec(),
-        has_feedback,
-    });
-    has_feedback
-}
-
-fn feedback_since_in(dir: &File, since_ms: u64) -> bool {
-    let since_ms = since_ms.saturating_sub(1_000);
-    let Ok(entries) = rustix::fs::Dir::read_from(dir) else { return true };
-    let mut seen = 0usize;
-    for entry in entries {
-        seen += 1;
-        if seen > DIR_ENTRY_CAP {
-            return true;
-        }
-        let Ok(entry) = entry else { return true };
-        let Ok(file_name) = entry.file_name().to_str() else { continue };
-        let Some(name) = file_name.strip_suffix(".metadata.json") else { continue };
-        if matches!(sidecar_at(dir, name, since_ms), Sidecar::Meta(meta) if metadata_requests_feedback(&meta))
-        {
-            return true;
-        }
-    }
-    false
+    !sampled_tray_only.unwrap_or_else(|| tray_only(rec, &home().join("brain")))
 }
 
 /// Whether a sidecar in the lead's folder modified at or after `since_ms`
@@ -401,8 +323,14 @@ fn feedback_since_in(dir: &File, since_ms: u64) -> bool {
 /// a filesystem clock that trails the daemon's: Linux stamps an mtime from
 /// `CLOCK_REALTIME_COARSE`, up to a tick behind `now_ms`.
 fn feedback_since(brain: &Path, lead: &str, since_ms: u64) -> bool {
+    let since_ms = since_ms.saturating_sub(1_000);
     let Some(dir) = conversation(brain, lead) else { return false };
-    feedback_since_in(&dir, since_ms)
+    let Ok(entries) = rustix::fs::Dir::read_from(&dir) else { return false };
+    entries.flatten().any(|entry| {
+        let Ok(file_name) = entry.file_name().to_str() else { return false };
+        let Some(name) = file_name.strip_suffix(".metadata.json") else { return false };
+        matches!(sidecar_at(&dir, name, since_ms), Sidecar::Meta(meta) if metadata_requests_feedback(&meta))
+    })
 }
 
 /// An artifact file, walked from agy's home by descriptor with no link

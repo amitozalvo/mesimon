@@ -35,12 +35,12 @@ pub struct HookProcess {
 
 /// Identifies the working spell the sample was requested for. A stop or
 /// replacement pane may have arrived by the time the worker answers.
+#[derive(Clone)]
 pub struct AgyPaneTarget {
     pub id: uuid::Uuid,
-    state: SessionState,
+    record: Box<SessionRecord>,
     sid: String,
-    pane: Option<String>,
-    since: Option<u64>,
+    pub(crate) sampled_tray_only: Option<bool>,
 }
 
 impl AgyPaneTarget {
@@ -55,19 +55,43 @@ impl AgyPaneTarget {
                     }
             ))
         .then(|| Self {
-            state: r.state.clone(),
             id: r.id,
+            record: Box::new(r.clone()),
             sid: r.sid16(),
-            pane: r.pane_key.clone(),
-            since: r.state_changed_at,
+            sampled_tray_only: None,
         })
     }
 
     pub fn matches(&self, r: &SessionRecord) -> bool {
         r.kind == SessionKind::Agy
-            && r.state == self.state
-            && r.pane_key == self.pane
-            && r.state_changed_at == self.since
+            && r.state == self.record.state
+            && r.pane_key == self.record.pane_key
+            && r.state_changed_at == self.record.state_changed_at
+            && r.agy_conversation_id == self.record.agy_conversation_id
+    }
+
+    /// Whether every artifact/tray field consulted by `artifacts::tray_only`
+    /// still matches the snapshot evaluated off the writer.
+    pub fn tray_matches(&self, r: &SessionRecord) -> bool {
+        self.matches(r)
+            && r.agy_artifact == self.record.agy_artifact
+            && r.agy_review_count == self.record.agy_review_count
+            && r.agy_plan_request == self.record.agy_plan_request
+            && r.agy_parked_review == self.record.agy_parked_review
+            && r.agy_tray == self.record.agy_tray
+            && r.agy_tray_since == self.record.agy_tray_since
+    }
+
+    /// Off-writer evaluation of `artifacts::tray_only` when a review banner
+    /// stands on screen (`T-1640`, `T-2070`).
+    pub(crate) fn populate_tray_only(&mut self, screen: &InputScreen) {
+        self.sampled_tray_only = crate::agents::agy::artifacts::review_banner_on_screen(screen)
+            .then(|| {
+                crate::agents::agy::artifacts::tray_only(
+                    &self.record,
+                    &crate::agents::agy::home().join("brain"),
+                )
+            });
     }
 }
 
@@ -195,7 +219,7 @@ pub struct Sample {
     /// title.
     pub startup: Vec<(uuid::Uuid, bool, Option<String>)>,
     pub screens: HashMap<String, InputScreen>,
-    pub agy_sampled: Vec<uuid::Uuid>,
+    pub agy_sampled: Vec<AgyPaneTarget>,
     pub agy_permissions: Vec<AgyPaneTarget>,
     pub agy_quotas: Vec<AgyPaneTarget>,
     pub agy_idles: Vec<(AgyPaneTarget, InputScreen)>,
@@ -259,7 +283,7 @@ pub fn take(backend: &TmuxBackend, repo: &Path, q: Query, gen: u64, at: u64) -> 
     let mut agy_permissions = Vec::new();
     let mut agy_quotas = Vec::new();
     let mut agy_idles = Vec::new();
-    for target in q.agy_panes {
+    for mut target in q.agy_panes {
         let captured;
         let screen = if q.screens.contains(&target.sid) {
             screens.get(&target.sid)
@@ -268,11 +292,11 @@ pub fn take(backend: &TmuxBackend, repo: &Path, q: Query, gen: u64, at: u64) -> 
             captured.as_ref()
         };
         let Some(screen) = screen else { continue };
-        agy_sampled.push(target.id);
+        agy_sampled.push(target.clone());
         if crate::agents::agy::file_access(&screen.lines) {
             agy_permissions.push(target);
         } else if matches!(
-            target.state,
+            target.record.state,
             SessionState::Unknown { .. }
                 | SessionState::RequiresAction {
                     reason: mesimon_core::board::Reason::QuotaResume
@@ -280,9 +304,10 @@ pub fn take(backend: &TmuxBackend, repo: &Path, q: Query, gen: u64, at: u64) -> 
         ) && crate::agents::agy::quota_modal(screen)
         {
             agy_quotas.push(target);
-        } else if target.state == SessionState::Running {
+        } else if target.record.state == SessionState::Running {
             agy_thoughts.push((target, crate::agents::agy::spinner::thought(screen)));
         } else if crate::agents::agy::idle_composer_screen(screen) {
+            target.populate_tray_only(screen);
             agy_idles.push((target, screen.clone()));
         }
     }
