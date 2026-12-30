@@ -7,6 +7,8 @@ pub(super) struct Jobs {
     pub attempt: Option<(Instant, Sender<ClientReply>)>,
     pub park_checks: std::collections::HashSet<uuid::Uuid>,
     pub reaping: HashMap<String, Instant>,
+    /// State before an accepted park, until its TERM/cleanup finishes.
+    pub parking: HashMap<String, (uuid::Uuid, SessionState)>,
     pub resumes: std::collections::HashSet<uuid::Uuid>,
     pub shell_wakes: std::collections::HashSet<uuid::Uuid>,
     pub focusing: Option<Focusing>,
@@ -16,6 +18,29 @@ pub(super) struct Jobs {
     /// Whose worker answers the request in hand, not the writer's turn.
     pub parked: Option<Parked>,
     pub status_writing: bool,
+}
+
+pub(super) enum Reap {
+    Gone,
+    Retry,
+    Failed(String),
+}
+
+/// An error looking up or signalling a pane is harmless only if a complete
+/// inspection establishes that there is no live process left under its name.
+pub(super) fn stop_session(
+    backend: &TmuxBackend,
+    sid: &str,
+    key: Option<&str>,
+) -> Result<(), String> {
+    if let Err(error) = backend.signal_checked(sid, key) {
+        if !absence_proven(&backend.panes(), backend, |panes| {
+            !panes.iter().any(|p| p.session_name == sid && !p.pane_dead)
+        }) {
+            return Err(format!("could not stop session: {error}"));
+        }
+    }
+    Ok(())
 }
 
 pub(super) enum Parked {
@@ -130,19 +155,26 @@ impl Daemon {
                         CannotOpen
                     }
                 })?;
-                let mut panes = panes.into_iter();
-                let pane = panes.next().ok_or(Ended)?;
-                if panes.next().is_some() || key.is_some_and(|k| k != pane.pane_key()) {
+                let pane = match panes.as_slice() {
+                    [] => return Err(Ended),
+                    [pane] => pane,
+                    [a, b] if a.server_pid != b.server_pid => panes
+                        .iter()
+                        .find(|p| key.as_ref() == Some(&p.pane_key()))
+                        .ok_or(CannotOpen)?,
+                    _ => return Err(CannotOpen),
+                };
+                if key.as_ref().is_some_and(|k| *k != pane.pane_key()) {
                     return Err(CannotOpen);
                 }
                 if pane.pane_dead {
                     return Err(Ended);
                 }
-                let argv = backend.attach_argv(&name);
+                let argv = backend.attach_argv(&pane.pane_key());
                 if argv.is_empty() {
                     return Err(TryAgain);
                 }
-                Ok((peer, argv, pane.title))
+                Ok((peer, argv, pane.title.clone()))
             })();
             Opened::Focus(result)
         });
@@ -190,6 +222,13 @@ impl Daemon {
             return;
         }
         self.responsive.reaping = due.clone();
+        let targets: HashMap<_, _> = self
+            .board
+            .sessions
+            .iter()
+            .filter_map(|r| Some((r.sid16(), r.pane_key.clone()?)))
+            .filter(|(name, _)| due.contains_key(name))
+            .collect();
         let backend = self.backend.clone();
         self.off_writer(move || {
             let began = Instant::now();
@@ -197,13 +236,22 @@ impl Daemon {
             let done = due
                 .into_iter()
                 .map(|(sid, generation)| {
-                    let removed = backend.kill_session(&sid).is_ok()
-                        || absence_proven(
-                            panes.get_or_insert_with(|| backend.panes()),
-                            &backend,
-                            |panes| !panes.iter().any(|p| p.session_name == sid),
-                        );
-                    (sid, generation, removed)
+                    let target = targets.get(&sid).unwrap_or(&sid);
+                    let result = match backend.kill_session(target) {
+                        Ok(()) => Reap::Gone,
+                        Err(error) => {
+                            let listed = panes.get_or_insert_with(|| backend.panes());
+                            if absence_proven(listed, &backend, |ps| !ps.iter().any(|p| p.session_name == sid)) {
+                                Reap::Gone
+                            } else if matches!(listed, Ok(Some(ps)) if ps.iter().any(|p| p.session_name == sid)
+                                && ps.iter().all(|p| p.session_name != sid || p.pane_dead)) {
+                                Reap::Retry
+                            } else {
+                                Reap::Failed(error.to_string())
+                            }
+                        }
+                    };
+                    (sid, generation, result)
                 })
                 .collect();
             Msg::Reaped(done, began.elapsed())
@@ -219,7 +267,7 @@ impl Daemon {
         }
     }
 
-    pub(super) fn reaped(&mut self, done: Vec<(String, Instant, bool)>, took: Duration) {
+    pub(super) fn reaped(&mut self, done: Vec<(String, Instant, Reap)>, took: Duration) {
         if took >= crate::journal::SLOW_TURN {
             self.journal.line(&format!(
                 "slow reaper: {} sessions took {} ms, off the writer thread",
@@ -227,13 +275,21 @@ impl Daemon {
                 took.as_millis()
             ));
         }
-        for (sid, generation, removed) in done {
+        for (sid, generation, result) in done {
             self.responsive.reaping.remove(&sid);
-            if self.reaping.get(&sid) == Some(&generation) {
-                if removed {
+            if self.reaping.get(&sid) != Some(&generation) {
+                continue;
+            }
+            match result {
+                Reap::Gone => {
                     self.reaping.remove(&sid);
-                } else {
-                    self.reaping.insert(sid.clone(), Instant::now() + REAP_GRACE);
+                    self.responsive.parking.remove(&sid);
+                }
+                Reap::Failed(why) if self.responsive.parking.contains_key(&sid) => {
+                    self.restore_failed_park(&sid, &why);
+                }
+                Reap::Retry | Reap::Failed(_) => {
+                    self.reaping.insert(sid, Instant::now() + REAP_GRACE);
                 }
             }
         }
@@ -248,6 +304,34 @@ impl Daemon {
         for id in wakes {
             self.wake_session(id);
         }
+    }
+
+    // A TERM-ignoring agent can still be running when the delayed kill
+    // fails. Cancel that reap before exposing the seat again, so no retry
+    // can take it out from under the person.
+    fn restore_failed_park(&mut self, sid: &str, why: &str) {
+        let Some((id, state)) = self.responsive.parking.remove(sid) else { return };
+        self.reaping.remove(sid);
+        let Some(rec) = self
+            .board
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == id && s.state == SessionState::Sleeping)
+        else {
+            return;
+        };
+        let now = now_ms();
+        // Undo the latch without counting a second completed turn.
+        rec.state = state.clone();
+        rec.state_changed_at = Some(now);
+        rec.codex_stopping = false;
+        let ticket = rec.ticket;
+        self.machines.insert(id, Machine::new(state, now));
+        self.relaunching.remove(&id);
+        self.server_restart = None;
+        self.journal.line(&format!("could not park session {id}: {why}"));
+        self.feed.board_outcome("daemon", "sleep_session", Some(ticket), "failed");
+        self.persist_and_notify();
     }
 
     /// The turn's reply, kept for the terminal worker it just started.
@@ -513,6 +597,38 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_stop_leaves_the_record_and_queued_words_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, sid, _rx) = queued_person_push_tests::daemon(dir.path());
+        let before = d.board.sessions[0].clone();
+        // An invalid endpoint proves neither a successful stop nor absence.
+        std::fs::write(dir.path().join("tmux.sock"), "busy").unwrap();
+        for park in [Park::Deliberate, Park::Automatic, Park::Crown, Park::Relaunch] {
+            assert!(d.sleep_one(before.id, false, park).is_err());
+            assert_eq!(d.board.sessions[0].state, before.state);
+            assert_eq!(d.queued.len(), 1);
+            assert!(!d.reaping.contains_key(&sid));
+            assert!(d.responsive.parking.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_failed_reap_restores_only_its_own_park() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, sid, _rx) = queued_person_push_tests::daemon(dir.path());
+        let before = d.board.sessions[0].clone();
+        d.sleep_one(before.id, false, Park::Deliberate).unwrap();
+        let at = d.reaping[&sid];
+        d.reaped(vec![(sid.clone(), at - REAP_GRACE, Reap::Failed("old".into()))], Duration::ZERO);
+        assert_eq!(d.board.sessions[0].state, SessionState::Sleeping);
+        d.reaped(vec![(sid.clone(), at, Reap::Failed("refused".into()))], Duration::ZERO);
+        assert_eq!(d.board.sessions[0].state, before.state);
+        assert_eq!(d.machines[&before.id].view().state, before.state);
+        assert!(!d.reaping.contains_key(&sid));
+        assert!(d.responsive.parking.is_empty());
+    }
+
+    #[test]
     fn a_reaper_result_cannot_release_a_newer_reservation() {
         let dir = tempfile::tempdir().unwrap();
         let (mut d, sid, _rx) = queued_person_push_tests::daemon(dir.path());
@@ -520,7 +636,7 @@ mod tests {
         let newer = old + REAP_GRACE;
         d.responsive.reaping.insert(sid.clone(), old);
         d.reaping.insert(sid.clone(), newer);
-        d.reaped(vec![(sid.clone(), old, true)], Duration::ZERO);
+        d.reaped(vec![(sid.clone(), old, Reap::Gone)], Duration::ZERO);
         assert_eq!(d.reaping.get(&sid), Some(&newer));
         assert!(d.responsive.reaping.is_empty());
     }

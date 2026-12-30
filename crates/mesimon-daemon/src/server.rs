@@ -30,7 +30,7 @@ use mesimon_core::command::{
 };
 use mesimon_core::crown;
 use mesimon_core::mcp::{self, ToolSet};
-use mesimon_core::reconcile::{reconcile, restored_state};
+use mesimon_core::reconcile::{reconcile, restored_state, Link};
 use mesimon_core::road::{self, ModCommand, Road};
 use mesimon_core::seat::{SeatKey, SeatMap, SeatSet};
 use mesimon_core::tracked::Tracked;
@@ -682,7 +682,7 @@ enum Msg {
     TicketGates(Box<gate_reads::ViewRead>),
     TeardownChecked(Teardown, gate_reads::BranchQuery, Vec<gate_reads::LegRead>),
     PeerAnswered(ulid::Ulid, Box<Result<Response, peer::PeerFault>>),
-    Reaped(Vec<(String, Instant, bool)>, Duration),
+    Reaped(Vec<(String, Instant, responsive::Reap)>, Duration),
     OpenFinished(Instant, responsive::Opened),
     /// The peer that asked, and the key of the pane it opened.
     TerminalClosed(ulid::Ulid, Result<(), String>, Duration),
@@ -1909,6 +1909,7 @@ pub fn run(paths: Paths) -> Result<()> {
     let parked_unverified = unverified_parked(&board.sessions, inspected);
     let mut snap = panes.ok().flatten().unwrap_or_default();
     snap.retain(|p| !unowned.contains(&p.session_name));
+    backend.reap_dead_duplicates(&snap);
     // Missing is a death verdict. An incomplete inspection supplies no links.
     let rec = reconcile(if inspected { &board.sessions } else { &[] }, &snap);
     // The user may have left a session while the daemon was down (this repo
@@ -1939,6 +1940,21 @@ pub fn run(paths: Paths) -> Result<()> {
                 r.confidence = Confidence::Low;
                 r.waiting_since = None;
                 r.detail = None;
+            }
+            // A split can leave the recorded key on the dead side. Only
+            // replace it when that very pane and its live twin were seen.
+            if let Link::Live { session_name, pane_pid } = link {
+                if let Some(live) = snap.iter().find(|p| {
+                    p.session_name == *session_name && p.pane_pid == *pane_pid && !p.pane_dead
+                }) {
+                    if snap.iter().any(|p| {
+                        p.pane_dead
+                            && p.other_server_copy(live)
+                            && r.pane_key.as_ref().is_none_or(|k| *k == p.pane_key)
+                    }) {
+                        r.pane_key = Some(live.pane_key.clone());
+                    }
+                }
             }
             r.set_state(restored_state(link, r));
             if had_pane
@@ -2254,10 +2270,15 @@ pub fn run(paths: Paths) -> Result<()> {
         d.reaping.insert(sid, Instant::now());
     }
     // The reconcile's read stands for the sampler's until its first lands.
-    d.pane_pids = snap
+    d.pane_pids = rec
+        .links
         .iter()
-        .filter(|p| !p.pane_dead && p.pane_pid > 0)
-        .map(|p| (p.session_name.clone(), p.pane_pid))
+        .filter_map(|(_, link)| match link {
+            Link::Live { session_name, pane_pid } if *pane_pid > 0 => {
+                Some((session_name.clone(), *pane_pid))
+            }
+            _ => None,
+        })
         .collect();
     d.panes_unproven = !inspected;
     d.seed_shell_env();
@@ -7189,7 +7210,8 @@ impl Daemon {
         }
         for id in &paned {
             if let Err(why) = self.sleep_one(*id, false, Park::Automatic) {
-                self.journal.line(&format!("server restart: session {id} did not park: {why}"));
+                self.persist_and_notify();
+                return Response::Err { message: format!("server restart cancelled: {why}") };
             }
         }
         let deadline = Instant::now() + REAP_GRACE + Duration::from_secs(2);
@@ -9260,7 +9282,9 @@ impl Daemon {
                             *at = Instant::now();
                         }
                     } else {
-                        dirty |= self.bury_pane(id, &sid, *status);
+                        // A fresh route may now point at a live twin.
+                        let target = rec.pane_key.clone().unwrap_or(sid);
+                        dirty |= self.bury_pane(id, &target, *status);
                     }
                 }
             }
@@ -12110,11 +12134,29 @@ impl Daemon {
     /// `pane_facts`' answer for `own_pane_pid`: the live panes' processes.
     fn absorb_pane_pids(&mut self, facts: &[mesimon_backend_tmux::PaneFacts]) {
         self.panes_unproven = false;
-        self.pane_pids = facts
-            .iter()
-            .filter(|f| !f.pane_dead && f.pane_pid > 0)
-            .map(|f| (f.session_name.clone(), f.pane_pid))
-            .collect();
+        self.pane_pids.clear();
+        let mut duplicates = HashSet::new();
+        for f in facts.iter().filter(|f| !f.pane_dead && f.pane_pid > 0) {
+            if self.pane_pids.insert(f.session_name.clone(), f.pane_pid).is_some() {
+                duplicates.insert(&f.session_name);
+            }
+        }
+        // Never exempt the other agent's PID from the conversation owner check.
+        for name in duplicates {
+            self.pane_pids.remove(name);
+            let key = self
+                .board
+                .sessions
+                .iter()
+                .find(|r| r.sid16() == *name)
+                .and_then(|r| r.pane_key.as_ref());
+            if let Some(owned) = facts
+                .iter()
+                .find(|p| !p.pane_dead && p.session_name == *name && key == Some(&p.pane_key()))
+            {
+                self.pane_pids.insert(name.clone(), owned.pane_pid);
+            }
+        }
     }
 
     /// Hooks send the session UUID; the tmux pane-died hook sends the sid16.
@@ -29511,6 +29553,18 @@ impl Daemon {
     }
 
     fn kill_session(&mut self, id: uuid::Uuid) -> Response {
+        let Some(rec) = self.board.session(id) else {
+            return Response::Err { message: "no such session".into() };
+        };
+        let reap = (rec.agy_startup.is_none() && !rec.observe_only() && rec.holds_process())
+            .then(|| rec.sid16());
+        if let Some(sid) = &reap {
+            if let Err(message) =
+                responsive::stop_session(&self.backend, sid, rec.pane_key.as_deref())
+            {
+                return Response::Err { message };
+            }
+        }
         self.responsive.resumes.remove(&id);
         self.discard_resume(id);
         self.responsive.shell_wakes.remove(&id);
@@ -29529,8 +29583,6 @@ impl Daemon {
             let backend = self.backend.clone();
             std::thread::spawn(move || agy_startup::stage(id, token).discard(&backend));
         }
-        let owned = !rec.observe_only();
-        let reap = (launch.is_none() && owned && rec.holds_process()).then(|| rec.sid16());
         // Kill on a live session ends the process; the conversation survives
         // and its corpse stays on the ticket rail. Kill on an already-dead
         // record is the rail's dismissal gesture — the one exit the rail hides.
@@ -29560,7 +29612,6 @@ impl Daemon {
             self.turns_open.remove(key);
         }
         if let Some(sid) = reap {
-            let _ = self.backend.signal_session(&sid);
             self.reaping.insert(sid, Instant::now() + REAP_GRACE);
         }
         if exited_mid_turn {
@@ -30523,9 +30574,9 @@ impl Daemon {
         Ok(())
     }
 
-    /// D23/14 §6.1, tmux-recast: park the record FIRST (the
-    /// machine's Sleeping latch swallows the kill's own SessionEnd/pane-died),
-    /// SIGTERM the group, kill-pane after grace. Never SIGKILL.
+    /// TERM first. The writer installs the Sleeping latch in the same
+    /// turn, before SessionEnd or pane-died can be processed. The reaper
+    /// gets the usual grace period for agents with exit hooks.
     fn sleep_one(
         &mut self,
         id: uuid::Uuid,
@@ -30551,6 +30602,10 @@ impl Daemon {
             return Err(WORKTREE_BUSY.into());
         }
         let sid = rec.sid16();
+        let key = rec.pane_key.clone();
+        if park != Park::Inactivity {
+            responsive::stop_session(&self.backend, &sid, key.as_deref())?;
+        }
 
         // A shell's pane IS its record (T-366, the user: "sleep of [a] shell
         // kills it, remove it from the records"). There is no
@@ -30566,12 +30621,12 @@ impl Daemon {
             self.machines.remove(&id);
             self.recovery.remove(&id);
             self.foregrounds.remove(&id);
-            let _ = self.backend.signal_session(&sid);
             self.reaping.insert(sid, Instant::now() + REAP_GRACE);
             self.journal.line(&format!("shell closed: session {id} on ticket {ticket}"));
             return Ok(());
         }
 
+        self.responsive.parking.insert(sid.clone(), (id, rec.state.clone()));
         self.park_record(id, now, park);
         if park == Park::Inactivity {
             let stamp = Instant::now();
@@ -30579,12 +30634,13 @@ impl Daemon {
             self.responsive.reaping.insert(sid.clone(), stamp);
             let backend = self.backend.clone();
             self.off_writer(move || {
-                let _ = backend.signal_session(&sid);
-                // Still present: start its normal reaper grace, release waiting wakes.
-                Msg::Reaped(vec![(sid, stamp, false)], stamp.elapsed())
+                let result = match responsive::stop_session(&backend, &sid, key.as_deref()) {
+                    Ok(()) => responsive::Reap::Retry,
+                    Err(why) => responsive::Reap::Failed(why),
+                };
+                Msg::Reaped(vec![(sid, stamp, result)], stamp.elapsed())
             });
         } else {
-            let _ = self.backend.signal_session(&sid);
             self.reaping.insert(sid, Instant::now() + REAP_GRACE);
         }
         // A relaunch keeps the seat's messages for the replacement pane.
@@ -30823,6 +30879,7 @@ impl Daemon {
     fn finish_reap_for_wake(&mut self, id: uuid::Uuid, sid: &str, relaunch: bool) {
         // A provider fallback also explicitly replaces its original pane.
         if self.reaping.remove(sid).is_some() || relaunch {
+            self.responsive.parking.remove(sid);
             if let Some(key) = self.board.session(id).and_then(|r| r.pane_key.as_deref()) {
                 let _ = self.backend.kill_session_if(sid, key);
             }

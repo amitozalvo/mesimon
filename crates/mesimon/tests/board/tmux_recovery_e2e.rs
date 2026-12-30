@@ -1,7 +1,8 @@
 //! Lost and busy private listeners. Every process belongs to a disposable board.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use crate::common::*;
-use mesimon_core::board::SessionKind;
+use mesimon_backend_tmux::server_pid;
+use mesimon_core::board::{SessionKind, SessionState};
 use mesimon_core::command::{Command, Response};
 use std::time::Duration;
 
@@ -341,6 +342,37 @@ fn occupied_second_keeps_its_pane_across_restart() {
     split(true);
 }
 
+// Keep the original reachable for fixture teardown even on test failure.
+struct SecondServer(std::path::PathBuf, std::path::PathBuf, Option<std::process::Child>);
+impl Drop for SecondServer {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.2.take() {
+            if child.try_wait().unwrap().is_none() {
+                for p in [&self.0, &self.0.with_file_name("tmux-alt.sock")] {
+                    if server_pid(p) == Some(child.id()) {
+                        let _ = mesimon_backend_tmux::stop_server(p);
+                    }
+                }
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+        let _ = mesimon_backend_tmux::stop_server(&self.1);
+    }
+}
+
+fn start_second(h: &Harness, cleanup: &mut SecondServer) -> u32 {
+    let path = h.paths.tmux_sock();
+    let backup = path.with_extension("rescue");
+    std::fs::rename(&path, &backup).unwrap();
+    let child =
+        tmux(&path).arg("-f").arg(h.paths.state_dir.join("tmux.conf")).arg("-D").spawn().unwrap();
+    let b = child.id();
+    cleanup.2 = Some(child);
+    wait_until(Duration::from_secs(5), "second server", || server_pid(&path) == Some(b));
+    b
+}
+
 fn split(occupied: bool) {
     use mesimon_backend_tmux::{inspect_servers, running_panes, server_pid, socket_for_pane};
     let Some(h) =
@@ -354,36 +386,9 @@ fn split(occupied: bool) {
     let alt = path.with_file_name("tmux-alt.sock");
     let backup = path.with_extension("rescue");
     let a = server_pid(&path).unwrap();
-    // Keep the original reachable for fixture teardown even on test failure.
-    struct Cleanup(std::path::PathBuf, std::path::PathBuf, Option<std::process::Child>);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            if let Some(mut child) = self.2.take() {
-                if child.try_wait().unwrap().is_none() {
-                    for p in [&self.0, &self.0.with_file_name("tmux-alt.sock")] {
-                        if server_pid(p) == Some(child.id()) {
-                            let _ = mesimon_backend_tmux::stop_server(p);
-                        }
-                    }
-                    let _ = child.kill();
-                    let _ = child.wait();
-                }
-            }
-            let _ = mesimon_backend_tmux::stop_server(&self.1);
-        }
-    }
-    let mut cleanup = Cleanup(path.clone(), backup.clone(), None);
+    let mut cleanup = SecondServer(path.clone(), backup.clone(), None);
     h.restart_after(|| {
-        std::fs::rename(&path, &backup).unwrap();
-        let child = tmux(&path)
-            .arg("-f")
-            .arg(h.paths.state_dir.join("tmux.conf"))
-            .arg("-D")
-            .spawn()
-            .unwrap();
-        let b = child.id();
-        cleanup.2 = Some(child);
-        wait_until(Duration::from_secs(5), "second server", || server_pid(&path) == Some(b));
+        let b = start_second(&h, &mut cleanup);
         if occupied {
             assert!(tmux(&path)
                 .args(["new-session", "-d", "-s", "msmn-term", "/bin/sh"])
@@ -508,4 +513,127 @@ fn a_silent_server_cannot_hold_an_open_past_three_seconds() {
         .send_capable(mesimon_core::Principal::Local, Command::FocusStart { session: id }, true)
         .unwrap();
     assert!(matches!(reply, Response::Attach { .. }), "{reply:?}");
+}
+
+fn checked_tmux(sock: &std::path::Path, args: &[&str]) -> String {
+    let out = tmux(sock).args(args).output().unwrap();
+    assert!(out.status.success(), "{args:?}: {out:?}");
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+fn focus_on(c: &mut TestClient, id: uuid::Uuid, path: &std::path::Path) {
+    let reply = c.request(Command::FocusStart { session: id });
+    let Response::Attach { argv } = reply else { panic!("{reply:?}") };
+    assert!(argv.contains(&path.display().to_string()), "{argv:?}");
+    assert_attaches(&argv);
+    c.request(Command::FocusEnd { session: id });
+}
+
+#[test]
+fn a_split_reaps_dead_duplicates_and_isolates_live_collisions() {
+    use mesimon_backend_tmux::{inspect_servers, TmuxBackend};
+    let Some(h) = Harness::boot("duplicates", Some("#!/bin/sh\nexec sleep 300\n")) else { return };
+    let mut c = h.client("before");
+    let path = h.paths.tmux_sock();
+    let alt = path.with_file_name("tmux-alt.sock");
+    let mut cleanup = SecondServer(path.clone(), path.with_extension("rescue"), None);
+    let other = shell(&mut c);
+    let recovering = shell(&mut c);
+    let ticket = c.create_ticket("two live copies");
+    let agent = c.spawn_claude(ticket);
+    hook_send(&h.paths.hook_sock(), &agent.to_string(), "Stop", "{}");
+    c.await_state(agent, "idle", |s| matches!(s, SessionState::Idle { .. }));
+    let board = c.board();
+    let collision = board.session(agent).unwrap().sid16();
+    let original = board.session(agent).unwrap().pane_key.clone().unwrap();
+    let name = board.session(recovering).unwrap().sid16();
+    let unrelated = board.session(other).unwrap().sid16();
+    let dead = "1111111111111111";
+    let wait_dead = |sid: &str| {
+        wait_until(Duration::from_secs(5), "retained pane", || {
+            list_panes(&path).iter().any(|(n, _, d)| n == sid && *d)
+        });
+    };
+    h.restart_after(|| {
+        checked_tmux(&path, &["respawn-pane", "-k", "-t", &name, "exit 1"]);
+        checked_tmux(&path, &["new-session", "-d", "-s", dead, "exit 1"]);
+        wait_dead(&name);
+        wait_dead(dead);
+        start_second(&h, &mut cleanup);
+        for sid in [&name, &collision] {
+            checked_tmux(&path, &["new-session", "-d", "-s", sid, "/bin/sh"]);
+        }
+        checked_tmux(&path, &["new-session", "-d", "-s", dead, "exit 1"]);
+        wait_dead(dead);
+    });
+    let mut c = h.client("after");
+    let board = c.board();
+    let live = board.session(recovering).unwrap().pane_key.clone().unwrap();
+    assert_eq!(
+        live,
+        checked_tmux(&alt, &["display-message", "-p", "-t", &name, "#{pid}:#{pane_id}"])
+    );
+    assert_eq!(board.session(agent).unwrap().pane_key.as_ref(), Some(&original));
+    assert!(!list_panes(&path).iter().any(|(n, _, _)| n == &name || n == dead));
+    assert!(!list_panes(&alt).iter().any(|(n, _, _)| n == dead));
+    focus_on(&mut c, recovering, &alt);
+    focus_on(&mut c, agent, &path);
+    focus_on(&mut c, other, &path);
+    let fresh = shell(&mut c);
+    focus_on(&mut c, fresh, &path);
+    assert!(inspect_servers(&path, &h.paths.state_dir).is_err());
+    assert!(!h.command(&["clean", "--dry-run"]).output().unwrap().status.success());
+
+    let be = TmuxBackend::new(path.clone(), &h.paths.state_dir, None).unwrap();
+    assert!(be.resolve().unwrap());
+    assert_eq!(be.pane_key(&name).unwrap(), live);
+    assert!(be.capture_shell(&collision).is_err());
+    assert!(be.send_text(&collision, "wrong").is_err());
+    assert!(be.kill_session(&collision).is_err());
+    let second =
+        checked_tmux(&alt, &["display-message", "-p", "-t", &collision, "#{pid}:#{pane_id}"]);
+    be.send_text(&second, "alternate-marker").unwrap();
+    wait_until(Duration::from_secs(3), "exact input", || {
+        be.capture_shell(&second).unwrap().0.contains("alternate-marker")
+    });
+    assert!(!be.capture_shell(&original).unwrap().0.contains("alternate-marker"));
+    err_containing(c.request(Command::SleepSession { id: agent }), "duplicate session");
+    err_containing(c.request(Command::KillSession { id: agent }), "duplicate session");
+    assert!(matches!(c.board().session(agent).unwrap().state, SessionState::Idle { .. }));
+    assert!(be.capture_shell(&original).is_ok() && be.capture_shell(&second).is_ok());
+    be.send_text(&unrelated, "unrelated-marker").unwrap();
+    wait_until(Duration::from_secs(3), "unrelated input", || {
+        be.capture_shell(&unrelated).unwrap().0.contains("unrelated-marker")
+    });
+    be.kill_session(&unrelated).unwrap();
+    assert!(be.capture_shell(&unrelated).is_err());
+}
+
+#[test]
+fn a_failed_delayed_kill_returns_a_term_ignoring_agent_to_its_live_state() {
+    let stub =
+        claude_stub("#!/bin/sh\ntrap '' TERM\n: > \"$(dirname \"$0\")/armed\"\nexec sleep 300\n");
+    let Some(h) = Harness::boot_staged("failed-reap", Some(&stub), &[], |f, _| {
+        stage_tmux(
+            f,
+            &format!(
+            "#!/bin/sh\nfor arg do [ \"$arg\" = kill-session ] && exit 1; done\nexec '{}' \"$@\"\n",
+            mesimon_backend_tmux::tmux_bin().display()
+        ),
+        );
+    }) else {
+        return;
+    };
+    let mut c = h.client("sleep");
+    let ticket = c.create_ticket("refuse the final kill");
+    let id = c.spawn_claude(ticket);
+    wait_until(Duration::from_secs(15), "TERM trap", || h.dir.join("armed").exists());
+    hook_send(&h.paths.hook_sock(), &id.to_string(), "Stop", "{}");
+    c.await_state(id, "idle", |s| matches!(s, SessionState::Idle { .. }));
+    let before = c.board().session(id).unwrap().clone();
+    assert!(matches!(c.request(Command::SleepSession { id }), Response::Ok));
+    c.await_state(id, "grace", |s| *s == SessionState::Sleeping);
+    c.await_state(id, "kill refused", |s| *s == before.state);
+    assert_eq!(c.board().session(id).unwrap().pane_key, before.pane_key);
+    focus_on(&mut c, id, &h.paths.tmux_sock());
 }

@@ -125,7 +125,16 @@ pub fn inspect_servers(sock: &Path, state: &Path) -> Result<Vec<Server>> {
         bail!("live server {pid} lost its name; retry after recovery or server exit");
     }
     let servers: Vec<_> = s.main.into_iter().chain(s.other).collect();
-    session_routes(&servers)?;
+    // Inspection must still refuse *any* duplicate, even one the daemon
+    // could repair. In particular, clean cannot choose between two owners.
+    if servers.len() > 1 {
+        let mut seen = std::collections::HashSet::new();
+        for server in &servers {
+            for name in sessions(&server.path)?.lines() {
+                ensure!(seen.insert(name.to_owned()), "duplicate session across private servers");
+            }
+        }
+    }
     Ok(servers)
 }
 
@@ -140,10 +149,16 @@ pub fn socket_for_pane(sock: &Path, key: &str) -> Option<PathBuf> {
         .find(|p| listening(p) && server_pid(p) == Some(pid))
 }
 
+#[derive(Clone, Copy)]
+enum Destination {
+    Server(i32),
+    Ambiguous,
+}
+
 #[derive(Default, Clone)]
 pub(super) struct Routes {
     servers: Vec<Server>,
-    names: HashMap<String, i32>,
+    names: HashMap<String, Destination>,
     // An incomplete inventory forbids starts and all board-wide reads.
     // Only exact targets on a positively identified neighbour are usable.
     incomplete: bool,
@@ -167,7 +182,11 @@ impl Routes {
             Some(pid.parse::<i32>()?)
         } else {
             ensure!(!raw.starts_with('%') || self.servers.len() == 1, "ambiguous physical pane");
-            self.names.get(raw.split(':').next().unwrap_or_default()).copied()
+            match self.names.get(raw.split(':').next().unwrap_or_default()) {
+                Some(Destination::Ambiguous) => bail!("duplicate session across private servers"),
+                Some(Destination::Server(pid)) => Some(*pid),
+                None => None, // a fresh name starts on the first server
+            }
         };
         ensure!(!self.incomplete || pid.is_some(), "unverified session target");
         self.servers
@@ -234,7 +253,10 @@ impl TmuxBackend {
                 let mut partial = Routes { incomplete: true, ..Routes::default() };
                 if let Some(server) = neighbour {
                     if let Ok(names) = sessions(&server.path) {
-                        partial.names = names.lines().map(|n| (n.to_owned(), server.pid)).collect();
+                        partial.names = names
+                            .lines()
+                            .map(|n| (n.to_owned(), Destination::Server(server.pid)))
+                            .collect();
                         partial.servers.push(server);
                     }
                 }
@@ -278,7 +300,7 @@ impl TmuxBackend {
             );
         }
         let servers: Vec<_> = s.main.into_iter().chain(s.other).collect();
-        let names = session_routes(&servers)?;
+        let names = self.session_routes(&servers)?;
         Ok(Routes { servers, names, incomplete: false })
     }
 
@@ -384,7 +406,7 @@ fn a_pane_number_alone_cannot_choose_between_servers() {
             Server { path: "tmux.sock".into(), pid: 10, file: (1, 2) },
             Server { path: ALT.into(), pid: 11, file: (1, 3) },
         ],
-        names: HashMap::from([("ticket".to_string(), 11)]),
+        names: HashMap::from([("ticket".to_string(), Destination::Server(11))]),
         incomplete: false,
     };
     for name in ["=ticket:0.0", "ticket", "11:%0"] {
@@ -395,17 +417,79 @@ fn a_pane_number_alone_cannot_choose_between_servers() {
     assert!(routes.for_target("12:%0").is_err());
 }
 
-fn session_routes(servers: &[Server]) -> Result<HashMap<String, i32>> {
-    let mut names = HashMap::new();
-    if servers.len() > 1 {
-        for server in servers {
-            for name in sessions(&server.path)?.lines() {
-                let prior = names.insert(name.to_string(), server.pid);
-                ensure!(prior.is_none(), "duplicate session across private servers");
-            }
-        }
+impl TmuxBackend {
+    fn session_routes(&self, servers: &[Server]) -> Result<HashMap<String, Destination>> {
+        let [first, second] = servers else { return Ok(HashMap::new()) };
+        let live = |server: &Server| -> Result<HashMap<String, bool>> {
+            let rows = self.list_panes_at(&server.path, &["pane_dead", "session_name"])?;
+            session_liveness(&rows)
+        };
+        Ok(destinations(first.pid, live(first)?, second.pid, live(second)?))
     }
-    Ok(names)
+}
+
+// A session split into several panes on one server is alive if any pane is.
+fn session_liveness(rows: &str) -> Result<HashMap<String, bool>> {
+    let mut sessions = HashMap::new();
+    for row in rows.lines() {
+        let (dead, name) = row.split_once(SEP).context("incomplete pane list")?;
+        ensure!(matches!(dead, "0" | "1") && !name.is_empty(), "unknown pane liveness");
+        *sessions.entry(name.to_owned()).or_default() |= dead == "0";
+    }
+    Ok(sessions)
+}
+
+fn destinations(
+    a: i32,
+    first: HashMap<String, bool>,
+    b: i32,
+    mut second: HashMap<String, bool>,
+) -> HashMap<String, Destination> {
+    use Destination::*;
+    let mut names = HashMap::new();
+    for (name, live) in first {
+        let route = match (live, second.remove(&name)) {
+            (true, Some(true)) => Ambiguous,
+            (false, Some(true)) => Server(b),
+            _ => Server(a),
+        };
+        names.insert(name, route);
+    }
+    names.extend(second.into_keys().map(|name| (name, Server(b))));
+    names
+}
+
+#[cfg(test)]
+#[test]
+fn split_routes_isolate_only_live_collisions() {
+    let routes = Routes {
+        servers: vec![
+            Server { path: "tmux.sock".into(), pid: 10, file: (1, 2) },
+            Server { path: ALT.into(), pid: 11, file: (1, 3) },
+        ],
+        names: destinations(
+            10,
+            session_liveness("1|alt\n0|main\n0|both\n1|both\n1|dead").unwrap(),
+            11,
+            session_liveness("0|alt\n1|main\n0|both\n0|only\n1|dead").unwrap(),
+        ),
+        incomplete: false,
+    };
+    for target in ["both", "=both", "=both:0.0"] {
+        assert!(routes.for_target(target).is_err());
+    }
+    for (target, pid) in [
+        ("alt", 11),
+        ("main", 10),
+        ("only", 11),
+        ("fresh", 10),
+        ("dead", 10),
+        ("10:%0", 10),
+        ("11:%0", 11),
+    ] {
+        assert_eq!(routes.for_target(target).unwrap().pid, pid);
+    }
+    assert!(session_liveness("|bad").is_err());
 }
 
 #[cfg(test)]

@@ -141,7 +141,7 @@ fn fields(names: &[&str]) -> String {
     parts.join(&SEP.to_string())
 }
 
-/// `list-panes -a` output into snapshots: `session|pid|dead|status|signal`, one per
+/// `list-panes -a` output into snapshots: `session|pid|dead|status|signal|server|pane`, one per
 /// line. A line with fewer than three fields is not a pane row and is skipped.
 fn parse_snapshot(out: &str) -> Vec<PaneSnapshot> {
     let mut v = Vec::new();
@@ -157,6 +157,7 @@ fn parse_snapshot(out: &str) -> Vec<PaneSnapshot> {
             pane_dead: dead == "1",
             dead_status: status.and_then(|s| s.parse().ok()),
             dead_signal: f.next().filter(|s| !s.is_empty()).map(str::to_string),
+            pane_key: format!("{}:{}", f.next().unwrap_or_default(), f.next().unwrap_or_default()),
         });
     }
     v
@@ -1170,6 +1171,8 @@ impl TmuxBackend {
             "pane_dead",
             "pane_dead_status",
             "pane_dead_signal",
+            "pid",
+            "pane_id",
         ])?;
         Ok(Some(parse_snapshot(&out)))
     }
@@ -1226,15 +1229,19 @@ impl TmuxBackend {
     fn list_panes(&self, names: &[&str]) -> Result<String> {
         let mut all = String::new();
         for path in self.paths()? {
-            match self.run_at(&path, &["list-panes", "-a", "-F", &fields(names)]) {
-                Ok(out) => all.push_str(&out),
-                Err(e) => match opening::output(self.tmux_at(&path).args(["list-sessions"])) {
-                    Ok(o) if o.status.success() && o.stdout.is_empty() => (),
-                    _ => return Err(e),
-                },
-            }
+            all.push_str(&self.list_panes_at(&path, names)?);
         }
         Ok(all)
+    }
+
+    fn list_panes_at(&self, path: &Path, names: &[&str]) -> Result<String> {
+        match self.run_at(path, &["list-panes", "-a", "-F", &fields(names)]) {
+            Ok(out) => Ok(out),
+            Err(e) => match opening::output(self.tmux_at(path).args(["list-sessions"])) {
+                Ok(o) if o.status.success() && o.stdout.is_empty() => Ok(String::new()),
+                _ => Err(e),
+            },
+        }
     }
 
     /// `list_panes`, and nothing where no server stands behind the socket. A
@@ -1298,6 +1305,12 @@ impl TmuxBackend {
             }
         };
         panes.retain(|p| p.session_name == name);
+        // A stale copy may still be attached or awaiting cleanup. Keep
+        // all panes on a live server so a split window still fails closed.
+        if let Some(live) = panes.iter().find(|p| !p.pane_dead) {
+            let pid = live.server_pid;
+            panes.retain(|p| !p.pane_dead || p.server_pid == pid);
+        }
         Ok(panes)
     }
 
@@ -1313,11 +1326,31 @@ impl TmuxBackend {
     /// Kill ladder rung 1: SIGTERM the pane's process group; caller escalates to
     /// `kill_pane` after grace (D23 — never SIGKILL mid-turn from here).
     pub fn signal_session(&self, sid16: &str) -> Result<()> {
-        let out = self.run(&["display-message", "-p", "-t", sid16, "#{pane_pid}"])?;
-        let pid: i32 = out.trim().parse().context("pane_pid parse")?;
+        self.signal_checked(sid16, None)
+    }
+
+    /// Signal only a verified live pane. Never use the PID left behind by
+    /// remain-on-exit: it may already belong to another process group.
+    pub fn signal_checked(&self, name: &str, expected: Option<&str>) -> Result<()> {
+        let out = self.run(&[
+            "display-message",
+            "-p",
+            "-t",
+            &format!("={name}:"),
+            "#{session_name}|#{pid}:#{pane_id}|#{pane_dead}|#{pane_pid}",
+        ])?;
+        let parts: Vec<_> = out.trim().split(SEP).collect();
+        let [actual, key, dead, pid] = parts[..] else { bail!("cannot identify session pane") };
+        anyhow::ensure!(
+            actual == name && expected.is_none_or(|k| k == key),
+            "session pane changed"
+        );
+        anyhow::ensure!(dead != "1", "session pane already exited");
+        let pid: i32 = pid.parse().context("pane_pid parse")?;
+        anyhow::ensure!(dead == "0" && pid > 1, "unknown pane process");
         // Negative pid = process group (tmux setsid's the pane command).
-        unsafe {
-            libc::kill(-pid, libc::SIGTERM);
+        if unsafe { libc::kill(-pid, libc::SIGTERM) } != 0 {
+            return Err(std::io::Error::last_os_error().into());
         }
         Ok(())
     }
@@ -1360,6 +1393,20 @@ impl TmuxBackend {
     /// server's pane `key`, alone in it, with nobody attached. tmux judges
     /// all of it in the turn that kills. False when any of it changed.
     pub fn kill_session_if(&self, name: &str, key: &str) -> Result<bool> {
+        self.guarded_kill(name, key, false)
+    }
+
+    /// Startup only. Keep the snapshot for exit status even if both copies
+    /// are dead. A refusal (e.g. still attached) cannot block other names.
+    pub fn reap_dead_duplicates(&self, panes: &[PaneSnapshot]) {
+        for p in panes.iter().filter(|p| p.pane_dead) {
+            if panes.iter().any(|q| p.other_server_copy(q)) {
+                let _ = self.guarded_kill(&p.session_name, &p.pane_key, true);
+            }
+        }
+    }
+
+    fn guarded_kill(&self, name: &str, key: &str, dead_only: bool) -> Result<bool> {
         let (pid, pane) = key.split_once(':').context("unknown pane")?;
         anyhow::ensure!(
             pid.parse::<u32>().is_ok()
@@ -1371,12 +1418,17 @@ impl TmuxBackend {
         let same =
             format!("#{{&&:#{{==:{},{key}}},#{{==:#{{session_name}},{name}}}}}", conf::PANE_KEY);
         let alone = "#{&&:#{==:#{session_windows},1},#{==:#{window_panes},1}}";
-        let free = "#{==:#{session_attached},0}";
+        let free = if dead_only {
+            "#{&&:#{pane_dead},#{==:#{session_attached},0}}"
+        } else {
+            "#{==:#{session_attached},0}"
+        };
+        let named = format!("={name}:");
         let result = self.run(&[
             "if-shell",
             "-F",
             "-t",
-            &format!("={name}:"),
+            if dead_only { key } else { &named },
             &format!("#{{&&:{same},#{{&&:{alone},{free}}}}}"),
             &format!("kill-session -t {pane}"),
             "display-message -p unavailable",
@@ -1661,7 +1713,7 @@ impl TmuxBackend {
             self.conf.display().to_string(),
             "attach".into(),
             "-t".into(),
-            sid16.into(),
+            sid16.split_once(":%").map_or(sid16, |(pid, _)| &sid16[pid.len() + 1..]).into(),
         ];
         if no_start() {
             argv.insert(1, "-N".into());
@@ -2210,7 +2262,10 @@ mod tests {
         assert!(!SEP.is_whitespace(), "a title is trimmed, a whitespace separator would vanish");
         assert_eq!(fields(&["session_name", "pane_pid"]), "#{session_name}|#{pane_pid}");
 
-        let snap = parse_snapshot("abc123|42|0||\ndead1|43|1|7|\nkilled|44|1||kill\nnot a row\n");
+        let snap = parse_snapshot(
+            "abc123|42|0|||10|%0\ndead1|43|1|7||11|%1\nkilled|44|1||kill|10|%2\nnot a row\n",
+        );
+        assert_eq!(snap[1].pane_key, "11:%1");
         assert_eq!(snap.len(), 3);
         assert_eq!((snap[2].dead_status, snap[2].dead_signal.as_deref()), (None, Some("kill")));
         assert_eq!(snap[1].dead_signal, None);
@@ -2387,6 +2442,17 @@ mod tests {
         });
         drop(listener);
         assert_eq!(be.pane_facts().unwrap(), Vec::new(), "a dead server's stale socket");
+    }
+
+    #[test]
+    fn duplicate_cleanup_rechecks_death_and_identity_in_tmux() {
+        let f = fixture("backend-duplicate", "t.sock");
+        let be = TmuxBackend::new(f.dir.join("t.sock"), &f.dir, None).unwrap();
+        let key = be.spawn("ticket", &f.dir, &["sleep".into(), "60".into()]).unwrap();
+        assert!(!be.guarded_kill("ticket", &key, true).unwrap());
+        assert!(be.signal_checked("ticket", Some("1:%0")).is_err());
+        assert_eq!(be.pane_key("ticket").unwrap(), key);
+        assert!(!be.snapshot().unwrap()[0].pane_dead);
     }
 
     #[test]

@@ -167,7 +167,7 @@ fn reaper_then_worktree_keeps_the_claim_until_failure_and_notifies_once() {
     b.d.responsive.reaping.insert(sid.clone(), generation);
     assert!(matches!(start(&mut b, "T-2"), Response::AgentStarted { session_started: false, .. }));
     assert!(b.d.responsive.resumes.contains(&b.seat));
-    b.d.reaped(vec![(sid, generation, true)], Duration::ZERO);
+    b.d.reaped(vec![(sid, generation, responsive::Reap::Gone)], Duration::ZERO);
     assert!(!b.d.responsive.resumes.contains(&b.seat));
     assert_eq!(b.d.pending_resumes[0].cause, ResumeCause::CrownTakeover(b.crown));
     assert_eq!(b.d.crown_seats().0, ["T-2"]);

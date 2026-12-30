@@ -2,9 +2,9 @@
 //! before any daemon code (D24). Matches persisted session records against what
 //! the private tmux server actually holds after a daemon restart.
 //!
-//! v0.1 match chain is the primary key only: tmux session name == `sid16` of the
-//! mesimon-minted UUID. The extended chain (branch → worktree → PR) arrives with
-//! adoption in M3. Entities mesimon did not create are normal input, never errors.
+//! The primary key is the mesimon-minted UUID's `sid16`. When two private
+//! servers hold that name, liveness and then the recorded pane key break
+//! the tie. Entities mesimon did not create are normal input, never errors.
 
 use crate::board::{ExitReason, Reason, SessionKind, SessionRecord, SessionState, UnknownReason};
 
@@ -13,12 +13,22 @@ use crate::board::{ExitReason, Reason, SessionKind, SessionRecord, SessionState,
 pub struct PaneSnapshot {
     pub session_name: String,
     pub pane_pid: i32,
+    /// Physical identity, including the server when names overlap.
+    pub pane_key: String,
     pub pane_dead: bool,
     /// Exit status when dead (tmux `#{pane_dead_status}`); None while alive.
     pub dead_status: Option<i32>,
     /// The signal that ended it (tmux `#{pane_dead_signal}`), and then no
     /// status; as tmux spells it.
     pub dead_signal: Option<String>,
+}
+
+impl PaneSnapshot {
+    pub fn other_server_copy(&self, other: &Self) -> bool {
+        self.session_name == other.session_name
+            && self.pane_key.split_once(':').map(|k| k.0)
+                != other.pane_key.split_once(':').map(|k| k.0)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,7 +43,7 @@ pub enum Link {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reconciled {
-    /// Per input record, in input order.
+    /// In input order, omitting unresolved live collisions.
     pub links: Vec<(uuid::Uuid, Link)>,
     /// tmux sessions on our private server that no record claims.
     /// Normal input (D24) — surfaced, never treated as an error.
@@ -122,7 +132,24 @@ pub fn reconcile(records: &[SessionRecord], snapshot: &[PaneSnapshot]) -> Reconc
 
     for rec in records {
         let sid = rec.sid16();
-        let found = snapshot.iter().position(|p| p.session_name == sid);
+        // A retained dead pane from before a split must never win over
+        // a live copy. Among live copies only the recorded key proves ownership.
+        let mut matches = snapshot.iter().enumerate().filter(|(_, p)| p.session_name == sid);
+        let mut live = matches.clone().filter(|(_, p)| !p.pane_dead);
+        let found = match (live.next(), live.next()) {
+            (None, _) => matches.next(),
+            (one, None) => one,
+            _ => {
+                let Some(owned) = matches
+                    .find(|(_, p)| !p.pane_dead && rec.pane_key.as_ref() == Some(&p.pane_key))
+                else {
+                    // Unknown is not Missing. Leave just this record untouched.
+                    continue;
+                };
+                Some(owned)
+            }
+        }
+        .map(|(i, _)| i);
         let link = match found {
             Some(i) => {
                 claimed[i] = true;
@@ -172,10 +199,27 @@ mod tests {
         PaneSnapshot {
             session_name: name.into(),
             pane_pid: 42,
+            pane_key: "1:%0".into(),
             pane_dead: dead,
             dead_status: status,
             dead_signal: None,
         }
+    }
+
+    #[test]
+    fn a_split_prefers_life_then_the_recorded_physical_pane() {
+        let mut r = rec(SessionState::Running);
+        let mut a = pane(&r.sid16(), true, Some(1));
+        let b =
+            PaneSnapshot { pane_key: "2:%0".into(), pane_pid: 81, ..pane(&r.sid16(), false, None) };
+        let check = |r: &SessionRecord, a: &PaneSnapshot| {
+            reconcile(std::slice::from_ref(r), &[a.clone(), b.clone()]).links
+        };
+        assert!(matches!(check(&r, &a)[0].1, Link::Live { pane_pid: 81, .. }));
+        a.pane_dead = false;
+        assert!(check(&r, &a).is_empty());
+        r.pane_key = Some(b.pane_key.clone());
+        assert!(matches!(check(&r, &a)[0].1, Link::Live { pane_pid: 81, .. }));
     }
 
     #[test]

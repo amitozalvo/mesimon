@@ -74340,3 +74340,17 @@ The crown fixture also needs to take both question wakes before their
 answers, or the first holds up the next. The provider fixture waits for
 the old daemon to exit as well as unlink its socket: while the writer
 lock still stands, a replacement can exit successfully without serving.
+
+## Duplicate sessions on split private servers (T-2191, 2026-12-31)
+
+A repeated name did not prove two running agents. The upgrade left a
+`remain-on-exit` pane on one server and the live crown on the other.
+Route by pane liveness. At startup, recheck the physical key, name,
+death, attachment and pane count in tmux before removing each dead
+duplicate. Two live copies block only that bare name. Reconcile and
+focus can use the recorded key. Inspection and clean still refuse duplicates.
+
+Sleep sends TERM before committing a deliberate park. An error needs
+proof the process is gone. If the later kill fails with a live agent,
+restore its state and cancel the retry. The grace period still lets exit
+hooks finish and an immediate wake replace its own pane.
