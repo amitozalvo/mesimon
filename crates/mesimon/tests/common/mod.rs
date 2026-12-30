@@ -1144,6 +1144,15 @@ fn line_recorder(body: &str) -> bool {
     })
 }
 
+fn with_editor(body: &str) -> String {
+    if line_recorder(body) {
+        let editor = format!("python3 -u -c '{}' ❯ \"$@\" | while", include_str!("editor.py"));
+        body.replace("cat | while", &editor)
+    } else {
+        body.to_string()
+    }
+}
+
 /// A shell stub for Claude that paints [`COMPOSER`] before its own body.
 /// A stub in another language is left as written: it paints its own, or
 /// takes no launch road that needs one.
@@ -1151,7 +1160,8 @@ pub fn claude_stub(body: &str) -> String {
     match body.split_once('\n') {
         Some((shebang, rest)) if shebang.starts_with("#!") && shebang.ends_with("sh") => {
             if line_recorder(rest) {
-                format!("{shebang}\nprintf '\\033]0;✳ Claude Code\\007'\n{rest}")
+                // Direct fixtures install the returned script without Harness.
+                format!("{shebang}\nprintf '\\033]0;✳ Claude Code\\007'\n{}", with_editor(rest))
             } else {
                 format!("{shebang}\n{COMPOSER}{rest}")
             }
@@ -1221,14 +1231,7 @@ impl Harness {
         }
         let stub = stub.map(|body| {
             let p = dir.join("claude-stub.sh");
-            // Shell line recorders need a real editor in front of the pipe.
-            let editor = format!("python3 -u -c '{}' ❯ \"$@\" | while", include_str!("editor.py"));
-            let script = if line_recorder(body) {
-                body.replace("cat | while", &editor)
-            } else {
-                body.to_string()
-            };
-            std::fs::write(&p, script).unwrap();
+            std::fs::write(&p, with_editor(body)).unwrap();
             std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755))
                 .unwrap();
             fixture.set_env("MESIMON_CLAUDE_BIN", &p);
@@ -1323,6 +1326,14 @@ impl Harness {
             .status()
             .unwrap()
             .success());
+    }
+
+    /// Reproduce a plain start whose title the user submitted. A fill
+    /// or a command needs the next, empty editor, even on the mod road.
+    pub fn take_stub_title(&self, sid: uuid::Uuid, title: &str) {
+        wait_composer(self, sid);
+        self.submit_stub_line(sid);
+        wait_until(Duration::from_secs(5), "the prefilled title", || self.got().contains(title));
     }
 
     pub fn prompt_turn_with(&self, c: &mut TestClient, sid: uuid::Uuid, words: &str) {

@@ -14,11 +14,14 @@ use std::time::Duration;
 /// Prints a line and stays up, writing down what is typed at it, until
 /// `exit-<its ticket's key>` sits beside the stub: it leaves with the status
 /// that file holds.
-const STUB: &str = "#!/bin/sh\ncase \" $* \" in *\" --session-id \"*|*\" --resume \"*) ;; \
-     *) exit 0 ;; esac\nd=\"$(dirname \"$0\")\"\nf=\"$d/exit-${MESIMON_TICKET:-none}\"\n\
-     stty -icanon 2>/dev/null\necho \"last words of ${MESIMON_TICKET:-none}\"\n\
-     exec 3<&0\n(while IFS= read -r line; do printf '%s\\n' \"$line\" >> \"$d/got.txt\"; done) <&3 &\n\
-     while [ ! -f \"$f\" ]; do sleep 0.1; done\nexit \"$(cat \"$f\")\"\n";
+const STUB: &str = concat!(
+    "#!/bin/sh\ncase \" $* \" in *\" --session-id \"*|*\" --resume \"*) ;; \
+     *) exit 0 ;; esac\nd=\"$(dirname \"$0\")\"\nf=\"$d/exit-$MESIMON_TICKET\"\n",
+    "exec 3<&0\npython3 -u -c '",
+    include_str!("../common/editor.py"),
+    "' ❯ --heading \"last words of $MESIMON_TICKET\" \"$@\" <&3 >> \"$d/got.txt\" &\n",
+    "while [ ! -f \"$f\" ]; do sleep 0.1; done\nexit \"$(cat \"$f\")\"\n"
+);
 
 const CRASHED: SessionState = SessionState::Exited { reason: ExitReason::Crashed };
 

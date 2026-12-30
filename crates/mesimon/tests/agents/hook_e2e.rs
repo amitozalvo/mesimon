@@ -49,7 +49,14 @@ fn m2_attention_headless() {
     fixture.set_env("MESIMON_HOOK_BIN", env!("CARGO_BIN_EXE_mesimon"));
     // Child configuration must be complete before launch, not changed mid-test.
     let stub = dir.join("claude-stub.sh");
-    std::fs::write(&stub, claude_stub("#!/bin/sh\nexec sleep 120\n")).unwrap();
+    // Ignore Enter without moving the cursor. Only an unchanged editor
+    // can receive the recovery key. Record the actual bytes on the tty.
+    let reader = concat!(
+        "#!/bin/sh\nexec python3 -u -c '",
+        include_str!("../common/editor.py"),
+        "' ❯ --record-keys --ignore-enter \"$@\" >> \"$(dirname \"$0\")/keys\"\n"
+    );
+    std::fs::write(&stub, reader).unwrap();
     std::fs::set_permissions(&stub, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     fixture.set_env("MESIMON_CLAUDE_BIN", &stub);
 
@@ -360,7 +367,6 @@ fn m2_attention_headless() {
         assert!(!rec.argv.iter().any(|a| a == "--strict-mcp-config"));
     }
     // Prefill: the ticket title is typed into the fresh pane, never submitted
-    // (the pty echoes it even though the stub never reads stdin).
     let claude_sid16 = rec.sid16();
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
@@ -382,25 +388,14 @@ fn m2_attention_headless() {
         assert!(Instant::now() < deadline, "ticket-title prefill never appeared in the pane");
         std::thread::sleep(Duration::from_millis(100));
     }
-    // ...and the pane's cursor is still on that first line: mesimon typed the
-    // title and stopped there. This is the README's zero-injection default,
-    // asserted rather than assumed.
-    let cursor_y = |sid16: &str| -> String {
-        let out = Proc::new("tmux")
-            .args([
-                "-S",
-                &tmux_sock.display().to_string(),
-                "display-message",
-                "-p",
-                "-t",
-                sid16,
-                "#{cursor_y}",
-            ])
-            .output()
-            .expect("tmux display-message");
-        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    let enters = || {
+        std::fs::read(dir.join("keys"))
+            .unwrap_or_default()
+            .iter()
+            .filter(|&&b| matches!(b, b'\r' | b'\n'))
+            .count()
     };
-    assert_eq!(cursor_y(&claude_sid16), "0", "a plain spawn must never press Enter");
+    assert_eq!(enters(), 0, "a plain spawn must never press Enter");
     // A ticket holds one agent: while this one is alive a second
     // is refused, and the message names the gesture that reaches the seat.
     match c.request(Command::SpawnSession {
@@ -437,12 +432,11 @@ fn m2_attention_headless() {
     let (board, _) = board_of(c.request(Command::Snapshot));
     let submit_rec = board.sessions.iter().find(|s| s.id == submit_sid).unwrap();
     assert!(submit_rec.pending_submit, "the Enter is owed, not yet paid");
-    let submit_sid16 = submit_rec.sid16();
     let deadline = Instant::now() + Duration::from_secs(3);
-    while cursor_y(&submit_sid16) == "0" && Instant::now() < deadline {
+    while enters() == 0 && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert_eq!(cursor_y(&submit_sid16), "0", "the Enter must NOT land at spawn time");
+    assert_eq!(enters(), 0, "the Enter must NOT land at spawn time");
 
     hook_send_with(
         &hook_sock,
@@ -460,7 +454,7 @@ fn m2_attention_headless() {
         r#"{"session_id":"x","transcript_path":"/tmp/t2.jsonl","cwd":"/tmp"}"#,
     );
     let deadline = Instant::now() + Duration::from_secs(4);
-    while cursor_y(&submit_sid16) == "0" {
+    while enters() == 0 {
         assert!(Instant::now() < deadline, "SessionStart never started the delivery");
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -480,7 +474,7 @@ fn m2_attention_headless() {
         assert_eq!(submits(), 1, "one submit, no retry");
     } else {
         let deadline = Instant::now() + Duration::from_secs(4);
-        while cursor_y(&submit_sid16) == "1" {
+        while enters() == 1 {
             assert!(
                 Instant::now() < deadline,
                 "an unacknowledged Enter was never retried — the delivery is one-shot again"
@@ -504,9 +498,10 @@ fn m2_attention_headless() {
         assert!(Instant::now() < deadline, "the ack never closed the offer");
         std::thread::sleep(Duration::from_millis(50));
     }
-    let settled = cursor_y(&submit_sid16);
+    let settled = enters();
+    assert_eq!(settled, if test_road() == "mod" { 1 } else { 2 });
     std::thread::sleep(Duration::from_millis(1200));
-    assert_eq!(cursor_y(&submit_sid16), settled, "an acknowledged prompt must stop the pressing");
+    assert_eq!(enters(), settled, "an acknowledged prompt must stop the pressing");
     let _ = c.request(Command::KillSession { id: submit_sid });
 
     // pane-died: SIGKILL the process behind a fresh bash pane; the tmux hook

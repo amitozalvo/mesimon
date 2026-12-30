@@ -32,7 +32,8 @@ const HOOKS: (&str, &str) = ("MESIMON_CLAUDE_ROAD", "hooks");
 
 const BRIEF: &str = "## Brief\n\nmesimon-trust-11 the description waits for the dialog\n";
 
-const STUB: &str = include_str!("../common/fake_claude_trust.py");
+const STUB: &str =
+    concat!(include_str!("../common/fake_claude_trust.py"), include_str!("../common/editor.py"));
 
 fn keys(h: &Harness) -> String {
     std::fs::read_to_string(h.dir.join("keys.txt")).unwrap_or_default()

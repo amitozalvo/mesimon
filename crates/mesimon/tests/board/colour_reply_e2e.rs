@@ -35,6 +35,9 @@ fn a_colour_reply_across_the_loader_tags_nothing_and_the_key_after_it_does() {
         .arg(&h.repo)
         .env_clear()
         .envs(env)
+        // Mono deliberately sends no palette query.
+        .env_remove("NO_COLOR")
+        .env_remove("MESIMON_COLOR")
         .current_dir(&h.repo)
         .output()
         .unwrap();

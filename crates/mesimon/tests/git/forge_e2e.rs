@@ -934,7 +934,11 @@ fn the_crown_hears_the_forges_edges() {
             })
             .count()
     };
-    wait_until(Duration::from_secs(20), "the merge's wake", || merged_wakes() == 1);
+    // A feed entry precedes the asynchronous Enter. Only a submitted
+    // wake can start the synthetic turn that acknowledges it.
+    wait_until(Duration::from_secs(20), "the merge's wake", || {
+        merged_wakes() == 1 && !lines_with(" merged (").is_empty()
+    });
     turn(&mut c, sa);
     // The base has it too, so the flags keep reading merged by ancestry once
     // a newer PR stands in front of this one.
@@ -5702,7 +5706,9 @@ fn merged_pipeline_news(gitlab: bool, environment: bool, outage: bool) {
             .iter()
             .any(|p| p.ticket == k.worker && p.state == "merged" && p.pipeline == "running")
     });
-    wait_until(Duration::from_secs(20), "the merge wake", || wakes(&h, k.worker, "merged") == 1);
+    wait_until(Duration::from_secs(20), "the merge wake entered", || {
+        wakes(&h, k.worker, "merged") == 1 && said().contains(" merged (")
+    });
     h.one_turn(&mut c, k.crown);
     if !outage {
         pipeline("failed");

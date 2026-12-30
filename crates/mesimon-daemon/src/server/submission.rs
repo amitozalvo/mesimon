@@ -144,6 +144,8 @@ pub(super) struct Proof {
     // All target clones share the same two attempts. A changed box
     // forfeits the remaining attempt, even if its contents later revert.
     remaining: AtomicU8,
+    // Only a bare Codex /new can advance into the worktree picker.
+    new_worktree: bool,
 }
 
 impl Proof {
@@ -160,7 +162,13 @@ impl Proof {
                     && title.is_some_and(|t| exact(kind, screen, t))),
             CHANGED
         );
-        Ok(Self { clients, before, post: OnceLock::new(), remaining: AtomicU8::new(2) })
+        Ok(Self {
+            clients,
+            before,
+            post: OnceLock::new(),
+            remaining: AtomicU8::new(2),
+            new_worktree: false,
+        })
     }
 
     fn unchanged(&self, now: Option<&Editor>) -> bool {
@@ -214,7 +222,13 @@ impl Proof {
             screen = read()?;
             let now = Editor::read(kind, &screen);
             if !self.unchanged(now.as_ref()) {
-                anyhow::ensure!(now.as_ref().is_some_and(|e| e.empty(kind, &screen)), CHANGED);
+                // The first Enter opened the picker. Its choice belongs
+                // to drive_codex_new, with a fresh person and pane check.
+                anyhow::ensure!(
+                    now.as_ref().is_some_and(|e| e.empty(kind, &screen))
+                        || (self.new_worktree && codex::new_worktree_choice(&screen)),
+                    CHANGED
+                );
                 return Ok(());
             }
         }
@@ -344,13 +358,14 @@ impl Target {
             let clients = self.clients(tm)?;
             let screen = self.read(tm, pane)?;
             let title = title.map(|t| format!("{t} "));
-            let p = Proof::begin(self.kind, clients.clone(), &screen, title.as_deref())?;
+            let mut p = Proof::begin(self.kind, clients.clone(), &screen, title.as_deref())?;
             if !p.before.empty(self.kind, &screen) {
                 expected.insert_str(0, title.as_deref().context(CHANGED)?);
                 if words.is_empty() {
                     let _ = p.post.set(Editor::read(self.kind, &screen).context(CHANGED)?);
                 }
             }
+            p.new_worktree = self.kind == SessionKind::Codex && expected.trim() == "/new";
             proof = Some(p);
             Ok(clients)
         };
@@ -544,6 +559,13 @@ impl Daemon {
                         && d.owed[&id].frame.is_none()
                     {
                         if let Some(o) = d.drop_owed(id) {
+                            if let Some(ask) = o.ask {
+                                d.crown_ask_lost(
+                                    o.seat,
+                                    Some(ask),
+                                    "delivery failed part-way after the paste, before confirmation",
+                                );
+                            }
                             d.mark_unsent(id, o.unsent_source(), o.sent, CHANGED);
                         }
                     }

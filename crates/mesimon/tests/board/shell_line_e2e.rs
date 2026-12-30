@@ -62,7 +62,7 @@ fn a_shell_line_is_pasted_and_acked_off_the_screen_on_every_road() {
     let ticket = c.create_ticket("run it");
     let sid = c.spawn_claude(ticket);
     let sid_s = sid.to_string();
-    wait_composer(&h, sid);
+    h.take_stub_title(sid, "run it");
     hook_send_with(&hook_sock, &sid_s, "SessionStart", Some("startup"), "{}");
     c.await_state(sid, "idle", |s| matches!(s, SessionState::Idle { .. }));
     // On the mod pass, the words would go down the mod as a submit were
@@ -187,9 +187,15 @@ fn a_shell_line_into_a_box_holding_a_draft_is_refused() {
     std::thread::sleep(Duration::from_millis(800));
     assert!(h.got().is_empty(), "nothing was pasted: {:?}", h.got());
     assert_eq!(feed_count(&h, "shell_sent", ticket), 0);
-    // A prompt is not held to it: words ride a draft as they always have.
-    assert!(matches!(c.prompt(ticket, "mesimon-876-words"), Response::Ok));
-    wait_line(&h, "mesimon-876-words");
+    // T-2174 also protects the draft against an ordinary pane paste.
+    // A direct mod submit can bypass the editor.
+    if test_road() == "hooks" {
+        assert!(matches!(c.prompt(ticket, "mesimon-876-words"), Response::Err { .. }));
+        assert!(!h.got().contains("mesimon-876-words"));
+    } else {
+        assert!(matches!(c.prompt(ticket, "mesimon-876-words"), Response::Ok));
+        wait_line(&h, "mesimon-876-words");
+    }
     assert!(matches!(c.request(Command::Shutdown), Response::Ok));
 }
 
@@ -210,7 +216,7 @@ fn an_agent_s_shell_line_and_shell_title_are_refused() {
     let sa = c.spawn_claude(a);
     let sb = c.spawn_claude(b);
     for s in [sa, sb] {
-        wait_composer(&h, s);
+        h.take_stub_title(s, if s == sa { "the crown" } else { "the worker" });
         hook_send_with(&hook_sock, &s.to_string(), "SessionStart", Some("startup"), "{}");
         c.await_state(s, "idle", |st| matches!(st, SessionState::Idle { .. }));
         // On the mod pass a launch is still coming up until its bridge

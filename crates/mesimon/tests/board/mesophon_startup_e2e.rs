@@ -25,7 +25,14 @@ fn the_phone_s_keys_answer_a_startup_question_the_words_wait_behind_e2e() {
     }
     let rig = Rig::new("mesophon-startup");
     let stub = rig.dir().join("claude-trust.py");
-    std::fs::write(&stub, include_str!("../common/fake_claude_trust.py")).unwrap();
+    std::fs::write(
+        &stub,
+        concat!(
+            include_str!("../common/fake_claude_trust.py"),
+            include_str!("../common/editor.py")
+        ),
+    )
+    .unwrap();
     std::fs::set_permissions(&stub, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     rig.fixture.set_env("MESIMON_CLAUDE_BIN", &stub);
     std::fs::write(rig.dir().join("mod-submit-aside"), "").unwrap();

@@ -76,6 +76,7 @@ while not stopping:
             turn=None; rollout_written=False
         if 'foreground' in instruction: thread=instruction['foreground']
         if 'state' in instruction: state=instruction['state']
+        if 'mode' in instruction: mode=instruction['mode']
         if 'turn_id' in instruction: turn=instruction['turn_id']
         if 'screen' in instruction and instruction.get('hide_ms'):
             # A frame Codex is mid-way through drawing (T-907): the box is

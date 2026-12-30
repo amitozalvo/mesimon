@@ -943,13 +943,11 @@ fn a_queued_start_survives_a_daemon_restart_and_a_queued_pane_ask_does_not() {
 /// Cooked for four seconds — long enough for a `SessionStart` and a daemon
 /// restart before anything could be pasted — then raw, bracketed paste and
 /// the composer, as Claude Code comes up; every byte it reads is kept.
-const SLOW: &str = "#!/bin/sh
-d=\"$(dirname \"$0\")\"
-sleep 4
-stty -icanon -echo 2>/dev/null
-printf '\\033[?2004h\\033[999;1H\\033[3A────────────────────\\n❯ \\n────────────────────\\n  ? for shortcuts'
-exec cat >> \"$d/got.bin\"
-";
+const SLOW: &str = concat!(
+    "#!/bin/sh\nsleep 4\nexec python3 -u -c '",
+    include_str!("../common/editor.py"),
+    "' ❯ --record-keys --bracketed \"$@\" >> \"$(dirname \"$0\")/got.bin\"\n"
+);
 
 const BRIEF: &str = "## Brief\n\nmesimon-probe-722 the brief outlives the daemon";
 

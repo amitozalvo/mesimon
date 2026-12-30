@@ -476,6 +476,7 @@ fn a_prompt_with_a_picture_keeps_it_with_the_ticket_and_links_it_in_the_words() 
             .unwrap_or(false)
     });
     std::thread::sleep(Duration::from_millis(500));
+    h.take_stub_title(session, "pictured ask");
     let attachment = upload(&mut c);
     let ask = |text: String, uploads: Vec<ulid::Ulid>| Command::PromptSession {
         ticket,

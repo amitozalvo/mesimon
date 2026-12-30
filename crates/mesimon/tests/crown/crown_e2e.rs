@@ -281,6 +281,7 @@ fn confirming_a_held_crown_ask_on_a_ready_seat_or_with_now_delivers_it() {
         let worker = c.create_ticket("worker");
         let sa = h.crown_idle(&mut c, crown);
         let sw = c.spawn_claude(worker);
+        h.take_stub_title(sw, "worker");
         h.prompt_turn(&mut c, sw);
         if deliver == Deliver::Idle {
             h.end_turn(&mut c, sw);
@@ -476,6 +477,8 @@ fn the_crown_lets_one_agent_edit_the_others() {
     let (ka, kb, kd) = (c.key_of(a), c.key_of(b), c.key_of(d));
     let sa = c.spawn_claude(a);
     let sb = c.spawn_claude(b);
+
+    h.take_stub_title(sb, "fix the thing");
 
     // ---- uncrowned: another ticket reads, and never writes (T-1089) -------
     // The person's decision: a worker reads another ticket's facts and
@@ -5932,9 +5935,18 @@ fn the_crown_sends_now_into_a_working_turn() {
     wait_until(std::time::Duration::from_secs(5), "the late words in W's turn", || {
         landed("mesimon-probe-85 late")
     });
-    wait_until(std::time::Duration::from_secs(20), "the in-flight window to give up", || {
-        std::fs::read_to_string(&feed_path)
-            .is_ok_and(|f| f.contains("\"paste_unacked\"") || f.contains("\"submit_unacked\""))
+    // A redraw to an empty box is itself a mod fill receipt (T-2077).
+    // Simulate a draft arriving before that sample, after the key settled.
+    if test_road() == "mod" {
+        settle();
+        assert!(tmux(&h.paths.tmux_sock())
+            .args(["send-keys", "-t", &c.record(ws).sid16(), "-l", "still typing"])
+            .status()
+            .unwrap()
+            .success());
+    }
+    wait_until(std::time::Duration::from_secs(20), "W's in-flight window to give up", || {
+        feed_count(&h, "paste_unacked", w) + feed_count(&h, "submit_unacked", w) > 0
     });
     let word = |c: &mut TestClient| c.agent_read(sa, &kw).unwrap().asked.map(|a| a.status);
     assert_eq!(word(&mut c).as_deref(), Some("sent"), "the window closed unacked");

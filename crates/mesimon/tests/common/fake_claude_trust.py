@@ -58,13 +58,8 @@ while True:
         if sel == "yes":
             break
         sys.exit(0)
-sys.stdout.write("\x1b[?2004h\x1b[2J\x1b[H\x1b[999;1H\x1b[3A────────────────────\r\n❯ \r\n────────────────────\r\n  ? for shortcuts\x1b[H")
-sys.stdout.flush()
 open(os.path.join(d, "trusted"), "w").close()
 got = open(os.path.join(d, "got.bin"), "ab")
-while True:
-    b = os.read(fd, 4096)
-    if not b:
-        break
-    got.write(b)
-    got.flush()
+os.dup2(got.fileno(), 1)
+sys.argv[1:1] = ["❯", "--record-keys", "--bracketed"]
+# The shared editor follows this script in the installed fixture.

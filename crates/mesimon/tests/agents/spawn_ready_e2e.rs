@@ -43,14 +43,11 @@ const CLOSE: &str = "\x1b[201~";
 /// Cooked and echoing for three seconds — the window `SessionStart` lands
 /// in — and then what Claude Code does, in its order: raw input, bracketed
 /// paste, the composer.
-const SLOW: &str = "#!/bin/sh
-d=\"$(dirname \"$0\")\"
-sleep 3
-stty -icanon -echo 2>/dev/null
-printf '\\033[?2004h\\033[999;1H\\033[3A────────────────────\\n❯ \\n────────────────────\\n  ? for shortcuts'
-: > \"$d/painted\"
-exec cat >> \"$d/got.bin\"
-";
+const SLOW: &str = concat!(
+    "#!/bin/sh\nd=\"$(dirname \"$0\")\"\nsleep 3\n: > \"$d/painted\"\nexec python3 -u -c '",
+    include_str!("../common/editor.py"),
+    "' ❯ --record-keys --bracketed \"$@\" >> \"$d/got.bin\"\n"
+);
 
 /// Reads, and never paints a composer.
 const NEVER: &str = "#!/bin/sh
@@ -68,21 +65,12 @@ printf '\\033[?2004h\\033[999;1H\\033[3A─────────────�
 exec cat >> \"$(dirname \"$0\")/got.bin\"
 ";
 
-/// An empty composer that takes the first paste and then reads as holding
-/// text for the life of the pane (the T-566 box, after the paste): no
-/// repaint and no ack, so the Enters after the paste run out. (`3<&0` first:
-/// a non-interactive shell's background job reads `/dev/null`, and dash, as
-/// POSIX says, gives it that before a `<&0` is read, T-1019.)
-const LATE_STRAY: &str = "#!/bin/sh
-d=\"$(dirname \"$0\")\"
-stty -icanon -echo -isig 2>/dev/null
-printf '\\033[?2004h\\033[999;1H\\033[3A────────────────────\\n❯ \\n────────────────────\\n  ? for shortcuts'
-exec 3<&0
-cat <&3 >> \"$d/got.bin\" &
-until grep -q '200~' \"$d/got.bin\" 2>/dev/null; do sleep 0.05; done
-printf '\\033[999;1H\\033[3A────────────────────\\n❯ crown). The crown guessed\\n────────────────────\\n  ? for shortcuts\\033[2A\\033[28G'
-wait
-";
+/// Leave the original paste on screen through both Enter attempts.
+const LATE_STRAY: &str = concat!(
+    "#!/bin/sh\nexec python3 -u -c '",
+    include_str!("../common/editor.py"),
+    "' ❯ --record-keys --bracketed --ignore-enter \"$@\" >> \"$(dirname \"$0\")/got.bin\"\n"
+);
 
 /// A pane that paints nothing until cued (T-987 round 2), so launch words
 /// wait for its box across a restart: `title` beside it paints the typed
@@ -180,7 +168,9 @@ fn the_brief_waits_for_the_composer_and_arrives_whole() {
     let deadline = Instant::now() + Duration::from_secs(15);
     let text = loop {
         let text = got(&h);
-        if text.contains(CLOSE) && text.rsplit(CLOSE).next().is_some_and(|t| t.contains('\n')) {
+        if text.contains(CLOSE)
+            && text.rsplit(CLOSE).next().is_some_and(|t| t.contains(['\n', '\r']))
+        {
             break text;
         }
         assert!(Instant::now() < deadline, "the brief never arrived after the composer: {text:?}");
@@ -235,10 +225,7 @@ fn a_composer_that_never_paints_is_a_failed_start() {
 /// title is no composer for the brief (T-987: the reader cannot tell it from
 /// a person's draft, and words pasted under it would join it), so the brief
 /// waits out the composer's wait with no key, and the seat keeps what it
-/// never took. Its Shift+Enter (`resend`) clears the box with exactly one
-/// Ctrl+C — a second exits Claude, so a box that still reads as holding is
-/// pasted into as it is — and pastes the title and the brief whole; the
-/// agent's ack clears the mark.
+/// never took. Even an explicit resend must leave that draft alone (T-2174).
 #[test]
 fn a_box_holding_other_text_holds_the_brief_until_the_wait_runs_out() {
     let env = [("MESIMON_COMPOSER_WAIT_MS", "3000"), HOOKS];
@@ -276,33 +263,20 @@ fn a_box_holding_other_text_holds_the_brief_until_the_wait_runs_out() {
     assert!(c.record(sid).pending_submit, "the Enter is owed again");
     err_containing(resend(&mut c), "already waiting");
 
-    wait_until(Duration::from_secs(10), "the resend's paste", || pastes(&got(&h)).len() == 1);
-    let text = got(&h);
-    assert_eq!(text.matches('\x03').count(), 1, "exactly one Ctrl+C: {text:?}");
-    let ctrl_c = text.find('\x03').unwrap();
-    let first = text.find(OPEN).unwrap();
-    assert!(ctrl_c < first, "the box is cleared before the paste: {text:?}");
-    assert_eq!(pastes(&text)[0], format!("resend me\n\n{BRIEF}"), "title and brief: {text:?}");
-    assert!(c.record(sid).unsent.is_some(), "the mark stays until the agent takes the words");
-
-    hook_send_with(&hook_sock, &sid.to_string(), "UserPromptSubmit", None, r#"{}"#);
-    wait_until(Duration::from_secs(3), "the ack clears the mark", || {
-        let rec = c.record(sid);
-        rec.unsent.is_none() && !rec.pending_submit
+    wait_until(Duration::from_secs(10), "the resend held by the draft", || {
+        feed_count(&h, "prompt_submit_not_ready", ticket) == 2
     });
-    assert_eq!(c.board().needs_you_count(), 0);
-    wait_until(Duration::from_secs(3), "the resend's feed line", || {
-        feed_count(&h, "prompt_resent", ticket) == 1
-    });
-    err_containing(resend(&mut c), "nothing unsent");
+    assert_eq!(feed_count(&h, "composer_held", ticket), 2);
+    assert_eq!(c.record(sid).unsent, Some(Unsent { brief: true, ..Default::default() }));
+    assert!(!got(&h).contains('\x03'), "resend never clears the draft");
+    assert!(pastes(&got(&h)).is_empty(), "resend never joins the draft");
     let _ = c.request(Command::KillSession { id: sid });
 }
 
 /// The T-566 pane after the paste (T-570): the brief went into an empty
 /// composer, no ack came, and the Enters run out on a box that now holds
-/// text, so the seat keeps what it never took. Its Shift+Enter (`resend`)
-/// clears the box with exactly one Ctrl+C and pastes the title and the brief
-/// whole into what is left; the agent's ack clears the mark.
+/// text, so the seat keeps what it never took. Once the editor is back
+/// to the unchanged launch title, Shift+Enter can clear just that title.
 #[test]
 fn a_give_up_is_marked_and_the_resend_clears_the_box_once() {
     let Some(h) = Harness::boot_bare("resend-late", Some(LATE_STRAY), &[HOOKS]) else { return };
@@ -320,6 +294,19 @@ fn a_give_up_is_marked_and_the_resend_clears_the_box_once() {
     assert!(!got(&h).contains('\x03'), "the first paste clears nothing");
     assert_eq!(pastes(&got(&h)).len(), 1, "the first paste went in: {:?}", got(&h));
     assert_eq!(feed_count(&h, "composer_held", ticket), 0, "an empty box held nothing");
+
+    assert_eq!(
+        got(&h).split_once(CLOSE).unwrap().1.matches('\r').count(),
+        2,
+        "one Enter and one recovery"
+    );
+    let target = sid.simple().to_string();
+    assert!(tmux(&h.paths.tmux_sock())
+        .args(["send-keys", "-t", &target[..16], "C-u", "resend me "])
+        .status()
+        .unwrap()
+        .success());
+    wait_until(Duration::from_secs(5), "the title restored", || got(&h).ends_with("resend me "));
 
     let resend = |c: &mut TestClient| {
         c.request(Command::PromptSession {
@@ -348,6 +335,11 @@ fn a_give_up_is_marked_and_the_resend_clears_the_box_once() {
         let rec = c.record(sid);
         rec.unsent.is_none() && !rec.pending_submit
     });
+    assert_eq!(c.board().needs_you_count(), 0);
+    wait_until(Duration::from_secs(3), "the resend's feed line", || {
+        feed_count(&h, "prompt_resent", ticket) == 1
+    });
+    err_containing(resend(&mut c), "nothing unsent");
     let _ = c.request(Command::KillSession { id: sid });
 }
 

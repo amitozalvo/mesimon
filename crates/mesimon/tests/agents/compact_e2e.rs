@@ -28,12 +28,15 @@ use mesimon_core::command::{Command, Response};
 /// `✻ Compacting conversation… (1s)` — above the composer the harness
 /// paints. An Esc out of a real compaction fires no hook and takes that
 /// line away, which is what removing the file does here.
-const STUB: &str = "#!/bin/sh\nd=\"$(dirname \"$0\")\"\n\
-    ( while :; do if [ -e \"$d/compacting\" ]; then \
-    printf '\\0337\\033[3;1H✻ Compacting conversation… (1s)\\033[K\\0338'; \
-    else printf '\\0337\\033[3;1H\\033[K\\0338'; fi; sleep 0.2; done ) &\n\
-    stty -icanon 2>/dev/null\n\
-    cat | while IFS= read -r line; do printf '%s\\n' \"$line\" >> \"$d/got.txt\"; done\n";
+const STUB: &str = concat!(
+    "#!/bin/sh\nd=\"$(dirname \"$0\")\"\n",
+    "( while :; do if [ -e \"$d/compacting\" ]; then \
+    printf '\\0337\\033[1;1H✻ Compacting conversation… (1s)\\033[K\\0338'; \
+    else printf '\\0337\\033[1;1H\\033[K\\0338'; fi; sleep 0.2; done ) &\n",
+    "exec python3 -u -c '",
+    include_str!("../common/editor.py"),
+    "' ❯ --heading '' \"$@\" >> \"$d/got.txt\"\n"
+);
 
 fn hook_sock(h: &Harness) -> std::path::PathBuf {
     h.paths.hook_sock()
@@ -63,7 +66,7 @@ fn seat(h: &Harness, c: &mut TestClient, title: &str) -> (ulid::Ulid, uuid::Uuid
     let ticket = c.create_ticket(title);
     let sid = c.spawn_claude(ticket);
     std::fs::write(h.dir.join("session"), sid.to_string()).unwrap();
-    wait_composer(h, sid);
+    h.take_stub_title(sid, title);
     (ticket, sid)
 }
 
@@ -102,7 +105,7 @@ fn moves(h: &Harness, ticket: ulid::Ulid) -> Vec<String> {
 
 #[test]
 fn child_compaction_and_failures_stay_off_the_lead() {
-    let Some(h) = Harness::boot("child-compact", Some(STUB)) else { return };
+    let Some(h) = Harness::boot_bare("child-compact", Some(STUB), &[]) else { return };
     let mut client = h.client("child-compact");
     let (_ticket, id) = seat(&h, &mut client, "child events");
     let session = id.to_string();
@@ -163,7 +166,7 @@ fn child_compaction_and_failures_stay_off_the_lead() {
 
 #[test]
 fn a_compaction_is_painted_and_moves_nothing() {
-    let Some(h) = Harness::boot("compact", Some(STUB)) else { return };
+    let Some(h) = Harness::boot_bare("compact", Some(STUB), &[]) else { return };
     let hook_sock = h.paths.hook_sock();
     let mut c = h.client("compact");
     let (ticket, sid) = seat(&h, &mut c, "squeeze");
@@ -332,7 +335,7 @@ fn a_compaction_is_painted_and_moves_nothing() {
 /// unsent, and never a mod submit.
 #[test]
 fn a_slash_command_from_the_board_is_acked_off_the_screen() {
-    let Some(h) = Harness::boot("compact-cmd", Some(STUB)) else { return };
+    let Some(h) = Harness::boot_bare("compact-cmd", Some(STUB), &[]) else { return };
     let hook_sock = h.paths.hook_sock();
     let mut c = h.client("compact-cmd");
     let (ticket, sid) = seat(&h, &mut c, "squeeze by hand");
@@ -351,9 +354,7 @@ fn a_slash_command_from_the_board_is_acked_off_the_screen() {
     let words = "mesimon-894 after the command";
     assert!(matches!(ask(&mut c, ticket, words, true), Response::Queued { .. }));
     wait_until(Duration::from_secs(8), "the command typed and entered", || {
-        // The stub's line holds the plain start's prefilled title too: a
-        // stub draws no box, so the composer the daemon reads stays empty.
-        h.got().lines().any(|l| l.trim_end().ends_with("/compact"))
+        h.got().lines().any(|l| l == "/compact")
     });
     wait_until(Duration::from_secs(5), "the command's line in the feed", || {
         feed_count(&h, "command_sent", ticket) == 1

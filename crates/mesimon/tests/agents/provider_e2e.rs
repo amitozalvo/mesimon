@@ -74,8 +74,10 @@ if 'new-session' in args and Path({fail}).exists(): sys.exit(71)
 arm=root/'legacy-focus-arm'
 if arm.exists():
     phase=arm.read_text()
-    paste='paste-buffer' in args and phase=='paste'
-    enter='send-keys' in args and args[-1]=='Enter' and phase=='enter'
+    # T-2174 wraps the write in tmux if-shell's successful branch.
+    write=args[-2] if 'if-shell' in args else ' '.join(args)
+    paste='paste-buffer ' in write and phase=='paste'
+    enter='send-keys ' in write and write.endswith(' Enter') and phase=='enter'
     if paste or enter:
         arm.unlink()
         (root/'legacy-focus-entered').write_text(phase)
@@ -1540,7 +1542,7 @@ fn daemon_handover_keeps_sent_codex_prompt_held_without_pressing_enter_again() {
     let ticket = ticket(&mut c, "original title", None);
     let id = c.spawn_claude(ticket);
     h.codex_ready(&mut c, id);
-    h.control(id, json!({"ack":false}));
+    h.control(id, json!({"ack":false,"editor":""}));
     std::thread::sleep(Duration::from_millis(250));
     assert!(matches!(c.prompt(ticket, "send exactly once"), Response::Ok));
     wait_until(Duration::from_secs(10), "submitted native Enter awaiting acknowledgement", || {
@@ -1663,7 +1665,10 @@ fn codex_legacy_paste_and_enter_each_reach_side_after_the_last_screen_check() {
         let ticket = ticket(&mut c, "Legacy focus control", None);
         let id = c.spawn_claude(ticket);
         h.codex_ready(&mut c, id);
-        h.control(id, json!({"screen":"Main\r\n› \r\n  footer","cursor":[2,1],"barrier":"main"}));
+        h.control(
+            id,
+            json!({"screen":"Main\r\n› \r\n\r\n  footer","cursor":[2,1],"barrier":"main"}),
+        );
         let marker = h.owner.dir.join(format!("{id}.paint"));
         wait_until(Duration::from_secs(5), "legacy main accepted by fixture", || {
             std::fs::read_to_string(&marker).is_ok_and(|s| s == "main")
@@ -2321,6 +2326,12 @@ fn an_edited_codex_shell_line_releases_terminal_input_without_an_enter() {
     let ticket = ticket(&mut c, "shell input", None);
     let id = c.spawn_claude(ticket);
     h.codex_ready(&mut c, id);
+    // A plain launch leaves the title in the box. Only an empty
+    // editor can take the command before the simulated edit.
+    h.control(id, json!({"editor":"","barrier":"empty"}));
+    wait_until(Duration::from_secs(5), "cleared launch title", || {
+        h.owner.dir.join(format!("{id}.paint")).exists()
+    });
     assert!(matches!(c.prompt(ticket, "!"), Response::Err { .. }));
     assert!(matches!(c.prompt(ticket, "!pwd"), Response::Ok));
     wait_until(Duration::from_secs(10), "command pasted", || input(&h, id).contains("pwd"));
@@ -2411,7 +2422,7 @@ fn a_command_steered_into_codex_requires_an_empty_composer() {
     let reply = c.prompt(ticket, "/compact");
     assert!(matches!(reply, Response::Queued { .. }), "{reply:?}");
     assert_eq!(input(&h, id), before, "the running turn keeps the draft");
-    h.control(id, json!({"screen":"› Ask Codex to do anything","cursor":[2,0]}));
+    h.control(id, json!({"screen":"› \x1b[2mAsk Codex to do anything\x1b[0m","cursor":[2,0]}));
     wait_for_composer("› Ask Codex to do anything", 2);
     assert_eq!(input(&h, id), before, "an empty box mid-turn still cannot take a slash command");
 
@@ -2453,7 +2464,7 @@ fn a_steer_reads_past_a_redraw_and_a_missing_box_is_no_dialog() {
     h.control(
         id,
         json!({"state":{"state":"running"},"turn_id":"redraw-turn",
-            "screen":"• Working (4s • esc to interrupt)\r\n\r\n› Ask Codex to do anything\r\n\r\n  ? for shortcuts",
+            "screen":"• Working (4s • esc to interrupt)\r\n\r\n› \x1b[2mAsk Codex to do anything\x1b[0m\r\n\r\n  ? for shortcuts",
             "cursor":[2,2],"hide_ms":150}),
     );
     wait_until(Duration::from_secs(10), "the frame drawn with its cursor hidden", || {
@@ -2617,7 +2628,7 @@ fn daemon_handover_keeps_unpasted_codex_words_and_sends_them_once() {
     let ticket = ticket(&mut c, "title only", None);
     let id = c.spawn_claude(ticket);
     h.codex_ready(&mut c, id);
-    h.control(id, json!({"hold":true}));
+    h.control(id, json!({"hold":true,"editor":""}));
     wait_until(Duration::from_secs(10), "observation gates input", || {
         session(&mut c, id).observation_hold
     });
@@ -2736,7 +2747,7 @@ fn woken_codex_hooks_need_review_after_loading_splash_flags_trust_and_drains_que
     std::fs::write(
         h.owner.dir.join("initial-screen.json"),
         serde_json::to_vec(&json!({
-            "screen": "\r\n  >_ OpenAI Codex (v0.171.0)\r\n     loading\r\n\r\n› Ask Codex to do anything\r\n\r\n  ? for shortcuts",
+            "screen": "\r\n  >_ OpenAI Codex (v0.171.0)\r\n     loading\r\n\r\n› \x1b[2mAsk Codex to do anything\x1b[0m\r\n\r\n  ? for shortcuts",
             "cursor": [2, 4]
         }))
         .unwrap(),
@@ -2798,7 +2809,7 @@ fn woken_codex_hooks_need_review_after_loading_splash_flags_trust_and_drains_que
         json!({
             "publish": true,
             "state": {"state": "idle", "stop_reason": "unknown"},
-            "screen": "  >_ OpenAI Codex (v0.171.0)\r\n     /repo\r\n\r\n› Ask Codex to do anything\r\n\r\n  GPT-6.2-Astra default · /repo",
+            "screen": "  >_ OpenAI Codex (v0.171.0)\r\n     /repo\r\n\r\n› \x1b[2mAsk Codex to do anything\x1b[0m\r\n\r\n  GPT-6.2-Astra default · /repo",
             "cursor": [2, 3]
         }),
     );
@@ -3131,7 +3142,7 @@ fn a_codex_question_is_carried_to_the_board_and_answered_by_keys_until_resolved(
     h.control(
         ws,
         json!({"state":{"state":"running"},"turn_id":"ask-turn","hold":true,"ack":false,
-               "screen":"• Working (1s • esc to interrupt)\r\n\r\n› Ask Codex to do anything\r\n",
+               "screen":"• Working (1s • esc to interrupt)\r\n\r\n› \x1b[2mAsk Codex to do anything\x1b[0m\r\n",
                "cursor":[2,2]}),
     );
     match call.join().unwrap() {
@@ -3321,14 +3332,14 @@ fn a_planned_codex_start_types_plan_first_and_its_words_wait_for_the_mode() {
     assert_eq!(submits(&h, id), 0);
     let rec = session(&mut c, id);
     assert!(rec.codex_plan_owed && rec.pending_submit && rec.pending_prefill, "{rec:?}");
-    // The thread answers the next `/plan`, as the server's
-    // `thread/settings/updated` does: the words go behind it.
-    h.control(id, json!({"plan_ack": true}));
+    // A delayed thread/settings/updated confirms the original command.
+    // The board must never retype it into a newly empty editor.
+    h.control(id, json!({"mode":"plan"}));
     c.await_state(id, "the planned turn", |s| *s == SessionState::Running);
     let typed = input(&h, id);
     let (plan_at, title_at) = (typed.rfind("/plan").unwrap(), typed.find("planned start").unwrap());
     assert!(plan_at < title_at, "{typed:?}");
-    assert_eq!(plans(&h, id), 2);
+    assert_eq!(plans(&h, id), 1, "no second /plan after the box emptied");
     assert_eq!(submits(&h, id), 1);
     assert_eq!(typed.matches("planned start").count(), 1, "{typed:?}");
     assert!(!session(&mut c, id).codex_plan_owed);
@@ -3395,7 +3406,7 @@ fn a_parked_codex_seat_wakes_into_plan_mode_before_its_words() {
     assert_eq!(launches.lines().count(), 2, "one start and one wake");
 }
 
-/// T-847: a `/plan` never seen to take, twice, is given up on: the words go
+/// T-847: a `/plan` never seen to take is given up on: the words go
 /// into the box unsubmitted for the person, never into a default-mode turn
 /// that would do the work it was asked to plan, and the seat holds nothing.
 #[test]
@@ -3410,7 +3421,7 @@ fn a_codex_plan_mode_never_seen_leaves_the_words_unsubmitted() {
         input(&h, id).contains("never plans")
     });
     std::thread::sleep(Duration::from_millis(1200));
-    assert_eq!(plans(&h, id), 2);
+    assert_eq!(plans(&h, id), 1, "no second /plan after the box emptied");
     assert_eq!(submits(&h, id), 0, "no Enter under the words");
     let rec = session(&mut c, id);
     assert!(!rec.codex_plan_owed && !rec.pending_submit && !rec.pending_prefill, "{rec:?}");
@@ -3435,7 +3446,7 @@ fn phase2_codex_clarification_reaches_the_original_idle_thread_once() {
         panic!("spawn")
     };
     c.await_state(id, "original task started", |s| *s == SessionState::Running);
-    h.control(id,json!({"state":{"state":"idle","stop_reason":"end_turn"},"screen":"Original conversation\r\n› Ask Codex to do anything","cursor":[2,1]}));
+    h.control(id,json!({"state":{"state":"idle","stop_reason":"end_turn"},"screen":"Original conversation\r\n› \x1b[2mAsk Codex to do anything\x1b[0m","cursor":[2,1]}));
     c.await_state(id, "original thread idle", |s| matches!(s, SessionState::Idle { .. }));
     let original = session(&mut c, id).codex_thread_id.unwrap();
     let mut shim = Shim::ready(&h.paths.orch_sock(), id);

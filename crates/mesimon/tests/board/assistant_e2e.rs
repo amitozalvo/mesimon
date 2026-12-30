@@ -521,10 +521,6 @@ fn a_filing_and_a_start_happen_once_across_a_daemon_restart_e2e() {
     assert!(!kept.manual_merge);
 }
 
-/// An agent that keeps every line typed to it, beside itself.
-const RECORDING: &str = "#!/bin/sh\nstty -icanon 2>/dev/null\ncat | while IFS= read -r line; do \
-                         printf '%s\\n' \"$line\" >> \"$(dirname \"$0\")/got.txt\"; done\n";
-
 #[test]
 fn an_assistants_words_reach_the_crown_and_its_answer_comes_back_e2e() {
     if !require_tmux() {
@@ -533,7 +529,7 @@ fn an_assistants_words_reach_the_crown_and_its_answer_comes_back_e2e() {
     let rig = Rig::new("assistant-crown");
     let http_port = rig.relay.http_port;
     let stub = rig.dir().join("crown-agent.sh");
-    std::fs::write(&stub, RECORDING).unwrap();
+    std::fs::write(&stub, claude_stub(RECORDING_STUB)).unwrap();
     std::fs::set_permissions(&stub, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     rig.fixture.set_env("MESIMON_CLAUDE_BIN", &stub);
     let got = stub.with_file_name("got.txt");
@@ -711,15 +707,6 @@ fn an_assistants_words_reach_the_crown_and_its_answer_comes_back_e2e() {
     assert!(!ledger.contains("waits on a review"), "the answer left the file: {ledger}");
 }
 
-/// A recording agent whose box reads as Claude Code's empty composer (the
-/// crown e2e's stub): the crown's wake is pasted into a box read empty and
-/// into no other.
-const PAINTED_BOX: &str =
-    "#!/bin/sh\nstty -icanon 2>/dev/null\npaint() { printf '\\033[2J\\033[999;1H\\033[3A\
-     ────────────────────\\n❯ \\n────────────────────\\n  ? for shortcuts\
-     \\033[999;1H\\033[2A\\033[3G'; }\npaint\ncat | while IFS= read -r line; do \
-     printf '%s\\n' \"$line\" >> \"$(dirname \"$0\")/got.txt\"; paint; done\n";
-
 /// T-2172, on the hooks the board really hears. A message goes into the
 /// crown's pane under its kind. A notice rests at `delivered` and is never
 /// said back. A question the crown's turn took and left is said back once,
@@ -733,7 +720,7 @@ fn an_unanswered_question_is_said_back_once_and_a_notice_never_e2e() {
     let rig = Rig::new("assistant-remind");
     let http_port = rig.relay.http_port;
     let stub = rig.dir().join("crown-agent.sh");
-    std::fs::write(&stub, PAINTED_BOX).unwrap();
+    std::fs::write(&stub, claude_stub(RECORDING_STUB)).unwrap();
     std::fs::set_permissions(&stub, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     rig.fixture.set_env("MESIMON_CLAUDE_BIN", &stub);
     rig.fixture.set_env("MESIMON_CLAUDE_ROAD", "hooks");
@@ -873,7 +860,7 @@ fn an_assistant_reads_and_answers_the_crowns_raised_hand_e2e() {
     let http_port = rig.relay.http_port;
     let stub = rig.dir().join("crown-agent.sh");
     // An answer goes into an empty box alone, so the stub paints one.
-    std::fs::write(&stub, claude_stub(RECORDING)).unwrap();
+    std::fs::write(&stub, claude_stub(RECORDING_STUB)).unwrap();
     std::fs::set_permissions(&stub, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     rig.fixture.set_env("MESIMON_CLAUDE_BIN", &stub);
     let got = stub.with_file_name("got.txt");

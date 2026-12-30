@@ -75,6 +75,11 @@ fn a_prompt_typed_on_the_board_reaches_the_agent_and_is_submitted() {
         other => panic!("a blank prompt must refuse: {other:?}"),
     }
 
+    // Claude Code refuses a native fill on top of the launch title.
+    // Exercise its submit fallback, never an Enter over unverified text.
+    if test_road() == "mod" {
+        std::fs::write(h.dir.join("mod-draft"), "").unwrap();
+    }
     assert!(matches!(c.prompt(ticket, "mesimon-probe-42 run the tests"), Response::Ok));
 
     let deadline = Instant::now() + Duration::from_secs(15);
@@ -86,6 +91,9 @@ fn a_prompt_typed_on_the_board_reaches_the_agent_and_is_submitted() {
         assert!(Instant::now() < deadline, "the prompt never reached the agent: {text:?}");
         std::thread::sleep(Duration::from_millis(200));
     };
+    if test_road() == "mod" {
+        std::fs::remove_file(h.dir.join("mod-draft")).unwrap();
+    }
     // The whole sentence travelled, not a truncated first word — the delivery
     // is a bracketed paste, and a single `send-keys` truncated 3696 bytes to
     // 630 the last time anyone tried it that way (T-5).

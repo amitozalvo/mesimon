@@ -9,10 +9,11 @@ import tty
 
 tty.setraw(0, termios.TCSANOW)
 raw = "--record-keys" in sys.argv
-if not raw:
+if not raw or "--bracketed" in sys.argv:
     os.write(2, b"\033[?2004h")
 prompt = sys.argv[1] if len(sys.argv) > 1 else "❯"
 rule = "─" * 20 if prompt != "›" else ""
+heading = sys.argv[sys.argv.index("--heading")+1] + "\r\n" if "--heading" in sys.argv else ""
 box = b""
 pending = b""
 absent = False
@@ -27,13 +28,13 @@ while True:
         while blank.exists():
             select.select([], [], [], .04)
     text = box.decode(errors="replace").replace("\n", "\r\n  ")
-    if "--fold" in sys.argv and box:
+    if ("--fold" in sys.argv and box) or ("--fold-long" in sys.argv and len(box) > 1024):
         text = "[folded input]"
     if absent:
         os.write(2,b"\033[H\033[2JDo you want to proceed?\r\n  1. Yes\r\n  2. No\r\n")
     else:
         row = "! " + text[1:] if prompt == "❯" and text.startswith("!") else prompt + " " + text
-        os.write(2, ("\033[H\033[2J" + rule + "\r\n" + row +
+        os.write(2, ("\033[H\033[2J" + heading + rule + "\r\n" + row +
                  "\0337\r\n" + rule + "\r\n  ? for shortcuts\0338").encode())
     data = None
     while (turn or blank) and not select.select([0], [], [], .04)[0]:
@@ -64,6 +65,8 @@ while True:
         ch, pending = pending[:1], pending[1:]
         if ch in b"\r\n\x13":
             turn = None
+            if "--ignore-enter" in sys.argv:
+                continue
             absent = box == b"@absent"
             if not raw:
                 os.write(1, box + b"\n")

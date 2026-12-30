@@ -248,9 +248,14 @@ python3 -B ci/rig.py --provider codex --live --only child,stop,compact,identity,
 python3 -B ci/rig.py --provider codex --live --only delegate
 python3 -B ci/rig.py --provider codex --live --only forge
 python3 -B ci/rig.py --provider codex --live --only restart-idle --model gpt-6.3-astra --effort high
+python3 -B ci/rig.py --provider codex --live --only crown-new --model gpt-6.3-astra --effort high
 python3 -B ci/rig.py --provider codex --live --only read-other
 python3 -B ci/rig.py --provider codex --live --suite extended --max-turns 41
 ```
+
+`crown-new` checks that a crown can send `/new` to its idle worktree worker.
+The thread must change, the original ask must be taken and the same session
+must answer the next ask without being parked.
 
 These reuse the native gate, plan, interruption, child and lifecycle checks.
 The `restart-idle` case waits for the crown to hear a worker finish, withholds that

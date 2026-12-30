@@ -60,9 +60,14 @@ fn long_brief(bytes: usize, fact: &str) -> String {
 /// `read_note` reads — never a bare `…` a reader takes for the end.
 #[test]
 fn a_long_description_reaches_the_agent_whole_as_its_first_prompt() {
-    const STUB: &str = "#!/bin/sh\nstty -icanon 2>/dev/null\ncat | while IFS= read -r line; do \
-                        printf '%s\\n' \"$line\" >> \"$(dirname \"$0\")/got.txt\"; done\n";
-    let Some(h) = Harness::boot("brief_long", Some(STUB)) else { return };
+    // Claude folds a large paste into a single visible row. The tty
+    // must still submit the whole description behind that row.
+    const STUB: &str = concat!(
+        "#!/bin/sh\nexec python3 -u -c '",
+        include_str!("../common/editor.py"),
+        "' ❯ --fold-long \"$@\" >> \"$(dirname \"$0\")/got.txt\"\n"
+    );
+    let Some(h) = Harness::boot_bare("brief_long", Some(STUB), &[]) else { return };
     let got = h.dir.join("got.txt");
     let tmux_sock = h.paths.tmux_sock();
     let hook_sock = h.paths.hook_sock();

@@ -74314,3 +74314,22 @@ message, result and prompt checks. No extra delay or inference from the
 number of calls. The clock test distinguishes separate messages. Live QQ1
 with an Opus crown held needs-you across the full 8.4 seconds and left
 1.6 seconds after the second answer.
+
+## Keep command receipts through verified submission (T-2167, T-2174, 2026-12-30)
+
+The release suite exposed two more failures beyond the reported seven.
+Codex took the first Enter on `/new`. Its worktree picker then looked like
+a lost editor to the submission worker. Recognize that full picker only
+after the guarded key on a bare Codex `/new`. T-1623's existing reader
+still checks for a person and the selected checkout. A thread switch is
+still the receipt. Live `crown-new` passed on Codex 0.177.3 with Astra.
+When a Claude paste after a refused submit lost its Enter, retiring the
+owed entry lost the crown's reason. Mark that ask unknown with its
+partial delivery before preserving the unsent words.
+
+A static prompt, a spinner over the caret and an ordinary-ink suggestion
+were all inadequate fixtures for the active editor. Exercise real edits,
+folded input, faint hints and the actual key count. An unrelated draft
+survives explicit resend. A consumed `/plan` waits for mode confirmation
+without retyping it. The forge's feed can precede the asynchronous Enter,
+so the synthetic turn waits for the notice in the agent's input.
