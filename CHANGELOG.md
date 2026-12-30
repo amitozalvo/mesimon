@@ -10,6 +10,91 @@ A heading whose version ends `unstable.N` is an unstable build's. A stable
 release's notes cover every unstable build before it, and a stable build's
 `Release notes` list stable releases alone.
 
+## v0.1.0-beta.35 — 2026-12-30
+
+### Upgrade
+
+- **Press `U` on a running board to restart with the new version.**
+  Existing sessions get the new return button and keyboard shortcut.
+  Board files now remember the shared folder introduction, and saved
+  agy sessions can track quota prompts across a restart.
+
+### Getting started
+
+- **The installer offers to open Mesimon in the current terminal.** It
+  adds the install folder to your shell’s PATH if needed. Use
+  `--no-modify-path` to skip that change or `--no-interactive` to skip
+  the prompt.
+- **Start a board without Git or a first commit.** Agents share the
+  folder until Mesimon can create worktrees. Setup asks before starting
+  a board in your home folder.
+- **The tier switcher skips agents you haven’t installed.** If a saved
+  choice is missing, use `Switch and start` to launch an available agent.
+- **A failed project setup stops the launch.** Retry in the same folder
+  or choose to use it as it is from the local board.
+
+### Sessions and messages
+
+- **Click `← Back to Mesimon` or press F12 to leave a session.** The
+  first session opens directly, without a practice screen. Ctrl+] and
+  Ctrl+5 still work in terminals that send those keys.
+- **Mesimon tries to reconnect when a running session loses its tmux
+  socket.** If it can’t open the session, a dialog explains what happened
+  and offers a retry. On macOS, boards also recover from connection
+  failures that could leave the daemon unreachable.
+- **Mesimon checks the agent’s input before pressing Enter.** If you
+  take over the pane or change the message, Mesimon holds back the key.
+  Check the pane before retrying an unconfirmed send.
+- **Press `x` twice to park an agent with waiting messages.** The first
+  press shows what you’d discard. Changing tier or plan mode keeps the
+  queue through the relaunch.
+- **Quitting the board with `q` leaves agents running.** The terminal
+  shows how to return. Use `mesimon stop` to stop this board’s daemon.
+  Add `--park-agents` to park eligible idle agents too.
+- **agy recovers its status after a restart** when a turn finished or
+  a quota prompt appeared during the update.
+- **Claude’s second question stays open** when you answer the first
+  of two questions asked together.
+
+### Board and tickets
+
+- **Press `r` or `R` to rename a ticket in a centered dialog.** The
+  screen dims behind dialogs. Enter saves the title and Esc cancels.
+- **Small windows open tickets full screen.** Below 107 columns or 24
+  rows, press `s` to choose a hand, session or note.
+- **Scroll to the end of a long raised hand.** All choices are reachable,
+  and copying a wrapped line of code includes the part out of view.
+  Scrolling through long conversations stops when you stop the wheel.
+- **Press `i` to see standing warnings and what to do next.** Press
+  `r` where available to check again after a fix. The footer clears the
+  setup message when the worktree is ready and shows when a selected
+  agent needs you.
+- **The opening screen, code previews and footer hints are easier to
+  read on light backgrounds.** The installer and Terminal.app draw the
+  mascot with solid cells and square eyes.
+
+### Remote Control and assistants
+
+- **Ticket cards share one layout on phones, tablets and desktops.**
+  Desktop drag and drop still works. Tap the hand’s title above the
+  message box to open it. Links inside a hand stay put on the first tap.
+- **Camera photos upload as smaller JPEGs.** Screenshots stay in PNG.
+  Update the paired computer for JPEG support and to reclaim upload
+  space when a send fails.
+- **A connected assistant can send a notice or ask a question.** Only
+  questions need replies. Unanswered questions no longer block new
+  messages. A worker’s hand stays quiet while the crown can take it.
+- **Phone and assistant pairing codes can stay open together** without
+  disconnecting the board. The self-hosting guide covers running a relay
+  of your own.
+
+### Cleanup
+
+- **Preview cleanup with `mesimon clean` or `mesimon uninstall`.**
+  Add `--all` to uninstall across projects or `--dry-run` to preview
+  only. Unfinished work stays. Tickets stay unless you add
+  `--delete-tickets`.
+
 ## v0.1.0-beta.34.unstable.1 — 2026-12-28
 
 ### Added
