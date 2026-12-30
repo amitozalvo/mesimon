@@ -74189,42 +74189,38 @@ snapshot: Bad file descriptor (os error 9)"`.
     error 53`) and XNU's `sonewconn()` copies `head->so_state`'s `SS_DRAINING` onto 100% of
     subsequent accepted streams until the listener is rebound.
 - **Two-prong fix:**
-  1. **Protect Mesimon's own sockets (`FD_CLOFORK` + `F_DUPFD_CLOFORK`):** probe kernel
-     `FD_CLOFORK` support once via `F_SETFD` + `F_GETFD` readback (`OnceLock<bool>`), mark macOS
-     listeners and stream sockets (`orch.sock`, `hook.sock`, `oneshot`, Codex `runtime`/`rpc`, TUI
-     `client`, `mod_bridge`, `state`, `mesimon-team` relay `TcpStream`, and e2e
-     `TestClient`/`WsSocket`) `FD_CLOEXEC | FD_CLOFORK` (`set_clofork`), and clone `UnixStream`s
-     via `F_DUPFD_CLOFORK` (`try_clone_clofork`), preventing `fdcopy()` from copying them across
-     `posix_spawn`/`fork` even when external `lsof` scans the user's processes. On older macOS
-     kernels without `FD_CLOFORK` (such as Sequoia / XNU 11215, where `F_SETFD` ignores bit 2 and
-     unknown socket `fcntl` selector 115 returns `EBADF`), readback selects ordinary `FD_CLOEXEC`
-     cloning. `T-2184`'s `set_nonblocking(false)` and `orch.sock` journal lines stay.
-  2. **Endpoint-specific candidate matching before socket fd inspection:** `rebind::check` and
-     `TmuxBackend::move_second` call `listener::pid_owns(pid, sock)` to inspect only the single
-     known server PID, and `listener::owners_for` / `listener_absent_for` (`Tmux`, `Daemon`,
-     `Codex`) on macOS inspect credentials/flags via `PROC_PIDT_SHORTBSDINFO` (filtering out
-     setuid/setgid processes like `/bin/ps` that `PROC_UID_ONLY` lists by real UID), defer
-     pre-`exec` (`PROC_FLAG_EXEC == 0`) children of live same-UID parents, and match
-     `KERN_PROCARGS2` (`exec_path` + `argv` socket/directory needles, catching symlinked
-     `tmux → tmux-real` and renamed sockets) + `proc_pidpath` **before** calling `PROC_PIDLISTFDS`
-     / `PROC_PIDFDSOCKETINFO`, failing closed on genuine same-UID `EACCES`/`EPERM` or unreadable
-     standalone argument uncertainty. Mesimon itself therefore probes socket descriptors only on
-     processes matching the target endpoint (`tmux` server for that runtime dir, `mesimon daemon`,
-     or the target Codex runtime/`app-server`) and never probes unrelated user processes (`claude`,
-     `agy`, other Codex sessions, or the user's default `tmux`).
+  1. **Protect Mesimon's own sockets (`FD_CLOFORK` + `F_DUPFD_CLOFORK`):** validate `F_GETFD` on
+     the target descriptor before consulting cached capability state (`OnceLock<bool>`), probe
+     kernel `FD_CLOFORK` support once via `F_SETFD` + `F_GETFD` readback, mark macOS listeners and
+     stream sockets (`orch.sock`, `hook.sock`, `oneshot`, Codex `runtime`/`rpc`, TUI `client`,
+     `mod_bridge`, `state`, `mesimon-team` relay `TcpStream`, and e2e `TestClient`/`WsSocket`)
+     `FD_CLOEXEC | FD_CLOFORK` (`set_clofork`), and clone `UnixStream`s via `F_DUPFD_CLOFORK`
+     (`try_clone_clofork`), preventing `fdcopy()` from copying them across `posix_spawn`/`fork` even
+     when external `lsof` scans the user's processes. On older macOS kernels without `FD_CLOFORK`
+     (such as Sequoia / XNU 11215, where `F_SETFD` ignores bit 2 and unknown socket `fcntl` selector
+     115 returns `EBADF`), readback selects ordinary `FD_CLOEXEC` cloning. `T-2184`'s
+     `set_nonblocking(false)` and `orch.sock` journal lines stay.
+  2. **Inspect macOS `AF_UNIX` listeners via `sysctlbyname("net.local.stream.pcblist_n")` with zero
+     `proc_pidfdinfo` calls:** `listener.c` (`mesimon_listeners` / `mesimon_parse_pcblist`, backing
+     both `listener::owners` and `listener::pid_owns`) walks XNU's externalized `unp_shead` PCB
+     table (`struct xunpgen` framing + `#pragma pack(4)` `XSO_UNPCB` `xunpcb_n` / `XSO_SOCKET`
+     `xsocket_n` TLV pairs, matching `so_type == SOCK_STREAM`, `(so_options & SO_ACCEPTCONN) != 0`,
+     and bound `xu_addr.ua_sun` rather than peer `xu_caddr`) without ever touching any process's
+     `fileproc` table (`fp_get_ftype` / `f_iocount` / `soo_drain` are never entered, eliminating
+     `SS_DRAINING` poisoning across the entire system). Preserves `T-2157`'s exhaustive path-free
+     listener-absence semantics (surviving `unlink(path)` with no `argv`/PID/UID heuristics) and
+     fails closed on malformed PCB framing or orphaned live listeners whose recorded binder PID has
+     exited.
 - **Refuted:**
   - **Inherited `O_NONBLOCK` (`T-2184`) as the cause of the 8,192-byte cutoff and short-request
     drops:** live `lsof +fg` confirmed zero `NB` flags on any `orch.sock` fd during active failures,
     and `T-2184`'s journal lines proved the kernel error on both waiting reads and >8 KiB writes was
     `EBADF` (`os error 9`), not `EAGAIN`.
-  - **Skipping only `PROC_FLAG_EXEC == 0` children, or filtering `listener::owners` to `tmux`
-    basenames alone:** an already-`exec`'d process closing an inherited socket copy races
-    `PROC_PIDFDSOCKETINFO` into `SS_DRAINING` in milliseconds (`drain2` reproducer), while a
-    tmux-only basename filter misses `orch.sock` (`mesimon daemon`), unlinked Codex sockets, and
-    symlinked `tmux → tmux-real` launches (`KERN_PROCARGS2` endpoint matching handles all three).
-  - **Relying on `proc_pidpath` alone for candidate matching:** on macOS, `proc_pidpath` returns `0`
-    (`""`) once a running `tmux` binary's file/keg is unlinked during an upgrade
-    (`a_server_outlives_its_removed_keg`), whereas `KERN_PROCARGS2` and `PROC_PIDT_SHORTBSDINFO`
-    preserve the launch identity.
+  - **Skipping only `PROC_FLAG_EXEC == 0` children, or `KERN_PROCARGS2` / basename candidate
+    filtering before `proc_pidfdinfo`:** an already-`exec`'d process closing an inherited socket
+    copy still races `PROC_PIDFDSOCKETINFO` into `SS_DRAINING` (`drain2`), while any `argv`/name/UID
+    candidate filter misses arbitrary path-free processes holding a live unlinked listener at the
+    target socket address (`T-2157`); reading `net.local.stream.pcblist_n` avoids `fileproc`
+    entirely while remaining 100% exhaustive across all processes.
   - **Userspace stray `close(fd)` / fd reuse:** `5u` (`orch.sock` listener) remained open on its
     original fd while poisoning every newly accepted stream via `sonewconn()`.

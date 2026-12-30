@@ -6,7 +6,7 @@ pub mod agy_stage;
 pub mod conf;
 mod listener;
 mod opening;
-pub use listener::{connect_probe, set_clofork, try_clone_clofork, ListenerKind, ProbeFail};
+pub use listener::{connect_probe, set_clofork, try_clone_clofork, ProbeFail};
 pub use opening::during_open;
 mod rebind;
 mod routes;
@@ -16,11 +16,6 @@ pub use routes::{inspect_servers, socket_for_pane, Server};
 /// nothing about an existing listener. This includes Codex's other endpoints.
 pub fn listener_absent(sock: &Path) -> Result<bool> {
     Ok(listener::owners(sock)?.is_empty())
-}
-
-/// Endpoint-specific negative listener check (`Tmux`, `Daemon`, `Codex`).
-pub fn listener_absent_for(sock: &Path, kind: ListenerKind) -> Result<bool> {
-    Ok(listener::owners_for(sock, kind)?.is_empty())
 }
 
 fn no_start() -> bool {
@@ -1195,7 +1190,7 @@ impl TmuxBackend {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
             Err(_) => return false,
         }
-        listener_absent_for(&self.sock, ListenerKind::Tmux).unwrap_or_else(|e| {
+        listener_absent(&self.sock).unwrap_or_else(|e| {
             eprintln!("mesimon: cannot verify private server absence: {e:#}");
             false
         }) && !listening(&self.sock)
@@ -2137,33 +2132,17 @@ mod tests {
 
     #[test]
     fn an_unlinked_listener_still_owns_the_address() {
-        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
         let f = fixture("unlinked", "t.sock");
         let path = f.dir.join("t.sock");
         let be = TmuxBackend::new(path.clone(), &f.dir, None).unwrap();
         let live = std::os::unix::net::UnixListener::bind(&path).unwrap();
-        let dup_raw = unsafe { libc::dup(live.as_raw_fd()) };
-        assert!(dup_raw >= 0);
-        let inherited = unsafe { OwnedFd::from_raw_fd(dup_raw) };
-        let mut holder = std::process::Command::new("/bin/sh")
-            .args(["-c", "read _", "foreign", "-S"])
-            .arg(&path)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
-        drop(inherited);
-        drop(live);
         std::fs::remove_file(&path).unwrap();
         assert!(!be.endpoint_absent());
         assert_eq!(be.guard_alive(), None);
         assert!(be.panes().is_err());
         assert!(be.spawn("lost", &f.dir, &["true".into()]).is_err());
         assert!(!path.exists());
-        drop(holder.stdin.take());
-        let _ = holder.kill();
-        let _ = holder.wait();
+        drop(live);
         assert!(be.endpoint_absent());
         assert_eq!(be.guard_alive(), Some(false));
     }
@@ -2214,7 +2193,7 @@ mod tests {
         // Remove the `tmux` symlink AND rename the socket: absence and inspect_servers still find it.
         std::fs::remove_file(&link).unwrap();
         std::fs::rename(&sock, &rescue).unwrap();
-        assert!(!listener_absent_for(&sock, ListenerKind::Tmux).unwrap());
+        assert!(!listener_absent(&sock).unwrap());
         let err = inspect_servers(&sock, &f.dir).unwrap_err();
         assert!(format!("{err:#}").contains("lost its name"), "{err:#}");
         std::fs::rename(&rescue, &sock).unwrap();

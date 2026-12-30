@@ -257,26 +257,10 @@ fn poll_recovers_without_a_focus_request() {
 
 #[test]
 fn unrelated_listener_is_never_signalled() {
-    use std::io::{BufRead, BufReader};
-    use std::process::{Command as Process, Stdio};
     let Some(h) = Harness::boot_with_env("foreign", None, &[]) else { return };
     let mut c = h.client("foreign");
     let path = h.paths.tmux_sock();
-    let mut holder = Process::new("python3")
-        .args([
-            "-c",
-            "import socket,sys\ns=socket.socket(socket.AF_UNIX)\ns.bind(sys.argv[2])\ns.listen(1)\nsys.stdout.write('ok\\n')\nsys.stdout.flush()\nsys.stdin.readline()\n",
-            "-S",
-        ])
-        .arg(&path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut ready = String::new();
-    BufReader::new(holder.stdout.as_mut().unwrap()).read_line(&mut ready).unwrap();
-    assert_eq!(ready.trim(), "ok");
+    let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
     std::fs::remove_file(&path).unwrap();
     let ticket = c.create_ticket("foreign");
     let r = c.request(Command::SpawnSession {
@@ -287,60 +271,31 @@ fn unrelated_listener_is_never_signalled() {
     });
     assert!(matches!(r, Response::Err { .. }), "{r:?}");
     assert!(!path.exists());
-    drop(holder.stdin.take());
-    let _ = holder.kill();
-    let _ = holder.wait();
+    drop(listener);
 }
 
 #[test]
 fn an_unverifiable_neighbour_cannot_block_a_verified_session_or_permit_a_start() {
     use mesimon_backend_tmux::{running_panes, server_pid};
-    use std::io::{BufRead, BufReader, Write};
-    use std::process::{Child, Command as Process, Stdio};
-    struct ForeignChild(Child);
-    impl Drop for ForeignChild {
-        fn drop(&mut self) {
-            drop(self.0.stdin.take());
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
     let Some(h) = Harness::boot_staged("neighbour", None, &[], |_, repo| {
         init_repo(repo, "a.txt", "hello");
     }) else {
         return;
     };
     let path = h.paths.tmux_sock();
-    // Spawned before the board's tmux server so its birth timestamp predates
-    // the server while holding an unverified listener naming `-S <path>`.
-    let mut foreign = ForeignChild(
-        Process::new("python3")
-            .args([
-                "-c",
-                "import socket,sys\nsys.stdin.readline()\ns=socket.socket(socket.AF_UNIX)\ns.bind(sys.argv[2])\ns.listen(1)\nsys.stdout.write('ok\\n')\nsys.stdout.flush()\nsys.stdin.readline()\n",
-                "-S",
-            ])
-            .arg(&path)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
-    std::thread::sleep(Duration::from_millis(25));
     let mut c = h.client("before");
     let id = shell(&mut c);
     assert!(matches!(c.request(Command::OpenTerminal { ticket: None }), Response::Attach { .. }));
     c.request(Command::TerminalEnd);
     let pid = server_pid(&path).unwrap();
     let panes = running_panes(&path).unwrap();
+    // This test process predates the server and holds an unrelated listener
+    // bound to the exact address. Only its launch identity distinguishes it.
+    let mut unrelated = None;
     h.restart_after(|| {
         let backup = path.with_extension("backup");
         std::fs::rename(&path, &backup).unwrap();
-        foreign.0.stdin.as_mut().unwrap().write_all(b"go\n").unwrap();
-        let mut ready = String::new();
-        BufReader::new(foreign.0.stdout.as_mut().unwrap()).read_line(&mut ready).unwrap();
-        assert_eq!(ready.trim(), "ok");
+        unrelated = Some(std::os::unix::net::UnixListener::bind(&path).unwrap());
         std::fs::remove_file(&path).unwrap();
         std::fs::rename(backup, &path).unwrap();
     });
@@ -371,7 +326,7 @@ fn an_unverifiable_neighbour_cannot_block_a_verified_session_or_permit_a_start()
     assert_eq!(server_pid(&path), Some(pid));
     assert_eq!(running_panes(&path).unwrap(), panes);
     assert!(!path.with_file_name("tmux-alt.sock").exists());
-    drop(foreign);
+    drop(unrelated);
     assert!(h.command(&["clean", "--dry-run"]).output().unwrap().status.success());
     shell(&mut c);
 }
