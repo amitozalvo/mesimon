@@ -74224,3 +74224,56 @@ snapshot: Bad file descriptor (os error 9)"`.
     entirely while remaining 100% exhaustive across all processes.
   - **Userspace stray `close(fd)` / fd reuse:** `5u` (`orch.sock` listener) remained open on its
     original fd while poisoning every newly accepted stream via `sonewconn()`.
+
+## Recover AGY seats stuck in unknown after daemon restart (T-2187, 2026-12-30)
+
+On daemon handover or restart, `reconcile::state_for` demotes live `Running`, `Spawning`, and
+`Unknown` hook-instrumented sessions to `SessionState::Unknown { reason: DaemonRestarted }`. Unlike
+Claude and Codex, AGY had no post-restart recovery probe and does not re-run its title command while
+sitting idle in a detached tmux pane: seats whose turn closed during `U` stayed stuck at `?` until a
+person attached the pane (blocking queued `ready_for_answer` hand replies, crown wakes, `ask_agent`,
+and `sleep_agent`), and seats that hit AGY's `"Quota limit reached"` (`LimitOptionsModel`) modal
+across or before a restart stayed stuck in `Unknown` with `in_flight: 1` (`asked: "handed"`).
+
+- **Off-writer screen & bounded transcript recovery (`T-857`):**
+  - `panes::take` samples `Unknown { .. }`, `RequiresAction { QuotaResume }`, and `Running` AGY
+    panes off the writer via `AgyPaneTarget`, classifying standing quota modals (`agy::quota_modal`:
+    `LimitOptionsModel` headings `"Quota limit reached"` / `"Out of AI credits"` / `"Upgrade to keep
+    going"` with recovery options below the composer or at viewport tail, plus `quotaResetCard`,
+    ignoring quoted menus in scrollback above a composer) and settled idle composers
+    (`agy::idle_composer_screen`: focused empty/holding `>` composer with idle footer and no
+    file-access, sign-in, quota, trust, survey, fullscreen, under-composer panel, active-items,
+    queued row, or spinner).
+  - `agy::recovery_turn` reads the tail of `transcript_full.jsonl` (`O_RDONLY | O_NOFOLLOW |
+    O_NONBLOCK`) to distinguish `Open` (a `PLANNER_RESPONSE` carrying `tool_calls` with fewer
+    following `GENERIC` tool-result steps, blocking idle recovery during silent tool/MCP waits),
+    `ClosedInGap` (terminal `PLANNER_RESPONSE` or `ERROR_MESSAGE` at whole-second RFC3339
+    `created_at >= (since_ms / 1_000) * 1_000`, recovering `Unknown { DaemonRestarted } -> Idle {
+    EndTurn }` on one sample via `Signal::TranscriptTurnEnded`), and `Settled` (requiring two
+    consecutive idle-composer samples at an unchanged `TranscriptStamp`, accelerating the second
+    sample to `1 s` while preserving the 1-minute `Unknown` backoff, before emitting `Signal::Ready`
+    and settling any stale `Stage::Handed` crown ask on that AGY seat).
+  - `absorb_agy_quota` recovers standing quota modals from `Unknown { .. }` to sleepable
+    `RequiresAction { QuotaResume }` and re-affirms them every 60 s so they do not stale-demote
+    after 15 minutes (`STALE_DEMOTE_MS`) to `Unknown { NoSignal }`. `crownwake` (`turn_ended`,
+    `hear_restored`) excludes `stopped_on_limit()` (`T-808`) from mid-turn dialog holds and settles
+    `Stage::Handed` crown asks to `Stage::Taken` (`in_flight: 0`). `artifacts::holds_input` also
+    matches plural `"<N> artifacts · /artifact to review"` banners unless `tray_only` (`T-1640`)
+    proves non-feedback public artifacts only.
+- **Measured & refuted:**
+  - **Clearing any `RequiresAction { QuotaResume }` whenever an empty AGY composer is sampled:**
+    inspecting the `agy` binary (`LimitOptionsModel`) showed business/GCP/API-key accounts suppress
+    `LimitOptionsModel` after an HTTP 429 quota error (leaving an empty composer), and `AgyStop`
+    arrives ~300 ms ahead of `AgyTitle("idle")`. `absorb_agy_idle` clears `QuotaResume` only when
+    `agy_quota_modals` positively observed a standing modal on that spell, preserving hook-stated
+    `QuotaResume` on modal-less accounts.
+  - **Treating all `Idle { StopReason::Unknown }` edges as turn ends in `crownwake::turn_ended`:**
+    Codex `/compact` enters `Idle { StopReason::Unknown }` mid-compaction before
+    `compaction_completed`, and AGY `/clear` enters `Idle { StopReason::Unknown }` on `AgyTitle`
+    right before `observe_agy_clear` settles its `Stage::Sent` command; `Signal::Ready` crown-ask
+    settlement is therefore scoped to `absorb_agy_idle` while `crownwake` settles
+    `stopped_on_limit()`.
+  - **Comparing millisecond `state_changed_at` directly against AGY transcript `created_at`:** AGY
+    stamps `created_at` at whole-second RFC3339 precision (`...Z`), so sub-second turns closing in
+    the same second as `state_changed_at` miss `ClosedInGap` unless `since` is floored to whole
+    seconds.

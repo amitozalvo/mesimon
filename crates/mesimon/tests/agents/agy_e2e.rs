@@ -4742,3 +4742,193 @@ mod staged_launch {
         check("slow-boot");
     }
 }
+
+#[test]
+fn agy_seats_recover_after_restart_for_idle_hand_reply_and_quota_modal() {
+    use mesimon_core::board::StopReason;
+    use mesimon_core::command::Deliver;
+
+    let Some(bed) = Bed::boot("agy-restart-recovery", true) else { return };
+    let h = &bed.h;
+    let mut c = h.client("agy-restart-recovery");
+    agy_board(&mut c);
+    assert!(matches!(c.request(Command::SetMcpTools { on: true }), Response::Ok));
+    assert!(matches!(c.request(Command::SetCrownBudget { budget: 2 }), Response::Ok));
+    std::fs::write(h.dir.join("unique-conversations"), "").unwrap();
+
+    // 1. Spawn an AGY crown and finish its initial brief turn.
+    let crown = ticket(&mut c, "Coordinate");
+    assert!(matches!(c.request(Command::CrownTicket { id: crown }), Response::Ok));
+    let Response::Spawned { id: crown_id, .. } = start(&mut c, crown, true) else {
+        panic!("spawn agy crown");
+    };
+    bed.await_prompt(0, "turn", "Coordinate");
+    let crown_pane = c.record(crown_id).pane_key.unwrap();
+    let crown_pane_id = crown_pane.split_once(':').unwrap().1.to_string();
+    bed.cue(&format!("stop-{crown_pane_id}"));
+    c.await_state(crown_id, "crown idle", |s| {
+        *s == SessionState::Idle { stop_reason: StopReason::EndTurn }
+    });
+
+    // 2. Crown starts an AGY worker; worker's first turn finishes and wakes the crown.
+    let worker = ticket(&mut c, "Run migration");
+    let key = c.key_of(worker);
+    assert!(matches!(
+        c.crown_start(crown_id, &key, "shared_checkout"),
+        Response::AgentStarted { session_started: true, .. }
+    ));
+    let ws = c.board().live_agent(worker).unwrap().id;
+    bed.await_prompt(1, "turn", "Run migration");
+    c.await_state(ws, "worker running", |s| *s == SessionState::Running);
+    let worker_pane = c.record(ws).pane_key.unwrap();
+    let worker_pane_id = worker_pane.split_once(':').unwrap().1.to_string();
+    bed.cue(&format!("stop-{worker_pane_id}"));
+    c.await_state(ws, "worker first turn idle", |s| matches!(s, SessionState::Idle { .. }));
+    c.await_state(crown_id, "crown running on worker finished wake", |s| {
+        *s == SessionState::Running
+    });
+
+    // While crown is running, it asks the worker (`handed`, `in_flight: 1`) and raises a step hand
+    // for the person (`route: "person"`).
+    assert!(matches!(
+        c.crown_ask(crown_id, &key, "Check prod state", Deliver::Now, None),
+        Response::AgentAsked { .. }
+    ));
+    wait_until(Duration::from_secs(15), "worker running on crown ask", || {
+        c.record(ws).state == SessionState::Running
+            && c.agent_read(crown_id, &key).is_ok_and(|view| {
+                view.in_flight == Some(1)
+                    && view.asked.as_ref().is_some_and(|a| a.status == "handed")
+            })
+    });
+
+    let raise_cmd = serde_json::from_value(serde_json::json!({
+        "cmd": "agent_hand",
+        "operation": uuid::Uuid::new_v4(),
+        "reason": "Run migration step",
+        "ask": {"kind": "step", "why": "Needs person confirmation."}
+    }))
+    .unwrap();
+    let Response::HandReceipt { receipt } =
+        c.send(Principal::Agent { session: crown_id }, raise_cmd)
+    else {
+        panic!("crown step hand");
+    };
+    assert_eq!(receipt.route, "person");
+
+    // 3. Restart the daemon while BOTH crown and worker finish their turns in the restart gap
+    // (both Stop and AgyTitle("idle") hooks are lost while the daemon is down).
+    let crown_conv = c.record(crown_id).agy_conversation_id.expect("crown conversation");
+    let worker_conv = c.record(ws).agy_conversation_id.expect("worker conversation");
+    let crown_transcript =
+        h.dir.join("agy-brain").join(&crown_conv).join(".system_generated/logs/transcript_full.jsonl");
+    let worker_transcript =
+        h.dir.join("agy-brain").join(&worker_conv).join(".system_generated/logs/transcript_full.jsonl");
+    let crown_len_before = std::fs::metadata(&crown_transcript).map_or(0, |m| m.len());
+    h.restart_after(|| {
+        bed.cue(&format!("stop-{crown_pane_id}"));
+        bed.cue(&format!("stop-{worker_pane_id}"));
+        wait_until(Duration::from_secs(5), "both turns close while daemon is down", || {
+            std::fs::metadata(&crown_transcript).is_ok_and(|m| m.len() > crown_len_before)
+                && std::fs::read_to_string(&worker_transcript)
+                    .unwrap_or_default()
+                    .contains("done: Check prod state")
+        });
+    });
+
+    let mut c = h.client("after-gap-stop");
+    // Person answers the crown's step hand without ever opening/attaching any tmux pane.
+    let expected_reply = format!(
+        "step hand {}\n> Run migration step\n\nThe person reports:\nI've done it",
+        receipt.id
+    );
+    let answer_cmd = serde_json::from_value(serde_json::json!({
+        "cmd": "send_hand_answers",
+        "ticket": crown,
+        "operation": uuid::Uuid::new_v4(),
+        "answers": [{"id": receipt.id, "revision": receipt.revision, "kind": "answer", "text": "I've done it"}]
+    }))
+    .unwrap();
+    let answer_reply = c.request(answer_cmd);
+    assert!(matches!(answer_reply, Response::HandReceipt { .. }), "{answer_reply:?}");
+
+    // Both seats recover Unknown{DaemonRestarted} -> Idle automatically: crown receives the queued
+    // hand reply and worker's handed ask settles (`in_flight: 0`, `status: "taken"`).
+    wait_until(Duration::from_secs(20), "crown hand reply delivered without pane attach", || {
+        bed.prompts().iter().any(|(how, text)| how == "turn" && text == &expected_reply)
+    });
+    c.await_state(ws, "worker recovered to Idle after restart", |s| {
+        *s == SessionState::Idle { stop_reason: StopReason::EndTurn }
+    });
+    let view = c.agent_read(crown_id, &key).unwrap();
+    assert_eq!(view.in_flight, Some(0));
+    assert_eq!(view.asked.as_ref().map(|a| a.status.as_str()), Some("taken"));
+
+    // Finish crown's active turn (and any queued worker-finished wake) so crown sits settled Idle.
+    let wakes_before = feed_count(h, "crown_wake", crown);
+    bed.cue(&format!("stop-{crown_pane_id}"));
+    c.await_state(crown_id, "crown idle after hand reply", |s| {
+        *s == SessionState::Idle { stop_reason: StopReason::EndTurn }
+    });
+    if feed_count(h, "crown_wake", crown) > feed_count(h, "crown_wake_delivered", crown)
+        || wakes_before > feed_count(h, "crown_wake_delivered", crown)
+    {
+        wait_until(Duration::from_secs(10), "pending crown wake delivered", || {
+            c.record(crown_id).state == SessionState::Running
+                || feed_count(h, "crown_wake_delivered", crown) >= feed_count(h, "crown_wake", crown)
+        });
+        if c.record(crown_id).state == SessionState::Running {
+            bed.cue(&format!("stop-{crown_pane_id}"));
+            c.await_state(crown_id, "crown idle after wake", |s| {
+                *s == SessionState::Idle { stop_reason: StopReason::EndTurn }
+            });
+        }
+    }
+
+    // 4. Send a new crown ask to worker (`in_flight: 1`), then worker hits AGY's
+    // "Quota limit reached" modal while crown sits Idle across a daemon restart.
+    assert!(matches!(
+        c.crown_ask(crown_id, &key, "Hit quota limit", Deliver::Idle, None),
+        Response::AgentAsked { .. }
+    ));
+    wait_until(Duration::from_secs(15), "worker running on second crown ask", || {
+        c.record(ws).state == SessionState::Running
+            && c.agent_read(crown_id, &key).is_ok_and(|v| v.in_flight == Some(1))
+    });
+
+    h.restart_after(|| {
+        bed.cue(&format!("quota-modal-{worker_pane_id}"));
+        wait_until(Duration::from_secs(5), "worker quota modal cue consumed", || {
+            !h.dir.join(format!("agy-cue/quota-modal-{worker_pane_id}")).exists()
+        });
+        std::thread::sleep(Duration::from_millis(100));
+    });
+    let mut c = h.client("after-quota-modal-restart");
+    // Already-Idle AGY crown stays Idle across the handover.
+    assert_eq!(
+        c.record(crown_id).state,
+        SessionState::Idle { stop_reason: StopReason::EndTurn }
+    );
+    let quota = SessionState::RequiresAction { reason: Reason::QuotaResume };
+    c.await_state(ws, "worker recovered to QuotaResume", |s| *s == quota);
+    let view = c.agent_read(crown_id, &key).unwrap();
+    assert_eq!(view.needs_you.as_ref().map(|n| n.reason.as_str()), Some("quota"));
+    assert_eq!(view.in_flight, Some(0), "quota stop settles handed in_flight ask");
+    assert_eq!(view.asked.as_ref().map(|a| a.status.as_str()), Some("taken"));
+
+    // Dismissing the quota modal back to empty `>` (with no AgyTitle emitted) recovers Idle,
+    // enabling ask_agent and sleep_agent.
+    bed.cue(&format!("dismiss-quota-{worker_pane_id}"));
+    c.await_state(ws, "worker recovered to Idle after dismissing quota modal", |s| {
+        matches!(s, SessionState::Idle { .. })
+    });
+    let seen = c.agent_read(crown_id, &key).unwrap().seen;
+    assert!(matches!(
+        c.send(
+            Principal::Agent { session: crown_id },
+            Command::AgentSleepTicket { key: key.clone(), seen },
+        ),
+        Response::AgentTicketUpdated { .. }
+    ));
+    c.await_state(ws, "worker sleeps cleanly", |s| *s == SessionState::Sleeping);
+}

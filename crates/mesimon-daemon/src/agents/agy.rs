@@ -50,7 +50,9 @@
 
 mod history;
 pub mod spinner;
-pub(crate) use history::{confirms_dispatch, locate_ask};
+pub(crate) use history::{
+    confirms_dispatch, locate_ask, recovery_turn, TranscriptStamp, TranscriptTurn,
+};
 pub use history::{hand_receipt, native_hand_record, NativeHandRecord};
 
 use std::path::{Path, PathBuf};
@@ -219,6 +221,163 @@ pub(crate) fn sign_in_screen(screen: &mesimon_backend_tmux::InputScreen) -> bool
         && text.contains("1. Google OAuth")
         && text.contains("2. Use a Google Cloud project")
         && text.trim_end().ends_with("↑/↓ Navigate · enter Select")
+}
+
+fn trim_modal_border(line: &str) -> &str {
+    let trimmed = line.trim();
+    trimmed.strip_prefix(['│', '┃']).map_or(trimmed, str::trim_start)
+}
+
+fn is_quota_heading(line: &str) -> bool {
+    let text = trim_modal_border(line);
+    ["Quota limit reached", "Out of AI credits", "Upgrade to keep going"].iter().any(|heading| {
+        text.strip_prefix(heading).is_some_and(|rest| {
+            rest.is_empty() || rest.starts_with([' ', '·', ':', '(', '—', '-'])
+        })
+    })
+}
+
+fn is_quota_option(line: &str) -> bool {
+    let mut text = trim_modal_border(line);
+    if let Some(rest) = text.strip_prefix(['>', '›', '▸']) {
+        text = rest.trim_start();
+    }
+    if let Some((num, rest)) = text.split_once(". ") {
+        if !num.is_empty() && num.bytes().all(|b| b.is_ascii_digit()) {
+            text = rest.trim_start();
+        }
+    }
+    [
+        "Add AI credits",
+        "Use AI credits",
+        "Upgrade your plan",
+        "Switch model",
+        "Not now",
+        "Use banked reset & retry",
+    ]
+    .iter()
+    .any(|option| {
+        text.strip_prefix(option)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '(', '·']))
+    })
+}
+
+fn banked_quota_reset_card<S: AsRef<str>>(lines: &[S]) -> bool {
+    let rows: Vec<&str> =
+        lines.iter().map(|l| trim_modal_border(l.as_ref())).filter(|l| !l.is_empty()).collect();
+    let confirm = rows.contains(&"Confirm banked quota reset?")
+        && rows.iter().any(|r| r.contains("[y] Yes, reset & retry"))
+        && rows.iter().any(|r| r.contains("[n] Cancel"));
+    let menu = rows.iter().any(|r| r.contains("reached · ") && r.contains("banked"))
+        && rows.iter().any(|r| is_quota_option(r))
+        && rows.iter().any(|r| r.ends_with("3. Dismiss") || *r == "Dismiss");
+    confirm || menu
+}
+
+/// agy's interactive quota / credit limit recovery modal (`LimitOptionsModel`
+/// — `"Quota limit reached"`, `"Out of AI credits"`, `"Upgrade to keep going"` —
+/// or its banked-reset card). Checked only in the active panel below the
+/// composer (or at the live screen tail when no composer is visible), so
+/// conversation scrollback quoting the menu above an idle composer never matches.
+pub(crate) fn quota_modal(screen: &mesimon_backend_tmux::InputScreen) -> bool {
+    use crate::agents::claude::composer;
+    if file_access(&screen.lines) || sign_in_screen(screen) {
+        return false;
+    }
+    if let Some((top, bottom)) = composer::agy_composer_bounds(screen) {
+        let after = composer::agy_active_items_end(&screen.lines, bottom).unwrap_or(bottom);
+        let below = screen.lines.get(after + 1..).unwrap_or_default();
+        let busy = below.iter().any(|l| l.trim().starts_with("esc to cancel"));
+        if !busy {
+            if let Some(h) = below.iter().rposition(|l| is_quota_heading(l)) {
+                if below[h + 1..].iter().any(|l| is_quota_option(l)) {
+                    return true;
+                }
+            }
+            if banked_quota_reset_card(&screen.lines[top.saturating_sub(12)..top]) {
+                return true;
+            }
+        }
+        return false;
+    }
+    if crate::trust_dialog::read(screen).is_some() {
+        return false;
+    }
+    let visible: Vec<&str> =
+        screen.lines.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+    let tail = &visible[visible.len().saturating_sub(24)..];
+    if tail.iter().any(|l| l.starts_with("esc to cancel")) {
+        return false;
+    }
+    if let Some(h) = tail.iter().rposition(|l| is_quota_heading(l)) {
+        let under = &tail[h + 1..];
+        let has_composer_after = under
+            .windows(2)
+            .any(|w| composer::is_rule(w[0]) && w[1].starts_with('>'));
+        if !has_composer_after {
+            let mut option_count = 0usize;
+            let mut last_opt = None;
+            for (idx, row) in under.iter().enumerate() {
+                if is_quota_option(row) {
+                    option_count += 1;
+                    last_opt = Some(idx);
+                }
+            }
+            let has_nav_hint = under.iter().any(|l| {
+                l.starts_with("Keyboard:")
+                    || l.contains("Navigate")
+                    || l.contains("esc Exit")
+                    || l.contains("esc Cancel")
+                    || l.contains("esc to dismiss")
+            });
+            if let Some(last) = last_opt {
+                if (option_count >= 2 || (option_count == 1 && has_nav_hint))
+                    && under.len().saturating_sub(last + 1) <= 4
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    banked_quota_reset_card(tail)
+}
+
+/// Whether a live agy pane shows a focused, settled idle composer (empty or
+/// holding a draft) with its idle footer and no active spinner, background
+/// active-items tray, overlay panel, survey, trust/sign-in/file-access or
+/// quota modal.
+pub(crate) fn idle_composer_screen(screen: &mesimon_backend_tmux::InputScreen) -> bool {
+    use crate::agents::claude::composer::{self, Composer};
+    use unicode_width::UnicodeWidthStr;
+
+    if file_access(&screen.lines)
+        || sign_in_screen(screen)
+        || quota_modal(screen)
+        || crate::trust_dialog::read(screen).is_some()
+        || crate::plan_dialog::survey_on_screen(&screen.lines.join("\n"))
+        || composer::agy_fullscreen_view(&screen.lines)
+    {
+        return false;
+    }
+    let Some((top, bottom)) = composer::agy_composer_bounds(screen) else {
+        return false;
+    };
+    if composer::agy_panel_under(&screen.lines, bottom)
+        || composer::agy_active_items_end(&screen.lines, bottom).is_some()
+        || composer::agy_queued(screen)
+        || !composer::agy_idle_footer(screen)
+    {
+        return false;
+    }
+    let box_focused = composer::empty_agy_input(screen)
+        || (composer::read_as(composer::AGY, screen) == Composer::Holding
+            && composer::agy_input_active(screen));
+    if !box_focused {
+        return false;
+    }
+    let cols = screen.lines[top].width();
+    let slot = spinner::checklist_top(&screen.lines, cols, top).unwrap_or(top);
+    spinner::above(&screen.lines, cols, slot).is_none()
 }
 
 /// Read personal trust only on entry to the worktree's own dialog.
@@ -3444,5 +3603,178 @@ mod tests {
             let preview3 = obs3.plan.expect("invalid UTF-8 after valid prefix updates preview");
             assert!(preview3.starts_with("# Binary tail v3"));
         });
+    }
+
+    #[test]
+    fn quota_modal_and_idle_composer_screens_reject_active_turns_dialogs_and_quoted_menus() {
+        use mesimon_backend_tmux::InputScreen;
+
+        let rule = "─".repeat(80);
+        let mk = |lines: Vec<String>, cursor: Option<(usize, usize)>| InputScreen { lines, cursor };
+
+        // Settled empty composer and holding-draft composer are idle.
+        let empty = mk(
+            vec![
+                "  done: task".into(),
+                rule.clone(),
+                "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)".into(),
+                rule.clone(),
+                "~/repo | ⎇ main | Gemini Neon | 5h 100%".into(),
+            ],
+            Some((2, 2)),
+        );
+        assert!(idle_composer_screen(&empty));
+        assert!(!quota_modal(&empty));
+
+        let holding = mk(
+            vec![
+                "  done: task".into(),
+                rule.clone(),
+                "> follow-up draft".into(),
+                rule.clone(),
+                "? for shortcuts".into(),
+            ],
+            Some((17, 2)),
+        );
+        assert!(idle_composer_screen(&holding));
+
+        // Inline LimitOptionsModel under the composer & standalone quota modal match quota_modal, never idle.
+        let inline_quota = mk(
+            vec![
+                "  HTTP 429: Individual quota reached".into(),
+                rule.clone(),
+                "> ".into(),
+                rule.clone(),
+                "Quota limit reached · Google AI Pro subscriber".into(),
+                "> 1. Add AI credits".into(),
+                "  2. Switch model".into(),
+                "  3. Not now".into(),
+                "     Wait until quota resets".into(),
+                "Keyboard: ↑/↓ Navigate  enter Select  esc Exit".into(),
+                "~/repo | ⎇ main | Gemini Neon | 5h 100%".into(),
+            ],
+            Some((0, 5)),
+        );
+        assert!(quota_modal(&inline_quota));
+        assert!(!idle_composer_screen(&inline_quota));
+
+        let standalone_quota = mk(
+            vec![
+                "Quota limit reached".into(),
+                "› Add AI credits".into(),
+                "  Switch model".into(),
+                "  Not now".into(),
+                "~/repo | ⎇ main | Gemini Carbon | 5h 100%".into(),
+            ],
+            None,
+        );
+        assert!(quota_modal(&standalone_quota));
+        assert!(!idle_composer_screen(&standalone_quota));
+
+        // Quoted quota menu in conversation history above an idle composer is NOT a standing modal.
+        let quoted_quota = mk(
+            vec![
+                "  The user saw:".into(),
+                "  Quota limit reached".into(),
+                "  1. Add AI credits".into(),
+                "  2. Switch model".into(),
+                "  3. Not now".into(),
+                rule.clone(),
+                "> ".into(),
+                rule.clone(),
+                "~/repo | ⎇ main | Gemini Neon | 5h 100%".into(),
+            ],
+            Some((2, 6)),
+        );
+        assert!(!quota_modal(&quoted_quota));
+        assert!(idle_composer_screen(&quoted_quota));
+
+        // Active spinner, busy footer, background active-items row, inline /mcp panel,
+        // confirmation dialog, trust dialog, sign-in screen, and survey all reject idle.
+        let with_spinner = mk(
+            vec![
+                "⠋ Thinking through recovery… 4s".into(),
+                rule.clone(),
+                "> ".into(),
+                rule.clone(),
+                "? for shortcuts".into(),
+            ],
+            Some((2, 2)),
+        );
+        assert!(!idle_composer_screen(&with_spinner));
+
+        let busy_footer = mk(
+            vec![rule.clone(), "> ".into(), rule.clone(), "esc to cancel".into()],
+            Some((2, 1)),
+        );
+        assert!(!idle_composer_screen(&busy_footer));
+
+        let active_timer = mk(
+            vec![
+                rule.clone(),
+                "> ".into(),
+                rule.clone(),
+                "  ● [15:22:54] 1h 37m timer running".into(),
+                rule.clone(),
+                "? for shortcuts".into(),
+            ],
+            Some((2, 1)),
+        );
+        assert!(!idle_composer_screen(&active_timer));
+
+        let mcp_panel = mk(
+            vec![
+                rule.clone(),
+                "> ".into(),
+                rule.clone(),
+                "MCP Servers".into(),
+                ">  ✓ mesimon".into(),
+                "Keyboard: ↑/↓ Navigate  enter Actions  esc Exit".into(),
+            ],
+            Some((2, 1)),
+        );
+        assert!(!idle_composer_screen(&mcp_panel));
+
+        let confirmations: Vec<Value> =
+            serde_json::from_str(include_str!("agy/fixtures/confirmations.json")).unwrap();
+        let confirm_screen = confirmations[0]["screen"].as_str().unwrap();
+        assert!(!idle_composer_screen(&mk(
+            confirm_screen.lines().map(str::to_owned).collect(),
+            None
+        )));
+
+        let trust = mk(
+            vec![
+                "Accessing workspace:".into(),
+                "/repo".into(),
+                "Do you trust the contents of this project?".into(),
+                "> Yes, I trust this folder".into(),
+                "  No, exit".into(),
+            ],
+            None,
+        );
+        assert!(!idle_composer_screen(&trust));
+
+        let sign_in = mk(
+            vec![
+                "Welcome to the Antigravity CLI. You are currently not signed in.".into(),
+                "Select login method:".into(),
+                "> 1. Google OAuth".into(),
+                "  2. Use a Google Cloud project".into(),
+                "  ↑/↓ Navigate · enter Select".into(),
+            ],
+            None,
+        );
+        assert!(!idle_composer_screen(&sign_in));
+
+        let survey = mk(
+            vec![
+                "How's the CLI experience so far? Help us improve:".into(),
+                "[1] Good  [2] Fine  [3] Bad  [0] Skip".into(),
+                "~/repo | ⎇ main | Gemini Neon".into(),
+            ],
+            Some((0, 1)),
+        );
+        assert!(!idle_composer_screen(&survey));
     }
 }

@@ -991,8 +991,15 @@ def main():
                 paint()
             for cue in sorted(os.listdir(CUES)):
                 cue_path = os.path.join(CUES, cue)
-                pane_stop = "stop-" + os.environ.get("TMUX_PANE", "")
+                tmux_pane = os.environ.get("TMUX_PANE", "")
+                pane_stop = "stop-" + tmux_pane
+                pane_quota = "quota-modal-" + tmux_pane
+                pane_dismiss_quota = "dismiss-quota-" + tmux_pane
                 if cue.startswith("stop-") and cue != pane_stop:
+                    continue
+                if cue.startswith("quota-modal-") and cue != pane_quota:
+                    continue
+                if cue.startswith("dismiss-quota-") and cue != pane_dismiss_quota:
                     continue
                 if cue == "dialog.json":
                     spec = json.load(open(cue_path))
@@ -1190,6 +1197,25 @@ def main():
                     report("reviewing")
                 elif cue == "captured-screen":
                     st["captured_screen"] = body
+                    paint()
+                elif cue in ("quota-modal", pane_quota):
+                    st["working"] = False
+                    st["footer"] = "~/repo | ⎇ main | Gemini Neon | 5h 100%"
+                    st["captured_screen"] = (
+                        "  HTTP 429: Individual quota reached\n"
+                        + ("─" * 80) + "\n> \n" + ("─" * 80) + "\n"
+                        "Quota limit reached\n"
+                        "> 1. Add AI credits\n"
+                        "  2. Switch model\n"
+                        "  3. Not now\n"
+                        "Keyboard: ↑/↓ Navigate  enter Select  esc Exit\n"
+                        "~/repo | ⎇ main | Gemini Neon | 5h 100%"
+                    )
+                    paint()
+                elif cue in ("dismiss-quota", pane_dismiss_quota):
+                    st.pop("captured_screen", None)
+                    st["working"] = False
+                    st["footer"] = "~/repo | ⎇ main | Gemini Neon | 5h 100%"
                     paint()
                 elif cue == "spinner":
                     st["spinner"] = body

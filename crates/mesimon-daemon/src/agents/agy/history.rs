@@ -167,6 +167,134 @@ fn prefix_seal(file: &mut std::fs::File, len: u64) -> Option<u64> {
     Some(u64::from_be_bytes(hash.finalize()[..8].try_into().expect("hash length")))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TranscriptStamp {
+    pub dev: u64,
+    pub ino: u64,
+    pub len: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TranscriptTurn {
+    /// Unreadable, half-written, malformed, a step still running, an
+    /// unanswered tool call, or a prompt/tool-result written < 2 s ago.
+    Open,
+    /// The newest step is a completed tool-less `PLANNER_RESPONSE` dated
+    /// at or after `since_ms` (floored to whole seconds, matching agy's
+    /// whole-second RFC3339 `created_at` stamps).
+    ClosedInGap(TranscriptStamp),
+    /// Readable and well-formed, with no open tool call or fresh prompt/result.
+    Settled(TranscriptStamp),
+}
+
+/// Inspect agy's transcript tail for post-restart / quota-modal state recovery.
+/// Fails closed (`TranscriptTurn::Open`) whenever the file is missing,
+/// non-regular, mid-write, malformed, has a non-terminal step status, or holds
+/// a `PLANNER_RESPONSE` with tool calls that do not yet all have `GENERIC`
+/// results after it.
+pub(crate) fn recovery_turn(path: &Path, since_ms: Option<u64>, now_ms: u64) -> TranscriptTurn {
+    use rustix::fs::{open, Mode, OFlags};
+    use std::io::{Read, Seek, SeekFrom};
+    use std::os::unix::fs::MetadataExt;
+
+    let flags =
+        OFlags::RDONLY.union(OFlags::NOFOLLOW).union(OFlags::CLOEXEC).union(OFlags::NONBLOCK);
+    let Ok(fd) = open(path, flags, Mode::empty()) else { return TranscriptTurn::Open };
+    let mut file = std::fs::File::from(fd);
+    let Ok(info) = file.metadata() else { return TranscriptTurn::Open };
+    if !info.is_file() {
+        return TranscriptTurn::Open;
+    }
+    let stamp = TranscriptStamp { dev: info.dev(), ino: info.ino(), len: info.len() };
+    if info.len() == 0 {
+        return TranscriptTurn::Settled(stamp);
+    }
+    for window in [TAIL_BYTES, TAIL_BYTES_MAX] {
+        let start = info.len().saturating_sub(window);
+        if file.seek(SeekFrom::Start(start)).is_err() {
+            return TranscriptTurn::Open;
+        }
+        let want = info.len() - start;
+        let mut buf = Vec::new();
+        if (&mut file).take(want + 1).read_to_end(&mut buf).is_err() || buf.len() as u64 != want {
+            return TranscriptTurn::Open;
+        }
+        if !buf.ends_with(b"\n") {
+            return TranscriptTurn::Open;
+        }
+        let (tail, _) = whole_lines(&buf, start > 0);
+        let mut generic_results = 0usize;
+        let mut saw_after_reply = false;
+        let mut newest_wait_ms: Option<Option<u64>> = None;
+        for line in tail.lines().rev().filter(|l| !l.trim().is_empty()) {
+            let Ok(step) = serde_json::from_str::<Value>(line) else {
+                return TranscriptTurn::Open;
+            };
+            let Some(status) = step["status"].as_str() else {
+                return TranscriptTurn::Open;
+            };
+            if !matches!(status, "DONE" | "ERROR" | "CANCELED" | "CANCELLED" | "CLEARED") {
+                return TranscriptTurn::Open;
+            }
+            if is_step(&step, "SYSTEM", "SYSTEM_MESSAGE")
+                || is_step(&step, "SYSTEM_SDK", "SYSTEM_MESSAGE")
+            {
+                saw_after_reply = true;
+                continue;
+            }
+            if is_step(&step, "MODEL", "GENERIC") {
+                generic_results += 1;
+                if newest_wait_ms.is_none() {
+                    newest_wait_ms = Some(step_ms(&step));
+                }
+                continue;
+            }
+            if is_step(&step, "MODEL", "PLANNER_RESPONSE") {
+                let calls = calls_of(&step).len();
+                if calls > 0 {
+                    if status == "DONE" && generic_results < calls {
+                        return TranscriptTurn::Open;
+                    }
+                    if newest_wait_ms
+                        .flatten()
+                        .is_some_and(|at| now_ms < at.saturating_add(2_000))
+                    {
+                        return TranscriptTurn::Open;
+                    }
+                    return TranscriptTurn::Settled(stamp);
+                }
+                if !saw_after_reply && generic_results == 0 && status == "DONE" {
+                    if let (Some(at), Some(since)) = (step_ms(&step), since_ms) {
+                        if at >= (since / 1_000) * 1_000 {
+                            return TranscriptTurn::ClosedInGap(stamp);
+                        }
+                    }
+                    return TranscriptTurn::Settled(stamp);
+                }
+                if newest_wait_ms.flatten().is_some_and(|at| now_ms < at.saturating_add(2_000)) {
+                    return TranscriptTurn::Open;
+                }
+                return TranscriptTurn::Settled(stamp);
+            }
+            if is_step(&step, "USER_EXPLICIT", "USER_INPUT") {
+                if step_ms(&step).is_some_and(|at| now_ms < at.saturating_add(2_000)) {
+                    return TranscriptTurn::Open;
+                }
+                return TranscriptTurn::Settled(stamp);
+            }
+            saw_after_reply = true;
+        }
+        if start == 0 || window == TAIL_BYTES_MAX {
+            return if generic_results > 0 {
+                TranscriptTurn::Open
+            } else {
+                TranscriptTurn::Settled(stamp)
+            };
+        }
+    }
+    TranscriptTurn::Open
+}
+
 /// Check that an offline conversation's transcript still proves the persisted
 /// single-artifact review is undecided. Fails closed when the transcript is
 /// missing, empty, non-regular, replaced or rewritten at the same length, or
@@ -965,6 +1093,82 @@ mod tests {
                 (RowKind::Reply, "Fixed in `live.rs`.".into()),
             ]
         );
+    }
+
+    #[test]
+    fn recovery_turn_distinguishes_gap_closure_settled_idle_and_open_tool_calls() {
+        use serde_json::json;
+
+        let dir = tempfile::tempdir().unwrap();
+        let t0 = mesimon_core::adopt::iso_ms("2026-12-30T10:43:42Z").unwrap();
+        let prompt = json!({
+            "step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT",
+            "status": "DONE", "created_at": "2026-12-30T10:43:40Z",
+            "content": "<USER_REQUEST>\nRaise step hand\n</USER_REQUEST>"
+        });
+        let two_calls = json!({
+            "step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE",
+            "status": "DONE", "created_at": "2026-12-30T10:43:41Z",
+            "tool_calls": [{"name": "read_file"}, {"name": "run_command"}]
+        });
+        let result_1 = json!({
+            "step_index": 2, "source": "MODEL", "type": "GENERIC",
+            "status": "DONE", "created_at": "2026-12-30T10:43:42Z", "content": "ok"
+        });
+        let result_2 = json!({
+            "step_index": 3, "source": "MODEL", "type": "GENERIC",
+            "status": "DONE", "created_at": "2026-12-30T10:43:42Z", "content": "ok"
+        });
+        let reply = json!({
+            "step_index": 4, "source": "MODEL", "type": "PLANNER_RESPONSE",
+            "status": "DONE", "created_at": "2026-12-30T10:43:42Z",
+            "content": "Step hand is up."
+        });
+
+        // Missing file fails closed.
+        assert_eq!(recovery_turn(&dir.path().join("missing.jsonl"), Some(t0), t0 + 5_000), TranscriptTurn::Open);
+
+        // Unanswered tool calls (0/2 and 1/2) stay Open regardless of how much time passes.
+        let p = file(dir.path(), &format!("{prompt}\n{two_calls}\n"));
+        assert_eq!(recovery_turn(&p, Some(t0), t0 + 60_000), TranscriptTurn::Open);
+        let p = file(dir.path(), &format!("{prompt}\n{two_calls}\n{result_1}\n"));
+        assert_eq!(recovery_turn(&p, Some(t0), t0 + 60_000), TranscriptTurn::Open);
+
+        // All tool calls answered (2/2): Open inside the 2 s invocation start window, Settled past it.
+        let p = file(dir.path(), &format!("{prompt}\n{two_calls}\n{result_1}\n{result_2}\n"));
+        assert_eq!(recovery_turn(&p, Some(t0), t0 + 500), TranscriptTurn::Open);
+        assert!(matches!(recovery_turn(&p, Some(t0), t0 + 3_000), TranscriptTurn::Settled(_)));
+
+        // Prompt alone (e.g. first API call hit HTTP 429): Open when < 2 s old, Settled past 2 s.
+        let p = file(dir.path(), &format!("{prompt}\n"));
+        assert_eq!(recovery_turn(&p, Some(t0 - 2_000), t0 - 1_000), TranscriptTurn::Open);
+        assert!(matches!(recovery_turn(&p, Some(t0), t0 + 3_000), TranscriptTurn::Settled(_)));
+
+        // Final reply dated in the same whole second as millisecond `since_ms` proves ClosedInGap.
+        let p = file(
+            dir.path(),
+            &format!("{prompt}\n{two_calls}\n{result_1}\n{result_2}\n{reply}\n"),
+        );
+        assert!(matches!(
+            recovery_turn(&p, Some(t0 + 750), t0 + 3_000),
+            TranscriptTurn::ClosedInGap(_)
+        ));
+        // Older reply from before the spell began is Settled, not ClosedInGap.
+        assert!(matches!(
+            recovery_turn(&p, Some(t0 + 5_000), t0 + 8_000),
+            TranscriptTurn::Settled(_)
+        ));
+
+        // Partial line (no trailing newline) or RUNNING step fails closed.
+        let partial = dir.path().join("partial.jsonl");
+        std::fs::write(&partial, reply.to_string()).unwrap();
+        assert_eq!(recovery_turn(&partial, Some(t0), t0 + 5_000), TranscriptTurn::Open);
+        let running = json!({
+            "step_index": 5, "source": "MODEL", "type": "PLANNER_RESPONSE",
+            "status": "RUNNING", "created_at": "2026-12-30T10:43:43Z", "content": "..."
+        });
+        let p = file(dir.path(), &format!("{prompt}\n{running}\n"));
+        assert_eq!(recovery_turn(&p, Some(t0), t0 + 5_000), TranscriptTurn::Open);
     }
 }
 

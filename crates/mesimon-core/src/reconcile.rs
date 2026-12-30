@@ -352,4 +352,26 @@ mod tests {
         assert!(matches!(out.links[0].1, Link::Live { .. }));
         assert_eq!(out.foreign, vec![r.sid16()]);
     }
+
+    #[test]
+    fn idle_and_quota_agy_seats_survive_handover_while_running_reconciles_unknown() {
+        use crate::board::StopReason;
+
+        let live = Link::Live { session_name: "agy".into(), pane_pid: 42 };
+        for sticky in [
+            SessionState::Idle { stop_reason: StopReason::EndTurn },
+            SessionState::Idle { stop_reason: StopReason::Unknown },
+            SessionState::RequiresAction { reason: Reason::QuotaResume },
+        ] {
+            let mut r = rec(sticky.clone());
+            r.kind = SessionKind::Agy;
+            assert_eq!(restored_state(&live, &r), sticky);
+        }
+        let mut running = rec(SessionState::Running);
+        running.kind = SessionKind::Agy;
+        assert_eq!(
+            restored_state(&live, &running),
+            SessionState::Unknown { reason: UnknownReason::DaemonRestarted }
+        );
+    }
 }

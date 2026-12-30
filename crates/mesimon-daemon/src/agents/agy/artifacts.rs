@@ -271,6 +271,15 @@ fn unwitnessed(rec: &SessionRecord, brain: &Path) -> Unwitnessed {
     }
 }
 
+fn is_review_banner(line: &str) -> bool {
+    let line = line.trim();
+    line == "1 artifact · /artifact to review"
+        || line
+            .strip_suffix(" artifacts · /artifact to review")
+            .and_then(|n| n.parse::<u64>().ok())
+            .is_some_and(|n| n > 0)
+}
+
 /// The live tray line immediately above a survey or composer. A count
 /// alone never authorizes delivery through the tray (T-1640).
 pub(crate) fn holds_input(rec: &SessionRecord, screen: &mesimon_backend_tmux::InputScreen) -> bool {
@@ -280,11 +289,10 @@ pub(crate) fn holds_input(rec: &SessionRecord, screen: &mesimon_backend_tmux::In
     {
         return true;
     }
-    let banner = "1 artifact · /artifact to review";
     let above_box = crate::agents::claude::composer::agy_composer_bounds(screen)
         .and_then(|(top, _)| top.checked_sub(1))
         .and_then(|i| screen.lines.get(i))
-        .is_some_and(|s| s.trim() == banner);
+        .is_some_and(|s| is_review_banner(s));
     (above_box || crate::plan_dialog::survey_has_review(&screen.lines.join("\n")))
         && !tray_only(rec, &home().join("brain"))
 }

@@ -1272,6 +1272,17 @@ impl Daemon {
             if a.stage == Stage::Sent && a.agy_queued_command() {
                 continue;
             }
+            let parked_for_launch = seat.is_some_and(|s| {
+                Some(s.id) == a.session
+                    && (self
+                        .owed
+                        .get(&s.id)
+                        .is_some_and(|o| o.ask == Some(a.id) && o.parked.is_some())
+                        || self.pending_resumes.iter().any(|r| r.ask == Some(a.id)))
+            });
+            if a.stage == Stage::Sent && parked_for_launch {
+                continue;
+            }
             // An agy send into a running turn can be acked by the empty
             // composer alone. Its turn ending cannot confirm the words.
             if a.stage == Stage::Sent

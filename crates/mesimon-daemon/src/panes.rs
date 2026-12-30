@@ -46,7 +46,14 @@ pub struct AgyPaneTarget {
 impl AgyPaneTarget {
     pub fn for_record(r: &SessionRecord) -> Option<Self> {
         (r.kind == SessionKind::Agy
-            && matches!(r.state, SessionState::Running | SessionState::Unknown { .. }))
+            && matches!(
+                r.state,
+                SessionState::Running
+                    | SessionState::Unknown { .. }
+                    | SessionState::RequiresAction {
+                        reason: mesimon_core::board::Reason::QuotaResume
+                    }
+            ))
         .then(|| Self {
             state: r.state.clone(),
             id: r.id,
@@ -188,7 +195,10 @@ pub struct Sample {
     /// title.
     pub startup: Vec<(uuid::Uuid, bool, Option<String>)>,
     pub screens: HashMap<String, InputScreen>,
+    pub agy_sampled: Vec<uuid::Uuid>,
     pub agy_permissions: Vec<AgyPaneTarget>,
+    pub agy_quotas: Vec<AgyPaneTarget>,
+    pub agy_idles: Vec<(AgyPaneTarget, InputScreen)>,
     pub agy_thoughts: Vec<(AgyPaneTarget, Option<String>)>,
     /// RSS by pane process group, over the query's names.
     pub rss: Option<HashMap<i32, u64>>,
@@ -244,8 +254,11 @@ pub fn take(backend: &TmuxBackend, repo: &Path, q: Query, gen: u64, at: u64) -> 
             screen.ok().map(|s| (sid.clone(), s))
         })
         .collect();
+    let mut agy_sampled = Vec::new();
     let mut agy_thoughts = Vec::new();
     let mut agy_permissions = Vec::new();
+    let mut agy_quotas = Vec::new();
+    let mut agy_idles = Vec::new();
     for target in q.agy_panes {
         let captured;
         let screen = if q.screens.contains(&target.sid) {
@@ -255,10 +268,22 @@ pub fn take(backend: &TmuxBackend, repo: &Path, q: Query, gen: u64, at: u64) -> 
             captured.as_ref()
         };
         let Some(screen) = screen else { continue };
+        agy_sampled.push(target.id);
         if crate::agents::agy::file_access(&screen.lines) {
             agy_permissions.push(target);
+        } else if matches!(
+            target.state,
+            SessionState::Unknown { .. }
+                | SessionState::RequiresAction {
+                    reason: mesimon_core::board::Reason::QuotaResume
+                }
+        ) && crate::agents::agy::quota_modal(screen)
+        {
+            agy_quotas.push(target);
         } else if target.state == SessionState::Running {
             agy_thoughts.push((target, crate::agents::agy::spinner::thought(screen)));
+        } else if crate::agents::agy::idle_composer_screen(screen) {
+            agy_idles.push((target, screen.clone()));
         }
     }
 
@@ -275,8 +300,11 @@ pub fn take(backend: &TmuxBackend, repo: &Path, q: Query, gen: u64, at: u64) -> 
         activity,
         startup,
         screens,
+        agy_sampled,
         agy_thoughts,
         agy_permissions,
+        agy_quotas,
+        agy_idles,
         rss,
         rows,
         hook_rows,

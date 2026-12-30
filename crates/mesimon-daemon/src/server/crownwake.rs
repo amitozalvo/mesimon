@@ -2670,14 +2670,18 @@ impl Daemon {
         // A turn a hook says failed or was interrupted is over too (round 4):
         // its ask settles, or it would block the crown's next one for good.
         // Probes, looks and `turns_open` still take only `end_turn`.
-        let dialog = seat.is_some_and(|s| matches!(s.state, SessionState::RequiresAction { .. }));
+        let dialog = seat.is_some_and(|s| {
+            matches!(s.state, SessionState::RequiresAction { .. }) && !s.state.stopped_on_limit()
+        });
         let ended = end_turn
             || seat.is_some_and(|s| {
-                matches!(
-                    s.state,
-                    SessionState::Failed { .. }
-                        | SessionState::Idle { stop_reason: StopReason::Interrupted }
-                ) && !guessed(s)
+                (s.state.stopped_on_limit()
+                    || matches!(
+                        s.state,
+                        SessionState::Failed { .. }
+                            | SessionState::Idle { stop_reason: StopReason::Interrupted }
+                    ))
+                    && !guessed(s)
             });
         // A person's Esc ends the turn the crown's ask rode at whatever
         // confidence the board read it (T-1025): on the mod road an
@@ -2798,18 +2802,29 @@ impl Daemon {
             let close_turn = end_turn || state.is_none_or(|s| !s.has_pane());
             // As on a dialog (T-974), the outstanding ask is for the end
             // that answers it. A Git look while parked cannot answer it.
-            let keep_ask = state
-                .is_some_and(|s| s.on_tasks() || matches!(s, SessionState::RequiresAction { .. }))
-                && matches!(self.turn_asks.get(worker), Some(TurnAsk::Asked { .. }));
+            let keep_ask = state.is_some_and(|s| {
+                s.on_tasks()
+                    || (matches!(s, SessionState::RequiresAction { .. }) && !s.stopped_on_limit())
+            }) && matches!(self.turn_asks.get(worker), Some(TurnAsk::Asked { .. }));
             let ended = end_turn
-                || matches!(
-                    state,
-                    Some(
-                        SessionState::Idle { stop_reason: StopReason::Interrupted }
-                            | SessionState::Failed { .. }
-                    )
-                );
-            let asked = if keep_ask { None } else { self.turn_asks.remove(worker) };
+                || state.is_some_and(|s| {
+                    s.stopped_on_limit()
+                        || matches!(
+                            s,
+                            SessionState::Idle { stop_reason: StopReason::Interrupted }
+                                | SessionState::Failed { .. }
+                        )
+                });
+            let asked = if keep_ask {
+                None
+            } else {
+                let removed = self.turn_asks.remove(worker);
+                if ended || close_turn {
+                    self.crown_ask_turn_ended(worker, removed)
+                } else {
+                    removed
+                }
+            };
             // A look that is no committed end (a dialog, a seat parked or
             // gone) takes a merge step's mark without proving its turn over
             // (T-1004, round 2).
@@ -6076,7 +6091,10 @@ pub(in crate::server) mod tests {
             facts: None,
             activity: None,
             startup: Vec::new(),
+            agy_sampled: Vec::new(),
             agy_permissions: Vec::new(),
+            agy_quotas: Vec::new(),
+            agy_idles: Vec::new(),
             agy_thoughts: Vec::new(),
             screens: [(sid, agy_box(words, false))].into_iter().collect(),
             rss: None,

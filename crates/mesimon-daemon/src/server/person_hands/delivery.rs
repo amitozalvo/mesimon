@@ -600,7 +600,7 @@ impl Daemon {
     /// answer waited for an idle a busy seat never gave, behind words that
     /// went into the turn. An ask queued for that seat's idle is no claim
     /// on a composer mid-turn, and the answer does not wait behind it.
-    fn ready_for_answer(&self, b: &Batch) -> bool {
+    pub(in crate::server) fn ready_for_answer(&self, b: &Batch) -> bool {
         let id = b.dest.session;
         let mid_turn = self.answer_goes_mid_turn(id);
         self.asker_available(b)

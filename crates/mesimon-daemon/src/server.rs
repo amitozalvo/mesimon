@@ -1070,6 +1070,16 @@ pub struct Daemon {
     bash_mode: bash_mode::Tracker,
     /// Like foregrounds, pane observations reach the snapshot and stay off disk.
     agy_thoughts: HashMap<uuid::Uuid, (crate::panes::AgyPaneTarget, mesimon_core::board::Said)>,
+    /// agy seats whose current `RequiresAction{QuotaResume}` spell showed a
+    /// standing quota modal in the pane (with last affirm timestamp, epoch ms).
+    agy_quota_modals: HashMap<uuid::Uuid, u64>,
+    /// First settled idle-composer sample on an `Unknown` / modal-backed
+    /// `QuotaResume` agy spell, awaiting a consecutive confirming sample with
+    /// an unchanged transcript stamp.
+    agy_idle_seen: HashMap<
+        uuid::Uuid,
+        (crate::panes::AgyPaneTarget, Option<crate::agents::agy::TranscriptStamp>),
+    >,
     terminals: shells::Terminals,
     /// The panes a tmux client has open (`#{session_attached}`, T-918), by
     /// session name, from the same fork as the titles: a person may be in
@@ -3115,6 +3125,8 @@ impl Daemon {
             foregrounds: HashMap::new(),
             bash_mode: Default::default(),
             agy_thoughts: HashMap::new(),
+            agy_quota_modals: HashMap::new(),
+            agy_idle_seen: HashMap::new(),
             terminals,
             attached: std::collections::HashSet::new(),
             active_clients: HashMap::new(),
@@ -11966,6 +11978,8 @@ impl Daemon {
             self.foregrounds.remove(&id);
         }
         self.agy_thoughts.remove(&id);
+        self.agy_quota_modals.remove(&id);
+        self.agy_idle_seen.remove(&id);
         if !self.left_panes.contains_key(&id) {
             let board = &self.board;
             self.left_panes.retain(|s, _| board.session(*s).is_some());
@@ -12159,6 +12173,10 @@ impl Daemon {
                 self.foregrounds.remove(&id);
             }
             self.agy_thoughts.remove(&id);
+            self.agy_idle_seen.remove(&id);
+            if change.to != (SessionState::RequiresAction { reason: Reason::QuotaResume }) {
+                self.agy_quota_modals.remove(&id);
+            }
             rec.state_changed_at = Some(now);
             rec.waiting_since = if attention::is_attention(&change.to) { Some(now) } else { None };
         }
@@ -28654,18 +28672,36 @@ impl Daemon {
     fn want_agy_panes(&mut self, now: u64) {
         self.agy_thoughts
             .retain(|id, (target, _)| self.board.session(*id).is_some_and(|r| target.matches(r)));
+        self.agy_idle_seen
+            .retain(|id, (target, _)| self.board.session(*id).is_some_and(|r| target.matches(r)));
+        self.agy_quota_modals.retain(|id, _| {
+            self.board.session(*id).is_some_and(|r| {
+                r.kind == SessionKind::Agy
+                    && r.state == (SessionState::RequiresAction { reason: Reason::QuotaResume })
+            })
+        });
         // A slow worker may still be out on the twelve-second retry tick.
         let queued = std::mem::take(&mut self.pane_due.agy_panes);
         self.pane_due.agy_panes = self
             .board
             .sessions
             .iter()
-            .filter(|r| {
-                !matches!(r.state, SessionState::Unknown { .. })
-                    || now.saturating_sub(r.state_changed_at.unwrap_or(0)) < 60_000
-                    || self.ticks <= 240
-                    || self.ticks.is_multiple_of(48)
-                    || queued.iter().any(|target| target.id == r.id && target.matches(r))
+            .filter(|r| match r.state {
+                SessionState::Unknown { .. } => {
+                    now.saturating_sub(r.state_changed_at.unwrap_or(0)) < 60_000
+                        || self.ticks <= 240
+                        || self.ticks.is_multiple_of(48)
+                        || self.agy_idle_seen.contains_key(&r.id)
+                        || queued.iter().any(|target| target.id == r.id && target.matches(r))
+                }
+                SessionState::RequiresAction { reason: Reason::QuotaResume } => {
+                    now.saturating_sub(r.state_changed_at.unwrap_or(0)) < 60_000
+                        || self.ticks <= 240
+                        || self.ticks.is_multiple_of(8)
+                        || self.agy_idle_seen.contains_key(&r.id)
+                        || queued.iter().any(|target| target.id == r.id && target.matches(r))
+                }
+                _ => true,
             })
             .filter_map(crate::panes::AgyPaneTarget::for_record)
             .collect();
@@ -28673,6 +28709,7 @@ impl Daemon {
 
     fn absorb_agy_permission(&mut self, target: crate::panes::AgyPaneTarget, at: u64) -> bool {
         let id = target.id;
+        self.agy_idle_seen.remove(&id);
         if !self.board.session(id).is_some_and(|r| target.matches(r))
             || self.machines.get(&id).is_none_or(|m| m.view().pending.is_some())
         {
@@ -28681,6 +28718,159 @@ impl Daemon {
         let signal = Signal::Attention { reason: Reason::Permission };
         self.observe_signal(id, &signal, at, "agy_file_access")
             .is_some_and(|change| self.apply_change(id, &change, None, None))
+    }
+
+    fn absorb_agy_quota(&mut self, target: crate::panes::AgyPaneTarget, at: u64) -> bool {
+        const QUOTA_AFFIRM_MS: u64 = 60_000;
+        let id = target.id;
+        self.agy_idle_seen.remove(&id);
+        let Some((state, detail)) = self
+            .board
+            .session(id)
+            .filter(|r| target.matches(r))
+            .map(|r| (r.state.clone(), r.detail.clone()))
+        else {
+            return false;
+        };
+        if self.machines.get(&id).is_none_or(|m| m.view().pending.is_some()) {
+            return false;
+        }
+        let signal = Signal::Attention { reason: Reason::QuotaResume };
+        if state == (SessionState::RequiresAction { reason: Reason::QuotaResume }) {
+            let due = self
+                .agy_quota_modals
+                .get(&id)
+                .is_none_or(|last| at.saturating_sub(*last) >= QUOTA_AFFIRM_MS);
+            if due {
+                self.agy_quota_modals.insert(id, at);
+                let _ = self.observe_signal(id, &signal, at, "agy_quota_modal");
+            }
+            return false;
+        }
+        if !matches!(state, SessionState::Unknown { .. }) {
+            return false;
+        }
+        self.agy_quota_modals.insert(id, at);
+        let detail = detail.or_else(|| Some("Quota limit reached".into()));
+        self.observe_signal(id, &signal, at, "agy_quota_modal")
+            .is_some_and(|change| self.apply_change(id, &change, detail, Some("agy_quota_modal")))
+    }
+
+    fn absorb_agy_idle(
+        &mut self,
+        target: crate::panes::AgyPaneTarget,
+        screen: mesimon_backend_tmux::InputScreen,
+        at: u64,
+    ) -> bool {
+        use crate::agents::agy::{recovery_turn, TranscriptTurn};
+
+        let id = target.id;
+        if self.machines.get(&id).is_none_or(|m| m.view().pending.is_some())
+            || self.crown_review_pending(id)
+            || self.owed.contains_key(&id)
+            || self.control_dialog_request(id).is_some()
+        {
+            self.agy_idle_seen.remove(&id);
+            return false;
+        }
+        let Some((state, since, sid, transcript_path, conv_id)) =
+            self.board.session(id).filter(|r| target.matches(r)).and_then(|rec| {
+                if rec.observe_only()
+                    || rec.agy_background_tasks > 0
+                    || rec.agy_review_count > 0
+                    || rec.agy_parked_review.is_some()
+                    || rec.agy_starting()
+                    || rec.on_agy_sign_in()
+                    || rec.on_trust_dialog()
+                    || crate::agents::agy::artifacts::holds_input(rec, &screen)
+                {
+                    return None;
+                }
+                Some((
+                    rec.state.clone(),
+                    rec.state_changed_at,
+                    rec.sid16(),
+                    rec.transcript_path.clone(),
+                    rec.agy_conversation_id.clone(),
+                ))
+            })
+        else {
+            self.agy_idle_seen.remove(&id);
+            return false;
+        };
+        if state == (SessionState::RequiresAction { reason: Reason::QuotaResume }) {
+            if !self.agy_quota_modals.contains_key(&id) {
+                self.agy_idle_seen.remove(&id);
+                return false;
+            }
+        } else if !matches!(state, SessionState::Unknown { .. }) {
+            self.agy_idle_seen.remove(&id);
+            return false;
+        }
+
+        let transcript = if let Some(path) = transcript_path.as_deref() {
+            Some(recovery_turn(std::path::Path::new(path), since, at))
+        } else if let Some(lead) = conv_id.as_deref() {
+            let candidate = crate::agents::agy::home()
+                .join("brain")
+                .join(lead)
+                .join(".system_generated/logs/transcript_full.jsonl");
+            std::fs::symlink_metadata(&candidate)
+                .is_ok()
+                .then(|| recovery_turn(&candidate, since, at))
+        } else {
+            None
+        };
+
+        let stamp = match transcript {
+            Some(TranscriptTurn::Open) => {
+                self.agy_idle_seen.remove(&id);
+                return false;
+            }
+            Some(TranscriptTurn::ClosedInGap(_))
+                if state == (SessionState::Unknown { reason: UnknownReason::DaemonRestarted }) =>
+            {
+                self.agy_idle_seen.remove(&id);
+                self.agy_quota_modals.remove(&id);
+                self.screens.insert(sid, (at, screen));
+                return self
+                    .observe_signal(id, &Signal::TranscriptTurnEnded, at, "agy_recovery")
+                    .is_some_and(|change| {
+                        self.apply_change(id, &change, None, Some("agy_recovery"))
+                    });
+            }
+            Some(TranscriptTurn::ClosedInGap(s) | TranscriptTurn::Settled(s)) => Some(s),
+            None => None,
+        };
+
+        let confirmed = self.agy_idle_seen.get(&id).is_some_and(|(prev, prev_stamp)| {
+            self.board.session(id).is_some_and(|rec| prev.matches(rec)) && *prev_stamp == stamp
+        });
+        if !confirmed {
+            self.agy_idle_seen.insert(id, (target, stamp));
+            return false;
+        }
+        self.agy_idle_seen.remove(&id);
+        self.agy_quota_modals.remove(&id);
+        if let Some(rec) = self.board.sessions.iter_mut().find(|r| r.id == id) {
+            rec.agy_stop = mesimon_core::board::AgyStop::None;
+        }
+        self.screens.insert(sid, (at, screen));
+        let seat_key = self.board.session(id).map(SessionRecord::seat_key);
+        let changed = self
+            .observe_signal(id, &Signal::Ready, at, "agy_recovery")
+            .is_some_and(|change| self.apply_change(id, &change, None, Some("agy_recovery")));
+        if changed {
+            if let Some(seat) = seat_key {
+                let before = self.blocking_asks(seat);
+                let asked = self.turn_asks.remove(seat);
+                let _ = self.crown_ask_turn_ended(seat, asked);
+                if self.blocking_asks(seat) != before {
+                    self.persist_crown();
+                }
+            }
+        }
+        changed
     }
 
     fn absorb_agy_thoughts(
@@ -28859,8 +29049,24 @@ impl Daemon {
         if read_a_box {
             changed |= stage!(self, "drain_queue", self.drain_queue());
         }
+        for id in &s.agy_sampled {
+            if !s.agy_idles.iter().any(|(t, _)| t.id == *id) {
+                self.agy_idle_seen.remove(id);
+            }
+        }
         for target in s.agy_permissions {
             changed |= self.absorb_agy_permission(target, at);
+        }
+        for target in s.agy_quotas {
+            changed |= self.absorb_agy_quota(target, at);
+        }
+        let mut agy_idled = false;
+        for (target, screen) in s.agy_idles {
+            agy_idled |= self.absorb_agy_idle(target, screen, at);
+        }
+        changed |= agy_idled;
+        if agy_idled && !self.crown_wakes.is_empty() {
+            changed |= stage!(self, "drain_crown_wakes", self.drain_crown_wakes(Some(at)));
         }
         repaint |= self.absorb_agy_thoughts(s.agy_thoughts, at);
         repaint |= self.refresh_wake_notice(Instant::now(), wake_read);
@@ -31992,7 +32198,10 @@ mod queued_person_push_tests {
             facts: Some(facts(sid, at)),
             activity: None,
             startup: Vec::new(),
+            agy_sampled: Vec::new(),
             agy_permissions: Vec::new(),
+            agy_quotas: Vec::new(),
+            agy_idles: Vec::new(),
             agy_thoughts: Vec::new(),
             screens: box_read.map(|b| (sid.to_string(), b)).into_iter().collect(),
             rss: None,
@@ -32154,6 +32363,342 @@ mod queued_person_push_tests {
         d.board.sessions[0].state_changed_at = Some(400);
         assert!(!d.absorb_agy_thoughts(vec![(pending, Some("Late sample".into()))], 500));
         assert!(visible(&d).is_none());
+    }
+
+    fn idle_agy_screen() -> mesimon_backend_tmux::InputScreen {
+        let rule = "─".repeat(80);
+        mesimon_backend_tmux::InputScreen {
+            lines: vec![
+                "  done".into(),
+                rule.clone(),
+                "> ".into(),
+                rule,
+                "~/repo | ⎇ main | Gemini Neon | 5h 100%".into(),
+            ],
+            cursor: Some((2, 2)),
+        }
+    }
+
+    #[test]
+    fn agy_unknown_after_restart_recovers_idle_unblocks_hand_answer_and_settles_crown_ask() {
+        use serde_json::json;
+
+        for closed_in_gap in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut d, _, _rx) = daemon(dir.path());
+            d.queued.clear();
+            let crown_ticket = ulid::Ulid::from_parts(2, 1);
+            d.board.tickets.push(worker_ticket(crown_ticket, "IN PROGRESS", "Coordinate"));
+            d.board.crown = Some(crown_ticket);
+
+            let t0 = mesimon_core::adopt::iso_ms("2026-12-30T10:43:42Z").unwrap();
+            let transcript = dir.path().join("transcript_full.jsonl");
+            let body = if closed_in_gap {
+                format!(
+                    "{}\n{}\n",
+                    json!({
+                        "step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT",
+                        "status": "DONE", "created_at": "2026-12-30T10:43:40Z",
+                        "content": "<USER_REQUEST>\nRaise step hand\n</USER_REQUEST>"
+                    }),
+                    json!({
+                        "step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE",
+                        "status": "DONE", "created_at": "2026-12-30T10:43:42Z",
+                        "content": "Raised step hand."
+                    }),
+                )
+            } else {
+                // Quota/interrupt before model reply: only USER_INPUT on disk.
+                format!(
+                    "{}\n",
+                    json!({
+                        "step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT",
+                        "status": "DONE", "created_at": "2026-12-30T10:43:35Z",
+                        "content": "<USER_REQUEST>\nRun task\n</USER_REQUEST>"
+                    }),
+                )
+            };
+            std::fs::write(&transcript, body).unwrap();
+
+            let restarted = SessionState::Unknown { reason: UnknownReason::DaemonRestarted };
+            let (ticket, id, seat_key) = {
+                let seat = &mut d.board.sessions[0];
+                seat.kind = SessionKind::Agy;
+                seat.pane_key = Some("100:%1".into());
+                seat.agy_conversation_id = Some("11111111-2222-4333-8444-555555555555".into());
+                seat.transcript_path = Some(transcript.display().to_string());
+                seat.set_state(restarted.clone());
+                seat.state_changed_at = Some(t0 + 400);
+                (seat.ticket, seat.id, seat.seat_key())
+            };
+            d.board.tickets.push(worker_ticket(ticket, "IN PROGRESS", "Worker"));
+            d.machines.insert(id, Machine::new(restarted.clone(), t0 + 400));
+
+            // Outstanding handed crown ask before restart (`in_flight: 1`).
+            d.crown_ask_queued(seat_key, crown_ticket);
+            d.crown_ask_sent(seat_key, id, false, Some("Finish step".into()));
+            let ask_id = d.crown_ask_sent_id(seat_key).unwrap();
+            assert!(d.crown_ask_handed(seat_key, ask_id));
+            assert_eq!(d.blocking_asks(seat_key), 1);
+            assert!(d.crown_ask_blocks(seat_key, "T-1", false).is_some());
+
+            // Queued person hand answer blocked while Unknown{DaemonRestarted}.
+            let edit: mesimon_core::person_hand::HandEdit = serde_json::from_value(json!({
+                "operation": uuid::Uuid::new_v4(),
+                "ask": {"kind": "step", "why": "Needs prod env."}
+            }))
+            .unwrap();
+            let Response::HandReceipt { receipt } =
+                d.typed_hand(id, ticket, None, "Run migration".into(), edit)
+            else {
+                panic!("raise step hand");
+            };
+            let op = uuid::Uuid::new_v4();
+            assert!(matches!(
+                d.send_hand_answers(
+                    ticket,
+                    op,
+                    vec![mesimon_core::person_hand::AnswerInput {
+                        id: receipt.id,
+                        revision: receipt.revision,
+                        kind: "answer".into(),
+                        text: "I've done it".into(),
+                        note: None,
+                    }],
+                ),
+                Response::HandReceipt { .. }
+            ));
+            let batch = d.batch(ticket, op).unwrap();
+            assert!(!d.ready_for_answer(&batch), "blocked while Unknown");
+            d.drain_hand_answers();
+            assert!(d.hand_workers.is_empty(), "no probe while Unknown");
+
+            let target = crate::panes::AgyPaneTarget::for_record(&d.board.sessions[0]).unwrap();
+            if closed_in_gap {
+                assert!(d.absorb_agy_idle(target, idle_agy_screen(), t0 + 2_000));
+                assert_eq!(
+                    d.board.session(id).unwrap().state,
+                    SessionState::Idle { stop_reason: StopReason::EndTurn }
+                );
+            } else {
+                assert!(!d.absorb_agy_idle(target, idle_agy_screen(), t0 + 2_000));
+                assert_eq!(d.board.session(id).unwrap().state, restarted);
+                assert!(d.hand_workers.is_empty(), "still blocked on first unsettled sample");
+                let second = crate::panes::AgyPaneTarget::for_record(&d.board.sessions[0]).unwrap();
+                assert!(d.absorb_agy_idle(second, idle_agy_screen(), t0 + 3_000));
+                assert_eq!(
+                    d.board.session(id).unwrap().state,
+                    SessionState::Idle { stop_reason: StopReason::Unknown }
+                );
+            }
+
+            assert_eq!(
+                d.hand_workers.remove(&id),
+                Some(person_hands::delivery::HandWorker::Probe(op)),
+                "hand reply unblocked and probe launched: {closed_in_gap}"
+            );
+            assert!(d.ready_for_answer(&batch), "seat ready for hand answer: {closed_in_gap}");
+            assert_eq!(d.blocking_asks(seat_key), 0, "stale in_flight cleared: {closed_in_gap}");
+            assert!(d.crown_ask_blocks(seat_key, "T-1", false).is_none());
+            assert_eq!(
+                d.crown_asked_view(seat_key).unwrap().status,
+                "taken",
+                "handed ask settled: {closed_in_gap}"
+            );
+            assert_eq!(
+                mesimon_core::quiet::sleep_eligible(
+                    SessionKind::Agy,
+                    &d.board.session(id).unwrap().state
+                ),
+                Ok(())
+            );
+        }
+    }
+
+    #[test]
+    fn agy_unknown_stays_not_idle_with_open_tool_call_background_tasks_or_plan_review() {
+        use serde_json::json;
+
+        let root = tempfile::tempdir().unwrap();
+        crate::agents::agy::with_test_home(root.path(), || {
+            let lead = "11111111-2222-4333-8444-555555555555";
+            let conv_dir = root.path().join("brain").join(lead);
+            std::fs::create_dir_all(&conv_dir).unwrap();
+            let transcript = root.path().join("open_tool.jsonl");
+            std::fs::write(
+                &transcript,
+                format!(
+                    "{}\n{}\n",
+                    json!({
+                        "step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT",
+                        "status": "DONE", "created_at": "2026-12-30T10:00:00Z",
+                        "content": "<USER_REQUEST>\nRun tests\n</USER_REQUEST>"
+                    }),
+                    json!({
+                        "step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE",
+                        "status": "DONE", "created_at": "2026-12-30T10:00:02Z",
+                        "tool_calls": [{"name": "run_command", "args": {"CommandLine": "cargo ut"}}]
+                    }),
+                ),
+            )
+            .unwrap();
+
+            let (mut d, _, _) = daemon(root.path());
+            let restarted = SessionState::Unknown { reason: UnknownReason::DaemonRestarted };
+            let t0 = mesimon_core::adopt::iso_ms("2026-12-30T10:00:01Z").unwrap();
+            let id = {
+                let seat = &mut d.board.sessions[0];
+                seat.kind = SessionKind::Agy;
+                seat.agy_conversation_id = Some(lead.into());
+                seat.transcript_path = Some(transcript.display().to_string());
+                seat.set_state(restarted.clone());
+                seat.state_changed_at = Some(t0);
+                seat.id
+            };
+            d.machines.insert(id, Machine::new(restarted.clone(), t0));
+
+            // 1. Open tool call in transcript never recovers Idle even across repeated idle screens.
+            for step in 1..=3 {
+                let target = crate::panes::AgyPaneTarget::for_record(&d.board.sessions[0]).unwrap();
+                assert!(!d.absorb_agy_idle(target, idle_agy_screen(), t0 + step * 5_000));
+                assert_eq!(d.board.session(id).unwrap().state, restarted);
+            }
+
+            // Close the turn in the transcript so only record/banner guards remain under test.
+            let closed = root.path().join("closed.jsonl");
+            std::fs::write(
+                &closed,
+                format!(
+                    "{}\n",
+                    json!({
+                        "step_index": 2, "source": "MODEL", "type": "PLANNER_RESPONSE",
+                        "status": "DONE", "created_at": "2026-12-30T10:00:10Z",
+                        "content": "Done."
+                    }),
+                ),
+            )
+            .unwrap();
+            d.board.sessions[0].transcript_path = Some(closed.display().to_string());
+
+            // 2. Live background tasks hold against plain Idle recovery.
+            d.board.sessions[0].agy_background_tasks = 1;
+            let target = crate::panes::AgyPaneTarget::for_record(&d.board.sessions[0]).unwrap();
+            assert!(!d.absorb_agy_idle(target, idle_agy_screen(), t0 + 20_000));
+            assert_eq!(d.board.session(id).unwrap().state, restarted);
+            d.board.sessions[0].agy_background_tasks = 0;
+
+            // 3. Pending review count or unwitnessed feedback banner holds against Idle recovery.
+            d.board.sessions[0].agy_review_count = 1;
+            let target = crate::panes::AgyPaneTarget::for_record(&d.board.sessions[0]).unwrap();
+            assert!(!d.absorb_agy_idle(target, idle_agy_screen(), t0 + 21_000));
+            assert_eq!(d.board.session(id).unwrap().state, restarted);
+            d.board.sessions[0].agy_review_count = 0;
+
+            let rule = "─".repeat(80);
+            let banner_screen = mesimon_backend_tmux::InputScreen {
+                lines: vec![
+                    "2 artifacts · /artifact to review".into(),
+                    rule.clone(),
+                    "> ".into(),
+                    rule,
+                    "? for shortcuts".into(),
+                ],
+                cursor: Some((2, 2)),
+            };
+            let target = crate::panes::AgyPaneTarget::for_record(&d.board.sessions[0]).unwrap();
+            assert!(!d.absorb_agy_idle(target, banner_screen.clone(), t0 + 22_000));
+            assert_eq!(d.board.session(id).unwrap().state, restarted);
+
+            // T-1640: a witnessed public non-feedback tray (`tray_only`) DOES recover to Idle.
+            d.board.sessions[0].agy_tray.push(mesimon_core::board::AgyTray {
+                lead: lead.into(),
+                name: "summary.md".into(),
+                feedback: false,
+            });
+            d.board.sessions[0].agy_tray_since = t0 + 30_000;
+            let target = crate::panes::AgyPaneTarget::for_record(&d.board.sessions[0]).unwrap();
+            assert!(d.absorb_agy_idle(target, banner_screen, t0 + 23_000));
+            assert_eq!(
+                d.board.session(id).unwrap().state,
+                SessionState::Idle { stop_reason: StopReason::EndTurn }
+            );
+        });
+    }
+
+    #[test]
+    fn agy_standing_quota_modal_recovers_sleepable_quota_survives_stale_clock_and_clears_on_dismissal()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _, _) = daemon(dir.path());
+        let crown_ticket = ulid::Ulid::from_parts(3, 1);
+        d.board.tickets.push(worker_ticket(crown_ticket, "IN PROGRESS", "Coordinate"));
+        d.board.crown = Some(crown_ticket);
+
+        let restarted = SessionState::Unknown { reason: UnknownReason::DaemonRestarted };
+        let quota = SessionState::RequiresAction { reason: Reason::QuotaResume };
+        let (id, seat_key) = {
+            let seat = &mut d.board.sessions[0];
+            seat.kind = SessionKind::Agy;
+            seat.pane_key = Some("100:%1".into());
+            seat.set_state(restarted.clone());
+            seat.state_changed_at = Some(1_000);
+            (seat.id, seat.seat_key())
+        };
+        d.board.tickets.push(worker_ticket(seat_key.ticket, "IN PROGRESS", "Worker"));
+        d.machines.insert(id, Machine::new(restarted, 1_000));
+
+        d.crown_ask_queued(seat_key, crown_ticket);
+        d.crown_ask_sent(seat_key, id, false, Some("Continue".into()));
+        let ask_id = d.crown_ask_sent_id(seat_key).unwrap();
+        assert!(d.crown_ask_handed(seat_key, ask_id));
+        assert_eq!(d.blocking_asks(seat_key), 1);
+
+        // Standing quota modal recovers QuotaResume, clears stuck in_flight, and is sleepable.
+        let target = crate::panes::AgyPaneTarget::for_record(&d.board.sessions[0]).unwrap();
+        assert!(d.absorb_agy_quota(target, 2_000));
+        assert_eq!(d.board.session(id).unwrap().state, quota);
+        assert_eq!(d.blocking_asks(seat_key), 0);
+        assert_eq!(d.crown_asked_view(seat_key).unwrap().status, "taken");
+        assert_eq!(
+            mesimon_core::quiet::sleep_eligible(
+                SessionKind::Agy,
+                &d.board.session(id).unwrap().state
+            ),
+            Ok(())
+        );
+
+        // Re-affirming the standing modal prevents the 15-minute stale demotion to Unknown{NoSignal}.
+        let half = 2_000 + attention::STALE_DEMOTE_MS / 2;
+        let affirm_target = crate::panes::AgyPaneTarget::for_record(&d.board.sessions[0]).unwrap();
+        assert!(!d.absorb_agy_quota(affirm_target, half));
+        d.on_tick_with_clock(|| 2_000 + attention::STALE_DEMOTE_MS + 1_000);
+        assert_eq!(d.board.session(id).unwrap().state, quota);
+
+        // Dismissing the modal back to an empty composer transitions QuotaResume -> Idle.
+        let after_dismiss = half + 5_000;
+        let t1 = crate::panes::AgyPaneTarget::for_record(&d.board.sessions[0]).unwrap();
+        assert!(!d.absorb_agy_idle(t1, idle_agy_screen(), after_dismiss));
+        let t2 = crate::panes::AgyPaneTarget::for_record(&d.board.sessions[0]).unwrap();
+        assert!(!d.absorb_agy_idle(t2, idle_agy_screen(), after_dismiss + 1_000));
+        d.on_tick_with_clock(|| after_dismiss + 1_000 + attention::SETTLE_MS);
+        assert_eq!(
+            d.board.session(id).unwrap().state,
+            SessionState::Idle { stop_reason: StopReason::Unknown }
+        );
+        assert!(d.session_takes_words(id));
+
+        // A hook-stated QuotaResume that never showed a modal on screen is NOT cleared by an empty box.
+        let changed = d
+            .observe_signal(id, &Signal::Attention { reason: Reason::QuotaResume }, after_dismiss + 5_000, "AgyStop")
+            .unwrap();
+        d.apply_change(id, &changed, Some("HTTP 429".into()), Some("AgyStop"));
+        assert_eq!(d.board.session(id).unwrap().state, quota);
+        for step in 1..=3 {
+            let t = crate::panes::AgyPaneTarget::for_record(&d.board.sessions[0]).unwrap();
+            assert!(!d.absorb_agy_idle(t, idle_agy_screen(), after_dismiss + 5_000 + step * 1_000));
+        }
+        d.on_tick_with_clock(|| after_dismiss + 15_000);
+        assert_eq!(d.board.session(id).unwrap().state, quota);
     }
 
     #[test]
