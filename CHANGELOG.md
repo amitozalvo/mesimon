@@ -10,6 +10,16 @@ A heading whose version ends `unstable.N` is an unstable build's. A stable
 release's notes cover every unstable build before it, and a stable build's
 `Release notes` list stable releases alone.
 
+## v0.1.0-beta.34.unstable.3 — 2026-12-31
+
+- **The board stays usable when sessions span two tmux servers.** A dead
+  session or a duplicate name no longer blocks other sessions or prevents
+  you from starting new tickets. At startup, Mesimon removes dead duplicate
+  panes so you can still reach the live session.
+- **Sleep** no longer marks a session as asleep if Mesimon can’t send
+  the stop signal. If pane cleanup fails later, Mesimon retries it and
+  keeps the shared checkout reserved.
+
 ## v0.1.0-beta.34.unstable.2 — 2026-12-30
 
 ### Upgrade
