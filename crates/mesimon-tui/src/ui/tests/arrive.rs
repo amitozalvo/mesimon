@@ -492,9 +492,9 @@ fn live_tail_reclaims_the_jump_row_and_its_link_targets() {
     let check_link = |app: &mut App, ms| {
         app.pointer.set(Some(link));
         frame_at(app, ms);
-        let (y, x0, x1, target) =
-            app.tip_pointed.borrow().clone().expect("the tail link is pointed");
-        assert_eq!((y, x0, x1, target.text.as_str()), (link.1, link.0, link.0 + 2, "T-2"));
+        let pointed = app.tip_pointed.borrow().clone().expect("the tail link is pointed");
+        assert_eq!(pointed.rows(), [(link.1, link.0, link.0 + 2)]);
+        assert_eq!(pointed.link.text, "T-2");
         assert!(
             !matches!(app.hits.borrow().at(link.0, link.1), Hit::Spot(hit) if hit.target == Target::PreviewEnd)
         );

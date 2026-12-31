@@ -32,6 +32,7 @@ mod glide;
 mod glyphs;
 mod handover;
 mod home;
+mod hyperlink;
 mod layout;
 mod live;
 mod loader;
@@ -505,13 +506,16 @@ fn event_loop(terminal: &mut Term, app: &mut App, mut veil: Option<loader::Veil>
                 if app.fast_frames() {
                     frame_clock::after_ms(16);
                 }
-                quiet::draw(terminal, |f| {
+                quiet::draw_linked(terminal, |f| {
                     ui::draw(f, app);
                     if let Some(v) = veil.as_mut() {
                         if !v.apply(f.buffer_mut()) {
                             veil = None;
                         }
+                        // The veil is over the words: none is a link yet.
+                        return hyperlink::Links::default();
                     }
+                    app.hyperlinks.take()
                 })
             });
             result?;

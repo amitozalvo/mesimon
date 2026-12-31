@@ -2344,6 +2344,25 @@ impl PageMessage {
     }
 }
 
+/// The link under the pointer: every cell of the occurrence it is on, in
+/// reading order, however many rows it wraps over (T-2194), and where it
+/// goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Pointed {
+    pub cells: Vec<ratatui::layout::Position>,
+    pub link: TicketLink,
+}
+
+impl Pointed {
+    /// Each row it is on: the row, its first cell there and its last.
+    pub(crate) fn rows(&self) -> Vec<(u16, u16, u16)> {
+        self.cells
+            .chunk_by(|a, b| a.y == b.y)
+            .map(|row| (row[0].y, row[0].x, row[row.len() - 1].x))
+            .collect()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TicketLink {
     pub label: Option<String>,
@@ -3380,11 +3399,12 @@ pub struct App {
     /// The ticket whose tip is up and when it began to rise (T-1576), on
     /// the injected clock; `None` while no tip shows.
     pub tip_rise: std::cell::Cell<Option<(u64, u64)>>,
-    /// The link the pointer's tip hangs from (T-1594): its row, its first
-    /// and last cells and where it goes, what a ctrl+click there opens.
-    /// Written by the tip each frame; `None` while none hangs from the
-    /// pointer.
-    pub tip_pointed: std::cell::RefCell<Option<(u16, u16, u16, TicketLink)>>,
+    /// The link under the pointer (T-1594), what a ctrl+click on it opens.
+    /// Written by the tip each frame; `None` while the pointer is on none.
+    pub(crate) tip_pointed: std::cell::RefCell<Option<Pointed>>,
+    /// The last frame's cells that are web links (T-2194), for the backend
+    /// to tell the terminal.
+    pub(crate) hyperlinks: std::cell::RefCell<crate::hyperlink::Links>,
     /// The ticket whose page the conversations below belong to: another
     /// ticket's page drops them, the board in between does not.
     pub page_ticket: Option<ulid::Ulid>,
@@ -4124,6 +4144,7 @@ impl App {
             tip_area: std::cell::RefCell::new(None),
             tip_rise: std::cell::Cell::new(None),
             tip_pointed: std::cell::RefCell::new(None),
+            hyperlinks: Default::default(),
             live_last: std::collections::HashMap::new(),
             live_paged: std::cell::RefCell::new(None),
             trust_asked: std::cell::RefCell::new(None),
@@ -7850,12 +7871,12 @@ impl App {
         }
     }
 
-    /// The link the last frame's tip hangs from the pointer, when `at` is
-    /// on its key (T-1594).
+    /// The link the last frame had under the pointer, when `at` is on it
+    /// (T-1594), whichever of its rows that is (T-2194).
     fn pointed_link(&self, at: (u16, u16)) -> Option<TicketLink> {
         let pointed = self.tip_pointed.borrow();
-        let (y, x0, x1, link) = pointed.as_ref()?;
-        (at.1 == *y && (*x0..=*x1).contains(&at.0)).then(|| link.clone())
+        let pointed = pointed.as_ref()?;
+        pointed.cells.contains(&at.into()).then(|| pointed.link.clone())
     }
 
     /// A ctrl+click's link opened (T-1594), the way Enter opens a walked

@@ -23,13 +23,17 @@
 //! synchronized update left open across a handover would freeze the pane
 //! the terminal is handed to.
 
+use std::collections::HashMap;
 use std::io::{self, Write};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ratatui::backend::{Backend, ClearType, CrosstermBackend, WindowSize};
-use ratatui::buffer::Cell;
+use ratatui::buffer::{Buffer, Cell, CellDiffOption, CellWidth};
 use ratatui::crossterm::queue;
 use ratatui::crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
 use ratatui::layout::{Position, Size};
+
+use crate::hyperlink::{Link, Links};
 
 pub(crate) struct Quiet<W: Write> {
     inner: CrosstermBackend<crate::underline::UnderlineColors<W>>,
@@ -41,7 +45,11 @@ pub(crate) struct Quiet<W: Write> {
     /// written twice in the frame: first without its underline, then as it
     /// should be, two attribute changes the terminal honours, inside the
     /// same synchronized update so neither is seen on its own.
-    shadow: std::collections::HashMap<(u16, u16), Cell>,
+    shadow: HashMap<(u16, u16), Cell>,
+    /// Whether this terminal is told of links (`hyperlink::supported`).
+    links: bool,
+    /// The frame's links, from the render to the write (T-2194).
+    woven: Arc<Mutex<Woven>>,
     /// What the cursor was last told: hidden or shown. `None` until it has
     /// been told anything, so the first frame always says.
     hidden: Option<bool>,
@@ -54,18 +62,68 @@ pub(crate) struct Quiet<W: Write> {
     open: bool,
 }
 
+/// The links on screen and the ones the frame under way wants (T-2194). The
+/// render has the frame and not the backend, and ratatui writes the frame
+/// before it hands the backend back, so the two share this. One thread draws
+/// at a time; the lock is there because the loader draws on its own.
+#[derive(Default)]
+struct Woven {
+    /// What the terminal was last told each cell links to.
+    told: HashMap<(u16, u16), Arc<Link>>,
+    /// What this frame's cells link to.
+    wanted: HashMap<(u16, u16), Arc<Link>>,
+    /// The cells whose link changed, as this frame draws them: ratatui's
+    /// diff leaves out the ones whose letters and inks did not.
+    changed: Vec<(u16, u16, Cell)>,
+}
+
+fn lock(woven: &Mutex<Woven>) -> MutexGuard<'_, Woven> {
+    woven.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Woven {
+    fn weave(&mut self, links: Links, buf: &Buffer) {
+        self.wanted = links.into_cells().map(|(at, l)| ((at.x, at.y), l)).collect();
+        let mut at: Vec<(u16, u16)> = self
+            .told
+            .iter()
+            .filter(|(at, was)| self.wanted.get(at) != Some(was))
+            .map(|(at, _)| *at)
+            .chain(self.wanted.keys().filter(|at| !self.told.contains_key(at)).copied())
+            .collect();
+        at.sort_unstable_by_key(|&(x, y)| (y, x));
+        // A wide glyph's second column is the glyph's: written, it would
+        // take the glyph off the screen.
+        let covered = |x: u16, y: u16| {
+            x > buf.area.x && buf.cell((x - 1, y)).is_some_and(|c| c.cell_width() > 1)
+        };
+        self.changed = at
+            .into_iter()
+            .filter(|&(x, y)| !covered(x, y))
+            .filter_map(|(x, y)| Some((x, y, buf.cell((x, y))?.clone())))
+            .filter(|(_, _, cell)| cell.diff_option != CellDiffOption::Skip)
+            .collect();
+    }
+}
+
 impl<W: Write> Quiet<W> {
     pub(crate) fn new(writer: W) -> Self {
-        Self::for_terminal(writer, std::env::var("TERM_PROGRAM").ok().as_deref())
+        Self {
+            links: crate::hyperlink::supported(),
+            ..Self::for_terminal(writer, std::env::var("TERM_PROGRAM").ok().as_deref())
+        }
     }
 
+    /// For the terminal named, told of no links.
     pub(crate) fn for_terminal(writer: W, terminal_program: Option<&str>) -> Self {
         Self {
             inner: CrosstermBackend::new(crate::underline::UnderlineColors::new(
                 writer,
                 terminal_program,
             )),
-            shadow: std::collections::HashMap::new(),
+            shadow: HashMap::new(),
+            links: false,
+            woven: Arc::default(),
             hidden: None,
             at: None,
             framing: false,
@@ -103,6 +161,35 @@ impl<W: Write> Quiet<W> {
         }
         Ok(())
     }
+
+    /// For a terminal told of links, whatever this process's is.
+    #[cfg(test)]
+    pub(crate) fn linking(writer: W) -> Self {
+        Self { links: true, ..Self::for_terminal(writer, None) }
+    }
+
+    /// The cells, each run of one link's between its OSC 8 and the one that
+    /// ends it. A link is never open past its last cell, a failed write
+    /// included: what is written next is another cell, the cursor's park or,
+    /// after a handover, somebody else's words. Cells with no link go out as
+    /// crossterm alone writes them.
+    fn write_cells(&mut self, cells: &[(u16, u16, Cell)]) -> io::Result<()> {
+        let woven = Arc::clone(&self.woven);
+        let told = &lock(&woven).told;
+        let link = |c: &(u16, u16, Cell)| told.get(&(c.0, c.1));
+        for run in cells.chunk_by(|a, b| link(a) == link(b)) {
+            let run_link = link(&run[0]);
+            if let Some(l) = run_link {
+                self.inner.write_all(l.open().as_bytes())?;
+            }
+            let drawn = self.inner.draw(run.iter().map(|(x, y, c)| (*x, *y, c)));
+            if run_link.is_some() {
+                self.inner.write_all(crate::hyperlink::CLOSE.as_bytes())?;
+            }
+            drawn?;
+        }
+        Ok(())
+    }
 }
 
 /// One frame of the board: rendered every time, written only where it
@@ -114,13 +201,31 @@ pub(crate) fn draw<W: Write>(
     terminal: &mut ratatui::Terminal<Quiet<W>>,
     render: impl FnOnce(&mut ratatui::Frame),
 ) -> io::Result<()> {
-    terminal.backend_mut().framing = true;
+    draw_linked(terminal, |f| {
+        render(f);
+        Links::default()
+    })
+}
+
+/// `draw`, of a frame that says which of its cells are links (T-2194). A
+/// link the last frame had and this one does not is taken off the screen,
+/// its cells written again where nothing else about them changed.
+pub(crate) fn draw_linked<W: Write>(
+    terminal: &mut ratatui::Terminal<Quiet<W>>,
+    render: impl FnOnce(&mut ratatui::Frame) -> Links,
+) -> io::Result<()> {
+    let backend = terminal.backend_mut();
+    backend.framing = true;
+    let woven = backend.links.then(|| Arc::clone(&backend.woven));
     let mut area = ratatui::layout::Rect::default();
     let drawn = terminal
         .draw(|f| {
             area = f.area();
-            render(f);
+            let links = render(f);
             crate::bidi::isolate(f.buffer_mut());
+            if let Some(woven) = woven {
+                lock(&woven).weave(links, f.buffer_mut());
+            }
         })
         .map(drop);
     let backend = terminal.backend_mut();
@@ -160,7 +265,6 @@ pub(crate) fn clear<B: Backend>(terminal: &mut ratatui::Terminal<B>) -> Result<(
 fn covered_first<'a>(
     cells: impl Iterator<Item = (u16, u16, &'a Cell)>,
 ) -> Vec<(u16, u16, &'a Cell)> {
-    use ratatui::buffer::CellWidth;
     let mut out: Vec<(u16, u16, &Cell)> = Vec::new();
     // Where in `out` the last wide glyph sits, while its columns may follow.
     let mut wide: Option<usize> = None;
@@ -196,14 +300,29 @@ impl<W: Write> Backend for Quiet<W> {
     where
         I: Iterator<Item = (u16, u16, &'a Cell)>,
     {
-        let mut content = content.peekable();
-        if content.peek().is_none() {
+        let mut content = covered_first(content);
+        let changed = {
+            let mut woven = lock(&self.woven);
+            woven.told = std::mem::take(&mut woven.wanted);
+            std::mem::take(&mut woven.changed)
+        };
+        if !changed.is_empty() {
+            let drawn: std::collections::HashSet<_> =
+                content.iter().map(|(x, y, _)| (*x, *y)).collect();
+            content.extend(
+                changed
+                    .iter()
+                    .filter(|(x, y, _)| !drawn.contains(&(*x, *y)))
+                    .map(|(x, y, c)| (*x, *y, c)),
+            );
+        }
+        if content.is_empty() {
             return Ok(());
         }
         self.begin()?;
         self.at = None;
         let mut cells: Vec<(u16, u16, Cell)> = Vec::new();
-        for (x, y, cell) in covered_first(content) {
+        for (x, y, cell) in content {
             if crate::rich::is_block_ref(cell) {
                 // Paint the spare column first. It stays blank if the literal
                 // advances one column, and the glyph covers it if it advances
@@ -222,7 +341,7 @@ impl<W: Write> Backend for Quiet<W> {
             cells.push((x, y, cell.clone()));
             self.shadow.insert((x, y), cell.clone());
         }
-        self.inner.draw(cells.iter().map(|(x, y, c)| (*x, *y, c)))
+        self.write_cells(&cells)
     }
 
     fn append_lines(&mut self, n: u16) -> io::Result<()> {
@@ -274,6 +393,8 @@ impl<W: Write> Backend for Quiet<W> {
         self.begin()?;
         self.at = None;
         self.shadow.clear();
+        // No link is open here (`write_cells`), and none is left on screen.
+        lock(&self.woven).told.clear();
         self.inner.clear_region(clear_type)
     }
 
@@ -635,5 +756,207 @@ mod tests {
         // The clear may have moved the cursor: the next frame places it.
         frame(&mut t, "board", Some((1, 0)));
         assert_eq!(tty.take(), format!("{BEGIN}\x1b[1;2H{END}"));
+    }
+
+    /// A backend told of links, on 12x3.
+    fn linking() -> (Terminal<Quiet<Tty>>, Tty) {
+        let tty = Tty::default();
+        let options = TerminalOptions { viewport: Viewport::Fixed(Rect::new(0, 0, 12, 3)) };
+        (Terminal::with_options(Quiet::linking(tty.clone()), options).unwrap(), tty)
+    }
+
+    /// `rows`, with each `(url, cells)` a link.
+    fn linked(t: &mut Terminal<Quiet<Tty>>, rows: &[&str], links: &[(&str, &[(u16, u16)])]) {
+        draw_linked(t, |f| {
+            for (y, row) in rows.iter().enumerate() {
+                f.render_widget(*row, Rect::new(0, y as u16, 12, 1));
+            }
+            let mut out = Links::default();
+            for (url, cells) in links {
+                out.add(url, cells.iter().map(|&at| Position::from(at)));
+            }
+            out
+        })
+        .unwrap();
+    }
+
+    fn span(y: u16, xs: std::ops::Range<u16>) -> Vec<(u16, u16)> {
+        xs.map(|x| (x, y)).collect()
+    }
+
+    /// The terminal's side of OSC 8: which address each cell written was
+    /// written under, by where the cursor stood. No link may be open where
+    /// the bytes end, nor where the cursor is shown, hidden or parked.
+    fn replay(bytes: &str, on: &mut HashMap<(u16, u16), String>) {
+        use unicode_segmentation::UnicodeSegmentation;
+        let (mut x, mut y, mut open) = (0u16, 0u16, None::<String>);
+        let mut rest = bytes;
+        while !rest.is_empty() {
+            if let Some(osc) = rest.strip_prefix("\x1b]8;") {
+                let (body, tail) = osc.split_once("\x1b\\").expect("ended");
+                let (params, url) = body.split_once(';').unwrap();
+                assert!(url.is_empty() || (open.is_none() && params.starts_with("id=")));
+                open = (!url.is_empty()).then(|| format!("{params} {url}"));
+                rest = tail;
+            } else if let Some(csi) = rest.strip_prefix("\x1b[") {
+                let end = csi.find(|c: char| ('@'..='~').contains(&c)).unwrap();
+                match &csi[end..=end] {
+                    "H" => {
+                        let (row, col) = csi[..end].split_once(';').unwrap();
+                        (y, x) = (row.parse::<u16>().unwrap() - 1, col.parse::<u16>().unwrap() - 1);
+                    }
+                    "J" => on.clear(),
+                    "h" | "l" => assert_eq!(open, None, "a mode set inside a link"),
+                    _ => {}
+                }
+                rest = &csi[end + 1..];
+            } else {
+                let g = rest.graphemes(true).next().unwrap();
+                match &open {
+                    Some(l) => on.insert((x, y), l.clone()),
+                    None => on.remove(&(x, y)),
+                };
+                x += unicode_width::UnicodeWidthStr::width(g).max(1) as u16;
+                rest = &rest[g.len()..];
+            }
+        }
+        assert_eq!(open, None, "left open");
+    }
+
+    const URL: &str = "https://a.test/long/way";
+
+    #[test]
+    fn a_link_on_two_rows_is_one_id_and_closed_before_the_next_cell() {
+        let (mut t, tty) = linking();
+        let rows = ["see https:/|", "/a.test x  |", "end"];
+        let cells: Vec<_> = span(0, 4..11).into_iter().chain(span(1, 0..7)).collect();
+        linked(&mut t, &rows, &[(URL, &cells)]);
+        let bytes = tty.take();
+        let mut on = HashMap::new();
+        replay(&bytes, &mut on);
+        let mut told: Vec<_> = on.keys().copied().collect();
+        told.sort_by_key(|&(x, y)| (y, x));
+        assert_eq!(told, cells, "{bytes:?}");
+        let ids: std::collections::HashSet<_> = on.values().collect();
+        assert_eq!(ids.len(), 1, "{ids:?}");
+        assert!(ids.iter().all(|l| l.ends_with(&format!(" {URL}"))));
+        assert!(bytes.starts_with(BEGIN) && bytes.ends_with(END), "{bytes:?}");
+        // T-496: the same frame, the same links, no bytes.
+        for _ in 0..100 {
+            linked(&mut t, &rows, &[(URL, &cells)]);
+        }
+        assert_eq!(tty.take(), "");
+    }
+
+    #[test]
+    fn a_link_that_changes_under_the_same_words_is_written_again() {
+        let (mut t, tty) = linking();
+        let mut on = HashMap::new();
+        let rows = ["ab https c"];
+        let cells = span(0, 3..8);
+        let mut step = |links: &[(&str, &[(u16, u16)])]| {
+            linked(&mut t, &rows, links);
+            let bytes = tty.take();
+            replay(&bytes, &mut on);
+            (bytes, on.clone())
+        };
+        assert_eq!(step(&[(URL, &cells)]).1.len(), 5);
+        // To another address.
+        let (bytes, now) = step(&[("https://b.test", &cells)]);
+        assert!(bytes.contains("https") && !bytes.contains("ab"), "only its cells: {bytes:?}");
+        assert!(now.len() == 5 && now.values().all(|l| l.ends_with(" https://b.test")));
+        // Shorter: the cells it left are written bare.
+        assert_eq!(step(&[("https://b.test", &cells[..2])]).1.len(), 2);
+        // Gone.
+        let (bytes, now) = step(&[]);
+        assert!(now.is_empty() && !bytes.contains("\x1b]8;id="), "{bytes:?}");
+        assert_eq!(step(&[]).0, "");
+        // And back over words that never changed.
+        assert_eq!(step(&[(URL, &cells)]).1.len(), 5);
+    }
+
+    /// A dialog over part of a link: the covered cells carry none, and when
+    /// it closes they do again.
+    #[test]
+    fn a_covered_link_comes_back_when_the_cover_goes() {
+        let (mut t, tty) = linking();
+        let mut on = HashMap::new();
+        let cells = span(0, 0..10);
+        linked(&mut t, &["https://ab"], &[(URL, &cells)]);
+        linked(&mut t, &["http[box]b"], &[(URL, &[(0, 0), (1, 0), (2, 0), (3, 0), (9, 0)])]);
+        replay(&tty.take(), &mut on);
+        assert!((4..9).all(|x| !on.contains_key(&(x, 0))) && on.len() == 5, "{on:?}");
+        linked(&mut t, &["https://ab"], &[(URL, &cells)]);
+        replay(&tty.take(), &mut on);
+        assert_eq!(on.len(), 10);
+    }
+
+    /// A wide glyph's second column is never written on its own: it would
+    /// take the glyph with it.
+    #[test]
+    fn a_wide_glyphs_link_leaves_the_glyph() {
+        let (mut t, tty) = linking();
+        let cells = span(0, 0..5);
+        linked(&mut t, &["界x界"], &[]);
+        let mut seen = tty.take();
+        linked(&mut t, &["界x界"], &[(URL, &cells)]);
+        let bytes = tty.take();
+        assert!(bytes.contains("\x1b]8;id="), "{bytes:?}");
+        // `play` reads no OSC, and the letters are what it is asked.
+        let bare: String = bytes
+            .split("\x1b]8;")
+            .enumerate()
+            .map(|(i, part)| if i == 0 { part } else { part.split_once("\x1b\\").unwrap().1 })
+            .collect();
+        seen += &bare;
+        assert_eq!(play(&seen, (12, 3))[0], "界x界       ");
+    }
+
+    #[test]
+    fn a_terminal_not_told_of_links_gets_the_bytes_it_always_did() {
+        let (mut plain, plain_tty) = term();
+        let (mut t, tty) = term();
+        frame(&mut plain, "see https", None);
+        draw_linked(&mut t, |f| {
+            f.render_widget("see https", f.area());
+            let mut links = Links::default();
+            links.add(URL, span(0, 4..9).into_iter().map(Position::from));
+            links
+        })
+        .unwrap();
+        let bytes = tty.take();
+        assert_eq!(bytes, plain_tty.take());
+        assert!(!bytes.contains("\x1b]"), "{bytes:?}");
+    }
+
+    #[test]
+    fn an_address_with_a_control_in_it_is_never_written() {
+        let (mut t, tty) = linking();
+        for url in [
+            "https://a.test/\x1b\\\x1b]0;x",
+            "https://a.test/\x07",
+            "https://a.test/\r\n",
+            "ftp://a",
+        ] {
+            linked(&mut t, &["https"], &[(url, &span(0, 0..5))]);
+        }
+        let bytes = tty.take();
+        assert!(!bytes.contains("\x1b]") && !bytes.contains('\x07'), "{bytes:?}");
+    }
+
+    /// A clear takes the links off the screen, so the next frame says them
+    /// again; the clear itself opens and closes none.
+    #[test]
+    fn a_clear_forgets_the_links() {
+        let (mut t, tty) = linking();
+        let cells = span(0, 0..5);
+        linked(&mut t, &["https"], &[(URL, &cells)]);
+        tty.take();
+        t.resize(Rect::new(0, 0, 12, 3)).unwrap();
+        assert!(!tty.take().contains("\x1b]8;"));
+        linked(&mut t, &["https"], &[(URL, &cells)]);
+        let mut on = HashMap::new();
+        replay(&tty.take(), &mut on);
+        assert_eq!(on.len(), 5);
     }
 }

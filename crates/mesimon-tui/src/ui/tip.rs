@@ -19,6 +19,11 @@
 //!   pointer (T-1594: a plain click still selects);
 //! - a rise from the receded ink in `TIP_RISE_MS`, with motion on.
 //!
+//! A link that wraps is one link (T-2194): the pointer on any of its rows
+//! lights them all, and the box hangs clear of them, below the last or above
+//! the first. An address that is no pull request's is lit and has no box:
+//! there is nothing to say of it that it does not.
+//!
 //! The box lives inside the surface's words (`App::tip_area`): below the
 //! key, else above it, else shrunk to fit, else not at all.
 
@@ -73,28 +78,87 @@ const KEYS: &str = "enter open";
 /// What a ctrl+click does on the key under the pointer (T-1594).
 const CLICK_KEYS: &str = "^click open";
 
-/// The key a tip hangs from: its ticket, its row and its first and last
-/// cells, and whether it was walked to (the keys go in the edge) or is
-/// under the pointer (the key is lit here).
+/// One row of a key: the row and the key's first and last cells on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Anchor {
+struct Run {
     y: u16,
     x0: u16,
     x1: u16,
+}
+
+/// The key a tip hangs from: its first row, which a box above it points at,
+/// and its last, which one below does (the same one, unless the key wraps);
+/// and whether it was walked to (the keys go in the edge) or is under the
+/// pointer (the key is lit here).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Anchor {
+    top: Run,
+    end: Run,
     walked: bool,
 }
 
-pub(super) fn paint(f: &mut Frame, app: &App, marks: &super::pick::Marks) {
+/// Whether nothing is over the surface whose words the marks are: no help,
+/// tag chord, merge dialog or selection, and no other mode than the
+/// surface's own or the page's ask field.
+fn uncovered(app: &App) -> bool {
+    !app.help
+        && app.tag_armed.is_none()
+        && app.merge_dialog.is_none()
+        && app.selection.get().is_none()
+        && app.tip_surface()
+}
+
+/// The web links of the finished frame (T-2194), for the terminal's own
+/// click: every marked address in the surface's words, and the picked link's
+/// where it is one. None while anything is over the surface, and none under
+/// `tip`, the box this frame drew. The mouse setting is the board's and says
+/// nothing of the terminal's.
+pub(super) fn hyperlinks(
+    app: &App,
+    marks: &super::pick::Marks,
+    tip: Option<Rect>,
+) -> crate::hyperlink::Links {
+    let mut links = crate::hyperlink::Links::default();
+    let area = app.tip_area.borrow();
+    let Some(area) = area.as_ref().filter(|_| uncovered(app)) else { return links };
+    let seen = |at: &Position| area.rect.contains(*at) && !tip.is_some_and(|t| t.contains(*at));
+    // By occurrence, in the order each is first met.
+    let mut places: Vec<(&str, Vec<Position>)> = Vec::new();
+    let mut slot = std::collections::HashMap::new();
+    for (at, place) in marks.keys.iter().filter(|(at, _)| seen(at)) {
+        let Some(MarkedLink::Url(url) | MarkedLink::PrUrl(url)) = area.keys.get(*place as usize)
+        else {
+            continue;
+        };
+        let i = *slot.entry(place).or_insert_with(|| {
+            places.push((url, Vec::new()));
+            places.len() - 1
+        });
+        places[i].1.push(*at);
+    }
+    for (url, cells) in places {
+        links.add(url, cells);
+    }
+    if !marks.picked.is_empty() {
+        if let Some(LinkTarget::Url(url)) = app.picked_link().map(|l| l.target) {
+            let cells: Vec<_> = marks.picked.iter().zip(&marks.picked_next).collect();
+            for run in cells.chunk_by(|a, b| a.1 == b.1) {
+                links.add(&url, run.iter().map(|(at, _)| **at).filter(|at| seen(at)));
+            }
+        }
+    }
+    links
+}
+
+/// Draws the tip, if one hangs, and says where its box is.
+pub(super) fn paint(f: &mut Frame, app: &App, marks: &super::pick::Marks) -> Option<Rect> {
     want_keys(app);
     app.tip_pointed.replace(None);
     let Some((link, scope_ticket, anchor, area)) = anchor(app, marks) else {
         app.set_pr_anchor(None);
         app.tip_rise.set(None);
-        return;
+        return None;
     };
-    if !anchor.walked {
-        app.tip_pointed.replace(Some((anchor.y, anchor.x0, anchor.x1, link.clone())));
-    }
     let target = link.target;
     let edge = if anchor.walked { KEYS } else { CLICK_KEYS };
     let identity = match &target {
@@ -105,9 +169,9 @@ pub(super) fn paint(f: &mut Frame, app: &App, marks: &super::pick::Marks) {
         identity: id.clone(),
         ticket: scope_ticket,
         window: area.rect,
-        row: anchor.y,
-        first: anchor.x0,
-        last: anchor.x1,
+        row: anchor.top.y,
+        first: anchor.top.x0,
+        last: anchor.end.x1,
         walked: anchor.walked,
     }));
     let chosen = match target {
@@ -159,16 +223,22 @@ pub(super) fn paint(f: &mut Frame, app: &App, marks: &super::pick::Marks) {
         }
         _ => None,
     };
+    // An address is lit with a box or without one; a key with its tip.
+    if chosen.is_some() || matches!(target, LinkTarget::Url(_)) {
+        if let Some(pointed) = app.tip_pointed.borrow().as_ref() {
+            light_key(f.buffer_mut(), &app.theme, &pointed.cells);
+        }
+    }
     let Some(tip) = chosen else {
         app.tip_rise.set(None);
-        return;
+        return None;
     };
     let now = (app.now)();
     let key = match &target {
         LinkTarget::Ticket(ticket) => crate::text::hash64(ticket),
         LinkTarget::Url(url) => crate::text::hash64(url),
         LinkTarget::UnresolvedPr { spelling, reason } => crate::text::hash64((spelling, reason)),
-        _ => return,
+        _ => return None,
     };
     let began = match app.tip_rise.get() {
         Some((id, at)) if id == key => at,
@@ -182,12 +252,9 @@ pub(super) fn paint(f: &mut Frame, app: &App, marks: &super::pick::Marks) {
     } else {
         0.0
     };
-    let buf = f.buffer_mut();
-    if !anchor.walked {
-        light_key(buf, &app.theme, anchor);
-    }
     let keys = (!matches!(target, LinkTarget::UnresolvedPr { .. })).then_some(edge);
-    draw(buf, app, &tip, keys, rise);
+    draw(f.buffer_mut(), app, &tip, keys, rise);
+    Some(tip.rect)
 }
 
 fn scrub(word: &str) -> String {
@@ -233,22 +300,15 @@ fn want_keys(app: &App) {
 }
 
 /// Who owns a tip this frame, and from which key it hangs. Nothing over
-/// the surface (help, a tag chord, the merge dialog, a selection, any other
-/// mode than the surface's own or the page's ask field); then a live walk's ticket key, and only it; an act's flash hangs
-/// none; with no pick, the key under the pointer.
+/// the surface (`uncovered`); then a live walk's ticket key, and only it; an
+/// act's flash hangs none; with no pick, the key under the pointer, whose
+/// cells it notes for a click (`App::tip_pointed`).
 fn anchor(
     app: &App,
     marks: &super::pick::Marks,
 ) -> Option<(crate::app::TicketLink, Option<ulid::Ulid>, Anchor, TipArea)> {
     let area = app.tip_area.borrow().clone()?;
-    if app.help
-        || app.tag_armed.is_some()
-        || app.merge_dialog.is_some()
-        || app.selection.get().is_some()
-    {
-        return None;
-    }
-    if !app.tip_surface() {
+    if !uncovered(app) {
         return None;
     }
     match app.pick_drawn() {
@@ -262,7 +322,8 @@ fn anchor(
             if !area.rect.contains(Position { x: x0, y }) {
                 return None;
             }
-            Some((picked, scope_ticket, Anchor { y, x0, x1, walked: true }, area))
+            let run = Run { y, x0, x1 };
+            Some((picked, scope_ticket, Anchor { top: run, end: run, walked: true }, area))
         }
         Some(Some(_)) => None,
         None => {
@@ -273,7 +334,7 @@ fn anchor(
             if !area.rect.contains(Position { x: px, y: py }) {
                 return None;
             }
-            let (x0, x1, place) = pointed(&marks.keys, (px, py))?;
+            let (cells, place) = pointed(&marks.keys, area.rect, (px, py))?;
             // The mark's place in the layout's table is the finder's exact
             // spelling, read against the board as it is now: a key no ticket
             // wears (`T-01`) hangs none, and one whose ticket arrived since
@@ -288,7 +349,7 @@ fn anchor(
                     }
                     LinkTarget::Ticket(ticket)
                 }
-                MarkedLink::PrUrl(url) => LinkTarget::Url(url.clone()),
+                MarkedLink::PrUrl(url) | MarkedLink::Url(url) => LinkTarget::Url(url.clone()),
                 MarkedLink::Forge { reference, scope_key } => {
                     scope_ticket =
                         scope_key.as_deref().and_then(|k| app.key_ticket(k)).or(area.ticket);
@@ -304,7 +365,12 @@ fn anchor(
                 _ => String::new(),
             };
             let link = crate::app::TicketLink { label: None, text, target };
-            Some((link, scope_ticket, Anchor { y: py, x0, x1, walked: false }, area))
+            let pointed = crate::app::Pointed { cells, link: link.clone() };
+            let rows = pointed.rows();
+            let run = |&(y, x0, x1): &(u16, u16, u16)| Run { y, x0, x1 };
+            let anchor = Anchor { top: run(rows.first()?), end: run(rows.last()?), walked: false };
+            app.tip_pointed.replace(Some(pointed));
+            Some((link, scope_ticket, anchor, area))
         }
     }
 }
@@ -327,28 +393,26 @@ fn first_run(mut cells: impl Iterator<Item = (Position, bool)>) -> Option<(u16, 
 /// The ticket key under the pointer at `at`: the link the renderer marked
 /// there (`rich::ticket_marked`), resolved by the link finder before the
 /// words were wrapped, so the cells say which ticket whatever their letters
-/// are (`[T-1](T-2)` is T-2's, `界T-1` no key). Returns the run of cells
-/// wearing that mark around the pointer and the key's number.
-fn pointed(keys: &[(Position, u32)], at: (u16, u16)) -> Option<(u16, u16, u32)> {
-    let (px, y) = at;
-    let mark =
-        |x: u16| keys.binary_search_by(|(p, _)| (p.y, p.x).cmp(&(y, x))).ok().map(|i| keys[i].1);
-    let n = mark(px)?;
-    let (mut x0, mut x1) = (px, px);
-    while x0 > 0 && mark(x0 - 1) == Some(n) {
-        x0 -= 1;
-    }
-    while mark(x1 + 1) == Some(n) {
-        x1 += 1;
-    }
-    Some((x0, x1, n))
+/// are (`[T-1](T-2)` is T-2's, `界T-1` no key). Returns the key's number and
+/// every cell in `area` wearing it: a number is one occurrence's, so they are
+/// that occurrence's rows, all of them (T-2194).
+fn pointed(
+    keys: &[(Position, u32)],
+    area: Rect,
+    (x, y): (u16, u16),
+) -> Option<(Vec<Position>, u32)> {
+    let i = keys.binary_search_by(|(p, _)| (p.y, p.x).cmp(&(y, x))).ok()?;
+    let n = keys[i].1;
+    let cells = keys.iter().filter(|(p, k)| *k == n && area.contains(*p)).map(|(p, _)| *p);
+    Some((cells.collect(), n))
 }
 
 /// The key under the pointer, lit as T-716's hover lights what it is over:
-/// its ink a step up, underlined, on the hover ground where there is one.
-fn light_key(buf: &mut Buffer, theme: &Theme, a: Anchor) {
-    for x in a.x0..=a.x1 {
-        let cell = &mut buf[(x, a.y)];
+/// its ink a step up, underlined, on the hover ground where there is one,
+/// on every row it has.
+fn light_key(buf: &mut Buffer, theme: &Theme, cells: &[Position]) {
+    for at in cells {
+        let cell = &mut buf[*at];
         if let Some(fg) = theme.lift(cell.fg) {
             cell.fg = fg;
         }
@@ -491,8 +555,8 @@ fn place_rows(
     max_w: u16,
     shapes: impl IntoIterator<Item = Vec<(String, Row)>>,
 ) -> Option<Tip> {
-    let below_room = area.bottom().saturating_sub(a.y + 1);
-    let above_room = a.y.saturating_sub(area.top());
+    let below_room = area.bottom().saturating_sub(a.end.y + 1);
+    let above_room = a.top.y.saturating_sub(area.top());
     for rows in shapes {
         let h = rows.len() as u16 + 2;
         let words = rows.iter().map(|(t, _)| t.width()).max().unwrap_or(0) as u16;
@@ -508,13 +572,14 @@ fn place_rows(
         } else {
             continue;
         };
-        let mid = a.x0 + (a.x1 - a.x0) / 2;
+        let key = if below { a.end } else { a.top };
+        let mid = key.x0 + (key.x1 - key.x0) / 2;
         let (x, w) = if keys.is_some() && !below {
-            room_for_keys(area, a.x0, mid, w, max_w, edge)
+            room_for_keys(area, key.x0, mid, w, max_w, edge)
         } else {
-            (fit_x(area, a.x0, w), w)
+            (fit_x(area, key.x0, w), w)
         };
-        let y = if below { a.y + 1 } else { a.y - h };
+        let y = if below { key.y + 1 } else { key.y - h };
         let notch = mid.clamp(x + 1, x + w - 2);
         let rect = Rect { x, y, width: w, height: h };
         return Some(Tip { rect, below, notch, rows, mark: None, area });
@@ -768,7 +833,8 @@ mod tests {
     }
 
     fn anchor_at(x0: u16, x1: u16, y: u16) -> Anchor {
-        Anchor { y, x0, x1, walked: true }
+        let run = Run { y, x0, x1 };
+        Anchor { top: run, end: run, walked: true }
     }
 
     #[test]
@@ -916,7 +982,8 @@ mod pr_layout_tests {
 
     #[test]
     fn pr_tip_discards_summary_then_fits_both_identity_and_title_on_one_row() {
-        let anchor = Anchor { y: 0, x0: 3, x1: 8, walked: true };
+        let run = Run { y: 0, x0: 3, x1: 8 };
+        let anchor = Anchor { top: run, end: run, walked: true };
         let draw = |height| {
             place_pr(
                 Rect::new(0, 0, 76, height),

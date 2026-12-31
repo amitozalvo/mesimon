@@ -5290,15 +5290,8 @@ fn hand_rows(
             // (T-1607); with its sheet open it folds to the question.
             // Drawn words cross the cell scrub, as the links found in them did.
             let line = |line: &str| -> Vec<Line<'static>> {
-                crate::rich::wrap_met(&crate::peek::sanitize(line), width.max(8))
-                    .into_iter()
-                    .map(|(row, meets)| {
-                        crate::rich::met(
-                            crate::rich::style_plain_links(&row, ink, sel_source),
-                            meets,
-                        )
-                    })
-                    .collect()
+                let clean = crate::peek::sanitize(line);
+                crate::rich::wrap_plain_links(&clean, width.max(8), ink, sel_source)
             };
             let words = match typed {
                 Some((fold, parts)) => {

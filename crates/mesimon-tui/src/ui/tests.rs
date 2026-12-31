@@ -19978,8 +19978,8 @@ fn transcript_scroll_edges_follow_the_rows_on_screen() {
     let x = lines[first_y][..lines[first_y].find("T-1").unwrap()].width() as u16;
     app.pointer.set(Some((x + 4, first_y as u16)));
     shot(&app);
-    let (y, x0, x1, _) = app.tip_pointed.borrow().clone().expect("the reclaimed row has a hitbox");
-    assert_eq!((y, x0, x1), (first_y as u16, x, x + 4));
+    let pointed = app.tip_pointed.borrow().clone().expect("the reclaimed row has a hitbox");
+    assert_eq!(pointed.rows(), [(first_y as u16, x, x + 4)]);
     app.pointer.set(Some((x + 4, first_y as u16 - 1)));
     shot(&app);
     assert!(app.tip_pointed.borrow().is_none(), "the heading has no transcript link");

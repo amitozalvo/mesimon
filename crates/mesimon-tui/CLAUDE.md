@@ -35,6 +35,10 @@ normalised, same limit.
 - **iTerm2 does not repaint a cell whose only change is its underline colour** (3.6, T-696): a
   whole line rewritten shows the new colour, one cell rewritten keeps the old. `quiet.rs` writes
   such a cell twice, bare then underlined, inside the frame's synchronized update.
+- **A terminal reads a wrapped address one row at a time** (T-2194): the board's rows are cursor
+  moves, never soft wraps. A web link reaches the terminal as OSC 8 through `quiet::draw_linked`,
+  from the marks a renderer leaves (`rich::MarkedLink`); find links before wrapping, never row by
+  row. `hyperlink.rs` has the rule for which terminals are told.
 - **A kitty key-release report outlives the keypress, and tmux types it.** Under the pushed
   flags a release is `CSI code;mods:3 u`; tmux 3.6a's CSI-u parser stops at the `:` and passes
   it to the pane as text. `restore_terminal` pops the flags and then fences on a

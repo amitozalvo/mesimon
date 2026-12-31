@@ -11,6 +11,7 @@
 //! holds, and eases back while the frame comes forward again
 //! (`Theme::link_ack`, `Theme::pick_recess`); then it is let go.
 
+use ratatui::buffer::Buffer;
 use ratatui::layout::Position;
 use ratatui::style::{Color, Modifier};
 use ratatui::Frame;
@@ -31,14 +32,10 @@ pub(super) struct Marks {
     pub picked_next: Vec<bool>,
 }
 
-pub(super) fn paint(f: &mut Frame, app: &App) -> Marks {
-    question(f, app);
-    let area = f.area();
-    let drawn = app.pick_drawn();
-    let theme = &app.theme;
-    let buf = f.buffer_mut();
-    // The mark is stripped from every cell that wears it, drawn or not: it
-    // is the renderers' word to this pass, never the terminal's.
+/// Every link's mark taken off the frame, drawn or not: it is the renderers'
+/// word to this pass, never the terminal's.
+pub(super) fn take(buf: &mut Buffer) -> Marks {
+    let area = buf.area;
     let mut picked: Vec<Position> = Vec::new();
     let mut keys: Vec<(Position, u32)> = Vec::new();
     let mut picked_next: Vec<bool> = Vec::new();
@@ -69,10 +66,17 @@ pub(super) fn paint(f: &mut Frame, app: &App) -> Marks {
             }
         }
     }
-    let Some(ack) = drawn else { return Marks { picked, keys, picked_next } };
-    if picked.is_empty() {
-        return Marks { picked, keys, picked_next };
-    }
+    Marks { picked, keys, picked_next }
+}
+
+pub(super) fn paint(f: &mut Frame, app: &App) -> Marks {
+    question(f, app);
+    let area = f.area();
+    let theme = &app.theme;
+    let buf = f.buffer_mut();
+    let marks = take(buf);
+    let picked = &marks.picked;
+    let Some(ack) = app.pick_drawn().filter(|_| !picked.is_empty()) else { return marks };
     // The footer row is the pick's keys: it stays as drawn. So does the
     // card a picked ticket link names (T-820): the board blinks it out of
     // its own recess behind the dialog, and that blink is how the board
@@ -116,7 +120,7 @@ pub(super) fn paint(f: &mut Frame, app: &App) -> Marks {
         };
         cell.set_style(style);
     }
-    Marks { picked, keys, picked_next }
+    marks
 }
 
 /// The selected open ask's heading on the ticket page (T-1479): the

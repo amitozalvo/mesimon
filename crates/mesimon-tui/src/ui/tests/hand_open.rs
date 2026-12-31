@@ -1134,8 +1134,9 @@ fn point_at_ticket(p: &Page, n: u16) -> (u16, u16) {
     p.app.pointer.set(Some((x, y)));
     let frame = p.text();
     let pointed = p.app.tip_pointed.borrow();
-    let (ty, first, last, link) = pointed.as_ref().unwrap_or_else(|| panic!("{key}\n{frame}"));
-    assert_eq!((*ty, *first, *last), (y, x, x + 2));
+    let pointed = pointed.as_ref().unwrap_or_else(|| panic!("{key}\n{frame}"));
+    let link = &pointed.link;
+    assert_eq!(pointed.rows(), [(y, x, x + 2)]);
     assert_eq!(link.text, key);
     assert_eq!(link.target, crate::app::LinkTarget::Ticket(ulid_n(n.into())));
     assert!(frame.contains("^click open"), "{frame}");

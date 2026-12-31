@@ -74357,3 +74357,42 @@ delayed kill or unreadable pane list says nothing about whether the
 agent exited. Keep the session asleep and the shared checkout reserved.
 Retry after each grace period until removal succeeds or inspection
 confirms absence (T-2192 release gate, both roads).
+
+## A wrapped address is one link, for the terminal's click and the board's (T-2194, 2026-12-31, the author: ctrl/cmd+click on a URL that wraps in the ticket page's transcript opens a broken link)
+
+**Cause.** Two. A terminal takes Cmd+click itself and reads the address off its screen; the
+board places every row with a cursor move, so a wrapped address is no soft-wrapped line and the
+terminal opened the clicked row's part. And the board's own Ctrl+click (T-1594) marked pull
+requests alone, and knew one row of a key.
+
+**What changed.** `ui::draw` leaves the frame's web links on `App::hyperlinks`, from the marks
+`ui::pick` already takes off it, and `quiet::draw_linked` writes them as OSC 8, one `id=` per
+occurrence on all its rows. This lifts T-487's "not built": `Cell` still has no link, so the
+backend holds what each cell was last told and writes again a cell whose link alone changed.
+Same cells and same links write no byte (T-496). No link is open past its last cell. Plain
+addresses are marked too (`MarkedLink::Url`): lit and opened, no box. The pointer on any row
+lights and opens the whole occurrence, and a tip hangs below its last row or above its first. A
+raised hand's links are found before its words are wrapped (`rich::wrap_plain_links`); row by
+row, the first part was a link to a cut address and the rest was plain words. With help, a
+dialog, a selection or a failure over the words there are no links, and none under a tip's box.
+
+**Which terminals are told** (`hyperlink::supported`): iTerm2, kitty, WezTerm, Ghostty, Windows
+Terminal, VS Code, foot, Alacritty, VTE from 0.50, and an outer tmux, which parses every OSC and
+prints none (3.8 checked by hand). Terminal.app and any unknown terminal get the bytes they
+always did. So does a `TERM` of `screen*` or `tmux*` under another terminal's name: GNU screen
+inherits it, and its short string buffer would print a long address.
+
+**Safety.** http and https alone. An address `scrub_text` would change is refused, not mended:
+with a letter taken out it is another address. Non-ASCII is percent-encoded; past 2083 bytes
+(VTE's and iTerm2's limit) nothing is written, and Ctrl+click still opens it.
+
+**Refuted.** The place in the layout's table as the `id=`: it moves when a key above scrolls
+off, and rewrites links that did not change. The id is the address and which mention it is.
+
+**Not verified by hand:** the click in the author's iTerm2. A terminal may underline OSC 8 text
+at rest; that is its own setting, not the board's ink.
+
+**Tests.** `hyperlink.rs`, `quiet.rs` (a replay of the bytes says which address each cell was
+written under), `ui/tests/tip.rs` (`check_wrapped`: page, reader, dialog, hand). TUI-only, no
+e2e, no post-merge suite. **Owed:** a CHANGELOG line at the next bump. **Fixed:** Cmd+click or
+Ctrl+click on a link that wraps over several lines opens the whole address.

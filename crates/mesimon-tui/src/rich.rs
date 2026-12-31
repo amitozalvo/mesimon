@@ -246,7 +246,7 @@ pub(crate) fn style_target_key(
 }
 
 /// Mark bare links (`T-xxx`, PR shorthand, URLs, paths) on a plain-text line
-/// while preserving its exact characters and `style` (`cause_row`, `hand_rows`).
+/// while preserving its exact characters and `style` (`cause_row`).
 pub(crate) fn style_plain_links(
     text: &str,
     style: Style,
@@ -258,6 +258,35 @@ pub(crate) fn style_plain_links(
     target_runs(text, Emph::default(), selected, "", true)
         .into_iter()
         .map(|run| Span::styled(run.text, marked(style, run.emph)))
+        .collect()
+}
+
+/// `text` wrapped to `width`, its bare links marked, each row with what it is
+/// to the row above it. The links are found before the wrap (T-2194): an
+/// address broken over three rows is one occurrence of the whole address on
+/// all three, not its first row's part and then plain words.
+pub(crate) fn wrap_plain_links(
+    text: &str,
+    width: usize,
+    style: Style,
+    selected: Option<&mesimon_core::links::Found>,
+) -> Vec<Line<'static>> {
+    let runs = target_runs(text, Emph::default(), selected, "", true);
+    // The wrap moves blanks and nothing else, so letters pair up in order.
+    let mut inks = runs.iter().flat_map(|r| {
+        let ink = marked(style, r.emph);
+        r.text.chars().filter(|c| !c.is_whitespace()).map(move |_| ink)
+    });
+    wrap_met(text, width)
+        .into_iter()
+        .map(|(row, meets)| {
+            let mut spans = Vec::new();
+            for c in row.chars() {
+                let ink = if c.is_whitespace() { None } else { inks.next() };
+                push_text(&mut spans, c.encode_utf8(&mut [0; 4]), ink.unwrap_or(style));
+            }
+            met(spans, meets)
+        })
         .collect()
 }
 
@@ -544,8 +573,14 @@ const MARK_PLACES: u32 = 1 << 17;
 pub(crate) enum MarkedLink {
     Subtask(String, ulid::Ulid),
     Ticket(String),
-    Forge { reference: mesimon_core::links::ForgeRef, scope_key: Option<String> },
+    Forge {
+        reference: mesimon_core::links::ForgeRef,
+        scope_key: Option<String>,
+    },
+    /// A pull request's address: its tip names it.
     PrUrl(String),
+    /// Any other address (T-2194): lit and opened, with no tip.
+    Url(String),
 }
 
 impl MarkedLink {
@@ -560,6 +595,7 @@ impl MarkedLink {
             Found::Url(url) if mesimon_core::forge::PrIdentity::from_url(url).is_some() => {
                 Some(Self::PrUrl(url.clone()))
             }
+            Found::Url(url) => Some(Self::Url(url.clone())),
             _ => None,
         }
     }
@@ -2986,7 +3022,9 @@ mod tests {
                             assert!(!m.contains(Modifier::CROSSED_OUT));
                             assert!(!m.contains(Modifier::REVERSED));
                             assert!(!m.contains(Modifier::SLOW_BLINK));
-                            assert!(!m.contains(Modifier::UNDERLINED));
+                            // A link's mark is `ui::pick`'s to take off, never drawn.
+                            let mark = s.style.underline_color.and_then(ticket_mark_of);
+                            assert!(!m.contains(Modifier::UNDERLINED) || mark.is_some());
                             if let Some(fg) = s.style.fg {
                                 assert!(ramp.contains(&fg), "{profile:?}: off-ramp fg {fg:?}");
                             }

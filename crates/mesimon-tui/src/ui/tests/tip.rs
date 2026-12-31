@@ -1950,3 +1950,251 @@ fn a_pr_tip_fetches_and_opens_while_the_ask_field_is_open() {
     assert_eq!(app.page_draft(ulid_n(3)), None, "nothing kept: the field holds it");
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
+
+/// An address too long for one row of any surface here.
+fn long_url(head: &str) -> String {
+    format!("{head}{}/end", "/segment-of-a-long-path".repeat(8))
+}
+
+/// The rows `url` is on, by the frame's own links: each row's first and last
+/// cell, all of one id and all of the whole address.
+fn linked_rows(app: &App, w: u16, h: u16, url: &str) -> Vec<(u16, u16, u16)> {
+    let _ = render(app, w, h);
+    let links = app.hyperlinks.borrow();
+    let mut ids = std::collections::HashSet::new();
+    let mut rows = Vec::new();
+    for y in 0..h {
+        let on: Vec<u16> = (0..w)
+            .filter(|&x| {
+                links.at(x, y).is_some_and(|(id, to)| {
+                    to == url && {
+                        ids.insert(id.to_string());
+                        true
+                    }
+                })
+            })
+            .collect();
+        if let (Some(first), Some(last)) = (on.first(), on.last()) {
+            assert_eq!(on.len() as u16, last - first + 1, "a gap in row {y}");
+            rows.push((y, *first, *last));
+        }
+    }
+    assert!(ids.len() <= 1, "one occurrence, one id: {ids:?}");
+    rows
+}
+
+/// T-2194: `url` wraps on `app`'s surface. The terminal is told of the whole
+/// address on every row, and the pointer on any row lights them all and
+/// opens it whole. Returns how many rows it has.
+fn check_wrapped(app: &mut App, w: u16, h: u16, url: &str) -> usize {
+    app.opener = Some("open".into());
+    app.pointer.set(None);
+    let rest = cells(app, w, h);
+    let rows = linked_rows(app, w, h, url);
+    assert!(rows.len() > 1, "it wraps: {rows:?}\n{}", lines_of(&rest).join("\n"));
+    for &(y, x0, x1) in &rows {
+        for at in [(x0, y), (x1, y)] {
+            app.pointer.set(Some(at));
+            let buf = cells(app, w, h);
+            assert_eq!(app.tip_pointed.borrow().as_ref().expect("pointed").rows(), rows);
+            for &(ry, a, b) in &rows {
+                for x in a..=b {
+                    let cell = &buf[(x, ry)];
+                    assert!(cell.modifier.contains(Modifier::UNDERLINED), "{at:?} lights {x},{ry}");
+                    assert_eq!(cell.symbol(), rest[(x, ry)].symbol(), "nothing hangs over it");
+                }
+            }
+            mouse_press(app, MouseButton::Left, KeyModifiers::CONTROL, at);
+            assert_eq!(app.pending_open.take(), Some(vec!["open".into(), url.to_string()]));
+        }
+    }
+    // The cell before the link is not it.
+    let (y, x0, _) = rows[1];
+    app.pointer.set(Some((x0 - 1, y)));
+    let _ = render(app, w, h);
+    assert!(app.tip_pointed.borrow().is_none());
+    app.pointer.set(None);
+    rows.len()
+}
+
+#[test]
+fn a_wrapped_address_is_one_link_on_every_row_and_surface() {
+    let plain = long_url("https://docs.example/guide");
+    let pr = format!("{}?at={}", tip_pr().url, "z".repeat(200));
+    assert!(mesimon_core::forge::PrIdentity::from_url(&pr).is_some());
+    for (w, h) in [(120, 30), (80, 24)] {
+        for (name, url, words) in [
+            ("bare", &plain, format!("See {plain}, then stop.")),
+            ("label", &plain, format!("See [the **long** guide]({plain}) then stop.")),
+            ("code", &plain, format!("See `{plain}` then stop.")),
+            ("pr", &pr, format!("See {pr} then stop.")),
+        ] {
+            let (mut app, path) = app_said(&format!("wrapped-{name}-{w}"), &words);
+            check_wrapped(&mut app, w, h, url);
+            let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+            for page in [true, false] {
+                let mut app = reader_on(note_of(3), &words, page);
+                check_wrapped(&mut app, w, h, url);
+            }
+        }
+    }
+}
+
+/// A raised hand's words are wrapped as plain text: the address is found
+/// before the wrap, not in each row's part of it.
+#[test]
+fn a_wrapped_address_in_a_raised_hand_is_whole() {
+    let url = long_url("https://docs.example/hand");
+    let mut app = app_graphite(fixture(false));
+    std::sync::Arc::make_mut(&mut app.board).ticket_mut(ulid_n(4)).unwrap().open_hands.push(
+        mesimon_core::person_hand::OpenHand {
+            details: Default::default(),
+            id: "h-long".into(),
+            at_ms: 1_000,
+            by: String::new(),
+            reason: format!("Read {url} and T-1, then say go"),
+        },
+    );
+    app.open_page(ulid_n(4));
+    app.screen = Screen::Ticket { ticket: ulid_n(4), rail_idx: 0 };
+    check_wrapped(&mut app, 120, 30, &url);
+    let text = point(&app, "T-1, then", 1).join("\n");
+    assert!(text.contains("│ Decay treatments"), "the key after it is still its own:\n{text}");
+}
+
+/// A plain address is lit and has no box; a pull request's box hangs clear
+/// of all its rows.
+#[test]
+fn a_plain_address_hangs_no_tip_and_a_pull_requests_hangs_past_its_last_row() {
+    let plain = long_url("https://docs.example/guide");
+    let (app, path) = app_saying("wrapped-no-tip", &format!("See {plain} then stop."));
+    let rest = render(&app, 120, 30);
+    let (y, x0, _) = linked_rows(&app, 120, 30, &plain)[0];
+    app.pointer.set(Some((x0, y)));
+    assert_eq!(render(&app, 120, 30), rest, "ink alone changes");
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+
+    let pr = format!("{}?at={}", tip_pr().url, "z".repeat(200));
+    let mut app = reader_on(note_of(3), &format!("See {pr} then stop."), true);
+    set_pr_inventory(&mut app);
+    app.take_prs(vec![tip_pr()]);
+    let rows = linked_rows(&app, 120, 30, &pr);
+    app.pointer.set(Some((rows[0].1, rows[0].0)));
+    let buf = risen(&mut app, 120, 30);
+    let lines = lines_of(&buf);
+    let end = rows.last().unwrap();
+    assert!(lines[end.0 as usize + 1].contains('┴'), "{}", lines.join("\n"));
+    assert!(lines[end.0 as usize + 2].contains("│ Fix retry ordering"), "{}", lines.join("\n"));
+}
+
+#[test]
+fn two_mentions_of_an_address_are_two_links() {
+    let app = reader_on(note_of(3), "https://a.example/x https://a.example/x", true);
+    let lines = render(&app, 120, 30);
+    let (x, y) = spot(&lines, "https://a.example/x");
+    let links = app.hyperlinks.borrow();
+    let (first, second) = (links.at(x, y).unwrap(), links.at(x + 20, y).unwrap());
+    assert_eq!(first.1, second.1);
+    assert_ne!(first.0, second.0);
+    assert!(links.at(x + 19, y).is_none(), "the blank between is no one's");
+}
+
+/// What is over the words takes their links: the whole surface's under help,
+/// a dialog, a selection or a failure, and the covered cells' under a tip.
+/// The mouse setting takes none: the click is the terminal's.
+#[test]
+fn a_covered_address_is_no_link() {
+    let url = long_url("https://docs.example/guide");
+    let body = format!("T-1 is first.\n\nSee {url} then stop.");
+    let page = || {
+        let mut app = app_noted_at(3);
+        app.remember_note(ulid_n(91), 1, Some(body.clone()));
+        app
+    };
+    let linked = |app: &App| !linked_rows(app, 120, 30, &url).is_empty();
+    let mut app = page();
+    assert!(linked(&app));
+    app.prefs.mouse = false;
+    assert!(linked(&app), "the terminal's click, not the board's");
+    app.prefs.mouse = true;
+    app.help = true;
+    assert!(!linked(&app), "help");
+    app.help = false;
+    app.selection.set(Some(((0, 0), (5, 9))));
+    assert!(!linked(&app), "a selection");
+    app.selection.set(None);
+    assert!(linked(&app));
+    press(&mut app, 'd');
+    assert!(app.deleting_note().is_some());
+    assert!(!linked(&app), "a dialog");
+
+    let mut app = reader_on(note_of(3), &body, true);
+    let whole = linked_rows(&app, 120, 30, &url);
+    let (x, y) = spot(&render(&app, 120, 30), "T-1 is");
+    app.pointer.set(Some((x, y)));
+    let buf = risen(&mut app, 120, 30);
+    let links = app.hyperlinks.borrow();
+    let (mut kept, mut covered) = (0, 0);
+    for &(ry, a, b) in &whole {
+        for x in a..=b {
+            let under = buf[(x, ry)].bg == app.theme.tip_ground().unwrap();
+            assert_eq!(links.at(x, ry).is_none(), under, "{x},{ry}");
+            *(if under { &mut covered } else { &mut kept }) += 1;
+        }
+    }
+    assert!(kept > 0 && covered > 0, "{kept} kept, {covered} covered");
+}
+
+/// The address the keys are on wears the pick's look, not a link's mark, and
+/// is still the terminal's link.
+#[test]
+fn a_walked_address_is_still_a_link() {
+    let url = long_url("https://docs.example/guide");
+    let mut app = reader_on(note_of(3), &format!("See {url} then stop."), true);
+    let rest = linked_rows(&app, 120, 30, &url);
+    next_link(&mut app);
+    assert_eq!(app.picked_link().unwrap().copied().1, url);
+    assert_eq!(linked_rows(&app, 120, 30, &url), rest);
+}
+
+/// The whole road: the board's frame through the backend, as bytes.
+#[test]
+fn the_board_tells_the_terminal_the_whole_address_once() {
+    use crate::quiet::{draw_linked, Quiet};
+    #[derive(Clone, Default)]
+    struct Tty(std::rc::Rc<std::cell::RefCell<Vec<u8>>>);
+    impl std::io::Write for Tty {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.borrow_mut().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let url = long_url("https://docs.example/guide");
+    let mut app = reader_on(note_of(3), &format!("See {url} then stop."), true);
+    let tty = Tty::default();
+    let options = ratatui::TerminalOptions {
+        viewport: ratatui::Viewport::Fixed(ratatui::layout::Rect::new(0, 0, 120, 30)),
+    };
+    let mut term = Terminal::with_options(Quiet::linking(tty.clone()), options).expect("terminal");
+    let mut frame = |app: &App| {
+        draw_linked(&mut term, |f| {
+            super::super::draw(f, app);
+            app.hyperlinks.take()
+        })
+        .unwrap();
+        String::from_utf8(std::mem::take(&mut *tty.0.borrow_mut())).unwrap()
+    };
+    let first = frame(&app);
+    let to = format!(";{url}\x1b\\");
+    assert!(first.contains(&to), "{first:?}");
+    assert_eq!(first.matches("\x1b]8;id=").count(), first.matches("\x1b]8;;\x1b\\").count());
+    assert_eq!(frame(&app), "", "nothing changed, nothing written");
+    app.help = true;
+    let helped = frame(&app);
+    assert!(!helped.contains("\x1b]8;id="), "{helped:?}");
+    app.help = false;
+    assert!(frame(&app).contains(&to), "and back");
+}

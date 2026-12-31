@@ -99,7 +99,7 @@ fn note_links_and_selection_ignore_generated_words() {
         app.pointer.set(Some((x, y)));
         render(&app, 120, 30);
         assert!(
-            matches!(app.tip_pointed.borrow().as_ref().map(|p| &p.3.target), Some(LinkTarget::Ticket(t)) if *t == ulid_n(7))
+            matches!(app.tip_pointed.borrow().as_ref().map(|p| &p.link.target), Some(LinkTarget::Ticket(t)) if *t == ulid_n(7))
         );
         if let Mode::Editor(ed) = &app.mode {
             assert_eq!(ed.body.as_str(), STORY);
@@ -173,7 +173,7 @@ fn the_live_key_opens_its_page_on_each_surface() {
         app.pointer.set(Some((x, y)));
         render(&app, 120, 30);
         assert!(
-            matches!(app.tip_pointed.borrow().as_ref().map(|p| &p.3.target), Some(LinkTarget::Ticket(t)) if *t == ulid_n(2)),
+            matches!(app.tip_pointed.borrow().as_ref().map(|p| &p.link.target), Some(LinkTarget::Ticket(t)) if *t == ulid_n(2)),
             "{view}"
         );
         click(&mut app, (x, y));

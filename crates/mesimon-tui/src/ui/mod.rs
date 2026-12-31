@@ -142,6 +142,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     // So is a muted conversation (T-1611).
     app.preview_muted.set(false);
     app.tip_area.replace(None);
+    app.hyperlinks.take();
     // The open hand's detail rows are this frame's to record (T-1884), and
     // whether its sheet's rows are put on screen.
     app.answers.open.rows.borrow_mut().clear();
@@ -154,6 +155,8 @@ pub fn draw(f: &mut Frame, app: &App) {
     draw_screen(f, app);
     app.page_doc_stale.set(false);
     if let Some(d) = app.failure.as_ref().filter(|_| !app.too_small.get()) {
+        // The words behind it are no surface's: their marks are not drawn.
+        pick::take(f.buffer_mut());
         dialog::draw_failure(f, app, d);
         crate::rich::finish_block_refs(f.buffer_mut());
         return;
@@ -234,7 +237,8 @@ pub fn draw(f: &mut Frame, app: &App) {
     drop(hits);
     // A ticket key's tip (T-1576), last: no hint is scraped from it, no
     // spot is recorded on it, and no selection copies it.
-    tip::paint(f, app, &marks);
+    let tip = tip::paint(f, app, &marks);
+    app.hyperlinks.replace(tip::hyperlinks(app, &marks, tip));
     crate::rich::finish_block_refs(f.buffer_mut());
 }
 
