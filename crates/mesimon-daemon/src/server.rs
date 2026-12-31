@@ -30626,7 +30626,9 @@ impl Daemon {
             return Ok(());
         }
 
-        self.responsive.parking.insert(sid.clone(), (id, rec.state.clone()));
+        if park == Park::Inactivity {
+            self.responsive.parking.insert(sid.clone(), (id, rec.state.clone()));
+        }
         self.park_record(id, now, park);
         if park == Park::Inactivity {
             let stamp = Instant::now();
@@ -30636,7 +30638,7 @@ impl Daemon {
             self.off_writer(move || {
                 let result = match responsive::stop_session(&backend, &sid, key.as_deref()) {
                     Ok(()) => responsive::Reap::Retry,
-                    Err(why) => responsive::Reap::Failed(why),
+                    Err(why) => responsive::Reap::StopFailed(why),
                 };
                 Msg::Reaped(vec![(sid, stamp, result)], stamp.elapsed())
             });
@@ -30879,7 +30881,6 @@ impl Daemon {
     fn finish_reap_for_wake(&mut self, id: uuid::Uuid, sid: &str, relaunch: bool) {
         // A provider fallback also explicitly replaces its original pane.
         if self.reaping.remove(sid).is_some() || relaunch {
-            self.responsive.parking.remove(sid);
             if let Some(key) = self.board.session(id).and_then(|r| r.pane_key.as_deref()) {
                 let _ = self.backend.kill_session_if(sid, key);
             }

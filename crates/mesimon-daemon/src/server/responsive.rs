@@ -7,7 +7,7 @@ pub(super) struct Jobs {
     pub attempt: Option<(Instant, Sender<ClientReply>)>,
     pub park_checks: std::collections::HashSet<uuid::Uuid>,
     pub reaping: HashMap<String, Instant>,
-    /// State before an accepted park, until its TERM/cleanup finishes.
+    /// Prior state while an inactivity worker attempts the initial TERM.
     pub parking: HashMap<String, (uuid::Uuid, SessionState)>,
     pub resumes: std::collections::HashSet<uuid::Uuid>,
     pub shell_wakes: std::collections::HashSet<uuid::Uuid>,
@@ -23,7 +23,7 @@ pub(super) struct Jobs {
 pub(super) enum Reap {
     Gone,
     Retry,
-    Failed(String),
+    StopFailed(String),
 }
 
 /// An error looking up or signalling a pane is harmless only if a complete
@@ -237,19 +237,17 @@ impl Daemon {
                 .into_iter()
                 .map(|(sid, generation)| {
                     let target = targets.get(&sid).unwrap_or(&sid);
-                    let result = match backend.kill_session(target) {
-                        Ok(()) => Reap::Gone,
-                        Err(error) => {
-                            let listed = panes.get_or_insert_with(|| backend.panes());
-                            if absence_proven(listed, &backend, |ps| !ps.iter().any(|p| p.session_name == sid)) {
-                                Reap::Gone
-                            } else if matches!(listed, Ok(Some(ps)) if ps.iter().any(|p| p.session_name == sid)
-                                && ps.iter().all(|p| p.session_name != sid || p.pane_dead)) {
-                                Reap::Retry
-                            } else {
-                                Reap::Failed(error.to_string())
-                            }
-                        }
+                    // Keep the checkout reserved until removal is confirmed,
+                    // including when tmux cannot list the panes.
+                    let result = if backend.kill_session(target).is_ok()
+                        || absence_proven(
+                            panes.get_or_insert_with(|| backend.panes()),
+                            &backend,
+                            |ps| !ps.iter().any(|p| p.session_name == sid),
+                        ) {
+                        Reap::Gone
+                    } else {
+                        Reap::Retry
                     };
                     (sid, generation, result)
                 })
@@ -283,12 +281,12 @@ impl Daemon {
             match result {
                 Reap::Gone => {
                     self.reaping.remove(&sid);
+                }
+                Reap::StopFailed(why) => self.restore_failed_park(&sid, &why),
+                Reap::Retry => {
+                    // The inactivity worker accepted TERM. Later cleanup
+                    // failures can only extend the reservation.
                     self.responsive.parking.remove(&sid);
-                }
-                Reap::Failed(why) if self.responsive.parking.contains_key(&sid) => {
-                    self.restore_failed_park(&sid, &why);
-                }
-                Reap::Retry | Reap::Failed(_) => {
                     self.reaping.insert(sid, Instant::now() + REAP_GRACE);
                 }
             }
@@ -306,9 +304,8 @@ impl Daemon {
         }
     }
 
-    // A TERM-ignoring agent can still be running when the delayed kill
-    // fails. Cancel that reap before exposing the seat again, so no retry
-    // can take it out from under the person.
+    // Only inactivity parks before the initial stop has been confirmed.
+    // If that stop failed, cancel its reservation before exposing the seat.
     fn restore_failed_park(&mut self, sid: &str, why: &str) {
         let Some((id, state)) = self.responsive.parking.remove(sid) else { return };
         self.reaping.remove(sid);
@@ -613,19 +610,52 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_reap_restores_only_its_own_park() {
+    fn a_failed_inactivity_stop_restores_only_its_own_park() {
         let dir = tempfile::tempdir().unwrap();
-        let (mut d, sid, _rx) = queued_person_push_tests::daemon(dir.path());
+        let (mut d, sid, rx) = queued_person_push_tests::daemon(dir.path());
+        d.queued.clear();
+        std::fs::write(dir.path().join("tmux.sock"), "busy").unwrap();
         let before = d.board.sessions[0].clone();
-        d.sleep_one(before.id, false, Park::Deliberate).unwrap();
+        d.sleep_one(before.id, false, Park::Inactivity).unwrap();
         let at = d.reaping[&sid];
-        d.reaped(vec![(sid.clone(), at - REAP_GRACE, Reap::Failed("old".into()))], Duration::ZERO);
+        d.reaped(
+            vec![(sid.clone(), at - REAP_GRACE, Reap::StopFailed("old".into()))],
+            Duration::ZERO,
+        );
         assert_eq!(d.board.sessions[0].state, SessionState::Sleeping);
-        d.reaped(vec![(sid.clone(), at, Reap::Failed("refused".into()))], Duration::ZERO);
+        let Msg::Reaped(done, took) = rx.recv_timeout(Duration::from_secs(10)).unwrap() else {
+            panic!("inactivity stop completion")
+        };
+        assert!(matches!(done[0].2, Reap::StopFailed(_)));
+        d.reaped(done, took);
         assert_eq!(d.board.sessions[0].state, before.state);
         assert_eq!(d.machines[&before.id].view().state, before.state);
         assert!(!d.reaping.contains_key(&sid));
         assert!(d.responsive.parking.is_empty());
+    }
+
+    #[test]
+    fn accepted_stops_keep_only_the_reaper_reservation() {
+        for park in [Park::Deliberate, Park::Inactivity] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut d, sid, rx) = queued_person_push_tests::daemon(dir.path());
+            d.queued.clear();
+            let id = d.board.sessions[0].id;
+            let started = Instant::now();
+            d.sleep_one(id, false, park).unwrap();
+            if park == Park::Inactivity {
+                assert!(d.responsive.parking.contains_key(&sid));
+                let Msg::Reaped(done, took) = rx.recv_timeout(Duration::from_secs(10)).unwrap()
+                else {
+                    panic!("inactivity stop completion")
+                };
+                assert!(matches!(done[0].2, Reap::Retry));
+                d.reaped(done, took);
+            }
+            assert!(d.responsive.parking.is_empty());
+            assert!(d.reaping[&sid] >= started + REAP_GRACE);
+            assert_eq!(d.board.sessions[0].state, SessionState::Sleeping);
+        }
     }
 
     #[test]

@@ -74350,7 +74350,10 @@ death, attachment and pane count in tmux before removing each dead
 duplicate. Two live copies block only that bare name. Reconcile and
 focus can use the recorded key. Inspection and clean still refuse duplicates.
 
-Sleep sends TERM before committing a deliberate park. An error needs
-proof the process is gone. If the later kill fails with a live agent,
-restore its state and cancel the retry. The grace period still lets exit
-hooks finish and an immediate wake replace its own pane.
+A failed initial TERM needs proof the process is gone. Synchronous
+parks refuse before changing the record. Only an inactivity park can
+roll back while its worker attempts TERM. Once accepted, a failed
+delayed kill or unreadable pane list says nothing about whether the
+agent exited. Keep the session asleep and the shared checkout reserved.
+Retry after each grace period until removal succeeds or inspection
+confirms absence (T-2192 release gate, both roads).

@@ -610,30 +610,50 @@ fn a_split_reaps_dead_duplicates_and_isolates_live_collisions() {
 }
 
 #[test]
-fn a_failed_delayed_kill_returns_a_term_ignoring_agent_to_its_live_state() {
-    let stub =
-        claude_stub("#!/bin/sh\ntrap '' TERM\n: > \"$(dirname \"$0\")/armed\"\nexec sleep 300\n");
+fn an_unreadable_dead_pane_stays_parked_until_cleanup_retries() {
+    let stub = claude_stub("#!/bin/sh\nexec sleep 300\n");
     let Some(h) = Harness::boot_staged("failed-reap", Some(&stub), &[], |f, _| {
+        // TERM succeeds. Fail the first removal and its follow-up listing,
+        // then let the next removal reach the same retained dead pane.
         stage_tmux(
             f,
             &format!(
-            "#!/bin/sh\nfor arg do [ \"$arg\" = kill-session ] && exit 1; done\nexec '{}' \"$@\"\n",
-            mesimon_backend_tmux::tmux_bin().display()
-        ),
+                r#"#!/bin/sh
+for arg do
+    case "$arg" in
+        kill-session)
+            if [ ! -e '{dir}/failed' ]; then touch '{dir}/failed'; exit 1; fi
+            touch '{dir}/retried' ;;
+        list-panes)
+            if [ -e '{dir}/failed' ] && [ ! -e '{dir}/retried' ]; then
+                touch '{dir}/unreadable'; exit 1
+            fi ;;
+    esac
+done
+exec '{tmux}' "$@"
+"#,
+                dir = f.dir.display(),
+                tmux = mesimon_backend_tmux::tmux_bin().display(),
+            ),
         );
     }) else {
         return;
     };
     let mut c = h.client("sleep");
-    let ticket = c.create_ticket("refuse the final kill");
+    let ticket = c.create_ticket("unreadable after TERM");
     let id = c.spawn_claude(ticket);
-    wait_until(Duration::from_secs(15), "TERM trap", || h.dir.join("armed").exists());
     hook_send(&h.paths.hook_sock(), &id.to_string(), "Stop", "{}");
     c.await_state(id, "idle", |s| matches!(s, SessionState::Idle { .. }));
-    let before = c.board().session(id).unwrap().clone();
+    let sid = c.record(id).sid16();
+    let path = h.paths.tmux_sock();
     assert!(matches!(c.request(Command::SleepSession { id }), Response::Ok));
-    c.await_state(id, "grace", |s| *s == SessionState::Sleeping);
-    c.await_state(id, "kill refused", |s| *s == before.state);
-    assert_eq!(c.board().session(id).unwrap().pane_key, before.pane_key);
-    focus_on(&mut c, id, &h.paths.tmux_sock());
+    wait_until(Duration::from_secs(12), "failed inspection of the dead pane", || {
+        h.dir.join("unreadable").exists()
+            && list_panes(&path).iter().any(|(name, _, dead)| *name == sid && *dead)
+    });
+    wait_until(Duration::from_secs(12), "retry to remove the pane", || {
+        assert_eq!(c.record(id).state, SessionState::Sleeping);
+        h.dir.join("retried").exists() && !list_panes(&path).iter().any(|(name, _, _)| *name == sid)
+    });
+    assert_eq!(c.record(id).state, SessionState::Sleeping);
 }
