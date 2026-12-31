@@ -31,6 +31,7 @@
 
 use std::borrow::Cow;
 use std::num::NonZeroU16;
+use std::ops::Range;
 
 use mesimon_core::text::{is_cell_hazard, scrub_cells};
 use ratatui::buffer::{Buffer, Cell, CellDiffOption};
@@ -255,10 +256,43 @@ pub(crate) fn style_plain_links(
     if text.is_empty() {
         return Vec::new();
     }
-    target_runs(text, Emph::default(), selected, "", true)
+    plain_runs(text, selected)
         .into_iter()
         .map(|run| Span::styled(run.text, marked(style, run.emph)))
         .collect()
+}
+
+/// Plain text's links, its characters kept: a `[label](target)` is one link
+/// as written (T-2194), as `links::extract` reads it, and every other word is
+/// read on its own.
+fn plain_runs(text: &str, selected: Option<&mesimon_core::links::Found>) -> Vec<Run> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = Vec::new();
+    let (mut from, mut i) = (0, 0);
+    let prose = |out: &mut Vec<Run>, from: usize, to: usize| {
+        let words: String = chars[from..to].iter().collect();
+        let prefix: String = chars[from.saturating_sub(128)..from].iter().collect();
+        out.extend(target_runs(&words, Emph::default(), selected, &prefix, true));
+    };
+    while i < chars.len() {
+        let found = link_at(&chars, i).and_then(|(_, target, end)| {
+            let raw: String = chars[target].iter().collect();
+            mesimon_core::links::classify_target(&raw).map(|found| (found, end))
+        });
+        let Some((found, end)) = found else {
+            i += 1;
+            continue;
+        };
+        prose(&mut out, from, i);
+        let chosen = Some(&found) == selected;
+        let ticket = if chosen { None } else { mark_link(&found) };
+        let occ = if chosen || ticket.is_some() { fresh_occ() } else { 0 };
+        let emph = Emph { selected: chosen, ticket, occ, ..Emph::default() };
+        out.push(Run { text: chars[i..end].iter().collect(), emph });
+        (from, i) = (end, end);
+    }
+    prose(&mut out, from, chars.len());
+    out
 }
 
 /// `text` wrapped to `width`, its bare links marked, each row with what it is
@@ -271,18 +305,27 @@ pub(crate) fn wrap_plain_links(
     style: Style,
     selected: Option<&mesimon_core::links::Found>,
 ) -> Vec<Line<'static>> {
-    let runs = target_runs(text, Emph::default(), selected, "", true);
+    let runs = plain_runs(text, selected);
     // The wrap moves blanks and nothing else, so letters pair up in order.
-    let mut inks = runs.iter().flat_map(|r| {
-        let ink = marked(style, r.emph);
-        r.text.chars().filter(|c| !c.is_whitespace()).map(move |_| ink)
-    });
+    let mut inks = runs
+        .iter()
+        .flat_map(|r| {
+            let ink = marked(style, r.emph);
+            r.text.chars().filter(|c| !c.is_whitespace()).map(move |_| ink)
+        })
+        .peekable();
+    let mut last = style;
     wrap_met(text, width)
         .into_iter()
         .map(|(row, meets)| {
             let mut spans = Vec::new();
             for c in row.chars() {
-                let ink = if c.is_whitespace() { None } else { inks.next() };
+                // A blank is a link's only between two letters of it.
+                let ink = if c.is_whitespace() {
+                    inks.peek().copied().filter(|next| *next == last)
+                } else {
+                    inks.next().inspect(|ink| last = *ink)
+                };
                 push_text(&mut spans, c.encode_utf8(&mut [0; 4]), ink.unwrap_or(style));
             }
             met(spans, meets)
@@ -1521,6 +1564,21 @@ fn inline_end(chars: &[char], from: usize, closing: char) -> Option<usize> {
     (chars[end] == closing).then_some(end)
 }
 
+/// `[label](target)` or `![alt](target)` at `i`: the label, the target and
+/// the place past the `)`.
+fn link_at(chars: &[char], i: usize) -> Option<(Range<usize>, Range<usize>, usize)> {
+    let open = if chars[i] == '!' { i + 1 } else { i };
+    if chars.get(open) != Some(&'[') {
+        return None;
+    }
+    let close = inline_end(chars, open + 1, ']')?;
+    if chars.get(close + 1) != Some(&'(') {
+        return None;
+    }
+    let end = mesimon_core::links::target_end(chars, close + 2)?;
+    Some((open + 1..close, close + 2..end, end + 1))
+}
+
 /// `[label](url)` / `![alt](url)` → the label, then the target in `dim3`.
 /// The url is kept because this zone cannot follow a link: dropping it would
 /// delete the half the reader can act on — by hand, or through `^k`, whose
@@ -1532,14 +1590,9 @@ fn link(
     emph: Emph,
     selected: Option<&mesimon_core::links::Found>,
 ) -> Option<(Vec<Run>, usize)> {
-    let open = if chars[i] == '!' { i + 1 } else { i };
-    let close = inline_end(chars, open + 1, ']')?;
-    if chars.get(close + 1) != Some(&'(') {
-        return None;
-    }
-    let end = inline_end(chars, close + 2, ')')?;
-    let label: String = chars[open + 1..close].iter().collect();
-    let url: String = chars[close + 2..end].iter().collect();
+    let (label, target, next) = link_at(chars, i)?;
+    let label: String = chars[label].iter().collect();
+    let url: String = chars[target].iter().collect();
     let url = url.trim().to_string();
     let marked = selected
         .is_some_and(|target| mesimon_core::links::classify_target(&url).as_ref() == Some(target));
@@ -1549,7 +1602,7 @@ fn link(
                 text: format!("[{label}]"),
                 emph: Emph { em: true, selected: marked, ..emph },
             }],
-            end + 1,
+            next,
         ));
     }
     if label.trim().is_empty() && url.is_empty() {
@@ -1586,7 +1639,7 @@ fn link(
         e.occ = occ;
         runs.push(Run { text: format!(" {url}"), emph: e });
     }
-    Some((runs, end + 1))
+    Some((runs, next))
 }
 
 // ---------------------------------------------------------------------------

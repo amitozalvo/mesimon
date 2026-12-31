@@ -2040,11 +2040,28 @@ fn a_wrapped_address_is_one_link_on_every_row_and_surface() {
     }
 }
 
-/// A raised hand's words are wrapped as plain text: the address is found
-/// before the wrap, not in each row's part of it.
+/// An address that holds another, or parentheses of its own, is whole on
+/// every row, written bare or as a label's target.
 #[test]
-fn a_wrapped_address_in_a_raised_hand_is_whole() {
-    let url = long_url("https://docs.example/hand");
+fn a_wrapped_address_that_holds_another_is_the_outer_one() {
+    let archive = "https://web.archive.org/web/20250101000000/http://example.org/guide/a-long-document-on-the-original-site.html";
+    let parens = format!("{}_(programming_language)", long_url("https://en.wikipedia.org/wiki"));
+    for (name, url) in [("archive", archive), ("parens", parens.as_str())] {
+        for (form, words) in [
+            ("bare", format!("Read {url} then stop.")),
+            ("label", format!("[Read]({url}) then stop.")),
+        ] {
+            let (mut app, path) = app_said(&format!("outer-{name}-{form}"), &words);
+            check_wrapped(&mut app, 80, 24, url);
+            let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+            check_wrapped(&mut reader_on(note_of(3), &words, true), 80, 24, url);
+            check_wrapped(&mut hand_saying(&words), 80, 24, url);
+        }
+    }
+}
+
+/// T-4's page, a hand up on it that says `reason`.
+fn hand_saying(reason: &str) -> App {
     let mut app = app_graphite(fixture(false));
     std::sync::Arc::make_mut(&mut app.board).ticket_mut(ulid_n(4)).unwrap().open_hands.push(
         mesimon_core::person_hand::OpenHand {
@@ -2052,11 +2069,49 @@ fn a_wrapped_address_in_a_raised_hand_is_whole() {
             id: "h-long".into(),
             at_ms: 1_000,
             by: String::new(),
-            reason: format!("Read {url} and T-1, then say go"),
+            reason: reason.into(),
         },
     );
     app.open_page(ulid_n(4));
     app.screen = Screen::Ticket { ticket: ulid_n(4), rail_idx: 0 };
+    app
+}
+
+/// A plain hand draws a Markdown link as it is written, and it is one link
+/// from its `[` to its `)`, walked or pointed at.
+#[test]
+fn a_label_in_a_raised_hand_is_its_links() {
+    let url = "https://docs.example/guide";
+    let mut app = hand_saying(&format!("Read [the T-1 guide]({url}) and T-1 now"));
+    let lines = render(&app, 120, 30);
+    let (x, y) = spot(&lines, "[the T-1 guide]");
+    let end = x + format!("[the T-1 guide]({url})").len() as u16 - 1;
+    assert_eq!(linked_rows(&app, 120, 30, url), [(y, x, end)]);
+    app.pointer.set(Some((x + 6, y)));
+    let text = render(&app, 120, 30).join("\n");
+    assert!(!text.contains("│ Decay treatments"), "the label is the address's:\n{text}");
+    assert_eq!(app.tip_pointed.borrow().as_ref().unwrap().rows(), [(y, x, end)]);
+    app.pointer.set(None);
+    next_link(&mut app);
+    if app.picked_link().unwrap().copied().1 != url {
+        next_link(&mut app);
+    }
+    assert_eq!(app.picked_link().unwrap().copied().1, url);
+    let buf = cells(&app, 120, 30);
+    for cx in x - 1..=end + 1 {
+        let on = (x..=end).contains(&cx);
+        assert_eq!(picked_cell(&buf[(cx, y)], &app.theme), on, "cell {cx}");
+    }
+    app.let_go_link();
+    assert!(point(&app, "T-1 now", 1).join("\n").contains("│ Decay treatments"));
+}
+
+/// A raised hand's words are wrapped as plain text: the address is found
+/// before the wrap, not in each row's part of it.
+#[test]
+fn a_wrapped_address_in_a_raised_hand_is_whole() {
+    let url = long_url("https://docs.example/hand");
+    let mut app = hand_saying(&format!("Read {url} and T-1, then say go"));
     check_wrapped(&mut app, 120, 30, &url);
     let text = point(&app, "T-1, then", 1).join("\n");
     assert!(text.contains("│ Decay treatments"), "the key after it is still its own:\n{text}");

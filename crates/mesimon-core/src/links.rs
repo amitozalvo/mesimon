@@ -670,22 +670,48 @@ fn heredoc(line: &str) -> Option<String> {
 /// `[label](target)` with `chars[open] == '['`: the link, if the target
 /// classifies, and the index just past the closing `)`. A `(target "title")`
 /// keeps the target only; an `<angle>` target loses its brackets. No nesting
-/// and no escapes — rich.rs's rule, and enough for a note.
+/// of links and no escapes — rich.rs's rule, and enough for a note.
 fn markdown_link(chars: &[char], open: usize, shorthand: bool) -> Option<(Option<Link>, usize)> {
     let close = (open + 1..chars.len()).find(|&j| chars[j] == ']' || chars[j] == '\n')?;
     if chars[close] != ']' || chars.get(close + 1) != Some(&'(') {
         return None;
     }
-    let end = (close + 2..chars.len()).find(|&j| chars[j] == ')' || chars[j] == '\n')?;
-    if chars[end] != ')' {
-        return None;
-    }
+    let end = target_end(chars, close + 2)?;
     let label: String = chars[open + 1..close].iter().collect();
     let raw: String = chars[close + 2..end].iter().collect();
     let label = label.trim();
     let link = target(&raw, shorthand)
         .map(|target| Link { label: (!label.is_empty()).then(|| label.to_string()), target });
     Some((link, end + 1))
+}
+
+/// Where the `)` that closes a markdown link's `(target)` is, the target
+/// starting at `from`: rich.rs asks here too. Parentheses the target's own
+/// word opens and closes are its own (T-2194:
+/// `[x](https://a/Rust_(language))` is whole); a word that leaves one open
+/// ends at the first `)`. After the word a title may come, and it ends at
+/// its first `)`; any other words are prose, and the word's `(` was left open.
+pub fn target_end(chars: &[char], from: usize) -> Option<usize> {
+    let line = &chars[from.min(chars.len())..];
+    let line = &line[..line.iter().position(|c| matches!(c, '\n' | '\x0b')).unwrap_or(line.len())];
+    let first = |at: usize| line[at..].iter().position(|c| *c == ')').map(|n| from + at + n);
+    let mut depth = 0usize;
+    let word = line.iter().take_while(|c| c.is_whitespace()).count();
+    for (at, c) in line.iter().enumerate().skip(word) {
+        match c {
+            '(' => depth += 1,
+            ')' if depth == 0 => return Some(from + at),
+            ')' => depth -= 1,
+            c if c.is_whitespace() => {
+                let next = line[at..].iter().find(|c| !c.is_whitespace());
+                let title = matches!(next, Some('"' | '\'' | '(' | ')'));
+                let plain = !line[..at].contains(&'(');
+                return first(if depth == 0 && (title || plain) { at } else { 0 });
+            }
+            _ => {}
+        }
+    }
+    first(0)
 }
 
 /// What a markdown link's `(target)` points at, if anything: the first
@@ -737,8 +763,10 @@ fn classify(raw: &str, prefix: &str, shorthand: bool, explicit: bool) -> Option<
     let lower = word.to_ascii_lowercase();
     // A URL anywhere in the word: `[x](https://…` with its `)` on the next
     // line, `url=https://…`. The scheme is unambiguous, so what precedes it
-    // is prose.
-    if let Some(at) = lower.find("http://").or_else(|| lower.find("https://")) {
+    // is prose. The first of either scheme: one after it is the address's own
+    // (T-2194: `https://web.archive.org/web/2025/http://a.test/` is the
+    // archive's, never `a.test`'s).
+    if let Some(at) = [lower.find("http://"), lower.find("https://")].into_iter().flatten().min() {
         let url = trim_url(&word[at..]);
         return (url.len() > "https://".len()).then(|| Found::Url(url.to_string()));
     }
@@ -936,6 +964,39 @@ mod tests {
             vec![url("https://a.test/1"), Found::Ticket("T-3".into()), path("docs/a.md", None)]
         );
         assert_eq!(extract(body)[0].label, None);
+    }
+
+    #[test]
+    fn an_address_inside_an_address_is_the_outer_ones() {
+        for whole in [
+            "https://web.archive.org/web/20250101000000/http://example.org/guide/a.html",
+            "http://web.archive.org/web/20250101000000/https://example.org/guide/a.html",
+        ] {
+            for body in [whole.to_string(), format!("({whole})."), format!("[Read]({whole})")] {
+                let found: Vec<_> = extract(&body).into_iter().map(|l| l.target).collect();
+                assert_eq!(found, [url(whole)], "{body}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_markdown_target_keeps_the_parentheses_it_opened() {
+        let rust = "https://en.wikipedia.org/wiki/Rust_(programming_language)";
+        for (body, want) in [
+            (format!("[Read]({rust}) on"), rust),
+            (format!("([Read]({rust}))"), rust),
+            (format!("[Read]({rust} \"the page\") on (or not)"), rust),
+            (format!("[Read]( {rust} )"), rust),
+            ("[a](https://a.test/x) (b)".into(), "https://a.test/x"),
+            // Left open, the first `)` ends it, whatever comes later.
+            ("[a](https://a.test/(x) and (b))".into(), "https://a.test/(x"),
+            ("[a](https://a.test/(x) and on".into(), "https://a.test/(x"),
+            ("[a](https://a.test/(x), and (b)".into(), "https://a.test/(x"),
+            ("[a](https://a.test/x (a title)) b".into(), "https://a.test/x"),
+        ] {
+            let found: Vec<_> = extract(&body).into_iter().map(|l| l.target).collect();
+            assert_eq!(found, [url(want)], "{body}");
+        }
     }
 
     #[test]

@@ -74379,8 +74379,22 @@ dialog, a selection or a failure over the words there are no links, and none und
 **Which terminals are told** (`hyperlink::supported`): iTerm2, kitty, WezTerm, Ghostty, Windows
 Terminal, VS Code, foot, Alacritty, VTE from 0.50, and an outer tmux, which parses every OSC and
 prints none (3.8 checked by hand). Terminal.app and any unknown terminal get the bytes they
-always did. So does a `TERM` of `screen*` or `tmux*` under another terminal's name: GNU screen
-inherits it, and its short string buffer would print a long address.
+always did, and so does an old tmux under another terminal's name (`TERM=tmux*`).
+
+**GNU screen is told nothing, and is asked about first** (cold review). It prints what its short
+string buffer cannot hold, and inherits every name, `TERM_PROGRAM=tmux` included: 4.00.03 started
+from tmux printed the end of an 1,800-character address. So `STY` or a `TERM` of `screen*` rules
+it out before any other word is read. A length cap was not the fix: the buffer differs by
+version, and a cap that suits it cuts off real addresses elsewhere. The cost: a tmux whose
+`default-terminal` is `screen-256color` looks the same and gets no links. `STY` alone would
+spare it, and rests on nothing having unset `STY`.
+
+**What an address is** (cold review). `core/links.rs` took any `http://` before an earlier
+`https://`, so a web.archive.org link opened the page it holds; the first scheme wins. Its
+markdown target ended at the first `)`, and so did `rich.rs`'s: both now ask
+`links::target_end`, which keeps the parentheses the target's own word opens and closes
+(`Rust_(programming_language)`). A plain hand draws `[label](target)` as written and marks it
+whole as one link (`rich::plain_runs`); the address alone was marked, or a key in the label.
 
 **Safety.** http and https alone. An address `scrub_text` would change is refused, not mended:
 with a letter taken out it is another address. Non-ASCII is percent-encoded; past 2083 bytes
@@ -74393,6 +74407,7 @@ off, and rewrites links that did not change. The id is the address and which men
 at rest; that is its own setting, not the board's ink.
 
 **Tests.** `hyperlink.rs`, `quiet.rs` (a replay of the bytes says which address each cell was
-written under), `ui/tests/tip.rs` (`check_wrapped`: page, reader, dialog, hand). TUI-only, no
-e2e, no post-merge suite. **Owed:** a CHANGELOG line at the next bump. **Fixed:** Cmd+click or
-Ctrl+click on a link that wraps over several lines opens the whole address.
+written under), `ui/tests/tip.rs` (`check_wrapped`: page, reader, dialog, hand),
+`core/links.rs`. The TUI and core's link reader: no e2e names either, and no post-merge suite. **Owed:** CHANGELOG lines at the next bump. **Fixed:** Cmd+click or
+Ctrl+click on a link that wraps over several lines opens the whole address. A link to an archived
+page, or one with parentheses in it, opens where it says.

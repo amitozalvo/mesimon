@@ -21,10 +21,15 @@
 //! - An outer tmux parses every OSC itself and prints none: from 3.4 it hands
 //!   the link on to a terminal it knows has them, before that it drops it.
 //! - Terminal.app has no OSC 8, and is told nothing.
-//! - GNU screen, or a tmux too old to name itself, inherits the outer
-//!   terminal's variables and its own `TERM` gives it away. screen holds an
-//!   escape string in a short buffer and prints what does not fit, so it is
-//!   told nothing.
+//! - GNU screen holds an escape string in a short buffer and prints what does
+//!   not fit, and it inherits every variable that names a terminal, an outer
+//!   tmux's `TERM_PROGRAM` included. So its own two words are read before any
+//!   of them: `STY`, which it sets in every window, and a `TERM` of
+//!   `screen…`. Either one, and nothing is told, whatever the address's
+//!   length. A tmux set to `default-terminal screen-256color` looks the same
+//!   and is told nothing too.
+//! - A tmux too old to name itself, under the outer terminal's name, is given
+//!   away by its `TERM` and told nothing.
 
 use std::sync::Arc;
 
@@ -109,6 +114,7 @@ fn address(url: &str) -> Option<String> {
 /// The environment words `supports` reads beside the terminal's own name.
 #[derive(Default)]
 struct Seen<'a> {
+    sty: Option<&'a str>,
     term: Option<&'a str>,
     term_program: Option<&'a str>,
     vte_version: Option<&'a str>,
@@ -120,6 +126,7 @@ pub(crate) fn supported() -> bool {
     supports(
         crate::title::terminal(),
         &Seen {
+            sty: var("STY").as_deref(),
             term: var("TERM").as_deref(),
             term_program: var("TERM_PROGRAM").as_deref(),
             vte_version: var("VTE_VERSION").as_deref(),
@@ -129,10 +136,14 @@ pub(crate) fn supported() -> bool {
 
 fn supports(terminal: Terminal, e: &Seen) -> bool {
     let term = e.term.unwrap_or_default();
+    // GNU screen, whatever name it inherited.
+    if e.sty.is_some_and(|v| !v.is_empty()) || term.starts_with("screen") {
+        return false;
+    }
     match terminal {
         Terminal::OuterTmux => true,
-        // A multiplexer that wears the outer terminal's name.
-        _ if term.starts_with("screen") || term.starts_with("tmux") => false,
+        // A tmux that wears the outer terminal's name.
+        _ if term.starts_with("tmux") => false,
         Terminal::ITerm2 { .. }
         | Terminal::Kitty
         | Terminal::WezTerm
@@ -164,14 +175,13 @@ mod tests {
             Terminal::WinTerm,
         ] {
             assert!(supports(t, &bare), "{t:?}");
-            // GNU screen inside it inherits its name.
-            let screen = Seen { term: Some("screen.xterm-256color"), ..Seen::default() };
-            assert!(!supports(t, &screen), "{t:?} under screen");
+            let old_tmux = Seen { term: Some("tmux-256color"), ..Seen::default() };
+            assert!(!supports(t, &old_tmux), "{t:?} under a tmux that names itself nowhere");
         }
         let tmux = Seen { term: Some("tmux-256color"), ..Seen::default() };
         assert!(supports(Terminal::OuterTmux, &tmux));
         let other = |term, term_program, vte_version| {
-            supports(Terminal::Other, &Seen { term, term_program, vte_version })
+            supports(Terminal::Other, &Seen { term, term_program, vte_version, sty: None })
         };
         let xterm = Some("xterm-256color");
         assert!(!other(xterm, None, None), "an unknown terminal");
@@ -180,6 +190,31 @@ mod tests {
         assert!(other(xterm, Some("vscode"), None));
         assert!(other(Some("foot"), None, None) && other(Some("alacritty"), None, None));
         assert!(other(xterm, None, Some("7600")) && !other(xterm, None, Some("4800")));
+    }
+
+    /// GNU screen 4.00.03 started from tmux keeps `TERM_PROGRAM=tmux`, and
+    /// printed the end of a long address: its environment as measured, then
+    /// with each of its two words alone.
+    #[test]
+    fn screen_is_told_nothing_whatever_name_it_inherited() {
+        let sty = Some("40892.ttys001.host");
+        let term = Some("screen.xterm-256color");
+        for (terminal, term_program) in [
+            (Terminal::OuterTmux, Some("tmux")),
+            (Terminal::ITerm2 { status: true }, Some("iTerm.app")),
+            (Terminal::Kitty, None),
+            (Terminal::WezTerm, Some("WezTerm")),
+            (Terminal::Ghostty, Some("ghostty")),
+            (Terminal::WinTerm, None),
+            (Terminal::Other, Some("vscode")),
+        ] {
+            let seen = |sty, term| Seen { sty, term, term_program, vte_version: None };
+            assert!(!supports(terminal, &seen(sty, term)), "{terminal:?}");
+            assert!(!supports(terminal, &seen(sty, Some("xterm-256color"))), "{terminal:?}: STY");
+            assert!(!supports(terminal, &seen(None, term)), "{terminal:?}: TERM");
+            // An empty `STY` is no screen.
+            assert!(supports(terminal, &seen(Some(""), Some("xterm-256color"))), "{terminal:?}");
+        }
     }
 
     #[test]
